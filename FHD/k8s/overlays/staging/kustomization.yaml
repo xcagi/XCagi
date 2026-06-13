@@ -1,13 +1,14 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# Full base stack via FHD/k8s/base (deployment + service + configmap + ingress + hpa + pdb +
+# networkpolicy). base/ pulls files from its parent, so this needs
+# `--load-restrictor LoadRestrictionsNone` (ArgoCD argocd-cm via bootstrap_argocd.sh; locally
+# pass the flag). Referencing ../../base (not ../..) avoids the kustomize ancestor-cycle.
 resources:
-  - ../../deployment.yaml
+  - ../../base
 
 namespace: xcagi-staging
-
-namePrefix: ""
-nameSuffix: ""
 
 labels:
   - pairs:
@@ -18,7 +19,9 @@ patches:
   - path: replicas-patch.yaml
   - path: config-patch.yaml
 
+# Image pin — CI gitops-image-bump / scripts/gitops/bump_image.sh sets newTag to sha-<gitsha>.
 images:
   - name: __DEPLOY_BACKEND_IMAGE__
-    newName: xcagi-fhd-api
+    # lowercase: GHCR repo paths must be lowercase (repo is 42433422/XCMAX).
+    newName: ghcr.io/42433422/xcmax/xcagi-fhd-api
     newTag: staging
