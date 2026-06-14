@@ -112,18 +112,59 @@ vi.mock('./useChatWorkflowPanel', () => ({
 vi.mock('./useChatDbTokenGate', () => ({
   useChatDbTokenGate: () => ({
     handleChatRequiresToken: vi.fn(),
-    resolveEffectiveProModeState: vi.fn(),
+    resolveEffectiveProModeState: vi.fn(() => false),
     syncProModeState: vi.fn(),
     onDbWriteUnlockedForChatRetry: vi.fn(),
   }),
 }))
 vi.mock('./useChatExcelContext', () => ({
-  useChatExcelContext: () => ({ bindExcelSheetToChat: vi.fn(), bindAllExcelSheetsToChat: vi.fn() }),
+  useChatExcelContext: () => ({
+    bindExcelSheetToChat: vi.fn(),
+    bindAllExcelSheetsToChat: vi.fn(),
+    resolveExcelAnalysisContextForRequest: vi.fn(() => null),
+    lastExcelAnalysisContext: ref(null),
+    linkedExcelSheet: ref(''),
+    linkedExcelAllSheets: ref(false),
+    multimodalStaging: ref([]),
+    multimodalPendingCount: ref(0),
+    excelSheetOptions: ref([]),
+    injectExcelContextPayload: vi.fn((p: unknown) => p),
+    consumeMultimodalIntoPlannerContext: vi.fn(),
+    onMultimodalFileChange: vi.fn(),
+  }),
 }))
+const requestChatByModeWithTimeout = vi.fn().mockResolvedValue({
+  success: true,
+  response: '好的',
+  data: { text: '好的', action: 'followup', data: {} },
+})
 vi.mock('./useChatRequest', () => ({
-  useChatRequest: () => ({ executeRemoteChatRound: vi.fn(), loadingProgressText: ref('') }),
+  useChatRequest: () => ({
+    loadingProgressText: ref(''),
+    chatBatchQueue: ref([]),
+    enqueueChatBatchMessage: vi.fn(),
+    buildPlannerChatRequestPayload: vi.fn(() => ({})),
+    requestChatByMode: vi.fn(),
+    requestChatByModeBatch: vi.fn(),
+    getChatBatchDebounceMs: () => 0,
+    setLoadingProgress: vi.fn(),
+    startWaitProgressTimer: vi.fn(),
+    stopLoadingProgress: vi.fn(),
+    requestChatByModeWithTimeout,
+    requestChatByModeBatchWithTimeout: vi.fn(),
+    resolveChatTimeoutMs: () => 30_000,
+  }),
 }))
-vi.mock('./useChatResponseAttach', () => ({ useChatResponseAttach: () => ({}) }))
+vi.mock('./useChatResponseAttach', () => ({
+  useChatResponseAttach: () => ({
+    getLastAiMessageRef: vi.fn(),
+    attachThinkingStepsToLastAiMessage: vi.fn(),
+    attachTodoStepsToLastAiMessage: vi.fn(),
+    attachWorkflowTraceToLastAiMessage: vi.fn(),
+    attachContextSummaryToLastAiMessage: vi.fn(),
+    syncTaskFromChatResponse: vi.fn(),
+  }),
+}))
 vi.mock('./useChatSessionHistory', () => ({
   useChatSessionHistory: () => ({
     showHistory: ref(false),
@@ -143,7 +184,9 @@ vi.mock('@/stores/mods', () => ({
   useModsStore: () => ({ activeModId: '', mods: [], modsForUi: [], setActiveModId: vi.fn() }),
 }))
 vi.mock('@/api/chat', () => ({ default: {}, parseChatStreamErrorResponse: vi.fn() }))
-vi.mock('@/api/products', () => ({ default: {} }))
+vi.mock('@/api/products', () => ({
+  default: { searchProducts: vi.fn() },
+}))
 vi.mock('@/utils/chatSseStream', () => ({
   readPlannerSseResponse: vi.fn(),
   isChatStreamEnabled: () => false,
@@ -156,6 +199,8 @@ vi.mock('@/workflow/coreWorkflowDispatcher', () => ({ dispatchCoreWorkflowModRun
 vi.mock('@/constants/coreWorkflowMod', () => ({ isCoreWorkflowModInstalled: () => false }))
 
 import { useChatOrchestration } from './useChatOrchestration'
+import { extractLikelyProductQueryKeyword } from './useChatPersistence'
+import productsApi from '@/api/products'
 
 describe('useChatOrchestration deep', () => {
   beforeEach(() => {
@@ -189,5 +234,48 @@ describe('useChatOrchestration deep', () => {
   it('handleShipmentDownloadClick is callable', () => {
     const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
     expect(() => api.handleShipmentDownloadClick()).not.toThrow()
+  })
+
+  it('setTtsEnabled persists preference and clears queue when off', () => {
+    const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
+    api.setTtsEnabled(true)
+    expect(localStorage.getItem('xcagi_chat_tts_enabled')).toBe('1')
+    expect(api.ttsEnabled.value).toBe(true)
+    api.setTtsEnabled(false)
+    expect(localStorage.getItem('xcagi_chat_tts_enabled')).toBe('0')
+    expect(api.ttsEnabled.value).toBe(false)
+  })
+
+  it('sendMessage triggers remote chat round when debounce disabled', async () => {
+    requestChatByModeWithTimeout.mockClear()
+    vi.mocked(extractLikelyProductQueryKeyword).mockReturnValue(null)
+    const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
+    await api.sendMessage('查5003产品')
+    expect(requestChatByModeWithTimeout).toHaveBeenCalled()
+  })
+
+  it('sendMessage uses product fast path when keyword extracted', async () => {
+    requestChatByModeWithTimeout.mockClear()
+    vi.mocked(extractLikelyProductQueryKeyword).mockReturnValue('5003A')
+    vi.mocked(productsApi.searchProducts).mockResolvedValue({
+      success: true,
+      data: [{ model_number: '5003A', name: '清漆', price: 120 }],
+      total: 1,
+    } as never)
+    const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
+    await api.sendMessage('查5003A')
+    expect(productsApi.searchProducts).toHaveBeenCalledWith('5003A')
+    expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+  })
+
+  it('isStartPrintMessage is exposed', () => {
+    const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
+    expect(typeof api.isStartPrintMessage).toBe('function')
+    expect(api.isStartPrintMessage('开始打印')).toBe(true)
+  })
+
+  it('newConversation is callable', () => {
+    const api = useChatOrchestration({ sessionId: ref('s'), proIntentExperienceEnabled: ref(false) })
+    expect(() => api.newConversation()).not.toThrow()
   })
 })
