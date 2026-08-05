@@ -15,6 +15,9 @@ type CustomerListDeps = {
   customerPipeline: PipelineReadShape
   clientSummaries: ClientSummaries
   expandedClientId: Ref<number | null>
+  enterpriseUsers: Ref<EnterpriseUserRow[]>
+  loadingEnterpriseUsers: Ref<boolean>
+  loadEnterpriseUsers: () => Promise<void>
   loadClientSummary: (userId: number, username?: string) => Promise<void>
   loadPipelineForCustomer: () => Promise<void>
   selectEnterprise: (userId: number) => void
@@ -31,38 +34,19 @@ export function useCustomerList(deps: CustomerListDeps) {
     customerPipeline,
     clientSummaries,
     expandedClientId,
+    enterpriseUsers,
+    loadingEnterpriseUsers,
+    loadEnterpriseUsers,
     loadClientSummary,
     loadPipelineForCustomer,
     selectEnterprise,
   } = deps
-
-  const enterpriseUsers = ref<EnterpriseUserRow[]>([])
-  const loadingEnterpriseUsers = ref(false)
 
   const funnelExpanded = ref(true)
   const funnelLoading = ref(false)
   const funnelStages = ref<Array<{ id: string; label: string; count: number }>>([])
   const funnelTotalClients = ref(0)
   const funnelStageFilter = ref('')
-
-  async function loadEnterpriseUsers() {
-    loadingEnterpriseUsers.value = true
-    try {
-      const res = await get<{ data?: { users?: EnterpriseUserRow[] } }>(
-        `${CS_BRIDGE}/user-cs/clients`,
-      )
-      const users = res?.data?.users || []
-      enterpriseUsers.value = users.map((u) => ({
-        ...u,
-        isEnterprise: Boolean(u.is_enterprise),
-        hasPipeline: Boolean(u.has_pipeline),
-      }))
-    } catch {
-      enterpriseUsers.value = []
-    } finally {
-      loadingEnterpriseUsers.value = false
-    }
-  }
 
   async function loadPipelineFunnel() {
     funnelLoading.value = true
