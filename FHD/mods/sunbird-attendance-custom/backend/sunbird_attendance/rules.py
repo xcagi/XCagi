@@ -10,12 +10,12 @@ TIME_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})")
 
 # Each conversion uses only its authenticated owner policy, including when
 # separate requests execute concurrently in worker threads.
-_POLICY: ContextVar[dict[str, Any]] = ContextVar("sunbird_conversion_policy", default={})
+_POLICY: ContextVar[dict[str, Any] | None] = ContextVar("sunbird_conversion_policy", default=None)
 
 
 class _PolicyView:
     def get(self, key: str, default: Any = None) -> Any:
-        return _POLICY.get().get(key, default)
+        return (_POLICY.get() or {}).get(key, default)
 
 
 ACTIVE_POLICY = _PolicyView()

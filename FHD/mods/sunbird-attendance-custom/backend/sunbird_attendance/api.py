@@ -36,14 +36,14 @@ async def _upload_bytes(file: UploadFile) -> bytes:
 
 def register(router):
     @router.get("/attendance/rules")
-    async def rules():
+    async def rules(request: Request):
         workspace = owner_workspace(MOD_ID)
         return {
             "success": True,
             "data": {
                 "template_ready": workspace.file_path(TEMPLATE_NAME).is_file(),
                 "attendance_policy": read_policy(),
-                "roster_count": len(read_attendance_roster()),
+                "roster_count": len(read_attendance_roster(request)),
                 "description": "太阳鸟账号专属模板、班制规则与考勤表转换",
             },
         }
@@ -100,6 +100,7 @@ def register(router):
 
     @router.post("/attendance/convert-upload")
     async def convert_upload(
+        request: Request,
         file: UploadFile = File(...),
         month: str = Form(""),
         header_row: int = Form(0),
@@ -112,7 +113,7 @@ def register(router):
             template = workspace.existing_file(TEMPLATE_NAME)
         except (OSError, ValueError):
             raise HTTPException(409, "请先安装或上传当前账号的考勤模板") from None
-        roster = read_attendance_roster()
+        roster = read_attendance_roster(request)
         if not roster:
             raise HTTPException(409, "请先在共享考勤工作区维护当前账号的人员名单")
         content = await _upload_bytes(file)

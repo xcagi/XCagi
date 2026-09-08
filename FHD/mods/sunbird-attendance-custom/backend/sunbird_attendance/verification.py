@@ -1,15 +1,13 @@
 """Exercise the installed converter without writing any customer business data."""
 
-import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fastapi import Request
 from openpyxl import Workbook, load_workbook
 
-from app.mod_sdk.attendance_roster import read_attendance_roster
+from app.mod_sdk.attendance_roster import attendance_roster_state
 from app.mod_sdk.owner_workspace import (
-    attendance_database_path,
     authenticated_owner,
     owner_context,
 )
@@ -69,23 +67,10 @@ def write_conversion_sample(directory: Path) -> tuple[Path, Path]:
 def verify_conversion(request: Request) -> dict:
     owner = authenticated_owner(request)
     with owner_context(owner):
-        database = attendance_database_path()
-        schema_ready = False
-        if database.is_file():
-            with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
-                columns = {
-                    row[1] for row in connection.execute("PRAGMA table_info(attendance_employees)")
-                }
-                schema_ready = {
-                    "id",
-                    "employee_name",
-                    "department",
-                    "position",
-                } <= columns
+        schema_ready, roster = attendance_roster_state(request)
         if not schema_ready:
             return {"pending": True, "reason": "workspace_not_ready", "case_id": CASE_ID}
         # Reads the same owner-scoped contract used by the actual conversion API.
-        roster = read_attendance_roster()
         with TemporaryDirectory(prefix="sunbird-delivery-probe-") as temporary:
             directory = Path(temporary)
             source, template = write_conversion_sample(directory)
