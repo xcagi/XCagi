@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1]
     services:
       redis:
         image: redis:7-alpine
@@ -71,35 +71,48 @@ jobs:
           import hashlib
           import json
           import os
+          from collections import Counter
           from pathlib import Path
-
-          def pytest_collection_finish(session):
+          
+          import pytest
+          
+          
+          @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+          def pytest_collection_modifyitems(config, items):
+              yield
+              # Assign complete test files after the product and its original plugins have collected every item.
               out = Path(os.environ["EVIDENCE_DIR"])
-              nodes = [item.nodeid for item in session.items]
-              if not session.config.option.collectonly:
-                  expected = json.loads((out / "assigned-nodes.json").read_text())
-                  if sorted(nodes) != sorted(expected):
-                      raise ValueError("execution collection differs from the selected inventory")
-                  return
+              nodes = [item.nodeid for item in items]
+              counts = Counter(n.split("::", 1)[0] for n in nodes)
               assert nodes and len(nodes) == len(set(nodes)), "empty or duplicate collection"
-              files = sorted({n.split("::", 1)[0] for n in nodes})
+              files = sorted(counts)
               index, total = int(os.environ["BACKEND_SHARD_INDEX"]), int(os.environ["BACKEND_SHARD_TOTAL"])
               assigned = set(files[index - 1::total])
-              subset = [n for n in nodes if n.split("::", 1)[0] in assigned]
-              assert assigned and subset
-              inventory = json.dumps(sorted(nodes), ensure_ascii=False).encode()
-              (out / "collection.json").write_text(json.dumps({
-                  "count": len(nodes), "files": len(files), "group": index, "groups": total,
-                  "sha256": hashlib.sha256(inventory).hexdigest(),
-                  "assigned_files": len(assigned), "assigned_tests": len(subset)
-              }))
+              kept, other = [], []
+              for item in items:
+                  (kept if item.nodeid.split("::", 1)[0] in assigned else other).append(item)
+              assert len(kept) == sum(counts[name] for name in assigned) and len(other) + len(kept) == len(nodes)
+              manifest = {"count": len(nodes), "files": len(files), "group":index, "groups":total,
+                          "assigned_files":len(assigned), "assigned_tests":len(kept),
+                          "sha256":hashlib.sha256(json.dumps(sorted(nodes),ensure_ascii=False).encode()).hexdigest()}
+              (out / "collection.json").write_text(json.dumps(manifest))
+              (out / "file-counts.json").write_text(json.dumps(dict(sorted(counts.items()))))
               (out / "assigned-files.txt").write_text("\n".join(sorted(assigned)) + "\n")
-              (out / "assigned-nodes.json").write_text(json.dumps(subset))
+              (out / "assigned-nodes.json").write_text(json.dumps([item.nodeid for item in kept]))
+              print(json.dumps(manifest), flush=True)
+              config.hook.pytest_deselected(items=other)
+              items[:] = kept
+          
+          
+          def pytest_collection_finish(session):
+              if session.testsfailed:
+                  return
+              out = Path(os.environ["EVIDENCE_DIR"])
+              expected = json.loads((out / "assigned-nodes.json").read_text())
+              assert sorted(item.nodeid for item in session.items) == sorted(expected)
           PY
           export PYTHONPATH="$RUNNER_TEMP:$PWD"
-          uv run --no-sync pytest -q --collect-only -p xcagi_inventory tests > "$RUNNER_TEMP/collected.log" || { tail -80 "$RUNNER_TEMP/collected.log"; exit 1; }
-          cat "$EVIDENCE_DIR/collection.json"
-          timeout --signal=INT --kill-after=90s 72m uv run --no-sync python -m pytest -q -p xcagi_inventory @"$EVIDENCE_DIR/assigned-files.txt" --junitxml="$EVIDENCE_DIR/full.xml"
+          timeout --signal=INT --kill-after=90s 72m uv run --no-sync python -m pytest -q -p xcagi_inventory tests --junitxml="$EVIDENCE_DIR/full.xml"
       - name: Preserve per-test results and the discovered inventory
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
