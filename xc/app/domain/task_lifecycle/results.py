@@ -693,10 +693,11 @@ def execution_result_error(data: dict[str, Any]) -> str:
         ):
             return str(result.get("message") or "任务尚未完成")
         outputs = result.get("outputs")
-        if isinstance(outputs, dict):
-            outputs = list(outputs.values())
-        if isinstance(outputs, list) and any(not isinstance(item, dict) for item in outputs):
-            return "任务结果无效"
+        if outputs is not None:
+            if isinstance(outputs, dict):
+                outputs = list(outputs.values())
+            if not isinstance(outputs, list) or any(not isinstance(item, dict) for item in outputs):
+                return "任务结果无效"
     for result in execution_result_envelopes(data):
         if result.get("success") is False or result.get("ok") is False:
             return str(result.get("message") or result.get("summary") or "任务执行失败")

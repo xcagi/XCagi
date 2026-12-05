@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from typing import Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
@@ -212,6 +213,30 @@ class RunKnowledge:
 
             propose_selection_learning(self.repository, run)
             if not agent_runtime_hooks_enabled():
+                run.add_event(
+                    "runtime.memory_writeback",
+                    "终态记忆回写未启用",
+                    {
+                        "remembered": False,
+                        "status": str(run.status),
+                        "reason": "memory_hooks_disabled",
+                    },
+                )
+                return
+            ctx = dict(committed.metadata.get("runtime_context") or {})
+            if ctx.get("memory_capture_enabled") is False or (
+                (os.environ.get("XCAGI_MEMORY_CAPTURE") or "1").strip().lower()
+                in {"0", "false", "off", "no"}
+            ):
+                run.add_event(
+                    "runtime.memory_writeback",
+                    "记忆采集已停用，未写入结果记忆",
+                    {
+                        "remembered": False,
+                        "status": str(run.status),
+                        "reason": "memory_capture_disabled",
+                    },
+                )
                 return
             task = committed.metadata.get("task_context")
             identity_fields = ("task_id", "root_run_id")
@@ -237,7 +262,6 @@ class RunKnowledge:
                     },
                 )
                 return
-            ctx = dict(committed.metadata.get("runtime_context") or {})
             summary = (
                 self.run_outcome_summary(run) if completed else str(run.error or run.status)[:600]
             )

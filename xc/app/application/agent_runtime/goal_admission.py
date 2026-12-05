@@ -888,7 +888,15 @@ def _context_evidence(
             rag = get_user_memory_rag_app_service()
             result = rag.query(user_id=owner, query_text=run.message, top_k=3)
             hits = result.get("hits") if isinstance(result, dict) else None
-            if isinstance(hits, list) and hits:
+            if (
+                not isinstance(result, dict)
+                or result.get("success") is False
+                or not isinstance(hits, list)
+            ):
+                evidence.append(
+                    {"source": "user_memory_rag", "owner_id": owner, "status": "unavailable"}
+                )
+            elif hits:
                 evidence.append(
                     {
                         "source": "user_memory_rag",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -130,7 +131,7 @@ def get_employee_runtime_metrics() -> dict[str, Any]:
             "orchestrations_total": _metrics.get("orchestrations_total", 0),
             "write_blocks_total": _metrics.get("write_blocks_total", 0),
             "last_run_at": _metrics.get("last_run_at"),
-            "by_employee": dict(_metrics.get("by_employee") or {}),
+            "by_employee": deepcopy(_metrics.get("by_employee") or {}),
         }
 
 

@@ -132,6 +132,10 @@ jobs:
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_io_failure_keeps_existing_snapshot
+      - name: Verify traditional file transfers preserve overlapping sources
+        run: >-
+          uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py
+          -k 'transfer_overlap_preserves_workspace or transfer_same_file_symlink_preserves_original or TestMoveResponse or TestCopyResponse'
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
@@ -312,6 +316,8 @@ jobs:
           tests/test_application/test_loop_observation.py
           tests/test_application/test_terminal_metric_persistence.py
           tests/test_application/test_xiaox_goal_source_evidence.py
+          tests/test_application/test_verified_result_feedback.py::test_disabled_memory_writeback_is_observable_and_respects_capture
+          tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
           tests/test_application/test_agent_run_diagnostics.py
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
