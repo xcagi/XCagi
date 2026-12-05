@@ -50,6 +50,18 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
     root, backup, trace = tmp_path / "runtime", tmp_path / "backup", tmp_path / "trace"
     root.mkdir()
     (backup / "app").mkdir(parents=True)
+    dropins = tmp_path / "fixture.service.d"
+    dropins.mkdir()
+    override = dropins / "override.conf"
+    override.write_text("candidate config")
+    previous = backup / "systemd-dropins" / "previous"
+    previous.mkdir(parents=True)
+    (previous / override.name).write_text("original config")
+    pending = root / ".deploy-identity-pending"
+    pending.write_text(str(backup))
+    identity = root / ".deploy-git-sha"
+    identity.write_text("b" * 40)
+    (backup / identity.name).write_text("a" * 40)
     script = "\n".join(
         [
             "set -euo pipefail",
@@ -59,7 +71,8 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
             f"TRACE={shlex.quote(str(trace))} MODE={shlex.quote(mode)}",
             f"MODS_UPDATE_STATE={shlex.quote(str(tmp_path / 'no-mod-transaction'))}",
             "SERVICE=fixture.service TARBALL_SHA256=" + "a" * 64,
-            "ADMIN_BACKUP_PRESENT=0 MOCK_STATE=active",
+            f"DROPIN_DIR={shlex.quote(str(dropins))}",
+            "ADMIN_BACKUP_PRESENT=0 ADMIN_MODS_APPLIED=0 MOCK_STATE=active",
             "log() { :; }",
             """autonomy_evaluate_action() {
           printf 'gate:%s\\n' "$1" >> "$TRACE"
@@ -74,7 +87,9 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
               if [[ "$MOCK_STATE" == inactive ]]; then echo 0; else echo 42; fi
               else printf '%s\\n' "$MOCK_STATE"; fi ;;
             stop) [[ "$MODE" != stop_fails ]] || return 79; MOCK_STATE=inactive ;;
-            restart) MOCK_STATE=active ;;
+            daemon-reload) [[ "$MOCK_STATE" == inactive ]] ;;
+            restart) [[ "$2" == "$SERVICE" && ! -e "$DEPLOY_ROOT/.deploy-identity-pending" ]] || return 92
+                     MOCK_STATE=active ;;
             is-active) [[ "$MOCK_STATE" == active ]] ;;
             *) return 90 ;;
           esac
@@ -93,10 +108,16 @@ def test_real_rollback_checks_both_gates_and_stops_writes_first(tmp_path, mode, 
     assert result.returncode == status, result.stderr
     events = trace.read_text().splitlines()
     if status:
-        assert "mutate" not in events and "restart" not in events
+        assert not {"mutate", "daemon-reload", "restart"}.intersection(events)
+        assert override.read_text() == "candidate config"
+        assert identity.read_text() == "b" * 40 and pending.is_file()
     else:
         assert events.index("gate:rollback_release") < events.index("gate:restart_service")
-        assert events.index("stop") < events.index("mutate") < events.index("restart")
+        assert events.index("gate:restart_service") < events.index("stop") < events.index("mutate")
+        assert events.index("mutate") < events.index("daemon-reload") < events.index("restart")
+        assert events[-1] == "is-active"
+        assert override.read_text() == "original config"
+        assert identity.read_text() == "a" * 40 and not pending.exists()
 
 
 @pytest.mark.parametrize("rollback_status,copy_fails", [(0, False), (1, False), (1, True)])
