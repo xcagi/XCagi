@@ -122,7 +122,8 @@ class ProactiveService:
         # Channel identity is independent of sender order. Ambiguous names must
         # be explicitly configured as distinct IDs, never silently share receipts.
         self._channels = list(channel_ids) if channel_ids is not None else [
-            str(getattr(sender, "proactive_channel_id", None) or getattr(sender, "__name__", "channel"))
+            ("in_app_sender" if sender is in_app_sender else
+             str(getattr(sender, "proactive_channel_id", None) or getattr(sender, "__name__", "channel")))
             for sender in self._senders
         ]
         if (
