@@ -162,25 +162,38 @@ class ProactiveService:
                 for index, sender in enumerate(self._senders):
                     name = getattr(sender, "__name__", "channel")
                     channel = f"{index}:{name}"
-                    previous = db.execute(
-                        "SELECT status FROM deliveries WHERE event_id=? AND channel=?",
-                        (event.event_id, channel),
-                    ).fetchone()
-                    if previous and previous[0] == "delivered":
+                    previous = self._delivery_status(db, event.event_id, channel)
+                    if sender is in_app_sender and event.user_ids and previous is None:
+                        # New events record each recipient separately. Historical
+                        # aggregate receipts cannot safely be split or replayed.
+                        states = [
+                            self._deliver_channel(
+                                db,
+                                ProactiveEvent(
+                                    kind=event.kind,
+                                    title=event.title,
+                                    detail=event.detail,
+                                    fingerprint=event.fingerprint,
+                                    user_ids=(user_id,),
+                                    event_id=event.event_id,
+                                    created_at=event.created_at,
+                                ),
+                                sender,
+                                f"{channel}:{user_id}",
+                                errors,
+                            )
+                            for user_id in dict.fromkeys(event.user_ids)
+                        ]
+                        if all(state == "delivered" for state in states):
+                            delivered.append(name)
+                        elif any(state == "skipped" for state in states):
+                            skipped.append(name)
+                        continue
+                    status = self._deliver_channel(db, event, sender, channel, errors)
+                    if status == "delivered":
                         delivered.append(name)
-                        continue
-                    if previous and previous[0] == "inflight":
-                        errors.append(f"{name}: 上次投递结果未知，需核对后重试")
-                        continue
-                    self._record_delivery(db, event.event_id, channel, "inflight")
-                    try:
-                        status = "skipped" if sender(event) is False else "delivered"
-                        (skipped if status == "skipped" else delivered).append(name)
-                    except BOUNDARY_ERRORS as exc:
-                        logger.warning("Proactive channel delivery failed", exc_info=True)
-                        status = "failed"
-                        errors.append(f"{name}: {type(exc).__name__}")
-                    self._record_delivery(db, event.event_id, channel, status)
+                    elif status == "skipped":
+                        skipped.append(name)
                 return {
                     "ok": not errors,
                     "stored": True,
@@ -191,6 +204,41 @@ class ProactiveService:
                     "skipped": skipped,
                     "errors": errors,
                 }
+
+    @staticmethod
+    def _delivery_status(
+        db: sqlite3.Connection, event_id: str, channel: str
+    ) -> str | None:
+        row = db.execute(
+            "SELECT status FROM deliveries WHERE event_id=? AND channel=?",
+            (event_id, channel),
+        ).fetchone()
+        return str(row[0]) if row else None
+
+    def _deliver_channel(
+        self,
+        db: sqlite3.Connection,
+        event: ProactiveEvent,
+        sender: Sender,
+        channel: str,
+        errors: list[str],
+    ) -> str:
+        name = getattr(sender, "__name__", "channel")
+        previous = self._delivery_status(db, event.event_id, channel)
+        if previous == "delivered":
+            return previous
+        if previous == "inflight":
+            errors.append(f"{name}: 上次投递结果未知，需核对后重试")
+            return previous
+        self._record_delivery(db, event.event_id, channel, "inflight")
+        try:
+            status = "skipped" if sender(event) is False else "delivered"
+        except BOUNDARY_ERRORS as exc:
+            logger.warning("Proactive channel delivery failed", exc_info=True)
+            status = "failed"
+            errors.append(f"{name}: {type(exc).__name__}")
+        self._record_delivery(db, event.event_id, channel, status)
+        return status
 
     @staticmethod
     def _record_delivery(db: sqlite3.Connection, event_id: str, channel: str, status: str) -> None:

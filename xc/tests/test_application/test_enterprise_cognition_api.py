@@ -721,7 +721,9 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
         lambda owner, *, required_level: gates.append((owner, required_level)),
     )
     assert changed("eligible") and not changed("eligible")
-    assert changed("same-row")
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.get(SalesOrder, int(order_id)).remark = "核对订单收款的无关备注"
+    assert changed("same-balance")
     assert gates == [(actor.user_id, 5), (actor.user_id, 5)]
     assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     assert events[0].kind == "enterprise.invoice_collection_review"

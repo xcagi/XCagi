@@ -142,6 +142,8 @@ if [[ "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" != 1 ]]; then
     "$BACKUP_ROOT" "${FHD_BACKUP_RETAIN:-10}"
 fi
 
+DROPIN_DIR="/etc/systemd/system/${SERVICE}.d"
+
 rollback_from_backup() {
   autonomy_evaluate_action "rollback_release" "rollback:${TARBALL_SHA256:0:16}" || return $?
   fhd_stop_service_for_release "$SERVICE" "restart:rollback:${TARBALL_SHA256:0:16}" || return $?
@@ -187,6 +189,7 @@ rollback_from_backup() {
   else
     rm -rf -- "$DEPLOY_ROOT/scripts/ci" || return $?
   fi
+  fhd_restore_dropins "$DROPIN_DIR" "$BACKUP/systemd-dropins" || return $?
   fhd_restore_release_identity "$DEPLOY_ROOT" "$BACKUP" || return $?
   systemctl restart "$SERVICE" || return $?
   systemctl is-active --quiet "$SERVICE" || return 1
@@ -408,23 +411,7 @@ if [[ "${FHD_RUN_MIGRATIONS:-0}" == "1" && -f "$DEPLOY_ROOT/alembic.ini" ]]; the
   exit 77
 fi
 
-# Managed systemd drop-ins: keep env-critical service settings aligned across releases.
-# Source of truth lives in the release tree (scripts/deploy/systemd/*.conf); copying is
-# idempotent and daemon-reload only happens when something actually changed.
-DROPIN_DIR="/etc/systemd/system/${SERVICE}.d"
-DROPIN_SRC_DIR="$DEPLOY_ROOT/scripts/deploy/systemd"
-if [[ -d "$DROPIN_SRC_DIR" ]]; then
-  mkdir -p "$DROPIN_DIR"
-  for unit_dropin in "$DROPIN_SRC_DIR"/*.conf; do
-    [[ -f "$unit_dropin" ]] || continue
-    dropin_name="$(basename "$unit_dropin")"
-    if ! cmp -s "$unit_dropin" "$DROPIN_DIR/$dropin_name"; then
-      cp "$unit_dropin" "$DROPIN_DIR/$dropin_name"
-      systemctl daemon-reload
-      deploy_emit dropin synced "file=$dropin_name"
-    fi
-  done
-fi
+fhd_apply_dropins "$DEPLOY_ROOT/scripts/deploy/systemd" "$DROPIN_DIR" "$BACKUP/systemd-dropins"
 
 deploy_emit restart started "service=$SERVICE"
 fhd_commit_release_identity \

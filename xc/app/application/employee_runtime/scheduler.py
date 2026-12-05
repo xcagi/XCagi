@@ -211,7 +211,9 @@ def refresh_employee_scheduler_jobs() -> dict[str, Any]:
 
 def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
     """Keep the frozen due time for an unchanged schedule, never account state."""
-    if (job.hour, job.minute, job.timezone) == (previous.hour, previous.minute, previous.timezone):
+    if job.enabled and previous.enabled and (
+        job.hour, job.minute, job.timezone
+    ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
 
 
@@ -329,12 +331,26 @@ def _due_job_ids() -> list[str]:
 
 
 def _scheduler_loop() -> None:
+    global _last_error
     logger.info("employee scheduler loop started")
-    while not _stop_event.wait(_seconds_until_next_due()):
-        for job_id in _due_job_ids():
+    while not _stop_event.is_set():
+        try:
+            if _stop_event.wait(_seconds_until_next_due()):
+                break
+            due = _due_job_ids()
+        except RECOVERABLE_ERRORS as exc:
+            _last_error = f"scheduler discovery unavailable: {type(exc).__name__}"
+            logger.exception("employee scheduler tick unavailable")
+            if _stop_event.wait(30):
+                break
+            continue
+        for job_id in due:
+            if _stop_event.is_set():
+                break
             try:
                 run_employee_cron_job(job_id, source="cron")
             except RECOVERABLE_ERRORS as exc:
+                _last_error = f"employee cron admission unavailable: {type(exc).__name__}"
                 logger.warning("employee cron job failed job_id=%s: %s", job_id, exc)
     logger.info("employee scheduler loop stopped")
 

@@ -169,3 +169,52 @@ def test_incomplete_identity_transaction_blocks_auto_update_before_sha_short_cir
 
     pruner = (FHD_ROOT / "scripts/deploy/prune_release_cache.py").read_text(encoding="utf-8")
     assert 'not (item / ".deploy-identity-pending").is_file()' in pruner
+
+
+
+def test_postcommit_marker_cleanup_error_keeps_verified_release(tmp_path, monkeypatch):
+    root, backup = tmp_path / "deploy", tmp_path / "backup"
+    _old_anchor(root, backup)
+    archive = tmp_path / "candidate.tar.gz"
+    archive.write_bytes(b"candidate")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert _source_call(
+        "fhd_commit_release_identity", str(archive), str(root), str(backup),
+        digest, GIT_SHA, ADMIN_SHA,
+    ).returncode == 0
+    # Inject the first fsync failure after the commit marker has been unlinked.
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        f"pending = Path({str(root / '.deploy-identity-pending')!r})\n"
+        "original = os.fsync\n"
+        "def fail_after_commit(fd):\n"
+        "    if not pending.exists(): raise OSError('postcommit fsync')\n"
+        "    return original(fd)\nos.fsync = fail_after_commit\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    result = _source_call(
+        "fhd_complete_release_identity", str(root), str(backup), digest, GIT_SHA, ADMIN_SHA,
+    )
+    assert result.returncode == 0 and "postcommit fsync" in result.stderr
+    assert json.loads((root / ".deploy-receipt.json").read_bytes())["source_sha"] == GIT_SHA
+    assert (backup / ".deploy-identity-pending").is_file()
+
+def test_failed_release_restores_only_its_systemd_dropins(tmp_path):
+    source, live, backup = (tmp_path / name for name in ("release", "live", "backup"))
+    source.mkdir()
+    live.mkdir()
+    (source / "trust.conf").write_text("new")
+    (source / "new.conf").write_text("added")
+    (live / "trust.conf").write_text("old")
+    (live / "operator.conf").write_text("local")
+    helper = FHD_ROOT / "scripts/deploy/lib/service_quiescence.sh"
+    result = subprocess.run(
+        ["bash", "-ec", 'source "$1"; systemctl() { test "$1" = daemon-reload; }; '
+         'fhd_apply_dropins "$2" "$3" "$4"; test "$(cat "$3/trust.conf")" = new; '
+         'fhd_restore_dropins "$3" "$4"', "bash", helper, source, live, backup],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert {p.name: p.read_text() for p in live.iterdir()} == {
+        "trust.conf": "old", "operator.conf": "local"
+    }

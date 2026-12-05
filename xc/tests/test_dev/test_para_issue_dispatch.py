@@ -113,6 +113,22 @@ def issue(monkeypatch, tmp_path):
     return posts
 
 
+def test_standalone_workflow_ignores_a_user_authored_issue(issue, monkeypatch):
+    monkeypatch.setenv("PARA_ORIGINAL_PR_ONLY", "1")
+    monkeypatch.setattr(mod.DispatchClient, "create", lambda *a: pytest.fail("unexpected dispatch"))
+    mod.run(_args())
+    assert issue == []
+
+
+def test_standalone_incidents_require_owner_approval_even_with_an_allowlist(issue, monkeypatch):
+    monkeypatch.setenv("PARA_ORIGINAL_PR_ONLY", "1")
+    monkeypatch.setattr(mod.repair, "is_repair_incident", lambda issue: True)
+    monkeypatch.setattr(mod.DispatchClient, "create", lambda *a: pytest.fail("unexpected dispatch"))
+    with pytest.raises(SystemExit) as exc:
+        mod.run(_args())
+    assert exc.value.code == 2
+
+
 def test_missing_dispatch_token_exits_5(issue, monkeypatch):
     monkeypatch.delenv("MODSTORE_PARA_DISPATCH_TOKEN", raising=False)
     with pytest.raises(SystemExit) as exc:

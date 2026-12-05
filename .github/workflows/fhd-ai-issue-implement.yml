@@ -2,24 +2,8 @@ name: AI Issue Implement
 run-name: >-
   AI Issue Implement #${{ github.event.issue.number || inputs.issue_number }}${{ inputs.dispatch_request_id && format(' [dispatch:{0}]', inputs.dispatch_request_id) || '' }}
 
-# 决策矩阵承诺兑现：
-#   - issue 打 `ai-implement` 标签时触发
-#   - 授权：命中 config/auto-implement-allowlist.yaml 域标签，或 owner 评论「确认」
-#   - 预估变更 >5 文件时拒做
-#   - 修复交给 Para（devfleet，优先 cursor）执行，经 MODstore 派单专用服务令牌下发；
-#     本链路不调用任何 LLM key（2026-10-10 用户规则：发版解决问题必须经过 Para）
-#   - Para 推送分支后创建 PR（`ai-generated` + `para`），CI 全绿后才合并；PR 正文用 Refs 不用 Closes，
-#     需安装包验收的缺陷在新包实机验收通过后再关单
-#
-# 触发条件：
-#   1. issues 事件（labeled: ai-implement）
-#   2. issue_comment 事件（owner 精确评论「确认实现」或 /approve-implementation）
-#   3. workflow_dispatch（手动）
-#   4. 原 Para worker 完成后，只读核验原公司预算与任务并恢复同一 producer
-
+# Only verified incidents from this repository's CI may use the Para service.
 on:
-  issues:
-    types: [labeled]
   issue_comment:
     types: [created]
   workflow_run:
@@ -53,21 +37,20 @@ permissions:
 
 jobs:
   resolve:
-    # 标签事件只处理开放 issue；评论事件必须是开放 issue 的 owner 明确确认。
     if: |
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.run_attempt == 1) ||
-      (github.event_name == 'issues' &&
-       github.event.issue.state == 'open' &&
-       github.event.label.name == 'ai-implement') ||
-      (github.event_name == 'issue_comment' &&
-       github.event.issue.state == 'open' &&
-       github.event.comment.author_association == 'OWNER' &&
-       (github.event.comment.body == '确认实现' ||
-        github.event.comment.body == '/approve-implementation') &&
-       contains(github.event.issue.labels.*.name, 'ai-implement'))
+      github.ref == 'refs/heads/main' && github.ref_protected && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.run_attempt == 1) ||
+        (github.event_name == 'issue_comment' &&
+         !github.event.issue.pull_request &&
+         github.event.issue.user.login == 'github-actions[bot]' &&
+         github.event.issue.state == 'open' &&
+         github.event.comment.author_association == 'OWNER' &&
+         (github.event.comment.body == '确认实现' ||
+          github.event.comment.body == '/approve-implementation') &&
+         contains(github.event.issue.labels.*.name, 'ai-implement')))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -98,13 +81,13 @@ jobs:
 
   implement:
     needs: resolve
-    if: needs.resolve.outputs.issue_number != ''
+    if: github.ref_protected && needs.resolve.outputs.issue_number != ''
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       actions: read
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
       issues: write
     concurrency:
       group: ai-issue-implement-${{ needs.resolve.outputs.issue_number }}
@@ -112,6 +95,7 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPOSITORY: ${{ github.repository }}
+      PARA_ORIGINAL_PR_ONLY: "1"
       MODSTORE_PARA_DISPATCH_TOKEN: ${{ secrets.MODSTORE_PARA_DISPATCH_TOKEN }}
       # GITHUB_TOKEN 开的 PR 不会触发 pull_request workflow，必需 CI 不会启动；改用 CI_COMMIT_TOKEN 开 PR。
       PR_CREATE_TOKEN: ${{ secrets.CI_COMMIT_TOKEN }}

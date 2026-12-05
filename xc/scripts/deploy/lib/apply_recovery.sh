@@ -222,17 +222,20 @@ try:
 finally:
     try: os.unlink(temp)
     except FileNotFoundError: pass
-(root / ".deploy-identity-pending").unlink()
-fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-try: os.fsync(fd)
-finally: os.close(fd)
-hold = backup / ".deploy-identity-pending"
-try: hold.unlink()
-except FileNotFoundError: pass
-else:
+pending.unlink()
+# The verified service, receipt and stamps have committed. A cleanup failure
+# must retain the recovery backup, never roll just the code back.
+try:
+    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try: os.fsync(fd)
+    finally: os.close(fd)
+    hold = backup / ".deploy-identity-pending"
+    hold.unlink(missing_ok=True)
     fd = os.open(backup, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try: os.fsync(fd)
     finally: os.close(fd)
+except OSError as exc:
+    print(f"release committed; recovery marker cleanup incomplete: {exc}", file=sys.stderr)
 PY
 }
 

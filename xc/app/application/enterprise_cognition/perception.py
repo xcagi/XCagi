@@ -176,7 +176,9 @@ def notify_changed_receivable(projections, tenant_id: int, entity_id: str) -> No
                 kind="enterprise.invoice_collection_review",
                 title="已开票订单的收款记录待核对",
                 detail=f"请重新查询订单 {entity_id} 的已开票及实收记录。",
-                fingerprint=signal["signal_id"],
+                fingerprint=canonical_hash(
+                    [signal["goal"]["goal_id"], signal["outstanding_amount"]]
+                ),
                 user_ids=(owner,),
             )
         )

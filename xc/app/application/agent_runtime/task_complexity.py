@@ -303,7 +303,7 @@ def _host_facts(bridge: Any, binding: Any) -> dict[str, Any]:
                 "running",
                 "queued",
             }
-            for row in calls
+            for row in original_calls
         ),
         "can_delegate": "employee.execute" in tools and bool(available_employees(binding.context)),
         "can_plan_graph": error is None,  # Original validated PlanGraph lane.
