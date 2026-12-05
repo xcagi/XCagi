@@ -25,7 +25,11 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     validate_goal_contract,
     validate_runtime_goal,
 )
-from app.domain.task_lifecycle.budget import apply_ai_budget_metadata, extract_ai_cost_budget_units
+from app.domain.task_lifecycle.budget import (
+    apply_ai_budget_metadata,
+    extract_ai_cost_budget_units,
+    parse_cost_units,
+)
 from app.domain.task_lifecycle.subtask_contract import (
     SubtaskContract,
     SubtaskContractError,
@@ -265,6 +269,13 @@ def _parent_deadline(parent: Any) -> str | None:
     return None
 
 
+def recorded_budget_units(record: dict[str, Any], key: str) -> int:
+    units = parse_cost_units(record.get(key, 0))
+    if units is None:
+        raise SubtaskContractError("subtask_budget_unknown", f"原任务费用字段 {key} 尚待核对")
+    return units
+
+
 def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int:
     """Project child commitments not already present in the original budget ledger.
 
@@ -281,7 +292,7 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
         if child is None or not child.metadata.get(CONTRACT_KEY):
             raise SubtaskContractError("subtask_budget_unknown", "原子任务预算缺少可核对回执")
         contract = validate_contract(child.metadata[CONTRACT_KEY])
-        spent = int(child.metadata.get("ai_cost_units_total") or 0)
+        spent = recorded_budget_units(child.metadata, "ai_cost_units_total")
         if child.status in {"completed", "cancelled", "rejected", "failed"} and not (
             requires_retry_reconciliation(child)
         ):
@@ -291,8 +302,12 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
         else:
             obligation = max(spent, contract.budget.cost_units)
         matching = [row for row in calls.values() if row.get("child_task_id") == contract.task_id]
-        accounted = max((int(row.get("accounted_cost_units") or 0) for row in matching), default=0)
-        reserved = max((int(row.get("reservation_units") or 0) for row in matching), default=0)
+        accounted = max(
+            (recorded_budget_units(row, "accounted_cost_units") for row in matching), default=0
+        )
+        reserved = max(
+            (recorded_budget_units(row, "reservation_units") for row in matching), default=0
+        )
         total += max(0, obligation - accounted - reserved)
     return total
 
@@ -460,8 +475,8 @@ def prepare_subtask_contract(
         matching = [row for row in calls.values() if row.get("child_task_id") == task_id]
         if not matching:
             allocated = (
-                int(parent.metadata.get("ai_cost_units_total") or 0)
-                + int(parent.metadata.get("reserved_cost_units") or 0)
+                recorded_budget_units(parent.metadata, "ai_cost_units_total")
+                + recorded_budget_units(parent.metadata, "reserved_cost_units")
                 + unaccounted_child_budget(parent, read_run)
             )
             budget = min(budget, max(0, parent_budget - allocated))

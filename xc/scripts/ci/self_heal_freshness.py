@@ -19,6 +19,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -277,6 +278,57 @@ def reconcile_source(issue: dict[str, Any], repo: str, get: Getter) -> Decision:
     return decision
 
 
+def _merged_pr_head(get: Getter, repo: str, run: dict, associated: dict) -> str:
+    """Prove the old commit belonged to this merged PR; this path can only skip."""
+    number, identity = associated.get("number"), associated.get("id")
+    if type(number) is not int or number < 1 or type(identity) is not int or identity < 1:
+        raise LookupFailed("associated PR identity invalid")
+    pr = _get(get, f"/repos/{repo}/pulls/{number}")
+    head, base = pr.get("head"), pr.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        raise LookupFailed("merged PR refs missing")
+    sha = head.get("sha") or ""
+    repo_id = _repository_id(run.get("repository"))
+    if (
+        type(pr.get("number")) is not int
+        or pr["number"] != number
+        or type(pr.get("id")) is not int
+        or pr["id"] != identity
+        or pr.get("state") != "closed"
+        or pr.get("merged") is not True
+        or _repository_id(head.get("repo")) != repo_id
+        or _repository_id(base.get("repo")) != repo_id
+        or head.get("ref") != run["head_branch"]
+        or not re.fullmatch(r"[0-9a-f]{40}", sha)
+        or sha == run["head_sha"]
+    ):
+        raise LookupFailed("merged PR identity not confirmed")
+    created, triggered, merged = (
+        datetime.fromisoformat(row[key])
+        for row, key in ((pr, "created_at"), (run, "created_at"), (pr, "merged_at"))
+    )
+    if any(stamp.tzinfo is None for stamp in (created, triggered, merged)) or not (
+        created <= triggered <= merged
+    ):
+        raise LookupFailed("source run is outside the merged PR lifetime")
+    count = pr.get("commits")
+    # The pull commits endpoint exposes at most 250 commits.
+    if type(count) is not int or not 0 < count <= 250:
+        raise LookupFailed("merged PR commit inventory unavailable")
+    commits = [entry.get("sha") for entry in pages(get, f"/repos/{repo}/pulls/{number}/commits")]
+    if (
+        len(commits) != count
+        or not all(
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in commits
+        )
+        or len(set(commits)) != count
+        or run["head_sha"] not in commits
+        or sha not in commits
+    ):
+        raise LookupFailed("source commit missing from merged PR inventory")
+    return sha
+
+
 def _current_head(get: Getter, repo: str, run: dict[str, Any]) -> tuple[str, str]:
     """返回 (current_sha, skip_reason)；skip_reason 非空表示来源已不存在。"""
     prs = [p for p in run.get("pull_requests") or [] if isinstance(p, dict) and p.get("number")]
@@ -287,14 +339,21 @@ def _current_head(get: Getter, repo: str, run: dict[str, Any]) -> tuple[str, str
         base_repo_id = _repository_id(run.get("repository"))
         if not source_repo_id or not base_repo_id:
             raise LookupFailed("source PR repository identity missing")
-        prs = [
+        associated = [
             row
             for row in pages(get, f"/repos/{repo}/commits/{source_sha}/pulls")
-            if (row.get("head") or {}).get("sha") == source_sha
-            and (row.get("head") or {}).get("ref") == source_branch
+            if (row.get("head") or {}).get("ref") == source_branch
             and _repository_id((row.get("head") or {}).get("repo")) == source_repo_id
             and _repository_id((row.get("base") or {}).get("repo")) == base_repo_id
         ]
+        prs = [row for row in associated if (row.get("head") or {}).get("sha") == source_sha]
+        if (
+            not prs
+            and run.get("pull_requests") == []
+            and len(associated) == 1
+            and base_repo_id == source_repo_id
+        ):
+            return _merged_pr_head(get, repo, run, associated[0]), "pr_closed"
         if len(prs) != 1 or type(prs[0].get("number")) is not int or prs[0]["number"] < 1:
             raise LookupFailed("source commit PR identity missing or ambiguous")
     if prs:

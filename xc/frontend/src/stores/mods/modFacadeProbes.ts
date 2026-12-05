@@ -3,6 +3,7 @@
  * 探测结果带 TTL 缓存，避免重复请求与全局限流桶冲突。
  */
 import type { ModInfo } from '@/types/modInfo'
+import { captureAuthSession } from '@/utils/authSessionCache'
 import { apiFetch, MOD_PROBE_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { APPROVAL_BRIDGE_MOD_ID, setApprovalModFacadeEnabled } from '@/constants/approvalMod'
 import { ERP_DOMAIN_BRIDGE_MOD_ID, setErpDomainModFacadeEnabled } from '@/constants/erpDomainMod'
@@ -22,6 +23,7 @@ const MOD_PROBE_RATE_LIMIT_CACHE_MS = 90 * 1000
 type ModProbeCacheEntry = { ok: boolean; at: number; ttlMs: number }
 const modStatusProbeCache = new Map<string, ModProbeCacheEntry>()
 let modFacadeProbesCompleted = false
+let probeSession: (() => boolean) | undefined
 
 function readModProbeCache(cacheKey: string): boolean | null {
   const row = modStatusProbeCache.get(cacheKey)
@@ -45,6 +47,7 @@ function shouldSkipModFacadeProbes(installedModIds: string[], activeId: string |
 }
 
 async function probeModStatusSuccess(cacheKey: string, path: string, warnLabel: string): Promise<boolean> {
+  const current = captureAuthSession()
   const cached = readModProbeCache(cacheKey)
   if (cached !== null) return cached
 
@@ -52,6 +55,7 @@ async function probeModStatusSuccess(cacheKey: string, path: string, warnLabel: 
     const response = await apiFetch(path, {
       timeoutMs: MOD_PROBE_API_TIMEOUT_MS,
     })
+    if (!current()) return false
     if (response.status === 429) {
       writeModProbeCache(cacheKey, false, MOD_PROBE_RATE_LIMIT_CACHE_MS)
       return false
@@ -62,10 +66,12 @@ async function probeModStatusSuccess(cacheKey: string, path: string, warnLabel: 
       return false
     }
     const body = await response.json().catch(() => null)
+    if (!current()) return false
     const ok = Boolean(body && typeof body === 'object' && (body as { success?: boolean }).success)
     writeModProbeCache(cacheKey, ok)
     return ok
   } catch (error) {
+    if (!current()) return false
     console.warn(`[mods] ${warnLabel} probe error:`, error)
     writeModProbeCache(cacheKey, false)
     return false
@@ -88,6 +94,12 @@ export function resetModFacadeProbes() {
 }
 
 export async function applyModFacadeFlagsFromListing(modsList: ModInfo[], activeId: string | null | undefined, forceProbe = false): Promise<void> {
+  if (!probeSession?.()) {
+    probeSession = captureAuthSession()
+    modStatusProbeCache.clear()
+    modFacadeProbesCompleted = false
+  }
+  const current = probeSession
   if (modFacadeProbesCompleted && !forceProbe) return
 
   const installedIds = modsList.map((m) => String(m.id || '').trim()).filter(Boolean)
@@ -109,6 +121,7 @@ export async function applyModFacadeFlagsFromListing(modsList: ModInfo[], active
       hasErpDomainModListed ? probeErpDomainModFacadeAvailable() : Promise.resolve(false),
       hasCoreWorkflowListed ? probeCoreWorkflowModAvailable() : Promise.resolve(false),
     ])
+    if (!current()) return
     erpFacade = erpOk
     coreWorkflow = wfOk
     setErpDomainModFacadeEnabled(erpFacade)

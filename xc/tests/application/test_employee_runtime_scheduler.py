@@ -1034,6 +1034,114 @@ def test_restart_recovers_today_slot_without_consuming_future_manual_slot():
     assert scheduler._manual_daily_slot(job, after) == due
 
 
+@pytest.mark.parametrize("restart_minute", [10, 45])
+def test_fall_back_restart_reuses_daily_sql_run(canonical_cron, monkeypatch, restart_minute):
+    from datetime import UTC, datetime
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.employee_runtime import (
+        scheduler_canonical,
+        scheduler_discovery,
+        scheduler_execution,
+    )
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+
+    case = canonical_cron
+    clock = datetime(2026, 10, 31, 12, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    for component in (scheduler, scheduler_discovery, scheduler_execution, scheduler_canonical):
+        monkeypatch.setattr(component, "datetime", Clock)
+    monkeypatch.setenv("MODSTORE_DAILY_ORCHESTRATOR_TZ", "America/New_York")
+    monkeypatch.setenv("MODSTORE_DAILY_ORCHESTRATOR_HOUR", "1")
+    monkeypatch.setenv("MODSTORE_DAILY_ORCHESTRATOR_MINUTE", "30")
+    job_id = "daily-orchestrator"
+    scheduler.refresh_employee_scheduler_jobs()
+    assert scheduler.set_employee_cron_registration(
+        job_id, enabled=True, runtime_context=case.actor.context
+    )["success"]
+
+    def restart_and_tick():
+        monkeypatch.setattr(scheduler, "_jobs", {})
+        assert job_id in scheduler._due_job_ids()
+        tick = scheduler.run_employee_cron_job(job_id, source="cron")
+        assert tick["admitted"], tick
+        return scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]["result"]
+
+    clock = datetime(2026, 11, 1, 5, 45, tzinfo=UTC)
+    first = restart_and_tick()
+    assert first["scheduled_for"] == "2026-11-01T05:30:00+00:00"
+    AgentOrchestrator(repository=case.repository).reject_waiting_step(
+        first["run_id"], rejector=str(case.actor.user_id), reason="declined daily occurrence"
+    )
+    case.queue.resolve_approval(first["run_id"], "reject", str(case.actor.user_id))
+
+    # Both 01:10 EST and 01:45 EST follow the original 01:30 EDT occurrence.
+    clock = datetime(2026, 11, 1, 6, restart_minute, tzinfo=UTC)
+    assert restart_and_tick()["run_id"] == first["run_id"]
+    assert case.invoke()["result"]["run_id"] == first["run_id"]
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == db.query(AgentTaskRecord).one().attempt == 1
+
+    clock = datetime(2026, 11, 2, 6, 45, tzinfo=UTC)
+    following = restart_and_tick()
+    assert following["task_id"] == first["task_id"] and following["run_id"] != first["run_id"]
+    assert following["scheduled_for"] == "2026-11-02T06:30:00+00:00"
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == db.query(AgentTaskRecord).one().attempt == 2
+
+
+def test_fall_back_admission_recheck_uses_elapsed_seconds(canonical_cron, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime import scheduler_canonical, scheduler_execution
+
+    instant = datetime(2026, 11, 1, 6, 45, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    def unavailable(*args):
+        raise UnifiedTaskConflictError("registration lookup unavailable")
+
+    monkeypatch.setattr(scheduler_execution, "datetime", Clock)
+    monkeypatch.setattr(scheduler, "datetime", Clock)
+    monkeypatch.setattr(scheduler_canonical, "registered_contexts", unavailable)
+    job = scheduler._jobs["daily-orchestrator"]
+    job.timezone = "America/New_York"
+    result = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert not result["admission_complete"]
+    assert job.next_retry_at.astimezone(UTC) == instant + timedelta(seconds=15)
+    assert scheduler._seconds_until_next_due() == 15
+    assert job.job_id not in scheduler._due_job_ids()
+
+
+def test_daily_schedule_recovers_across_spring_gap():
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from app.application.employee_runtime.scheduler_execution import _latest_due_slot
+
+    tz = ZoneInfo("America/New_York")
+    before = datetime(2026, 3, 8, 7, 10, tzinfo=UTC).astimezone(tz)
+    after = datetime(2026, 3, 8, 7, 45, tzinfo=UTC).astimezone(tz)
+    job = scheduler.EmployeeCronJob("job", "employee", "task", "daily", 2, 30, tz.key, True)
+    # 02:30 local does not exist that day. The original UTC instant maps to 03:30 EDT.
+    march_8_slot = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+    march_9_slot = datetime(2026, 3, 9, 6, 30, tzinfo=UTC)
+    assert scheduler._next_daily_run(before, 2, 30).astimezone(UTC) == march_8_slot
+    assert _latest_due_slot(job, before).astimezone(UTC) == datetime(2026, 3, 7, 7, 30, tzinfo=UTC)
+    assert _latest_due_slot(job, after).astimezone(UTC) == march_8_slot
+    assert scheduler._next_daily_run(after, 2, 30).astimezone(UTC) == march_9_slot
+
+
 def test_cron_scope_counts_are_durable(canonical_cron):
     case = canonical_cron
     original = case.invoke()["result"]

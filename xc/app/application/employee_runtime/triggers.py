@@ -92,27 +92,32 @@ def _trigger_recipient_bindings(
     return recipients
 
 
-def _trigger_recipients(event_type: str, data: dict[str, Any]) -> dict[str, str]:
-    return {
-        employee: digest
-        for employee, (digest, _) in _trigger_recipient_bindings(event_type, data).items()
-    }
-
-
-def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
-    if level is None:
-        return True  # Existing management-plane triggers keep their original contract.
-    from app.application.tenant_workspace_prefs import (
-        enforce_autonomy_for_actor,
-        workspace_life_identity,
-    )
+def _event_life_id(context: dict[str, Any]) -> str | None:
+    from app.application.tenant_workspace_prefs import workspace_life_identity
 
     try:
+        identity = workspace_life_identity(int(context["user_id"]))
+        if identity and str(identity["tenant_id"]) == str(context["tenant_id"]):
+            return identity["life_id"]
+    except RECOVERABLE_ERRORS as exc:
+        logger.info("employee event identity unavailable (%s)", type(exc).__name__)
+    return None
+
+
+def _autonomy_event_allowed(
+    context: dict[str, Any], level: int | None, original_life_id: str | None
+) -> bool:
+    if level is None:
+        return True  # Existing management-plane triggers keep their original contract.
+    from app.application.tenant_workspace_prefs import enforce_autonomy_for_actor
+
+    if not original_life_id:
+        return False
+    try:
         actor_id = int(context["user_id"])
-        identity = workspace_life_identity(actor_id)
-        if identity is None or str(identity.get("tenant_id")) != str(context["tenant_id"]):
-            return False
-        enforce_autonomy_for_actor(actor_id, required_level=level)
+        enforce_autonomy_for_actor(
+            actor_id, required_level=level, expected_scope=(str(context["tenant_id"]), original_life_id)
+        )
     except RECOVERABLE_ERRORS as exc:
         logger.info("employee autonomy admission denied (%s)", type(exc).__name__)
         return False
@@ -152,7 +157,9 @@ def queued_employee_event_allowed(
             binding.escalate_to_human,
         ):
             return False
-        return _autonomy_event_allowed(context, binding.required_autonomy_level)
+        return _autonomy_event_allowed(
+            context, binding.required_autonomy_level, policy.get("life_id")
+        )
     except RECOVERABLE_ERRORS:
         return False
 
@@ -185,8 +192,8 @@ def bind_employee_event(
     data = {k: v for k, v in payload.items() if k != EVENT_RECEIPT}
     if not runtime_context.get("tenant_id") or validate_actor_context(runtime_context):
         raise AgentModAuthorizationError("员工事件需要有效的原租户与登录授权")
-    recipients = _trigger_recipients(event_type, data)
-    if not recipients:
+    bindings = _trigger_recipient_bindings(event_type, data)
+    if not bindings:
         return data
     # The existing event log holds references and the digest of the original sealed
     # authority. Session credentials and approval tokens must never travel on the bus or log.
@@ -209,6 +216,9 @@ def bind_employee_event(
         )
         if key in runtime_context
     }
+    if any(binding.required_autonomy_level is not None for _, binding in bindings.values()):
+        # Freeze the publisher's host-resolved identity before the bus can delay delivery.
+        scope["life_id"] = _event_life_id(runtime_context)
     if origin := runtime_context.get("run_id"):
         scope["trigger_origin"] = {
             "run_id": str(origin),
@@ -227,7 +237,7 @@ def bind_employee_event(
         "session_row_id": sealed["_actor_authorization"]["session_row_id"],
         "authority_digest": canonical_hash({**scope, **sealed}),
         "delegated": delegated,
-        "recipients": recipients,
+        "recipients": {employee: digest for employee, (digest, _) in bindings.items()},
         "event_digest": canonical_hash([event_type, data]),
     }
     locator = uuid4().hex
@@ -341,7 +351,8 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
         if context is None or validate_actor_context(context):
             return
         # Re-read the installed policy, not the stale subscription or payload.
-        if not _autonomy_event_allowed(context, current[1].required_autonomy_level):
+        original_life_id = context.pop("life_id", None)
+        if not _autonomy_event_allowed(context, current[1].required_autonomy_level, original_life_id):
             return
         task = str(
             payload.get("task") or payload.get("message") or f"事件触发 remediation：{event_type}"
@@ -375,6 +386,8 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
             "required_autonomy_level": current[1].required_autonomy_level,
             **current[1].repair_limits(),
         }
+        if current[1].required_autonomy_level is not None:
+            context["_employee_event_binding"]["life_id"] = original_life_id
         context.update(
             source=_SOURCE,
             task_type="employee",

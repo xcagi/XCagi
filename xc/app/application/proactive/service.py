@@ -235,6 +235,22 @@ class ProactiveService:
     def _delivery_status(
         db: sqlite3.Connection, event_id: str, channel: str
     ) -> str | None:
+        if channel == "v2:in_app_sender":
+            # Historical whole-group receipts can coexist under several aliases.
+            # A failed attempt might already have reached one of the recipients.
+            hashed = "v2:" + hashlib.sha256(b"in_app_sender").hexdigest()
+            statuses = set()
+            for alias, status in db.execute(
+                "SELECT channel, status FROM deliveries WHERE event_id=?", (event_id,)
+            ):
+                index, _, name = str(alias).partition(":")
+                if alias in (channel, hashed) or (index.isdigit() and name == "in_app_sender"):
+                    statuses.add(status)
+            if statuses - {"delivered", "skipped"}:
+                return "inflight"
+            if "delivered" in statuses:
+                return "delivered"
+            return "skipped" if statuses else None
         row = db.execute(
             "SELECT status FROM deliveries WHERE event_id=? AND channel=?",
             (event_id, channel),

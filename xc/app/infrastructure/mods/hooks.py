@@ -29,11 +29,15 @@ def registering_mod_hooks(mod_id: str) -> Iterator[None]:
             get_hook_manager().unsubscribe_mod(mod_id)
 
 
+def _handler_name(handler: Callable) -> str:
+    return getattr(handler, "__name__", type(handler).__name__)
+
+
 class HookManager:
     _instance = None
 
     def __init__(self):
-        self._subscribers: dict[str, list[tuple[str | None, Callable]]] = {}
+        self._subscribers: dict[str, dict[object, tuple[str | None, Callable]]] = {}
         self._lock = RLock()
 
     @classmethod
@@ -44,24 +48,28 @@ class HookManager:
 
     def subscribe(self, event: str, handler: Callable, *, mod_id: str | None = None) -> None:
         with self._lock:
-            subscribers = self._subscribers.setdefault(event, [])
+            subscribers = self._subscribers.setdefault(event, {})
             mod_id = mod_id or _registering_mod.get()
             entry = (mod_id, handler)
-            if mod_id is None or entry not in subscribers:
-                subscribers.append(entry)
+            if mod_id is None or entry not in subscribers.values():
+                subscribers[object()] = entry
 
     def unsubscribe(self, event: str, handler: Callable) -> None:
         with self._lock:
-            subscribers = self._subscribers.get(event, [])
-            for index, (_, callback) in enumerate(subscribers):
+            subscribers = self._subscribers.get(event, {})
+            for registration, (_, callback) in subscribers.items():
                 if callback == handler:
-                    subscribers.pop(index)
+                    del subscribers[registration]
                     break
 
     def unsubscribe_mod(self, mod_id: str) -> None:
         with self._lock:
             for event, entries in list(self._subscribers.items()):
-                remaining = [entry for entry in entries if entry[0] != mod_id]
+                remaining = {
+                    registration: entry
+                    for registration, entry in entries.items()
+                    if entry[0] != mod_id
+                }
                 if remaining:
                     self._subscribers[event] = remaining
                 else:
@@ -69,16 +77,24 @@ class HookManager:
 
     def trigger(self, event: str, *args, **kwargs) -> None:
         with self._lock:
-            subscribers = tuple(self._subscribers.get(event, ()))
-        for _, handler in subscribers:
+            registrations = tuple(self._subscribers.get(event, ()))
+        for registration in registrations:
+            # Claim this exact registration before releasing the lock to invoke user code.
+            # A reinstalled handler receives a fresh registration and waits for the next event.
+            with self._lock:
+                entry = self._subscribers.get(event, {}).get(registration)
+            if entry is None:
+                continue
+            _, handler = entry
             try:
                 handler(*args, **kwargs)
             except RECOVERABLE_ERRORS as e:
-                logger.error("Hook handler failed: %s -> %s: %s", event, handler.__name__, e)
+                logger.error("Hook handler failed: %s -> %s: %s", event, _handler_name(handler), e)
 
     def list_subscribers(self, event: str) -> list[str]:
         with self._lock:
-            return [handler.__name__ for _, handler in self._subscribers.get(event, ())]
+            entries = self._subscribers.get(event, {})
+            return [_handler_name(handler) for _, handler in entries.values()]
 
 
 def get_hook_manager() -> HookManager:

@@ -237,3 +237,40 @@ def test_other_document_generators_write_files_without_modstore_source(
         assert parsed["plain_text"] == request
     else:
         assert parsed["slides"][0]["title"] == request
+
+
+@pytest.mark.parametrize(
+    "preamble", ["", "\u3000\r\n\u00a0 \n"], ids=["direct", "unicode-blank-lines"]
+)
+@pytest.mark.parametrize("suffix,delimiter", [("csv", ","), ("xlsx", "\t")])
+def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, delimiter, preamble):
+    import csv
+    from io import BytesIO, StringIO
+
+    from openpyxl import load_workbook
+
+    name = "客户, 全名" if delimiter == "\t" else "客户\t全名"
+    header = [name, "备注", "金额", "   "]
+    row = ["成都,修茈", '一期\n\n二期 "已确认"\t含税', "0020", "保留尾空格 "]
+    request = StringIO(newline="")
+    writer = csv.writer(
+        request,
+        delimiter=delimiter,
+        quoting=csv.QUOTE_ALL if suffix == "csv" else csv.QUOTE_MINIMAL,
+    )
+    request.write(preamble)
+    writer.writerows([header, row])
+    tool = "csv-generate-employee" if suffix == "csv" else "excel-generate-employee"
+    generation = document_calls(tool, {"user_request": request.getvalue()}, "generate")
+    [receipt] = generation.result["artifacts"]
+    raw = generation.contents[receipt["uri"]]
+    if suffix == "csv":
+        with StringIO(raw.decode("utf-8-sig"), newline="") as data:
+            result = list(csv.reader(data))
+    else:
+        workbook = load_workbook(BytesIO(raw), read_only=True)
+        try:
+            result = [list(cells) for cells in workbook.active.values]
+        finally:
+            workbook.close()
+    assert result == [[name, "备注", "金额", "列4"], row]

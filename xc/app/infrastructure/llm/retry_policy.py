@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Any
 
 import httpx
-from openai import APIConnectionError
 from tenacity import RetryCallState, Retrying, wait_exponential, wait_random
 
 from app.domain.task_lifecycle.failure_protocol import recovery_decision
@@ -54,16 +54,13 @@ def is_safe_transport_retry(error: BaseException) -> bool:
 
 def is_transport_error(error: BaseException) -> bool:
     """Classify transport uncertainty; this never grants retry permission."""
-    return isinstance(
-        error,
-        (
-            OSError,
-            httpx.NetworkError,
-            httpx.TimeoutException,
-            httpx.RemoteProtocolError,
-            APIConnectionError,
-        ),
-    )
+    if isinstance(
+        error, (OSError, httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError)
+    ):
+        return True
+    # A real provider exception already has its defining SDK loaded.
+    sdk_error = getattr(sys.modules.get("openai"), "APIConnectionError", None)
+    return isinstance(sdk_error, type) and isinstance(error, sdk_error)
 
 
 def _upstream_settlement_unresolved(error: BaseException) -> bool:

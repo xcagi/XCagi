@@ -694,26 +694,34 @@ def test_get_and_list_historical_agent_run(
     events_response = client.get(f"/api/agent/runs/{run['run_id']}/events")
     assert events_response.status_code == 200
     events_payload = events_response.json()
+    events = events_payload["data"]
     assert events_payload["count"] == len(run["events"])
-    assert events_payload["data"][-1]["event_type"] == "run.observed"
-    assert events_payload["data"][-1]["data"]["status"] == "completed"
-    assert sum(event["event_type"] == "run.completed" for event in events_payload["data"]) == 1
-    assert [event["event_type"] for event in events_payload["data"][-4:]] == [
-        "run.completed",
-        "run.state_changed",
-        "runtime.memory_writeback",
-        "run.observed",
+    assert [event["event_id"] for event in events] == [event["event_id"] for event in run["events"]]
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
+
+    (completion,) = [event for event in events if event["event_type"] == "run.completed"]
+    (audit,) = [
+        event
+        for event in events
+        if event["event_type"] == "run.state_changed"
+        and event["data"]["reason_event_id"] == completion["event_id"]
     ]
-    completion, audit, memory, _ = events_payload["data"][-4:]
-    assert memory["data"]["remembered"] is False
-    assert memory["data"]["reason"] == "memory_hooks_disabled"
-    assert memory["data"]["status"] == "completed"
+    (writeback,) = [event for event in events if event["event_type"] == "runtime.memory_writeback"]
+    observation = events[-1]
+    assert observation["event_type"] == "run.observed"
+    assert (
+        completion["sequence"] < audit["sequence"] < writeback["sequence"] < observation["sequence"]
+    )
+    assert events[-4:] == [completion, audit, writeback, observation]
+    assert writeback["data"]["status"] == "completed"
+    assert writeback["data"]["remembered"] is False
+    assert writeback["data"]["reason"] == "memory_hooks_disabled"
     assert audit["data"]["from_status"] == "running"
     assert audit["data"]["to_status"] == "completed"
     assert audit["data"]["reason_event_id"] == completion["event_id"]
     assert audit["data"]["reason_code"] == "run.completed"
     assert audit["data"]["trace_id"] == run["trace_id"]
-    observed = events_payload["data"][-1]["data"]
+    observed = observation["data"]
     assert observed["status"] == "completed" and observed["phase"] == "execution"
     assert observed["duration_scope"] == "active"
     assert observed["phase_duration_ms"] >= 0
@@ -722,13 +730,15 @@ def test_get_and_list_historical_agent_run(
     assert observed["trace_id"] == run["trace_id"]
     assert observed["run_id"] == run["run_id"]
 
-    first_event_id = events_payload["data"][0]["event_id"]
-    tail_response = client.get(
-        f"/api/agent/runs/{run['run_id']}/events",
-        params={"after_event_id": first_event_id},
-    )
-    assert tail_response.status_code == 200
-    assert tail_response.json()["count"] == len(run["events"]) - 1
+    for cursor in (events[0], completion, writeback, observation):
+        page = client.get(
+            f"/api/agent/runs/{run['run_id']}/events",
+            params={"after_event_id": cursor["event_id"]},
+        )
+        assert page.status_code == 200
+        suffix = events[cursor["sequence"] :]
+        assert page.json()["count"] == len(suffix)
+        assert page.json()["data"] == suffix
 
     stream_response = client.get(f"/api/agent/runs/{run['run_id']}/events/stream")
     assert stream_response.status_code == 200

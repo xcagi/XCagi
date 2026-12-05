@@ -275,8 +275,8 @@ def test_only_committed_recovery_lineage_can_enter_existing_memory(monkeypatch):
         "app.application.agent_runtime.pipeline.agent_runtime_hooks_enabled", lambda: True
     )
     monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.remember_run_outcome",
-        lambda **kw: calls.append(kw) or True,
+        "app.application.agent_runtime.pipeline.record_run_outcome",
+        lambda **kw: calls.append(kw) or {"remembered": False, "memory_status": "pending"},
     )
     repository = InMemoryAgentRunRepository()
     repository.save(run)
@@ -362,8 +362,10 @@ def test_recovery_observation_activates_without_optional_memory_flag(monkeypatch
         lambda *args: published.append(args) or True,
     )
     monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.remember_run_outcome",
-        lambda **kwargs: memories.append(kwargs) or True,
+        "app.application.agent_runtime.pipeline.record_run_outcome",
+        lambda **kwargs: (
+            memories.append(kwargs) or {"remembered": False, "memory_status": "pending"}
+        ),
     )
     knowledge = RunKnowledge(repository)
     knowledge.remember_run_outcome_for(run)

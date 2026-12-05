@@ -20,10 +20,13 @@ from app.application.agent_orchestrator.run_repository import (
 )
 from app.application.agent_orchestrator.task_context import apply_task_context, task_context_of
 from app.application.agent_orchestrator.tool_permission import (
+    _fingerprint,
     _idempotency_path,
+    _reread_claim,
     actor_tool_denial,
     begin_idempotent_replay,
     finish_idempotent_replay,
+    idempotency_scope_key,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.employee_runtime.handoff_identity import load_identity_card
@@ -73,7 +76,7 @@ def commit_registered_handoff(
     ):
         return _rejected("handoff_context_missing", "交接缺少目标员工或工具范围")
     target = target.strip()
-    card, card_error = _employee_card(workspace, target)
+    card, card_error = load_identity_card(workspace, target)
     if card_error:
         return _rejected(card_error, "目标员工身份不可核验")
     assert card is not None
@@ -114,8 +117,26 @@ def commit_registered_handoff(
     if denial is not None:
         return denial
     return _persistent_handoff(
-        body, context, identity_ids, parent, target, scope, tool_id, action, params, bindings
+        body,
+        context,
+        identity_ids,
+        parent,
+        target,
+        scope,
+        tool_id,
+        action,
+        params,
+        bindings,
+        unavailable=_availability_error(card),
     )
+
+
+def handoff_operation_key(body: dict, context: dict, identity: dict[str, str], target: str) -> str:
+    return str(
+        body.get("idempotency_key")
+        or context.get("idempotency_key")
+        or f"{identity['task_id']}:handoff:{identity['employee_id']}:{target}"
+    ).strip()
 
 
 def _persistent_handoff(
@@ -129,6 +150,8 @@ def _persistent_handoff(
     action: str,
     params: dict[str, Any],
     bindings: dict[str, Any],
+    *,
+    unavailable: str,
 ) -> dict[str, Any]:
     run: AgentRun | None = None
     try:
@@ -142,11 +165,7 @@ def _persistent_handoff(
         for field in ("run_id", "parent_run_id"):
             if body.get(field) and str(body[field]) != run.run_id:
                 return _rejected("handoff_unauthorized", "交接请求与原父运行不一致")
-        key = str(
-            body.get("idempotency_key")
-            or context.get("idempotency_key")
-            or f"{identity['task_id']}:handoff:{identity['employee_id']}:{target}"
-        ).strip()
+        key = handoff_operation_key(body, context, identity, target)
         request: dict[str, Any] = {
             "idempotency_key": key,
             "identity": identity,
@@ -159,12 +178,18 @@ def _persistent_handoff(
             "params": copy.deepcopy(params),
             "goal": str(body.get("goal") or task.get("goal") or "员工交接"),
         }
-        claim, replay = begin_idempotent_replay(
-            identity, "employee_handoff", "commit", {"idempotency_key": key, "request": request}
-        )
+        claim_args = {"idempotency_key": key, "request": request}
+        fingerprint = canonical_hash(request)
+        if unavailable:
+            # Reconnects may read an existing operation without reserving a key or dispatching.
+            address = idempotency_scope_key(identity, "employee_handoff", "commit", claim_args)
+            prior = _reread_claim(address, durable_read_only=True)
+            if prior is None or prior["fingerprint"] != _fingerprint(claim_args, identity):
+                return _rejected(unavailable, "目标员工当前不可执行新的交接")
+            return _read_handoff(repository, run.run_id, request, fingerprint)
+        claim, replay = begin_idempotent_replay(identity, "employee_handoff", "commit", claim_args)
         if not claim:
             return _rejected("handoff_context_missing", "交接缺少稳定幂等标识")
-        fingerprint = canonical_hash(request)
         if replay is not None:
             if replay.get("error_code") == "idempotency_conflict":
                 return replay
@@ -247,7 +272,7 @@ def _parent_run(
             if run is not None and _same_parent(run, identity, bindings):
                 return run, None
     # Stable bridge for an existing continuity task; save() maintains AgentTask's mapping.
-    run_id = "handoff_parent_" + canonical_hash([identity, bindings])
+    run_id = _bridge_run_id(identity, bindings)
     run = repository.get(run_id)
     if run is not None:
         return (
@@ -271,6 +296,40 @@ def _parent_run(
     run.metadata["runtime_context"]["root_run_id"] = run.run_id
     apply_task_context(run, run.metadata["runtime_context"])
     return run, None
+
+
+def _bridge_run_id(identity: dict, bindings: dict) -> str:
+    return "handoff_parent_" + canonical_hash([identity, bindings])
+
+
+def is_handoff_bridge(run: AgentRun) -> bool:
+    """Identify the run that hosts the legacy task's children and has no work of its own."""
+    ctx = run.metadata.get("runtime_context")
+    if (
+        not run.run_id.startswith("handoff_parent_")
+        or not isinstance(ctx, dict)
+        or ctx.get("source") != "employee_continuity"
+        or ctx.get("task_type") != "employee"
+        or ctx.get("root_run_id") != run.run_id
+        or run.plan_id
+        or run.steps
+        or run.tool_calls
+        or run.metadata.get("plan")
+        or run.error
+        or run.final_output
+    ):
+        return False
+    identity, rejection = _handoff_identity_ids({}, ctx)
+    if rejection is not None or identity is None or not ctx.get("workspace_path"):
+        return False
+    bindings = {
+        key: ctx[key]
+        for key in ("workspace_path", "workspace_id", "_actor_authorization", "_mod_authorization")
+        if ctx.get(key) is not None
+    }
+    return run.run_id == _bridge_run_id(identity, bindings) and _same_parent(
+        run, identity, bindings
+    )
 
 
 def _same_parent(run: AgentRun, identity: dict[str, str], bindings: dict[str, Any]) -> bool:
@@ -413,16 +472,12 @@ def _parent_task(workspace: str | None, task_id: str) -> dict[str, Any] | None:
     return task
 
 
-def _employee_card(workspace: str | None, target: str) -> tuple[dict[str, str] | None, str]:
-    card, error = load_identity_card(workspace, target)
-    if error:
-        return None, error
-    assert card is not None
+def _availability_error(card: dict[str, Any]) -> str:
     if not card["available"]:
-        return None, "handoff_unknown_employee"
+        return "handoff_unknown_employee"
     if any(card[flag] for flag in ("timeout", "crash", "unrecoverable")):
-        return None, "employee_unavailable"
-    return {"employee_id": card["employee_id"], "tenant_id": card["tenant_id"]}, ""
+        return "employee_unavailable"
+    return ""
 
 
 def _task_grant(task: dict[str, Any], employee_id: str) -> list[str]:

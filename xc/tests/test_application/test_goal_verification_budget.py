@@ -153,6 +153,29 @@ def test_original_small_budget_keeps_a_review_slot_for_compensation_without_rese
     assert store.run.metadata["ai_cost_budget_units"] == 96
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("per_call_cost_units", -32),
+        ("per_call_cost_units", True),
+        ("model_calls", 1.5),
+        ("max_model_calls", -1),
+    ],
+)
+def test_corrupt_review_reserve_cannot_offset_model_charge(gateway, field, value):
+    from app.infrastructure.billing.model_usage import get_model_wallet
+
+    client, store, calls, _, _ = gateway
+    reserve(store.run, store.binding.metadata)
+    budget = store.binding.metadata["verification_budget"]
+    budget[field] = value
+    store.run.metadata["ai_cost_budget_units"] = 1
+    assert post(client).status_code == 409
+    assert not calls and not store.binding.metadata.get("model_requests")
+    assert get_model_wallet("71")["balance_units"] == 100
+    assert budget[field] is value
+
+
 def test_old_frozen_reservation_does_not_receive_new_review_allowance(gateway):
     _, store, _, _, _ = gateway
     metadata = store.binding.metadata

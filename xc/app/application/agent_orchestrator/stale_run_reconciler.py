@@ -21,13 +21,16 @@ import json
 import logging
 import os
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_repository import AgentRunRepository
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +150,109 @@ def _parked_xiaox_parent(payload: dict[str, Any], execution: Any) -> bool:
     return True
 
 
+def _registered_handoff_child(parent: AgentRun, child: AgentRun) -> bool:
+    from app.application.agent_orchestrator.run_audit_scope import contracted_child_identity
+
+    links = parent.metadata.get("child_results")
+    receipt = links.get(child.run_id) if isinstance(links, dict) else None
+    runtime = child.metadata.get("runtime_context")
+    origin = parent.metadata["runtime_context"]
+    if not isinstance(receipt, dict) or not isinstance(runtime, dict):
+        return False
+    try:
+        contract = contracted_child_identity(parent, child)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return (
+        contract.relation == "handoff"
+        and all(
+            receipt.get(key) == value
+            for key, value in (
+                ("contract_digest", contract.digest),
+                ("parent_run_id", parent.run_id),
+                ("parent_task_id", contract.parent_task_id),
+                ("task_id", contract.task_id),
+                ("employee_id", contract.employee_id),
+                ("user_id", contract.owner_id),
+                ("tenant_id", contract.tenant_id),
+                ("mod_id", contract.mod_id),
+            )
+        )
+        and all(
+            runtime.get(key) == origin.get(key)
+            for key in (
+                "_actor_authorization",
+                "_mod_authorization",
+                "_credential_authorization",
+                "workspace_id",
+                "workspace_path",
+            )
+        )
+    )
+
+
+def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
+    """True permits queue admission, False denies it, None defers this row for a later check."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.application.employee_runtime.handoff_commit import is_handoff_bridge
+    from app.db import HostSessionLocal
+    from app.db.models.agent import AgentRunRecord
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+
+    context = child.metadata.get("runtime_context") or {}
+    parent_id = str(context.get("parent_run_id") or "")
+    if not parent_id.startswith("handoff_parent_"):
+        return True
+    record = db.get(AgentRunRecord, parent_id)
+    if record is None:
+        return False
+    parent = agent_run_from_dict(_load_payload(record.payload_json))
+    if (
+        parent.run_id != parent_id
+        or not is_handoff_bridge(parent)
+        or not _registered_handoff_child(parent, child)
+    ):
+        return False
+    try:
+        with HostSessionLocal() as host:
+            actor = _bound_actor(context, session=host)
+            for step in child.steps:
+                denial = actor_tool_denial(
+                    step.tool_id, step.action, context, step.params, resolved_actor=actor
+                )
+                if denial is not None:
+                    return None if denial.get("reason") == "permission_check_failed" else False
+    except AgentModAuthorizationError:
+        return False
+    except RECOVERABLE_ERRORS + (PoolTimeout,):
+        return None
+    return True
+
+
+def _registered_handoff_bridge(db: Any, parent: AgentRun) -> bool:
+    from app.application.employee_runtime.handoff_commit import is_handoff_bridge
+    from app.db.models.agent import AgentRunRecord
+
+    if not is_handoff_bridge(parent):
+        return False
+    linked = parent.metadata.get("child_results")
+    if not isinstance(linked, dict):
+        return False
+    for child_id in linked:
+        record = db.get(AgentRunRecord, child_id)
+        if record is None or record.user_id != parent.user_id:
+            continue
+        try:
+            child = agent_run_from_dict(_load_payload(record.payload_json))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if child.run_id == child_id and _registered_handoff_child(parent, child):
+            return True
+    return False
+
+
 def _approved_unsubmitted_step(db: Any, run: AgentRun) -> str:
     """Recognize a committed queue approval that never reached its tool."""
     from app.application.agent_orchestrator.approval_grant import _params_hash
@@ -204,6 +310,7 @@ def _owns_current_task(
     from app.application.agent_orchestrator.run_audit_scope import _result_scope
     from app.application.agent_orchestrator.task_context import task_context_of
     from app.application.agent_orchestrator.task_models import task_from_run
+    from app.application.employee_runtime.handoff_commit import is_handoff_bridge
     from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTaskRecord
 
     task = task_from_run(run)
@@ -316,6 +423,8 @@ def _owns_current_task(
                 )
             )
         ):
+            return False
+        if is_handoff_bridge(parent) and not _registered_handoff_child(parent, child):
             return False
         child = parent
     return False
@@ -492,10 +601,31 @@ def validate_checkpoint_recovery(
         raise ValueError("启动检查点恢复只能排队原计划，不能改写身份、审批或回执")
 
 
+def _handoff_retry_witness(record: Any, execution: Any) -> str:
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+
+    lease = (
+        None
+        if execution is None
+        else (
+            execution.state,
+            execution.execution_count,
+            execution.lease_owner,
+            execution.lease_expires_at,
+            execution.updated_at,
+        )
+    )
+    return canonical_hash((record.status, record.updated_at, record.payload_json, lease))
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
     now: str | None = None,
+    repository: AgentRunRepository | None = None,
+    deferred_handoffs: dict[str, str] | None = None,
+    retry_handoff: tuple[str, str] | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> int:
     """恢复可证明安全的原计划余步，其余中断任务保护停机；返回收敛条数。"""
     from app.application.agent_orchestrator.resume_transaction import unresolved_effects
@@ -512,7 +642,7 @@ def reconcile_stale_running_runs(
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
     from app.infrastructure.xiaox.queued_runtime import recover_abandoned_goal_verification
 
-    repository = get_agent_run_repository()
+    repository = repository if repository is not None else get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return 0
     queue = SQLAlchemyTaskExecutionRepository(session_factory=repository._session_factory)
@@ -537,7 +667,9 @@ def reconcile_stale_running_runs(
                 AgentRunRecord.updated_at <= _stale_cutoff(current, stale_after_seconds)
             )
         direct_ids = []
-        for record in direct_query.all():
+        # A live retry only owns the exact handoff snapshot captured at startup.
+        direct_records = direct_query.all() if retry_handoff is None else ()
+        for record in direct_records:
             if db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
             metadata = _load_payload(record.payload_json).get("metadata") or {}
@@ -572,19 +704,30 @@ def reconcile_stale_running_runs(
         filters: list[ColumnElement[bool]] = [AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES)]
         if not desktop:
             filters.append(AgentRunRecord.updated_at <= _stale_cutoff(current, stale_after_seconds))
+        if retry_handoff is not None:
+            filters.append(AgentRunRecord.run_id == retry_handoff[0])
         records = db.query(AgentRunRecord).filter(*filters).all()
         for record in records:
+            if stopped is not None and stopped():
+                break
             execution = db.get(AgentTaskExecutionRecord, record.run_id)
+            if (
+                retry_handoff is not None
+                and _handoff_retry_witness(record, execution) != retry_handoff[1]
+            ):
+                continue
             if _parked_xiaox_parent(_load_payload(record.payload_json), execution):
                 # The coordinator has exited intentionally; receipt reconciliation
                 # owns the next transition, independently of this process restart.
                 continue
             if (
-                not desktop
+                (not desktop or retry_handoff is not None)
                 and execution is not None
                 and execution.state in {"running", "claimed"}
                 and str(execution.lease_expires_at or "") > current
             ):
+                if retry_handoff is not None and deferred_handoffs is not None:
+                    deferred_handoffs[record.run_id] = retry_handoff[1]
                 # 服务端租约仍有效：交由既有重认领机制处理，启动对账不越权改写。
                 continue
             payload = _load_payload(record.payload_json)
@@ -623,7 +766,10 @@ def reconcile_stale_running_runs(
                     AgentTaskExecutionRecord.execution_count == execution.execution_count,
                     AgentTaskExecutionRecord.lease_owner == execution.lease_owner,
                 )
-                if not desktop and execution.state in {"running", "claimed"}:
+                if (not desktop or retry_handoff is not None) and execution.state in {
+                    "running",
+                    "claimed",
+                }:
                     fence = fence.filter(AgentTaskExecutionRecord.lease_expires_at <= current)
                 if (
                     fence.update(
@@ -647,10 +793,25 @@ def reconcile_stale_running_runs(
             interrupted = agent_run_from_dict(payload)
             owns_current_task = _owns_current_task(db, repository, interrupted)
             unknown_effects = unresolved_effects(db, interrupted)
+            if (
+                execution is None
+                and owns_current_task
+                and not unknown_effects
+                and _registered_handoff_bridge(db, interrupted)
+            ):
+                # This active Task is the child's anchor. Only its bound child has a plan to recover.
+                continue
             proof = _checkpoint_recovery_steps(
                 db, interrupted, execution, owned=owns_current_task, effects=unknown_effects
             )
-            if proof is not None:
+            grant = _handoff_recovery_grant(db, interrupted) if proof is not None else True
+            if grant is None:
+                if deferred_handoffs is not None:
+                    deferred_handoffs[record.run_id] = _handoff_retry_witness(record, execution)
+                continue
+            if stopped is not None and stopped():
+                break
+            if proof is not None and grant:
                 unresolved_effects(db, interrupted, clear_confirmed=True)
                 prepare_safe_continuation(
                     interrupted,
@@ -671,7 +832,7 @@ def reconcile_stale_running_runs(
                 queue.enqueue_in_session(db, interrupted, requested_by="startup")
                 reconciled += 1
                 continue
-            if _park_checkpoint_readback(
+            if grant and _park_checkpoint_readback(
                 db,
                 repository,
                 interrupted,
@@ -692,6 +853,8 @@ def reconcile_stale_running_runs(
             }
             if not owns_current_task:
                 metadata["interrupted"]["reason"] = "task_ownership_or_control_changed"
+            elif not grant:
+                metadata["interrupted"]["reason"] = "handoff_authorization_denied"
             interrupted = agent_run_from_dict(payload)
             uncertain_steps = []
             for step in interrupted.steps:

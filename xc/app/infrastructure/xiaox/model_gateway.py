@@ -636,7 +636,9 @@ def _claim(
                         raise HTTPException(409, "Employee remediation request is missing")
                     patch_reservation = _bound_remediation_request(prepared_body, route, available)
             except ValueError as exc:
-                raise HTTPException(409, "Employee remediation budget requires reconciliation") from exc
+                raise HTTPException(
+                    409, "Employee remediation budget requires reconciliation"
+                ) from exc
             inventory_context: dict[str, Any] = {}
             if inventory_job or metadata.get("active_phase") == "goal_inventory":
                 from app.application.agent_runtime.goal_admission import inventory_request_context
@@ -669,15 +671,20 @@ def _claim(
                 raise HTTPException(
                     429, "Remaining model calls are reserved for independent verification"
                 )
-            held = int(run.metadata.get("reserved_cost_units") or 0)
             from app.application.agent_orchestrator.subtask_contracts import (
+                recorded_budget_units,
                 unaccounted_child_budget,
             )
+            from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
             repository = getattr(store, "repository", None)
-            child_commitments = unaccounted_child_budget(
-                run, repository.get if repository is not None else (lambda _run_id: None)
-            )
+            try:
+                held = recorded_budget_units(run.metadata, "reserved_cost_units")
+                child_commitments = unaccounted_child_budget(
+                    run, repository.get if repository is not None else (lambda _run_id: None)
+                )
+            except SubtaskContractError as exc:
+                raise HTTPException(402, str(exc)) from exc
             if budget_exceeded_payload(
                 run,
                 additional_cost_units=held

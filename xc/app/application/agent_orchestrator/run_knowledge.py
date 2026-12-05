@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
-import os
+from collections.abc import Callable
 from typing import Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
@@ -13,6 +13,104 @@ from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def reconcile_unavailable_terminal_memory(
+    *,
+    repository: AgentRunRepository,
+    cursor: dict[str, str],
+    stopped: Callable[[], bool],
+    limit: int = 30,
+) -> int:
+    """Retry an explicitly recorded delivery failure, never backfill past tasks."""
+    from sqlalchemy import case, cast, func, or_
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
+
+    if stopped() or not isinstance(repository, SQLAlchemyAgentRunRepository):
+        return 0
+    page_size = max(1, min(limit, 100))
+    with repository.transaction(read_only=True) as db:
+        payload = AgentRunRecord.payload_json
+        phases = ("memory_status", "conversation_status")
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            valid = func.json_valid(payload) == 1
+            safe = case((valid, payload), else_="{}")
+            fields = [
+                func.json_extract(safe, f"$.metadata.memory_feedback.{key}") for key in phases
+            ]
+        elif dialect == "postgresql":
+            valid = func.pg_input_is_valid(payload, "jsonb")
+            safe = cast(case((valid, payload), else_="{}"), JSONB)
+            fields = [safe["metadata"]["memory_feedback"][key].astext for key in phases]
+        else:
+            return 0
+        rows = (
+            db.query(AgentRunRecord.run_id)
+            .filter(
+                AgentRunRecord.status.in_(AGENT_TERMINAL_STATES),
+                AgentRunRecord.run_id > cursor.get("after", ""),
+                or_(
+                    *(field == "unavailable" for field in fields),
+                    # Legacy non-strict JSON (e.g. NaN) is accepted by the run mapper.
+                    ~valid
+                    & payload.contains('"delivery_scope_sha256"')
+                    & payload.contains('"unavailable"'),
+                ),
+            )
+            .order_by(AgentRunRecord.run_id)
+            .limit(page_size)
+            .all()
+        )
+    updated = 0
+    knowledge = RunKnowledge(repository)
+    for (run_id,) in rows:
+        if stopped():
+            return updated
+        cursor["after"] = run_id
+        original = repository.get(run_id)
+        if original is None or original.status not in AGENT_TERMINAL_STATES:
+            continue
+        receipt = original.metadata.get("memory_feedback")
+        if not isinstance(receipt, dict) or not receipt.get("delivery_scope_sha256"):
+            continue
+        if not any(
+            receipt.get(key) == "unavailable" for key in ("memory_status", "conversation_status")
+        ):
+            continue
+        event = next(
+            (e for e in reversed(original.events) if e.event_type == "runtime.memory_writeback"),
+            None,
+        )
+        if (
+            event is None
+            or event.run_id != run_id
+            or any(
+                event.data.get(key) != receipt.get(key)
+                for key in (
+                    "run_id",
+                    "feedback_id",
+                    "delivery_scope_sha256",
+                    "evidence_sha256",
+                    "memory_status",
+                    "conversation_status",
+                    "reason",
+                )
+            )
+        ):
+            continue
+        run = copy.deepcopy(original)
+        knowledge._write_terminal_memory(run, retry=True)
+        if run.metadata.get("memory_feedback") != receipt and repository.save_if_unchanged(
+            run, original
+        ):
+            updated += 1
+    if len(rows) < page_size:
+        cursor.pop("after", None)
+    return updated
 
 
 def complexity_outcome_projection(run: AgentRun) -> dict[str, Any]:
@@ -145,6 +243,14 @@ class RunKnowledge:
             # Uncertain adopted effects must withdraw advice even when they are
             # ineligible for success memory. Only committed SQL facts are used.
             self._propose_recovery_learning(run)
+        except RECOVERABLE_ERRORS:
+            logger.debug("memory writeback hook skipped", exc_info=True)
+            return
+        self._write_terminal_memory(run)
+
+    def _write_terminal_memory(self, run: AgentRun, *, retry: bool = False) -> None:
+        """Keep memory delivery independent of business execution and learning."""
+        try:
             from app.application.agent_orchestrator.business_action_ledger import canonical_hash
             from app.application.agent_orchestrator.redecomposition import (
                 recovery_learning_metadata,
@@ -154,7 +260,8 @@ class RunKnowledge:
             )
             from app.application.agent_runtime.pipeline import (
                 agent_runtime_hooks_enabled,
-                remember_run_outcome,
+                memory_capture_enabled,
+                record_run_outcome,
             )
             from app.domain.task_lifecycle.results import (
                 execution_result_error,
@@ -185,17 +292,16 @@ class RunKnowledge:
                 )
                 return
             committed = self.repository.get(run.run_id)
+            committed_report = summarize_verification(committed) if committed is not None else None
             if (
                 committed is None
+                or committed_report is None
                 or committed.user_id != run.user_id
                 or committed.status != run.status
                 or canonical_hash(committed.final_output) != canonical_hash(run.final_output)
                 or canonical_hash(committed.metadata.get("plan_revision"))
                 != canonical_hash(run.metadata.get("plan_revision"))
-                or (
-                    completed
-                    and canonical_hash(summarize_verification(committed)) != canonical_hash(report)
-                )
+                or (completed and canonical_hash(committed_report) != canonical_hash(report))
             ):
                 run.add_event(
                     "runtime.memory_writeback",
@@ -211,8 +317,22 @@ class RunKnowledge:
                 propose_selection_learning,
             )
 
-            propose_selection_learning(self.repository, run)
-            if not agent_runtime_hooks_enabled():
+            if not retry:
+                propose_selection_learning(self.repository, run)
+            ctx = dict(committed.metadata.get("runtime_context") or {})
+            previous = committed.metadata.get("memory_feedback") or {}
+            enabled = agent_runtime_hooks_enabled()
+            capture = memory_capture_enabled(ctx)
+            if retry and not (enabled and capture):
+                reason = "memory_capture_disabled" if enabled else "memory_hooks_disabled"
+                feedback = {**previous, "reason": reason}
+                for key in ("memory_status", "conversation_status"):
+                    if feedback.get(key) == "unavailable":
+                        feedback[key] = "skipped"
+                run.metadata["memory_feedback"] = feedback
+                run.add_event("runtime.memory_writeback", "终态记忆重试已停用", feedback)
+                return
+            if not enabled:
                 run.add_event(
                     "runtime.memory_writeback",
                     "终态记忆回写未启用",
@@ -223,11 +343,7 @@ class RunKnowledge:
                     },
                 )
                 return
-            ctx = dict(committed.metadata.get("runtime_context") or {})
-            if ctx.get("memory_capture_enabled") is False or (
-                (os.environ.get("XCAGI_MEMORY_CAPTURE") or "1").strip().lower()
-                in {"0", "false", "off", "no"}
-            ):
+            if not capture:
                 run.add_event(
                     "runtime.memory_writeback",
                     "记忆采集已停用，未写入结果记忆",
@@ -263,7 +379,9 @@ class RunKnowledge:
                 )
                 return
             summary = (
-                self.run_outcome_summary(run) if completed else str(run.error or run.status)[:600]
+                self.run_outcome_summary(committed)
+                if completed
+                else str(committed.error or committed.status)[:600]
             )
             evidence = canonical_hash(
                 [
@@ -277,39 +395,80 @@ class RunKnowledge:
                             "evidence_sha256",
                         )
                     }
-                    for row in report["steps"]
+                    for row in committed_report["steps"]
                 ]
             )
             feedback_id = canonical_hash([run.run_id, run.status, summary, evidence])
-            previous = run.metadata.get("memory_feedback") or {}
-            if previous.get("feedback_id") == feedback_id and previous.get("remembered") is True:
-                return
             metadata = {
                 "run_id": run.run_id,
                 "task_id": str(task["task_id"]),
                 "root_run_id": str(task["root_run_id"]),
                 "turn_id": str(task.get("turn_id") or ctx.get("turn_id") or ""),
                 "tenant_id": str(ctx.get("tenant_id") or ""),
-                "intent": run.intent,
+                "intent": committed.intent,
                 "status": str(run.status),
-                "verification_status": report["status"],
+                "verification_status": committed_report["status"],
                 "evidence_sha256": evidence,
                 "feedback_id": feedback_id,
-                **recovery_learning_metadata(run),
+                "delivery_scope_sha256": canonical_hash(
+                    [
+                        committed.user_id,
+                        ctx.get("_actor_authorization"),
+                        ctx.get("_mod_authorization"),
+                        ctx.get("session_id"),
+                        ctx.get("conversation_id"),
+                        ctx.get("_conversation_revision"),
+                    ]
+                ),
+                **recovery_learning_metadata(committed),
             }
-            remembered = remember_run_outcome(
-                user_id=run.user_id,
-                task=run.message,
+            if retry and (
+                previous != run.metadata.get("memory_feedback")
+                or any(
+                    previous.get(key) != metadata[key]
+                    for key in (
+                        "feedback_id",
+                        "task_id",
+                        "root_run_id",
+                        "turn_id",
+                        "delivery_scope_sha256",
+                    )
+                )
+            ):
+                return
+            receipt = record_run_outcome(
+                user_id=committed.user_id,
+                task=committed.message,
+                context=ctx,
+                tool_calls=tuple((call.tool_id, call.action) for call in committed.tool_calls),
                 summary=summary,
                 success=completed,
                 session_id=str(ctx.get("session_id") or ctx.get("conversation_id") or ""),
                 metadata=metadata,
             )
-            run.metadata["memory_feedback"] = {**metadata, "remembered": bool(remembered)}
+            feedback = {**metadata, **receipt}
+            if (
+                retry
+                and receipt.get("reason") == "conversation_write_unconfirmed"
+                and previous.get("memory_status") in {"pending", "active", "rejected", "withdrawn"}
+            ):
+                # Older deliveries could already have an independent memory acknowledgement.
+                for key in ("memory_status", "memory_id", "remembered"):
+                    if key in previous:
+                        feedback[key] = previous[key]
+            if (
+                retry
+                and previous.get("conversation_status") == "written"
+                and feedback["conversation_status"] in {"skipped", "unavailable"}
+            ):
+                feedback["conversation_status"] = "written"
+            if run.metadata.get("memory_feedback") == feedback:
+                return
+            run.metadata["memory_feedback"] = feedback
             run.add_event(
                 "runtime.memory_writeback",
-                "run 终态记忆回写完成" if remembered else "run 终态记忆回写跳过",
-                {**metadata, "remembered": bool(remembered)},
+                "已记录终态记忆处理结果",
+                feedback,
             )
         except RECOVERABLE_ERRORS:
             logger.debug("memory writeback hook skipped", exc_info=True)

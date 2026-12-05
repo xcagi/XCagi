@@ -215,7 +215,7 @@ def test_diagnostic_import_does_not_block_claims_or_heartbeats(monkeypatch, oper
             before = queue.get(run.run_id).heartbeat_at
             renewed.clear()
             with dispatcher._active_lock:
-                dispatcher._active[run.run_id].last_heartbeat -= 10
+                dispatcher._active[run.run_id].next_heartbeat_at -= 10
             assert renewed.wait(timeout=2), "diagnostic import blocked the original heartbeat"
             assert queue.get(run.run_id).heartbeat_at != before
         assert imports == ["app.application.agent_orchestrator.run_diagnostics"]
@@ -1504,3 +1504,156 @@ def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch
         dispatcher.stop(timeout=2)
     assert dispatcher.snapshot()["active_count"] == 0
     assert dispatcher.snapshot()["draining"] is False
+
+
+@pytest.mark.parametrize("replace_expired", [False, True], ids=["recover", "reclaimed"])
+def test_worker_heartbeat_fault_isolated_to_original_claim(
+    admission_sessions, monkeypatch, replace_expired
+):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository, task_dispatcher
+    from app.application.agent_orchestrator import task_execution_sql_repository as sql_queue
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = sql_queue.SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs,
+        execution_repository=queue,
+        max_workers=2,
+        lease_seconds=4,
+        heartbeat_seconds=2,
+    )
+    origin = datetime.now(UTC)
+    elapsed = 0.0
+
+    def timestamp():
+        return (origin + timedelta(seconds=elapsed)).isoformat()
+
+    monkeypatch.setattr(sql_queue, "utc_now_iso", timestamp)
+    monkeypatch.setattr(task_dispatcher, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    failed = runs.save(AgentRun("worker-test", "first"))
+    healthy = runs.save(AgentRun("worker-test", "second"))
+    queue.enqueue(failed, priority=1)
+    queue.enqueue(healthy, priority=2)
+    release = threading.Event()
+    monkeypatch.setattr(dispatcher, "_execute_claim", lambda *_: release.wait(30))
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    renew = queue.heartbeat
+    attempts = []
+
+    def heartbeat(run_id, owner_id, **kwargs):
+        nonlocal elapsed
+        attempts.append(run_id)
+        if run_id == failed.run_id and attempts.count(run_id) == 1:
+            if replace_expired:
+                raise SQLAlchemyTimeoutError("injected pool timeout")
+            raise OSError("injected connection loss")
+        result = renew(run_id, owner_id, **kwargs)
+        if run_id == failed.run_id and not replace_expired and attempts.count(run_id) == 2:
+            # The SQL deadline is anchored before I/O. Delay delivery of its ACK.
+            elapsed += 2.5
+        return result
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    try:
+        dispatcher._dispatch_available()
+        first = queue.get(failed.run_id)
+        second = queue.get(healthy.run_id)
+        assert first.execution_count == second.execution_count == 1
+        elapsed = 2.0
+        dispatcher._prune_and_heartbeat()
+        assert attempts == [failed.run_id, healthy.run_id]
+        assert queue.get(failed.run_id).lease_expires_at == first.lease_expires_at
+        assert queue.get(healthy.run_id).lease_expires_at > second.lease_expires_at
+        dispatcher._prune_and_heartbeat()
+        assert attempts == [failed.run_id, healthy.run_id]
+
+        if replace_expired:
+            elapsed = 4.5
+            replacement = queue.claim("replacement", run_id=failed.run_id, lease_seconds=4)
+            assert replacement.execution_count == first.execution_count + 1
+            elapsed = 5.0
+            dispatcher._prune_and_heartbeat()
+            current = queue.get(failed.run_id)
+            assert current.lease_owner == "replacement"
+            assert current.execution_count == replacement.execution_count
+            assert current.heartbeat_at == replacement.heartbeat_at
+            assert current.lease_expires_at == replacement.lease_expires_at
+            assert attempts == [failed.run_id, healthy.run_id, failed.run_id, healthy.run_id]
+        else:
+            elapsed = 3.0
+            dispatcher._prune_and_heartbeat()
+            current = queue.get(failed.run_id)
+            assert attempts == [failed.run_id, healthy.run_id, failed.run_id]
+            assert current.lease_expires_at > first.lease_expires_at
+            assert (current.lease_owner, current.execution_count) == (
+                first.lease_owner,
+                first.execution_count,
+            )
+            # A slow ACK must leave the next attempt due before the SQL lease expires.
+            dispatcher._prune_and_heartbeat()
+            assert queue.get(failed.run_id).lease_expires_at > current.lease_expires_at
+    finally:
+        release.set()
+        dispatcher.stop(timeout=5)
+
+
+@pytest.mark.parametrize("fault_site", ["claim", "storage_check"])
+def test_dispatcher_retries_pool_timeout_without_duplicate_claim(
+    admission_sessions, monkeypatch, fault_site
+):
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository, task_dispatcher
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    run = runs.save(AgentRun("worker-test", "pool timeout during admission"))
+    queue.enqueue(run)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs, execution_repository=queue, max_workers=1, poll_seconds=0.02
+    )
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    target, name = (
+        (queue, "claim")
+        if fault_site == "claim"
+        else (task_dispatcher, "assert_shared_task_storage")
+    )
+    operation = getattr(target, name)
+    faulted, received, release = (threading.Event() for _ in range(3))
+    deliveries = []
+
+    def fail_once(*args, **kwargs):
+        if not faulted.is_set():
+            faulted.set()
+            raise SQLAlchemyTimeoutError("injected checkout timeout")
+        return operation(*args, **kwargs)
+
+    def hold_claim(execution, owner):
+        deliveries.append((execution.run_id, execution.execution_count, owner))
+        received.set()
+        release.wait(30)
+
+    monkeypatch.setattr(target, name, fail_once)
+    monkeypatch.setattr(dispatcher, "_execute_claim", hold_claim)
+    try:
+        dispatcher.start()
+        assert faulted.wait(5)
+        assert received.wait(10), "original coordinator did not recover"
+        stored = queue.get(run.run_id)
+        assert dispatcher.snapshot()["running"]
+        assert stored is not None
+        assert stored.execution_count == 1 and stored.recovery_count == 0
+        assert deliveries == [(run.run_id, 1, stored.lease_owner)]
+    finally:
+        release.set()
+        dispatcher.stop(timeout=5)
