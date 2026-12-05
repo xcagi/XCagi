@@ -163,7 +163,8 @@ def test_complexity_assessment_cannot_rebind_the_frozen_goal(complexity_reposito
     )
     candidate.metadata["task_complexity"]["goal_digest"] = contract["digest"]
     _resign_complexity(candidate)
-    with pytest.raises(ValueError, match="assessment identity"):
+    # The repository freezes the original goal before accepting complexity history.
+    with pytest.raises(ValueError, match="^original goal contract cannot change$"):
         repo.save_if_unchanged(candidate, before)
     assert repo.get(identity).to_dict() == before.to_dict()
 

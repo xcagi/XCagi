@@ -407,6 +407,7 @@ jobs:
           tests/test_application/test_etl_preview_task_boundaries.py::test_real_csv_preview_preserves_owner_and_deterministic_rows
           tests/test_application/test_task_execution_queue_sql.py
           tests/test_application/test_agent_run_repository.py
+          tests/test_application/test_agent_run_repository_complexity.py
           tests/test_application/test_chat_stream_replay.py::test_local_replay_expires_without_new_writes
           tests/test_application/test_chat_stream_replay.py::test_local_unknown_reads_do_not_create_replay_state
           tests/test_application/test_chat_stream_replay.py::test_local_expiry_preserves_running_producer
