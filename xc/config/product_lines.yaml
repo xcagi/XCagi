@@ -52,9 +52,9 @@ lines:
       windows: xc/docs/WINDOWS_RELEASE_SSOT.md
     entry: xc/docs/START_HERE.md
     workflows:
-      - .github/workflows/fhd-ci-cd.yml
-      - .github/workflows/fhd-release-desktop.yml
-      - .github/workflows/fhd-release-desktop-mac-ota.yml
+      - .github/workflows/engineering-checks.yml
+      - .github/workflows/fhd-windows-backend-runtime.yml
+      - .github/workflows/fhd-release-convergence-readback.yml
 
   - id: ai-store
     name: 统一商店与平台服务
@@ -69,10 +69,8 @@ lines:
     releases:
       web: 成都修茈科技有限公司/release/VERSION
     entry: 成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md
-    workflows:
-      - .github/workflows/modstore-ci-backend-python.yml
-      - .github/workflows/market-ci.yml
-      - .github/workflows/corp-marketing-site.yml
+    workflows: []
+    workflow_evidence_source: 统一商店的 CI 和部署回执由部署方核对。
 
   - id: mobile-app
     name: XCAGI 移动客户端
@@ -87,7 +85,6 @@ lines:
     entry: xc/mobile-flutter-poc/README.md
     workflows:
       - .github/workflows/fhd-ci-mobile-flutter.yml
-      - .github/workflows/fhd-release-android.yml
 
 # 硬编码版本清理范围：这些「活文档」不得写死与 VERSION.md 不一致的四段产品版本。
 # 平台发布事实快照（MACOS/WINDOWS_RELEASE_SSOT.md）不在此列——其中的历史制品

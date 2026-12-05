@@ -160,11 +160,13 @@ _RECOVERY_KINDS = frozenset(
     {
         "cancel_propagation",
         "goal_verification",
+        "handoff",
         "verification",
         "outcome",
         "continuation",
         "delivery",
         "feedback",
+        "terminal_memory",
         "telemetry",
     }
 )

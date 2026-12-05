@@ -10,7 +10,7 @@ AI_COST_BUDGET_KEYS = (
 )
 
 
-def _coerce_budget_value(value: Any) -> int | None:
+def parse_cost_units(value: Any) -> int | None:
     if type(value) not in (int, float, str):
         return None
     try:
@@ -20,6 +20,18 @@ def _coerce_budget_value(value: Any) -> int | None:
     if parsed < 0 or (isinstance(value, float) and value != parsed):
         return None
     return parsed
+
+
+def _invalid_budget_fields(metadata: dict[str, Any], invalid: list[str]) -> list[str]:
+    key = "ai_cost_budget_invalid_fields"
+    retained = metadata.get(key, [])
+    fields = set(invalid)
+    if not isinstance(retained, list):
+        fields.add(key)
+    else:
+        for field in retained:
+            fields.add(field if isinstance(field, str) and field else key)
+    return sorted(fields)
 
 
 def _budget_constraints(*sources: dict[str, Any] | None) -> tuple[int | None, list[str]]:
@@ -32,7 +44,7 @@ def _budget_constraints(*sources: dict[str, Any] | None) -> tuple[int | None, li
             value = source.get(key)
             if value is None:
                 continue
-            parsed = _coerce_budget_value(value)
+            parsed = parse_cost_units(value)
             if parsed is None:
                 invalid.add(key)
             budgets.append(parsed if parsed is not None else 0)
@@ -56,16 +68,15 @@ def apply_ai_budget_metadata(run: Any, *sources: dict[str, Any] | None) -> None:
     budget, invalid = _budget_constraints(metadata, *sources)
     if budget is None:
         return
+    invalid = _invalid_budget_fields(metadata, invalid)
     if invalid:
-        metadata["ai_cost_budget_invalid_fields"] = sorted(
-            set(invalid) | set(metadata.get("ai_cost_budget_invalid_fields") or [])
-        )
-    total = _coerce_budget_value(metadata.get("ai_cost_units_total")) or 0
+        metadata["ai_cost_budget_invalid_fields"] = invalid
+    total = parse_cost_units(metadata.get("ai_cost_units_total", 0))
     metadata["ai_cost_budget_units"] = budget
-    metadata["ai_cost_budget_remaining_units"] = max(budget - total, 0)
-    metadata["ai_cost_budget_exceeded"] = (
-        bool(metadata.get("ai_cost_budget_invalid_fields")) or total > budget
+    metadata["ai_cost_budget_remaining_units"] = (
+        max(budget - total, 0) if total is not None and not invalid else 0
     )
+    metadata["ai_cost_budget_exceeded"] = bool(invalid) or total is None or total > budget
 
 
 def budget_exceeded_payload(
@@ -80,11 +91,15 @@ def budget_exceeded_payload(
     budget, invalid = _budget_constraints(metadata)
     if budget is None:
         return None
-    invalid = invalid or metadata.get("ai_cost_budget_invalid_fields") or []
-    current = _coerce_budget_value(metadata.get("ai_cost_units_total")) or 0
-    additional = max(_coerce_budget_value(additional_cost_units) or 0, 0)
-    projected = current + additional
-    if projected <= budget and not invalid:
+    invalid = _invalid_budget_fields(metadata, invalid)
+    current = parse_cost_units(metadata.get("ai_cost_units_total", 0))
+    additional = parse_cost_units(additional_cost_units)
+    if current is None:
+        invalid.append("ai_cost_units_total")
+    if additional is None:
+        invalid.append("additional_cost_units")
+    projected = current + additional if current is not None and additional is not None else None
+    if not invalid and projected is not None and projected <= budget:
         return None
     return {
         "error_code": "ai_cost_budget_invalid" if invalid else "ai_cost_budget_exceeded",
@@ -94,6 +109,6 @@ def budget_exceeded_payload(
         "current_units": current,
         "additional_cost_units": additional,
         "projected_units": projected,
-        "remaining_units": max(budget - current, 0),
+        "remaining_units": max(budget - current, 0) if current is not None else 0,
         **({"invalid_fields": invalid} if invalid else {}),
     }

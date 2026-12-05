@@ -715,14 +715,19 @@ def claim_call_in_store(
             for c in calls.values()
         ):
             raise XiaoxBindingError("call_in_progress", "原业务任务尚未结束，请先读取其回执")
-        reserved = int(run.metadata.get("reserved_cost_units") or 0)
         from app.application.agent_orchestrator.subtask_contracts import (
+            recorded_budget_units,
             unaccounted_child_budget,
         )
         from app.application.agent_runtime.verification_budget import verification_reserve
+        from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
         _, verification_cost = verification_reserve(metadata)
-        child_commitments = unaccounted_child_budget(run, store.repository.get)
+        try:
+            reserved = recorded_budget_units(run.metadata, "reserved_cost_units")
+            child_commitments = unaccounted_child_budget(run, store.repository.get)
+        except SubtaskContractError as exc:
+            raise XiaoxBindingError(exc.code, str(exc)) from exc
         if budget_exceeded_payload(
             run,
             additional_cost_units=reserved + child_commitments + cost_units + verification_cost,

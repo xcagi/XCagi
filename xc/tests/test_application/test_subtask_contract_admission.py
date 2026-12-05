@@ -662,6 +662,29 @@ def test_terminal_label_does_not_release_a_reconciliation_required_child_budget(
     assert validate_contract(following.metadata[CONTRACT_KEY]).budget.cost_units <= 20
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("ai_cost_units_total", -1), ("accounted_cost_units", True), ("reservation_units", 1.5)],
+)
+def test_child_commitment_requires_valid_original_cost_records(admission_env, field, value):
+    from app.application.agent_orchestrator.subtask_contracts import unaccounted_child_budget
+
+    env = admission_env
+    parent = _parent(env, ai_cost_budget_units=100)
+    child = _start(env, "original-credit", parent=parent, context={"ai_cost_budget_units": 80})
+    parent = env.repository.get(parent.run_id)
+    contract = validate_contract(child.metadata[CONTRACT_KEY])
+    call = {"child_task_id": contract.task_id}
+    parent.metadata["xiaox_runtime"] = {"calls": {"original": call}}
+    record = child.metadata if field == "ai_cost_units_total" else call
+    record[field] = value
+    with pytest.raises(SubtaskContractError, match=field):
+        unaccounted_child_budget(parent, lambda _: child)
+    assert record[field] is value
+    record[field] = "0"
+    assert unaccounted_child_budget(parent, lambda _: child) == 80
+
+
 def _sql_controlled_child(env, *, controlled_run, action, command_status):
     root = _parent(env)
     middle = _start(env, "control-middle", parent=root)

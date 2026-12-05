@@ -111,17 +111,26 @@ def initialize_verification_budget(
 
 def verification_reserve(metadata: dict[str, Any]) -> tuple[int, int]:
     """Protect minimum review slots within the frozen lifetime request ceiling."""
-    budget = metadata.get("verification_budget") or {}
-    if not budget:
+    from app.domain.task_lifecycle.budget import parse_cost_units
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    budget = metadata.get("verification_budget", {})
+    if budget == {}:
         return 0, 0  # Existing in-flight runs have no retroactive budget promise.
+    if not isinstance(budget, dict):
+        raise XiaoxBindingError("verification_budget_invalid", "原核验预算格式无效，需核对")
+    calls = parse_cost_units(budget.get("model_calls"))
+    ceiling = parse_cost_units(budget.get("max_model_calls", calls))
+    per_call = parse_cost_units(budget.get("per_call_cost_units"))
+    if calls is None or ceiling is None or per_call is None:
+        raise XiaoxBindingError("verification_budget_invalid", "原核验预算次数或费用无效，需核对")
     used = sum(
         row.get("purpose") == "verification"
         for row in (metadata.get("model_requests") or {}).values()
     )
     # Existing envelopes retain their original call ceiling.
-    ceiling = int(budget.get("max_model_calls", budget["model_calls"]))
-    calls = min(max(0, int(budget["model_calls"])), max(0, ceiling - used))
-    return calls, calls * int(budget["per_call_cost_units"])
+    calls = min(calls, max(0, ceiling - used))
+    return calls, calls * per_call
 
 
 def active_verification_job_id(run: Any, metadata: dict[str, Any]) -> str:

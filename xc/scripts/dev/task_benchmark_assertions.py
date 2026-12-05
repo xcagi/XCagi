@@ -4,6 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from jsonschema import Draft202012Validator
+
+
+def _includes_records(records: list, expected: list[dict]) -> bool:
+    """Match required fields using JSON value semantics for both tools and XLSX."""
+    for item in expected:
+        fields = {
+            "type": "object",
+            "required": list(item),
+            "properties": {key: {"const": value} for key, value in item.items()},
+        }
+        matches = Draft202012Validator(fields).is_valid
+        if not any(matches(row) for row in records):
+            return False
+    return True
+
 
 def check_spreadsheets(execution: dict[str, Any], assertions: list[dict]) -> tuple[bool, str]:
     from io import BytesIO
@@ -28,7 +44,8 @@ def check_spreadsheets(execution: dict[str, Any], assertions: list[dict]) -> tup
                         raise ValueError("spreadsheet cell assertions must not be empty")
                     sheet = workbook[assertion["sheet"]]
                     accepted = all(
-                        sheet[address].value == expected for address, expected in cells.items()
+                        Draft202012Validator({"const": expected}).is_valid(sheet[address].value)
+                        for address, expected in cells.items()
                     )
                     if accepted:
                         break
@@ -40,13 +57,7 @@ def check_spreadsheets(execution: dict[str, Any], assertions: list[dict]) -> tup
                 expected = assertion["includes"]
                 if not expected:
                     raise ValueError("spreadsheet assertions require expected cell values")
-                accepted = all(
-                    any(
-                        all(key in row and row[key] == value for key, value in item.items())
-                        for row in records
-                    )
-                    for item in expected
-                )
+                accepted = _includes_records(records, expected)
                 if accepted:
                     break
             finally:
@@ -77,10 +88,7 @@ def check_returned_records(execution: dict[str, Any], assertions: list[dict]) ->
             if value is missing:
                 continue
             if "equals" in assertion:
-                expected_value = assertion["equals"]
-                if value == expected_value and isinstance(value, bool) == isinstance(
-                    expected_value, bool
-                ):
+                if Draft202012Validator({"const": assertion["equals"]}).is_valid(value):
                     accepted = True
                     break
                 continue
@@ -91,19 +99,7 @@ def check_returned_records(execution: dict[str, Any], assertions: list[dict]) ->
             expected = assertion.get("includes") or []
             if not expected:
                 raise ValueError("returned-record assertions need expected record contents")
-            if all(
-                any(
-                    isinstance(row, dict)
-                    and all(
-                        key in row
-                        and row[key] == field
-                        and isinstance(row[key], bool) == isinstance(field, bool)
-                        for key, field in item.items()
-                    )
-                    for row in value
-                )
-                for item in expected
-            ):
+            if _includes_records(value, expected):
                 accepted = True
                 break
         if not accepted:

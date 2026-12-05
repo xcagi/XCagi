@@ -239,8 +239,11 @@ def test_other_document_generators_write_files_without_modstore_source(
         assert parsed["slides"][0]["title"] == request
 
 
+@pytest.mark.parametrize(
+    "preamble", ["", "\u3000\r\n\u00a0 \n"], ids=["direct", "unicode-blank-lines"]
+)
 @pytest.mark.parametrize("suffix,delimiter", [("csv", ","), ("xlsx", "\t")])
-def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, delimiter):
+def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, delimiter, preamble):
     import csv
     from io import BytesIO, StringIO
 
@@ -255,6 +258,7 @@ def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, del
         delimiter=delimiter,
         quoting=csv.QUOTE_ALL if suffix == "csv" else csv.QUOTE_MINIMAL,
     )
+    request.write(preamble)
     writer.writerows([header, row])
     tool = "csv-generate-employee" if suffix == "csv" else "excel-generate-employee"
     generation = document_calls(tool, {"user_request": request.getvalue()}, "generate")

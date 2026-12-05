@@ -193,12 +193,24 @@ def test_route_and_tools_cannot_be_changed_by_model(gateway, body):
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
-def test_budget_denies_before_network_or_wallet_debit(gateway):
+@pytest.mark.parametrize(
+    "budget",
+    [
+        {"ai_cost_budget_units": 1},
+        {"ai_cost_budget_units": 100, "ai_cost_units_total": "unknown"},
+        {"ai_cost_budget_units": 1, "reserved_cost_units": -31},
+        {"ai_cost_budget_units": 100, "reserved_cost_units": False},
+        {"ai_cost_budget_units": 100, "reserved_cost_units": 1.5},
+    ],
+)
+def test_budget_denies_before_network_or_wallet_debit(gateway, budget):
     client, store, calls, _, _ = gateway
-    store.run.metadata["ai_cost_budget_units"] = 1
+    store.run.metadata.update(budget)
     assert post(client).status_code == 402
     assert not calls
     assert ledger.get_model_wallet("71")["balance_units"] == 100
+    assert not store.binding.metadata.get("model_requests")
+    assert all(store.run.metadata[key] is value for key, value in budget.items())
 
 
 def test_insufficient_wallet_does_not_call_model(gateway):
