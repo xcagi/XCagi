@@ -426,9 +426,14 @@ def repair_unknown_stamped_revision(
 def run_alembic_upgrade(
     data_dir: str | os.PathLike[str] | None = None, version: str = "heads"
 ) -> None:
-    configure_desktop_environment(data_dir)
-    # 迁移会改写 schema 契约，必须与并发启动的其它进程互斥（见 migration_lock）。
+    # Observe any quarantine or completed restore under the same lock as the schema write.
     with migration_lock(data_dir):
+        configure_desktop_environment(data_dir)
+        if (
+            os.environ.get("DATABASE_URL", "").startswith("sqlite")
+            and os.environ.get("XCAGI_DESKTOP_DB_RECOVERY") == "corrupt_no_backup"
+        ):
+            raise RuntimeError("migration database recovery required; refusing to continue")
         if _should_bootstrap_sqlite(data_dir):
             bootstrap_sqlite_schema(data_dir)
             _run_alembic_cli("stamp", "heads")
@@ -589,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_desktop_environment(args.data_dir)
     if args.backup:
-        backup = backup_database(args.data_dir, args.version)
+        backup = backup_database(args.data_dir, args.version, preserve_empty_schema=True)
         if backup is None:
             logger.error("requested database backup failed; refusing to continue")
             return 1
