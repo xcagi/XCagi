@@ -51,7 +51,7 @@ def public_key_b64(private_key_b64: str) -> str:
 def is_envelope(value: Any, *, require_epk: bool = True) -> bool:
     if not isinstance(value, dict):
         return False
-    if int(value.get("v") or 0) != 1:
+    if type(value.get("v")) is not int or value["v"] != 1:
         return False
     if str(value.get("alg") or ENVELOPE_ALG) != ENVELOPE_ALG:
         return False
