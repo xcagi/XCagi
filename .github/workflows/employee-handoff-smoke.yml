@@ -2,6 +2,12 @@ name: SQLite employee handoff smoke
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/employee-handoff-smoke.yml"
+      - "xc/tests/test_application/test_employee_handoff_smoke.py"
+      - "xc/scripts/dev/verify_handoff_smoke.py"
   pull_request:
     paths:
       - ".github/workflows/employee-handoff-smoke.yml"
