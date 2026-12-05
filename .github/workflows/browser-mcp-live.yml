@@ -1,0 +1,74 @@
+name: Browser MCP live acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/browser-mcp-live.yml"
+      - "xc/app/application/tools/mcp/**"
+      - "xc/app/application/agent_orchestrator/browser_tool_process.py"
+      - "xc/app/application/agent_orchestrator/tool_process.py"
+      - "xc/app/infrastructure/mcp/**"
+      - "xc/app/infrastructure/xiaox/**"
+      - "xc/scripts/autonomy/runtime_tools/browser_mcp_deps/**"
+      - "xc/tests/test_application/test_browser_mcp_live.py"
+      - "xc/pyproject.toml"
+      - "xc/uv.lock"
+
+permissions:
+  contents: read
+
+jobs:
+  live-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      XCAGI_BROWSER_MCP_LIVE: "1"
+      XCAGI_SKIP_INTENT_LLM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install locked agent and MCP dependencies
+        run: |
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          npm --prefix scripts/autonomy/runtime_tools/browser_mcp_deps ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the browser and run the original loopback contracts
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export XCAGI_BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          test -x "$XCAGI_BROWSER_EXECUTABLE_PATH"
+          mkdir -p "$RUNNER_TEMP/browser-mcp-live"
+          "$XCAGI_BROWSER_EXECUTABLE_PATH" --version | tee "$RUNNER_TEMP/browser-mcp-live/browser-version.txt"
+          export PYTHONPATH="$PWD"
+          uv run --no-sync python -m pytest -q -o addopts= \
+            -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
+            tests/test_application/test_browser_mcp_live.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          report = Path(os.environ["RUNNER_TEMP"]) / "browser-mcp-live/results.xml"
+          suite, = ElementTree.parse(report).findall("./testsuite")
+          assert suite.get("name") == os.environ["GITHUB_SHA"]
+          assert int(suite.attrib["tests"]) >= 4
+          assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: browser-mcp-live-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/browser-mcp-live/
+          if-no-files-found: error
+          retention-days: 7
