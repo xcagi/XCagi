@@ -25,7 +25,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
           test "$(git rev-parse HEAD)" = 5415618e6826759822b4e5a6dbbd581006fa6de3
           uv sync --locked --python 3.12 --extra server-api --extra dev
-          uv export --locked --extra ml --no-emit-project --no-hashes --format requirements.txt --output-file "$RUNNER_TEMP/ml-constraints.txt" > /dev/null
+          uv export --locked --extra ml --no-emit-project --no-emit-local --no-hashes --format requirements.txt --output-file "$RUNNER_TEMP/ml-constraints.txt" > /dev/null
           python - <<'PY'
           import os, platform, tomllib, urllib.request, hashlib, json
           from pathlib import Path
