@@ -201,7 +201,7 @@ class TestRememberRunOutcome:
         [
             (False, False, "written", "pending"),
             (False, True, "written", "unavailable"),
-            (True, False, "unavailable", "pending"),
+            (True, False, "unavailable", "unavailable"),
             (True, True, "unavailable", "unavailable"),
         ],
     )
@@ -259,6 +259,11 @@ class TestRememberRunOutcome:
         assert receipt["memory_status"] == expected_memory
         assert receipt["remembered"] is False
         assert history.save_turn.call_args.kwargs["user_id"] == str(actor.user_id)
+        if history_fails:
+            assert receipt["reason"] == "conversation_write_unconfirmed"
+            authority.propose_memory_candidate.assert_not_called()
+            return
+        authority.propose_memory_candidate.assert_called_once()
         proposal = authority.propose_memory_candidate.call_args
         assert proposal.args[0] == scoped_personal_memory_id(context)
         assert proposal.args[3]["actions"] == ["customers.query"]
