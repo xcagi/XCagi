@@ -29,7 +29,6 @@ jobs:
     env:
       BACKEND_SHARD_INDEX: ${{ matrix.shard }}
       BACKEND_SHARD_TOTAL: '8'
-      BACKEND_SHARD_MODE: full
       BACKEND_SOURCE_SHA: dabfb6f3a0c401fc5822972844929ac627ff075a
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -57,7 +56,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends libreoffice-calc
           fi
           soffice --version
-      - name: Execute every original test assigned by the repository shard plugin
+      - name: Collect the standalone suite and execute one disjoint group
         working-directory: xc
         env:
           XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
@@ -65,12 +64,42 @@ jobs:
           XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
         run: |
           test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
-          mkdir -p "$RUNNER_TEMP/xcagi-evidence"
-          git rev-parse HEAD > "$RUNNER_TEMP/xcagi-evidence/tested-commit.txt"
-          export BACKEND_SHARD_MANIFEST="$RUNNER_TEMP/xcagi-evidence/full.json"
-          export PYTHONPATH="$PWD"
-          # Leave time to upload completed test records if the job exceeds its budget.
-          timeout --signal=INT --kill-after=90s 74m uv run --no-sync python -m pytest tests/ -q -p scripts.ci.backend_shards --junitxml="$RUNNER_TEMP/xcagi-evidence/full.xml"
+          export EVIDENCE_DIR="$RUNNER_TEMP/xcagi-evidence"
+          mkdir -p "$EVIDENCE_DIR"
+          git rev-parse HEAD > "$EVIDENCE_DIR/tested-commit.txt"
+          cat > "$RUNNER_TEMP/xcagi_inventory.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          def pytest_collection_finish(session):
+              out = Path(os.environ["EVIDENCE_DIR"])
+              nodes = [item.nodeid for item in session.items]
+              if not session.config.option.collectonly:
+                  expected = json.loads((out / "assigned-nodes.json").read_text())
+                  if sorted(nodes) != sorted(expected):
+                      raise ValueError("execution collection differs from the selected inventory")
+                  return
+              assert nodes and len(nodes) == len(set(nodes)), "empty or duplicate collection"
+              files = sorted({n.split("::", 1)[0] for n in nodes})
+              index, total = int(os.environ["BACKEND_SHARD_INDEX"]), int(os.environ["BACKEND_SHARD_TOTAL"])
+              assigned = set(files[index - 1::total])
+              subset = [n for n in nodes if n.split("::", 1)[0] in assigned]
+              assert assigned and subset
+              inventory = json.dumps(sorted(nodes), ensure_ascii=False).encode()
+              (out / "collection.json").write_text(json.dumps({
+                  "count": len(nodes), "files": len(files), "group": index, "groups": total,
+                  "sha256": hashlib.sha256(inventory).hexdigest(),
+                  "assigned_files": len(assigned), "assigned_tests": len(subset)
+              }))
+              (out / "assigned-files.txt").write_text("\n".join(sorted(assigned)) + "\n")
+              (out / "assigned-nodes.json").write_text(json.dumps(subset))
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          uv run --no-sync pytest -q --collect-only -p xcagi_inventory tests > "$RUNNER_TEMP/collected.log" || { tail -80 "$RUNNER_TEMP/collected.log"; exit 1; }
+          cat "$EVIDENCE_DIR/collection.json"
+          timeout --signal=INT --kill-after=90s 72m uv run --no-sync python -m pytest -q -p xcagi_inventory @"$EVIDENCE_DIR/assigned-files.txt" --junitxml="$EVIDENCE_DIR/full.xml"
       - name: Preserve per-test results and the discovered inventory
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
