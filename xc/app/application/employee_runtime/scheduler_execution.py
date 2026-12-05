@@ -11,7 +11,7 @@ from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_pending_state,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
     from app.application.employee_runtime.scheduler import EmployeeCronJob
@@ -280,16 +280,16 @@ def run_employee_cron_job(
         if not isinstance(repository, SQLAlchemyAgentRunRepository):
             raise ValueError("定时任务需要统一 SQL 事实源")
         contexts = registered_contexts(job, repository)
-        results = [
-            run_employee_cron_job(
-                jid,
-                source="cron",
-                user_id=int(context["user_id"]),
-                runtime_context=context,
-                workspace_root=context.get("workspace_root"),
-            )
-            for context in contexts
-        ]
+        results = []
+        for context in contexts:
+            try:
+                results.append(run_employee_cron_job(
+                    jid, source="cron", user_id=int(context["user_id"]),
+                    runtime_context=context, workspace_root=context.get("workspace_root"),
+                ))
+            except BOUNDARY_ERRORS:
+                logger.exception("employee cron scope admission failed job_id=%s", jid)
+                results.append({"success": False, "error_code": "employee_cron_scope_unavailable"})
         # A SQL receipt for this exact slot proves admission, not business success.
         # Keep the same slot on transient failures or while an older run is unresolved.
         due = job.next_run_at.astimezone(UTC).isoformat()

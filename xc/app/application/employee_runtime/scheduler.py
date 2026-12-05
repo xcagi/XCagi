@@ -404,6 +404,10 @@ def _scheduler_loop() -> None:
             except RECOVERABLE_ERRORS as exc:
                 _last_error = f"employee cron admission unavailable: {type(exc).__name__}"
                 logger.warning("employee cron job failed job_id=%s: %s", job_id, exc)
+                with _lock:
+                    current = _jobs.get(job_id)
+                    if current is not None:
+                        current.admission_retry_at = datetime.now(UTC) + timedelta(seconds=60)
     logger.info("employee scheduler loop stopped")
 
 

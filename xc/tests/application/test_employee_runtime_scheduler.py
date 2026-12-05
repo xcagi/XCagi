@@ -891,3 +891,24 @@ def test_explicit_cron_registration_without_run_and_revocation(canonical_cron):
     )["success"]
     tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
     assert tick["registered_scopes"] == 0
+
+
+def test_cron_renewal_requires_sealed_original_and_matching_live_account(canonical_cron):
+    from datetime import timedelta
+    from app.application.employee_runtime.scheduler_canonical import renew_registered_context
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+    from app.utils.time import utc_now_naive
+
+    case = canonical_cron
+    old = case.actor.context
+    with case.actor.factory.begin() as db:
+        row = db.get(Session, old["_actor_authorization"]["session_row_id"])
+        row.expires_at = utc_now_naive() - timedelta(days=1)
+    fresh = case.create_actor(user_id=case.actor.user_id, role="admin")
+    renewed = renew_registered_context(old)
+    assert renewed["_actor_authorization"]["session_row_id"] == fresh.context["_actor_authorization"]["session_row_id"]
+    assert validate_actor_context(renewed) is None
+    invalid = copy.deepcopy(old)
+    invalid["_actor_authorization"]["proof"] = "invalid"
+    assert renew_registered_context(invalid) == invalid
