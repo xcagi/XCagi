@@ -248,6 +248,105 @@ def test_signed_grant_due_at_queue_deadline_commits_expiry_without_consumption(
         engine.dispose()
 
 
+def _replace_approval_history(state, waiting, history):
+    from app.domain.task_lifecycle.control import SessionBook
+
+    if state.engine is None:
+        state.queue._book.put("agent", waiting.tenant_id, waiting.run_id, history)
+    else:
+        with state.queue.transaction() as db:
+            SessionBook(db).put("agent", waiting.tenant_id, waiting.run_id, history)
+
+
+@pytest.mark.parametrize("corrupt", ["unreadable", False, 0, [], {}, 20260101])
+def test_malformed_approval_time_cannot_block_another_tenant_or_grant_execution(
+    approval_storage, corrupt
+):
+    from app.application.agent_orchestrator.tool_permission import _approval_expired
+    from app.domain.task_lifecycle.control import TaskLifecycleError
+
+    state = approval_storage
+    waiting = state.queue.enqueue_waiting_approval(state.run, approver="owner")
+    run_before = state.runs.get(waiting.run_id).to_dict()
+    history = state.queue.lifecycle(waiting.run_id)
+    history["approval_requested_at"] = corrupt
+    _replace_approval_history(state, waiting, history)
+
+    peer = state.runs.save(
+        AgentRun("peer-owner", "peer task", metadata={"runtime_context": {"tenant_id": "peer"}})
+    )
+    state.queue.enqueue(peer)
+    future = (datetime.fromisoformat(waiting.updated_at) + timedelta(days=2)).isoformat()
+    claimed = state.queue.claim("peer-worker", tenant_id="peer", lease_seconds=30, now=future)
+    assert claimed is not None and claimed.run_id == peer.run_id
+    assert (claimed.tenant_id, claimed.execution_count) == ("peer", 1)
+
+    with pytest.raises(TaskLifecycleError, match="审批申请时间无效"):
+        state.queue.resolve_approval(waiting.run_id, "approve", "owner")
+    with pytest.raises(TaskLifecycleError, match="审批申请时间无效"):
+        _approval_expired(state.queue, waiting.run_id)
+    assert (
+        state.queue.claim("other-worker", run_id=waiting.run_id, lease_seconds=30, now=future)
+        is None
+    )
+    assert state.queue.get(waiting.run_id).to_dict() == waiting.to_dict()
+    assert state.runs.get(waiting.run_id).to_dict() == run_before
+    assert state.queue.lifecycle(waiting.run_id) == history
+
+
+@pytest.mark.parametrize("legacy", ["missing", None, ""])
+def test_missing_legacy_approval_time_expires_using_original_row(approval_storage, legacy):
+    state = approval_storage
+    waiting = state.queue.enqueue_waiting_approval(state.run, approver="owner")
+    history = state.queue.lifecycle(waiting.run_id)
+    if legacy == "missing":
+        del history["approval_requested_at"]
+    else:
+        history["approval_requested_at"] = legacy
+    _replace_approval_history(state, waiting, history)
+    future = (datetime.fromisoformat(waiting.updated_at) + timedelta(days=2)).isoformat()
+    assert state.queue.claim("worker", lease_seconds=30, now=future) is None
+    assert state.queue.get(waiting.run_id).last_error_code == "approval_timeout"
+    timeout = state.runs.get(waiting.run_id).metadata["approval_timeout"]
+    assert timeout["requested_at"] == waiting.updated_at
+
+
+def test_bad_time_refuses_signed_approval_without_consuming_grant(approval_storage, monkeypatch):
+    from app.application.agent_orchestrator.approval_grant import (
+        ApprovalGrantError,
+        issue_approval_grant,
+    )
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.db.models.agent_approval import AgentApprovalConsumption
+    from app.domain.task_lifecycle.control import TaskLifecycleError
+
+    state = approval_storage
+    monkeypatch.setenv("SECRET_KEY", "unreadable-approval-test-" * 3)
+    waiting = state.queue.enqueue_waiting_approval(state.run, approver="owner")
+    grant = issue_approval_grant(state.run, principal_id="owner")["grant"]
+    history = state.queue.lifecycle(waiting.run_id)
+    history["approval_requested_at"] = False
+    _replace_approval_history(state, waiting, history)
+    if state.engine is not None:
+        AgentApprovalConsumption.__table__.create(state.engine, checkfirst=True)
+    with pytest.raises(
+        (ApprovalGrantError, TaskLifecycleError), match="审批申请时间无效|当前执行状态不能审批入队"
+    ):
+        approve_and_enqueue(
+            state.runs,
+            state.queue,
+            run_id=waiting.run_id,
+            token=grant,
+            principal_id="owner",
+            runtime_context={},
+        )
+    assert state.queue.get(waiting.run_id).to_dict() == waiting.to_dict()
+    assert state.queue.lifecycle(waiting.run_id) == history
+    if state.engine is not None:
+        with state.queue.transaction(read_only=True) as db:
+            assert db.query(AgentApprovalConsumption).count() == 0
+
+
 def test_legacy_utc_timestamp_expires_at_exact_boundary():
     from app.application.agent_orchestrator.task_execution_models import approval_deadline_elapsed
 

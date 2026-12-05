@@ -471,7 +471,10 @@ def _gate_state(state: str) -> str:
 
 def _approval_expired(repository: object, run_id: str) -> bool:
     from app.application.agent_orchestrator.run_models import utc_now_iso
-    from app.application.agent_orchestrator.task_execution_models import approval_deadline_elapsed
+    from app.application.agent_orchestrator.task_execution_models import (
+        approval_deadline_elapsed,
+        approval_request_time,
+    )
 
     lifecycle = getattr(repository, "lifecycle", None)
     if not callable(lifecycle):
@@ -479,11 +482,11 @@ def _approval_expired(repository: object, run_id: str) -> bool:
     body = lifecycle(run_id)
     if not isinstance(body, dict):
         return False
-    started = str(body.get("approval_requested_at") or "")
-    if not started:
+    stored = body.get("approval_requested_at")
+    if stored is None or stored == "":
         return False
     timeout = float(getattr(repository, "_approval_timeout_seconds", 86400.0) or 0)
-    return approval_deadline_elapsed(started, utc_now_iso(), timeout)
+    return approval_deadline_elapsed(approval_request_time(body), utc_now_iso(), timeout)
 
 
 def approval_execution_denial(
