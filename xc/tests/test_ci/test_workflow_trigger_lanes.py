@@ -202,11 +202,14 @@ def test_real_model_secrets_require_an_exact_protected_main_revision():
     assert doc["permissions"] == {"contents": "read"}
     assert set(doc["jobs"]) == {"protected-revision", "original-model-holdout"}
     job = doc["jobs"]["original-model-holdout"]
+    preflight = doc["jobs"]["protected-revision"]
+    assert preflight["permissions"] == {} and "environment" not in preflight
+    assert job["needs"] == "protected-revision"
     # The explicit conjunction rejects PRs, forks, candidate refs, and main
     # without server-side branch protection before the environment is entered.
     assert job["if"] == (
         "github.repository_id == '1484367460' && github.ref == 'refs/heads/main' && "
-        "github.ref_protected && github.event_name == 'workflow_dispatch'"
+        "github.ref_protected && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'"
     )
     assert job["environment"] == (
         "${{ inputs.holdout_route == 'existing' && 'xcmax-model-holdout' || "
@@ -231,6 +234,33 @@ def test_real_model_secrets_require_an_exact_protected_main_revision():
     assert secret_steps["Start the isolated MiMo Token Plan holdout gateway"]["if"] == (
         "inputs.holdout_route == 'mimo'"
     )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"REPOSITORY_ID": "1"},
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_REF": "refs/heads/feature"},
+        {"PROTECTED": "false"},
+        {"GITHUB_RUN_ATTEMPT": "2"},
+    ],
+)
+def test_real_holdout_dispatch_guard_excludes_untrusted_runs(overrides):
+    doc = workflow(".github/workflows/task-holdout-real-model.yml")
+    gate = doc["jobs"]["protected-revision"]["steps"][0]
+    env = {
+        "REPOSITORY_ID": "1484367460",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "PROTECTED": "true",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    result = subprocess.run(
+        ["bash", "-c", gate["run"]], env={**env, **overrides}, capture_output=True
+    )
+    assert (result.returncode == 0) == (not overrides)
 
 
 def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
