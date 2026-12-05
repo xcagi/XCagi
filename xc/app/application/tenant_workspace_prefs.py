@@ -225,6 +225,7 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         principal, tenant = _life_principal(db, actor_id, lock=True)
         if principal is None or principal.id != principal_id:
             raise ValueError("life_principal_changed")
+        reference = None
         if tenant is not None:
             # Tenant's locked row serializes this pointer even if its owner is
             # concurrently replaced. The account record remains the only identity.
@@ -251,8 +252,10 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
                 UserPreference.preference_key == LIFE_IDENTITY_KEY,
             )
         )
+        if row is None and reference is not None:
+            raise ValueError("life_identity_record_missing")
         identity = (
-            LifeIdentity.model_validate_json(row.preference_value)
+            LifeIdentity.restore(row.preference_value)
             if row is not None
             else LifeIdentity(owner_user_id=principal_id, tenant_id=tenant.id if tenant else None)
         ).bind(principal_id, tenant.id if tenant else None)
@@ -400,7 +403,9 @@ def workspace_membership_binding(
         return (token, owner.market_user_id) if token else None
 
 
-def enforce_autonomy_for_actor(actor_id: int, *, required_level: int = 4) -> None:
+def enforce_autonomy_for_actor(
+    actor_id: int, *, required_level: int = 4, expected_scope: tuple[str, str] | None = None
+) -> None:
     """Admit new background AI work; manual tasks retain their original gates.
 
     Call this at a server-owned trigger, before model calls or task publication.
@@ -411,8 +416,14 @@ def enforce_autonomy_for_actor(actor_id: int, *, required_level: int = 4) -> Non
     identity = workspace_life_identity(actor_id)
     if identity is None or identity["tenant_id"] is None:
         raise ValueError("autonomy_enterprise_identity_required")
+    if expected_scope is not None and expected_scope != (
+        str(identity["tenant_id"]), identity.get("life_id")
+    ):
+        raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
     prefs = get_workspace_prefs(f"tenant:{identity['tenant_id']}", strict=True)
     facts = enterprise_autonomy_facts(actor_id, prefs, identity)
+    if expected_scope is not None and workspace_life_identity(actor_id) != identity:
+        raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
     if (facts["execution_autonomy_level"] or 0) < required_level:
         raise ValueError("autonomy_level_not_enabled")
     if facts["entitled_autonomy_level"] < required_level:

@@ -125,10 +125,11 @@ jobs:
       - name: Verify desktop model manifest and download recovery
         run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
       - name: Verify desktop backup failure preserves recovery points
-        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py::test_failed_backup_keeps_expired_recovery_point_until_new_snapshot
+        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py tests/test_desktop_backup_retention.py
       - name: Verify desktop migration CLI backup gate
         run: >-
           uv run --no-sync pytest -q
+          tests/test_desktop/test_run_fastapi_migrate_backup_gate.py
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
@@ -263,6 +264,8 @@ jobs:
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
           tests/test_application/test_task_complexity_runtime.py
+          tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
+          tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
@@ -279,6 +282,8 @@ jobs:
           tests/release_gate/test_release_identity_transaction.py
           tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_tenant_workspace_prefs.py::test_life_identity_is_atomic_and_survives_upgrade_and_real_backup
+          tests/test_neuro_bus/test_cognitive_full_stack.py
           tests/test_scripts/test_autonomy_operating_gate.py
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingCloseGap

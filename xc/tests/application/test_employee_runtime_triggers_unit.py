@@ -330,7 +330,7 @@ def test_enterprise_subscription_requires_explicit_trusted_business_pack(monkeyp
         record("business", "/trusted", 5),
     ]
     monkeypatch.setattr(trig, "list_installed_pack_records", lambda: packs)
-    assert set(trig._trigger_recipients(EVENT_TASK_FAILED, {})) == {"business"}
+    assert set(trig._trigger_recipient_bindings(EVENT_TASK_FAILED, {})) == {"business"}
     bus = MagicMock()
     with patch("app.neuro_bus.bus.get_neuro_bus", return_value=bus):
         assert trig.refresh_employee_triggers()["active_employees"] == ["business"]
@@ -346,10 +346,16 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
     from app.application import tenant_workspace_prefs as prefs
     from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+    from app.db.models.tenant import Tenant
     from app.mod_sdk import product_plane
     from app.neuro_bus.events.events_base import NeuroEvent
 
-    actor = trusted_actor(user_id=17, tenant_id=7, role="admin")
+    actor = trusted_actor(user_id=17, tenant_id=7)
+    with actor.factory.begin() as db:
+        db.add(Tenant(
+            id=7, code="event-life", owner_user_id=actor.user_id, plan_id="saas-permanent-standard"
+        ))
+    original_life = prefs.workspace_life_identity(actor.user_id)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory, auto_create=False)
     monkeypatch.setattr(
         "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
@@ -364,19 +370,19 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         "manifest": {"triggers": {"on_error": True, "required_autonomy_level": level}},
     }
     monkeypatch.setattr(trig, "list_installed_pack_records", lambda: [pack])
-    monkeypatch.setattr(prefs, "workspace_life_identity", lambda _: {"tenant_id": 7})
-    gate = MagicMock(side_effect=ValueError("independent_certification_missing"))
-    monkeypatch.setattr(prefs, "enforce_autonomy_for_actor", gate)
+    prefs.patch_workspace_prefs("tenant:7", {prefs.ENTERPRISE_LEVEL_KEY: level})
+    gate = MagicMock(return_value=None)
+    monkeypatch.setattr(prefs, "_host_verified_autonomy_level", gate)
     payload = {"employee_id": "emp-a", "task": "review a failure", "required_autonomy_level": 1}
     event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
     )
     handle = trig._make_handler("emp-a", BINDING)
     handle(event)
-    gate.assert_called_once_with(17, required_level=level)
+    gate.assert_called_once()
     with actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 0
-    gate.side_effect = None
+    gate.return_value = level
     with patch(
         "app.application.employee_runtime.agent.EmployeeAgent.run",
         side_effect=AssertionError("direct trigger execution"),
@@ -395,18 +401,42 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
 
     queued = run.metadata["runtime_context"]
     params = run.steps[0].params
-    assert queued["_employee_event_binding"]["employee_id"] == "emp-a"
+    policy = queued["_employee_event_binding"]
+    assert policy["employee_id"] == "emp-a"
+    assert policy["life_id"] == original_life["life_id"]
     assert actor_tool_denial("employee", "execute", queued, params) is None
     with pytest.raises(RuntimeContextOwnershipError):
         merge_runtime_context(run, {"_employee_event_binding": None})
     assert trig.recheck_employee_event_admission(run)
-    gate.side_effect = ValueError("independent_certification_missing")
+    gate.return_value = None
     assert not trig.recheck_employee_event_admission(run)
     assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
         "employee_event_authority_changed"
     )
-    gate.side_effect = None
+    gate.return_value = level
     assert trig.recheck_employee_event_admission(run)
+    # Same tenant, account, grant and manifest. An older task belongs to its original life.
+    with monkeypatch.context() as changed_identity:
+        from uuid import uuid4
+
+        other_life = {**original_life, "life_id": str(uuid4())}
+        changed_identity.setattr(prefs, "workspace_life_identity", lambda _: other_life)
+        assert not trig.recheck_employee_event_admission(run)
+        assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
+            "employee_event_authority_changed"
+        )
+    # A change while the verifier is reading must also invalidate that decision.
+    with monkeypatch.context() as during_verification:
+        def verify_and_rotate(*args):
+            during_verification.setattr(prefs, "workspace_life_identity", lambda _: other_life)
+            return level
+
+        during_verification.setattr(prefs, "_host_verified_autonomy_level", verify_and_rotate)
+        assert not trig.recheck_employee_event_admission(run)
+    assert trig.recheck_employee_event_admission(run)
+    with monkeypatch.context() as old_record:
+        old_record.delitem(policy, "life_id")
+        assert not trig.recheck_employee_event_admission(run)
     pack["manifest"]["triggers"]["required_autonomy_level"] = 6 if level != 6 else 5
     assert not trig.recheck_employee_event_admission(run)
     assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
@@ -416,7 +446,10 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
     new_event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
     )
-    monkeypatch.setattr(prefs, "workspace_life_identity", lambda _: {"tenant_id": 8})
+    with monkeypatch.context() as changed_identity:
+        changed_identity.setattr(prefs, "workspace_life_identity", lambda _: other_life)
+        handle(new_event)
+    monkeypatch.setattr(prefs, "workspace_life_identity", lambda _: {**original_life, "tenant_id": 8})
     handle(new_event)
     with actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 1

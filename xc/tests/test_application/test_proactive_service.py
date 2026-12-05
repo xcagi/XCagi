@@ -316,3 +316,53 @@ def test_outbox_host_recognizes_preexisting_hashed_recipient_receipts(tmp_path, 
     if claim:
         service.finish_in_app(original["event_id"], 7, delivered=True)
         assert service.claim_in_app(7) is None
+
+
+@pytest.mark.parametrize("key_format", ["indexed", "hashed", "named", "mixed"])
+@pytest.mark.parametrize("prior", ["failed", "unknown", "skipped"])
+def test_group_replay_respects_historical_aggregate_receipt(tmp_path, monkeypatch, key_format, prior):
+    from app.infrastructure.im import ws_hub
+
+    original = event(user_ids=(7, 8))
+    outbox = ProactiveService(tmp_path, tenant_id="a")
+    outbox.publish(original)
+    channel = {
+        "indexed": "0:in_app_sender",
+        "hashed": "v2:" + hashlib.sha256(b"in_app_sender").hexdigest(),
+        "named": "v2:in_app_sender",
+        "mixed": "7:in_app_sender",
+    }[key_format]
+    with sqlite3.connect(outbox._root / "outbox.sqlite3") as db:
+        db.execute("INSERT INTO deliveries VALUES (?, ?, ?)", (original.event_id, channel, prior))
+
+        if key_format == "mixed":
+            db.execute(
+                "INSERT INTO deliveries VALUES (?, ?, ?)",
+                (original.event_id, "v2:in_app_sender", "skipped"),
+            )
+
+    hub = ws_hub.ImWsHub()
+    sockets = {uid: AsyncMock() for uid in original.user_ids}
+    for uid, socket in sockets.items():
+        hub._connections[uid].add(socket)
+    monkeypatch.setattr(ws_hub, "im_ws_hub", hub)
+    for _ in range(2):
+        reopened = ProactiveService(tmp_path, tenant_id="a", senders=[in_app_sender])
+        result = reopened.publish(original)
+        assert result["deduped"] and result["event_id"] == original.event_id
+        if prior != "skipped":
+            assert not result["ok"] and result["errors"] and not result["delivered"]
+        else:
+            assert result["ok"] and result["delivered"] == ["in_app_sender"]
+    for uid, socket in sockets.items():
+        if prior != "skipped":
+            socket.send_text.assert_not_awaited()
+            assert reopened.claim_in_app(uid) is None
+        else:
+            socket.send_text.assert_awaited_once()
+            assert json.loads(socket.send_text.call_args.args[0])["user_ids"] == [uid]
+    with sqlite3.connect(outbox._root / "outbox.sqlite3") as db:
+        assert db.execute(
+            "SELECT status FROM deliveries WHERE event_id = ? AND channel = ?",
+            (original.event_id, channel),
+        ).fetchone() == (prior,)

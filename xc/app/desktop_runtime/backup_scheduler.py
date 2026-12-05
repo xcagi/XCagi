@@ -32,7 +32,7 @@ from .backup_retention import (
     WEEKLY_MARKER,
     cleanup_local_backups,
 )
-from .db import quick_check_ok
+from .db import valid_backup_snapshot
 from .desktop_runtime_paths import ensure_desktop_dirs, is_desktop_mode
 from .migrate import backup_database
 
@@ -223,15 +223,8 @@ def _retry_external_backups(backups_dir: Path) -> None:
     if not (os.environ.get("XCAGI_EXTERNAL_BACKUP_DIR") or "").strip():
         return
     for path in backups_dir.glob("xcagi-*.db"):
-        if _BACKUP_STAMP_RE.fullmatch(path.name) and _valid_snapshot(path):
+        if _BACKUP_STAMP_RE.fullmatch(path.name) and valid_backup_snapshot(path):
             _sync_to_external(path)
-
-
-def _valid_snapshot(path: Path) -> bool:
-    try:
-        return path.is_file() and path.stat().st_size > 0 and quick_check_ok(path)
-    except OSError:
-        return False
 
 
 def _valid_backups_today(backups_dir: Path, now: datetime) -> list[Path]:
@@ -241,7 +234,7 @@ def _valid_backups_today(backups_dir: Path, now: datetime) -> list[Path]:
         for path in backups_dir.glob("xcagi-*.db")
         if (match := _BACKUP_STAMP_RE.fullmatch(path.name))
         and match.group("stamp").startswith(today)
-        and _valid_snapshot(path)
+        and valid_backup_snapshot(path)
     ]
 
 
