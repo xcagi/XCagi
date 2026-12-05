@@ -92,9 +92,16 @@ def test_intelligence_level_stays_with_authenticated_company(trusted_actor, monk
             "platform",
         )
         assert enterprise_model_for_actor(str(bob.user_id)) is None
+        assert (
+            client.get(endpoint, headers=member.headers).json()["life_identity"]
+            == a["life_identity"]
+        )
         choice.update(expected_revision=saved["revision"], provider=None, model=None)
         assert client.put(model_url, headers=alice.headers, json=choice).status_code == 200
         assert enterprise_model_for_actor(str(member.user_id)) is None
+        assert client.get(endpoint, headers=alice.headers).json()["life_identity"] == a[
+            "life_identity"
+        ]
 
     forged = {"tenant_id": 42, "execution_autonomy_level": 6}
     assert (
@@ -104,6 +111,54 @@ def test_intelligence_level_stays_with_authenticated_company(trusted_actor, monk
     assert (
         _runtime_context_with_authenticated_actor(bob.request, {})["execution_autonomy_level"] == 5
     )
+
+
+@pytest.mark.parametrize(
+    "missing", ["life_id", "owner_user_id", "created_at", "identity_version", "tenant_id", "row"]
+)
+def test_existing_company_identity_cannot_be_reconstructed_from_partial_state(
+    trusted_actor, missing
+):
+    import json
+
+    from sqlalchemy import select
+
+    from app.db.models import UserPreference
+    from app.db.models.tenant import Tenant
+    from app.domain.identity import LIFE_IDENTITY_KEY, LIFE_IDENTITY_OWNER_PREFIX
+
+    owner = trusted_actor(tenant_id=83)
+    member = trusted_actor(tenant_id=83, tier="personal")
+    with owner.factory.begin() as db:
+        db.add(Tenant(id=83, code="identity-restore", owner_user_id=owner.user_id))
+    app = FastAPI()
+    app.include_router(router)
+    endpoint = "/api/workspace/prefs"
+    lookup = select(UserPreference).where(
+        UserPreference.user_id == f"{LIFE_IDENTITY_OWNER_PREFIX}{owner.user_id}",
+        UserPreference.preference_key == LIFE_IDENTITY_KEY,
+    )
+    with TestClient(app) as client:
+        original = client.get(endpoint, headers=owner.headers).json()["life_identity"]
+        assert client.get(endpoint, headers=member.headers).json()["life_identity"] == original
+        with owner.factory.begin() as db:
+            row = db.scalars(lookup).one()
+            if missing == "row":
+                db.delete(row)
+                damaged = None
+            else:
+                damaged = json.dumps(
+                    {key: value for key, value in original.items() if key != missing}
+                )
+                row.preference_value = damaged
+        for actor in (member, owner):
+            response = client.get(endpoint, headers=actor.headers)
+            assert response.status_code == 200
+            assert response.json()["life_identity_status"] == "unverified"
+            assert response.json()["life_identity"] is None
+        with owner.factory() as db:
+            stored = db.scalar(lookup)
+            assert (stored.preference_value if stored else None) == damaged
 
 
 def test_company_life_identity_and_level_facts_are_not_member_or_model_claims(trusted_actor):

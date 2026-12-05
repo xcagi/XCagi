@@ -2,7 +2,7 @@
 
 > **稳定版本**：产品版本与工具链映射见 [`VERSION.md`](../VERSION.md)（唯一数字来源；本页不写死数字）
 > **公开文档站**：<https://docs.xiu-ci.com/>  
-> **仓根一键启动**：`make setup && make dev`（Windows：`make -f Makefile.win setup`）
+> 源码启动请参阅[快速开始](QUICK_START.md)，从 `xcagi/XCagi` 的 `xc/` 目录安装锁定依赖并启动独立测试实例。
 
 本页是 **18 份可直接执行** 的文档索引；更全的分层见 [`DOCUMENTATION_MAP.md`](DOCUMENTATION_MAP.md)。
 
@@ -16,7 +16,7 @@
 
 ## 0. 环境变量（克隆后先做）
 
-**勿提交** 含密钥/令牌的 env 文件。从 example 复制到本地（均在 `.gitignore` 内）：
+在 `xc/` 目录按运行场景复制配置示例。含密钥或令牌的 env 文件应保存在本地。
 
 | 场景 | 复制命令 |
 |------|----------|
@@ -39,17 +39,25 @@
 | 4 | [`DELIVERABLE_PRODUCT.md`](DELIVERABLE_PRODUCT.md) | 交付物清单与验收 API |
 | 5 | [`../VERSION.md`](../VERSION.md) | 当前产品版本与企业版交付边界 |
 | 6 | [`desktop_platform_parity_ssot.md`](desktop_platform_parity_ssot.md) | 桌面 SQLite 交付 |
-| 7 | [`ops/README.md`](../../ops/README.md) | 生产服务与发布运维 |
+| 7 | [部署路径](architecture/DEPLOY_PATH_SSOT.md) | 桌面私有化与其他部署方式 |
 | 8 | [`security/LOCAL_DATA_POLICY.md`](security/LOCAL_DATA_POLICY.md) | 客户升级 / 日志 / 回滚 |
 
-**本地命令（仓根）**
+从仓库根目录安装依赖，再按需要执行检查。
 
 ```bash
-make setup && make dev          # 依赖 + 开发服务
-make test                       # pytest（xc/tests/）
-make lint                       # ruff / 前端 lint
-make openapi-check              # OpenAPI 一致性
-make e2e                        # Playwright（见 frontend/e2e/）
+cd xc
+uv sync --locked --python 3.12 --extra server-api --extra dev
+uv run --no-sync python scripts/dev/docs_ssot_lint.py --strict
+uv run --no-sync pytest -q tests
+```
+
+前端检查在 `xc/frontend/` 运行。安装依赖后可以分别运行 lint、严格构建和单元测试。浏览器端到端测试的服务与浏览器准备步骤见 [Playwright 指南](../frontend/e2e/README.md)。
+
+```bash
+npm ci
+npm run lint
+npm run build:strict
+npm test
 ```
 
 ---
@@ -78,29 +86,17 @@ make e2e                        # Playwright（见 frontend/e2e/）
 
 ---
 
-## 覆盖率：从 CI Artifact 下载
+## 查看 CI 运行回执
 
-主 CI：[`.github/workflows/fhd-ci-cd.yml`](../../.github/workflows/fhd-ci-cd.yml)（`working-directory: FHD`）。  
-轻量 smoke（FHD 路径变更）：[`fhd-test.yml`](../../.github/workflows/fhd-test.yml)。
+在 GitHub Actions 中打开 [XCagi engineering checks](../../.github/workflows/engineering-checks.yml)，选择对应 PR 或主干提交的运行，核对检出 SHA 与各步骤结论。在该次运行的 Artifacts 区域可以下载已上传的回执，例如 `business-contract-evidence`，以及名称包含提交 SHA 的工作簿和 Redis 测试回执。触发条件和证据范围见 [CI 规范](../../docs/CI_SSOT.md)。
 
-| 产物 | Artifact 名称 | 路径 | 保留 |
-|------|---------------|------|------|
-| 后端 HTML/XML | Codecov（`codecov-action`） | `xc/coverage.xml`、本地 `htmlcov/` | PR 注释 |
-| 前端 Vitest | `frontend-coverage` | `xc/frontend/coverage/` | 7 天 |
-
-**GitHub Actions 下载步骤**
-
-1. 打开仓库 → **Actions** → 选择 **CI/CD Pipeline**（或对应 PR 运行）。
-2. 在 run 页面底部 **Artifacts** → 下载 `frontend-coverage`。
-3. 解压后在浏览器打开 `index.html` 查看前端覆盖率。
-4. 后端：同一 workflow 的 **Upload coverage report** 步骤将 `coverage.xml` 推送到 Codecov；本地复现：
+在 `xc/` 生成本地后端覆盖率报告：
 
 ```bash
-cd FHD
-python -m pytest tests/ --cov=app --cov-report=html --cov-report=xml \
-  --cov-fail-under=70 --ignore=tests/test_intent.py
-open htmlcov/index.html   # macOS
+uv run --no-sync pytest tests/ --cov=app --cov-report=html --cov-report=xml
 ```
+
+用浏览器打开生成的 `htmlcov/index.html`。
 
 **声称 vs 实测**：[CLAIMED_VS_ACTUAL.md](CLAIMED_VS_ACTUAL.md) · **测试索引**：[`tests/INDEX.md`](../tests/INDEX.md)
 
@@ -114,7 +110,7 @@ python3 scripts/dev/count_raw_sql.py --max-fstring-sql 0 --max-text-f 0
 python3 scripts/dev/count_type_debt.py --max-any 0 --max-type-ignore 0 --max-ts-nocheck 0
 ruff check app/ && python3 -m mypy app/ --no-error-summary
 python3 -m pytest tests/ --cov=app --cov-fail-under=35 -q
-cd frontend && npm run lint && npm run type-check && npm run type-check:build && npm run test:unit
+cd frontend && npm run lint && npm run type-check && npm run type-check:build && npm test
 ```
 
 **稳定版验证**：按 [桌面双端平级 SSOT](desktop_platform_parity_ssot.md) 固定同一主线 SHA；完整 CI、双端安装和真实业务证据齐全后再发布。
@@ -162,4 +158,4 @@ FHD_API_IMAGE_DIGEST=sha256:... \
 - **国际化**：[`docs/I18N_ROLLOUT.md`](I18N_ROLLOUT.md) · 前端 `src/i18n/`（zh-CN / en-US）；`localStorage.xcagi_locale` 切换
 - CI 规范：[`docs/CI_SSOT.md`](../../docs/CI_SSOT.md)
 - OpenAPI：启动后 `http://127.0.0.1:5000/docs`
-- Android **实验骨架·非签约级**：`guides/MOBILE_ANDROID.md` · 与 [`VERSION.md`](VERSION.md) 对齐
+- Android **实验骨架·非签约级**：`guides/MOBILE_ANDROID.md` · 与 [`VERSION.md`](../VERSION.md) 对齐

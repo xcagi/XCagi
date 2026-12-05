@@ -19,6 +19,15 @@ class LifeIdentity(BaseModel):
     identity_version: int = Field(default=1, ge=1)
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    @classmethod
+    def restore(cls, record: str) -> "LifeIdentity":
+        """An existing record must supply its identity, scope and lineage."""
+        identity = cls.model_validate_json(record)
+        required = {"life_id", "owner_user_id", "tenant_id", "identity_version", "created_at"}
+        if not required.issubset(identity.model_fields_set):
+            raise ValueError("life_identity_record_incomplete")
+        return identity
+
     def bind(self, owner_user_id: int, tenant_id: int | None) -> "LifeIdentity":
         """A personal owner's enterprise upgrade preserves the original identity."""
         if self.owner_user_id != owner_user_id or self.tenant_id not in (None, tenant_id):
