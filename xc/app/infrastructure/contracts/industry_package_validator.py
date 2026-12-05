@@ -11,7 +11,7 @@ _SCHEMA_PATH = _FHD_ROOT / "assets" / "contracts" / "industry_package.schema.jso
 _BASELINE_PATH = _FHD_ROOT / "config" / "industry_baseline.json"
 # 编辑源与导出副本双路径：xc/mods/ 为 SSOT 编辑源，xc/XCAGI/mods/ 为运行时导出副本。
 # 与 app/infrastructure/mods/mod_manager.py "开发树常见双份 mods" 双份查找一致。
-# 部分 industry 包（如 attendance-industry）已迁移至 XCAGI/mods/，需双路径扫描。
+# 兼容历史平铺安装目录；优先读取编辑源。
 _MODS_ROOTS = (_FHD_ROOT / "mods", _FHD_ROOT / "XCAGI" / "mods")
 
 

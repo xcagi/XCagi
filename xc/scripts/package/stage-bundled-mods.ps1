@@ -35,7 +35,7 @@ foreach ($modId in $ids) {
   }
   $runtimeExportSrc = Join-Path (Join-Path $Root "XCAGI\mods") $modId
   if (-not (Test-Path $src) -and (Test-Path $runtimeExportSrc)) {
-    # EXPORT_ONLY mod（mods_ssot.py）：编辑源不在 mods/，运行时副本 SSOT 在 XCAGI/mods/。
+    # 兼容已有的平铺安装目录。
     $src = $runtimeExportSrc
   }
   if (-not (Test-Path $src)) {

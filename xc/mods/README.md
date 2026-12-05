@@ -1,7 +1,7 @@
 # Mod SSOT（唯一编辑源）
 
 `xc/mods/` 是全部 Mod 的唯一编辑源（SSOT）。前端构建统一只读本目录，
-后端运行时副本 `xc/XCAGI/mods/` 由统一派发脚本按单向同步生成。
+旧平铺安装布局 `xc/XCAGI/mods/` 按需单向生成考勤和客来来包。宿主和桌面打包直接读取编辑源。
 
 ```bash
 # 全量同步 SSOT → XCAGI/mods（改 Mod 后执行）

@@ -94,3 +94,42 @@ def test_bundled_mod_ids_for_sku(monkeypatch):
 )
 def test_sku_constants_follow_host_profiles(sku, constant_ids):
     assert constant_ids == bundled_mod_ids_for_profile_sku(sku)
+
+
+def test_legacy_flat_exports_regenerate_and_detect_drift(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "scripts/dev/mods_ssot.py"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(root / "scripts/dev/mods_ssot.py", script)
+    for name in ("attendance-industry", "tools/kellai"):
+        shutil.copytree(root / "mods" / name, tmp_path / "mods" / name)
+
+    def run(*args):
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True)
+
+    output = tmp_path / "XCAGI/mods"
+    assert run("check").returncode == 0
+    assert not output.exists()
+    cache = output / "attendance-industry/backend/__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "management_routes.pyc").write_bytes(b"old bytecode")
+    assert run("check").returncode == 0
+    (cache.parent / "management_routes.py").write_text("partial export")
+    assert run("check").returncode == 1
+    assert run("sync").returncode == 0
+    assert run("check").returncode == 0
+    for mod_id, source in (("attendance-industry", "attendance-industry"), ("kellai", "tools/kellai")):
+        assert (output / mod_id / "manifest.json").read_bytes() == (
+            tmp_path / "mods" / source / "manifest.json"
+        ).read_bytes()
+    (output / "attendance-industry/frontend/routes.js").write_text("stale")
+    assert run("check").returncode == 1
+    assert run("sync", "--mod", "attendance-industry").returncode == 0
+    assert run("check").returncode == 0
+    shutil.rmtree(tmp_path / "mods/attendance-industry")
+    assert run("check").returncode == 1

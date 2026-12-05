@@ -53,7 +53,7 @@ for mod_id in "${IDS[@]}"; do
     fi
   done
   if [[ ! -d "${src}" && -d "${ROOT}/XCAGI/mods/${mod_id}" ]]; then
-    # EXPORT_ONLY mod（mods_ssot.py）：编辑源不在 mods/，运行时副本 SSOT 在 XCAGI/mods/。
+    # 兼容已有的平铺安装目录。
     src="${ROOT}/XCAGI/mods/${mod_id}"
   fi
   if [[ ! -d "${src}" ]]; then

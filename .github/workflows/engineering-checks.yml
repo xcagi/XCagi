@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'PyYAML==6.0.3'
-      - run: python scripts/dev/ssot_cli.py check version product-lines ci-workflows deps registry-crosscheck employee-roster account-system
+      - run: python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
       - run: python scripts/dev/docs_ssot_lint.py --strict
   runtime-contracts:
     runs-on: ubuntu-latest
@@ -84,6 +84,9 @@ jobs:
           tests/test_infrastructure/test_user_memory_vector_store.py
           tests/test_infrastructure/test_semantic_chunker.py
           tests/test_product_skus.py
+          tests/test_routes/test_employee_directory_scope.py
+          tests/test_attendance/test_account_isolation_routes.py
+          tests/test_attendance/test_upgrade_owner_constraints.py
           tests/release_gate/test_upgrade_rollback_evidence.py
           tests/test_application/test_run_trace_quality.py
           tests/test_application/test_loop_observation.py
