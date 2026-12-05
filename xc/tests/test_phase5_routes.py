@@ -398,14 +398,25 @@ def test_xcmax_sync_status_fallback(xcmax_client, monkeypatch: pytest.MonkeyPatc
     assert r.json()["data"]["healthy"] is False
 
 
-def test_xcmax_sync_changes_empty(xcmax_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "app.db.xcmax_sync.SyncDb",
-        lambda: (_ for _ in ()).throw(ConnectionError("no db")),
+def test_xcmax_sync_changes_empty(xcmax_client, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.db import xcmax_sync
+
+    monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "sync.db")
+    response = xcmax_client.get("/api/xcmax/sync/changes")
+    assert response.status_code == 200
+    assert response.json() == {"success": True, "data": [], "count": 0}
+
+    cursor = xcmax_sync.SyncDb().append_change(
+        "stock", "sample", "update", {"quantity": 7}, enqueue_outbox=False
     )
-    r = xcmax_client.get("/api/xcmax/sync/changes")
-    assert r.status_code == 200
-    assert r.json()["count"] == 0
+    changes = xcmax_client.get("/api/xcmax/sync/changes")
+    assert changes.status_code == 200
+    page = changes.json()
+    assert page["success"] is True and page["count"] == 1
+    assert page["data"][0]["id"] == cursor and page["data"][0]["payload"] == {"quantity": 7}
+    empty_page = xcmax_client.get("/api/xcmax/sync/changes", params={"since_cursor": cursor})
+    assert empty_page.status_code == 200
+    assert empty_page.json() == {"success": True, "data": [], "count": 0}
 
 
 def test_xcmax_sync_push_fail(xcmax_client, monkeypatch: pytest.MonkeyPatch) -> None:
