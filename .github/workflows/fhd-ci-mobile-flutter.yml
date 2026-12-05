@@ -88,8 +88,20 @@ jobs:
           if properties.get("Config", "").strip() != "debug":
               raise SystemExit("The release candidate did not use Gradle's debug signing configuration")
           digest = properties.get("SHA-256", "").strip().replace(":", "").lower()
-          signers = re.findall(r"(?mi)^Signer #\d+ certificate SHA-256 digest:[ \t]*([a-f0-9]{64})[ \t]*$", apk)
-          if not re.fullmatch("[0-9a-f]{64}", digest) or [value.lower() for value in signers] != [digest]:
+          counts = re.findall(r"(?mi)^Number of signers:[ \t]*(\d+)[ \t]*$", apk)
+          if counts != ["1"]:
+              raise SystemExit("APK candidate must report exactly one signer")
+          # Recent build-tools label each certificate by APK signature scheme.
+          pattern = re.compile(
+              r"(?:Signer #1|V[1-4](?:\.\d+)? Signer(?: #1)?:)"
+              r" certificate SHA-256 digest:[ \t]*([a-f0-9]{64})[ \t]*",
+              re.I,
+          )
+          rows = [line for line in apk.splitlines()
+                  if re.search(r"\bsigner\b.*\bcertificate SHA-256 digest:", line, re.I)]
+          signers = [pattern.fullmatch(line) for line in rows]
+          if (not re.fullmatch(r"[0-9a-f]{64}", digest) or not signers
+              or any(match is None or match.group(1).lower() != digest for match in signers)):
               raise SystemExit("APK signer digest does not match Gradle's release variant certificate")
           print("Verified Gradle debug certificate SHA-256:", digest)
           PY

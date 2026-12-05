@@ -336,6 +336,12 @@ def test_standalone_mobile_workflow_runs_the_full_flutter_suite_and_preserves_ca
         )
     for name in ("test-and-apk", "test-and-ios"):
         commands = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
+        steps = {step.get("name"): step for step in jobs[name]["steps"]}
+        assert steps["Flutter pub get"]["id"] == "dependencies"
+        assert (
+            "steps.dependencies.outcome == 'success'"
+            in steps["Test the complete Flutter suite"]["if"]
+        )
         assert "flutter test --no-pub --machine >" in commands
         assert "pr_test_scope.py" not in commands
         assert "flutter build " in commands
@@ -353,3 +359,86 @@ def test_parallel_guard_must_pass_even_when_suite_is_irrelevant(gate, guard, sta
     if irrelevant:
         changes.update(SHOULD_RUN="false", SKIP="true", SHARDS="skipped")
     assert run_gate(gate, **changes) != 0
+
+@pytest.mark.parametrize(
+    "count, rows, config, expected",
+    [
+        ("1", ["Signer #1 certificate SHA-256 digest: {digest}"], "debug", True),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", True),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3.1 Signer: certificate SHA-256 digest: {digest}",
+            ],
+            "debug",
+            True,
+        ),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {other}"], "debug", False),
+        ("2", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", False),
+        ("", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", False),
+        ("1", [], "debug", False),
+        ("1", ["V2 Signer: public key SHA-256 digest: {digest}"], "debug", False),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3 Signer: certificate SHA-256 digest: {other}",
+            ],
+            "debug",
+            False,
+        ),
+        (
+            "1",
+            [
+                "Signer #1 certificate SHA-256 digest: {digest}",
+                "Signer #2 certificate SHA-256 digest: {digest}",
+            ],
+            "debug",
+            False,
+        ),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3 Signer: certificate SHA-256 digest: malformed",
+            ],
+            "debug",
+            False,
+        ),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {digest}"], "release", False),
+    ],
+)
+def test_android_candidate_signer_requires_matching_debug_certificate(
+    tmp_path, count, rows, config, expected
+):
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/fhd-ci-mobile-flutter.yml").read_text()
+    )
+    step = next(
+        step
+        for step in workflow["jobs"]["test-and-apk"]["steps"]
+        if step.get("name") == "Verify APK bytes and the generated test certificate"
+    )
+    assert not step.get("continue-on-error")
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in step["run"]
+    assert '"$apksigner" verify --verbose --print-certs "$apk"' in step["run"]
+    script = step["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    digest = "317fb6af3e999d03a2953e40833f7c5a4801bfe04ad1e3f5b0e4bfbd5fa196ba"
+    gradle_report = tmp_path / "gradle.txt"
+    apk_report = tmp_path / "signer.txt"
+    gradle_report.write_text(
+        f"Variant: release\nConfig: {config}\nSHA-256: "
+        + ":".join(digest[i:i + 2].upper() for i in range(0, 64, 2))
+        + "\n"
+    )
+    lines = [f"Number of signers: {count}"] if count else []
+    lines += [row.format(digest=digest, other="0" * 64) for row in rows]
+    apk_report.write_text("\n".join(lines) + "\n")
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(gradle_report), str(apk_report)],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is expected, result.stdout + result.stderr
+
