@@ -1,0 +1,115 @@
+name: Pinned baseline failure replay
+on:
+  push:
+    branches: [qa/replay-9de49775-20261206]
+permissions:
+  contents: read
+concurrency:
+  group: replay-9de49775-QA
+  cancel-in-progress: false
+env:
+  BACKEND_SOURCE_SHA: 9de4977508a502bd6368829e1e4918395b081aba
+defaults:
+  run:
+    working-directory: xc
+    shell: bash
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        group: ["1","2","3","4"]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 8
+      postgres:
+        image: pgvector/pgvector:pg16
+        ports: ["5432:5432"]
+        env:
+          POSTGRES_USER: agent_test
+          POSTGRES_PASSWORD: test-fixture
+          POSTGRES_DB: agent_test
+        options: --health-cmd "pg_isready -U agent_test" --health-interval 10s --health-timeout 5s --health-retries 8
+    env:
+      XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
+      XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
+      ELT_TEST_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BACKEND_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Freeze test and workflow identities
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/shard-evidence"
+          printf '%s\n' "$BACKEND_SOURCE_SHA" > "$RUNNER_TEMP/shard-evidence/source-sha.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/shard-evidence/workflow-sha.txt"
+      - uses: actions/checkout@v4
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          persist-credentials: false
+          path: sibling-xcmax
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/modstore_server
+            成都修茈科技有限公司/MODstore_deploy/modman
+      - name: Check out sealed QA node list and selector
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: qa-control
+          sparse-checkout: .github/replay-control
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: true
+          cache-dependency-glob: xc/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Install frozen backend, browser and frontend fixtures
+        run: |
+          uv sync --frozen --extra server-api --extra dev --extra browser
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          .venv/bin/python -m playwright install --with-deps chromium
+          (cd frontend && bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund)
+          ln -s "$PWD" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
+      - name: Install the project's checksummed local resilience fixtures
+        run: |
+          curl --fail --location --retry 3 https://github.com/grafana/k6/releases/download/v0.54.0/k6-v0.54.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/k6.tar.gz"
+          printf '%s  %s\n' c7f03434854f837b6790ee81572e4b0f955241974c79a43cbb9f8d0fef069589 "$RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://github.com/Shopify/toxiproxy/releases/download/v2.12.0/toxiproxy-server-linux-amd64 -o "$RUNNER_TEMP/toxiproxy-server"
+          printf '%s  %s\n' 556d891134a3c582dc1e1a3f7335fd55142e5965769855a00b944e13e48302fc "$RUNNER_TEMP/toxiproxy-server" | sha256sum -c -
+          sudo install -m 755 "$RUNNER_TEMP/k6-v0.54.0-linux-amd64/k6" "$RUNNER_TEMP/toxiproxy-server" /usr/local/bin/
+      - name: Execute selected baseline failures on the candidate and record exact phase outcomes
+        env:
+          REPLAY_GROUP: ${{ matrix.group }}
+          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
+          REQUIRE_RESILIENCE_TOOLS: "1"
+          REPLAY_OUTPUT: ${{ runner.temp }}/shard-evidence
+          COVERAGE_FILE: ${{ runner.temp }}/.coverage.replay
+        run: |
+          control="$GITHUB_WORKSPACE/qa-control/.github/replay-control"
+          python "$control/run_group.py" "$control/plan.json" "$REPLAY_GROUP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pinned-replay-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/shard-evidence/
+          if-no-files-found: error
+          retention-days: 7
