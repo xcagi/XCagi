@@ -486,3 +486,48 @@ def test_x11_missing_or_failed_format_probe_fails_closed(monkeypatch, failure):
     with pytest.raises(module._DesktopError, match="纯文本剪贴板"):
         module._require_plain_text_clipboard()
     assert probe.call_count == (0 if failure == "missing" else 1)
+
+
+def test_native_button_requires_observed_target_and_independent_verification(desktop, monkeypatch):
+    computer, gui, _, snapshot = desktop
+    invoked = []
+    monkeypatch.setattr(gui, "failSafeCheck", lambda: None, raising=False)
+
+    def invoke(window_handle, process_id, automation_id, *, before_invoke):
+        assert before_invoke()
+        invoked.append((window_handle, process_id, automation_id))
+        return True
+
+    monkeypatch.setattr(module.windows_controls, "invoke_observed_button", invoke)
+    step = {"action": "invoke_button", "automation_id": "save"}
+    expected = {**snapshot, "button_ids": ["save"], "window_handle": 1, "process_id": 37}
+    for invalid in [
+        snapshot,
+        {**expected, "button_ids": ["save", "save"]},
+        {**expected, "button_ids": ["other"]},
+    ]:
+        assert computer.execute([step], None, invalid, lambda: False)["code"] == "invalid_control"
+    assert (
+        computer.execute([step, step], None, expected, lambda: False)["code"] == "invalid_control"
+    )
+    assert invoked == []
+    result = computer.execute([step], None, expected, lambda: False)
+    assert invoked == [(1, 37, "save")]
+    assert result["executed"] is True and not result["verified"]
+    assert result["status"] == "needs_verification" and not gui.calls
+
+
+def test_native_observe_is_opt_in_and_rejects_mismatched_screens(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+
+    def changing_view():
+        gui.image.putpixel((2, 2), (20, 41, 255))
+        return {"window_handle": 1, "process_id": 37, "controls": [], "truncated": False}
+
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", changing_view)
+    assert "native_controls" not in computer.observe()
+    assert computer.observe(include_controls=True)["code"] == "stale_observation"
+    assert computer.observe(include_controls=True)["native_controls"]["process_id"] == 37
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
+    assert computer.observe(include_controls=True)["code"] == "controls_unavailable"
+    assert computer.observe()["success"]

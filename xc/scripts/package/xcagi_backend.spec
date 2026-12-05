@@ -317,6 +317,16 @@ if BUNDLE_COMPUTER_USE:
         "playwright", "pyautogui", "pyperclip", "pyscreeze", "pytweening",
         "pygetwindow", "pymsgbox", "mouseinfo", "pyrect", "PIL.ImageGrab",
     ]
+    if sys.platform == "win32":
+        computer_modules.extend(["pywinauto", "comtypes", "win32gui", "win32process", "win32api"])
+        # Freeze the generated UIA type library with the adapter; installed applications
+        # should not have to generate Python bindings in a read-only bundle.
+        from comtypes.client import GetModule
+        GetModule(str(Path(os.environ["SystemRoot"]) / "System32" / "UIAutomationCore.dll"))
+        hiddenimports.extend(collect_submodules("comtypes.gen", on_error="raise"))
+        hiddenimports.extend(["pythoncom", "pywinauto.uia_element_info", "pywinauto.uia_defines"])
+        datas.extend(copy_metadata("pywinauto"))
+        datas.extend(copy_metadata("comtypes"))
     for module in computer_modules:
         if importlib.util.find_spec(module) is None:
             raise ModuleNotFoundError(f"Computer Use build dependency missing: {module}")

@@ -221,6 +221,14 @@ def _verify_frozen_critical_runtime() -> None:
     from app.infrastructure.xiaox.transport import verify_packaged_runtime
 
     verify_packaged_runtime()
+    if sys.platform == "win32" and os.environ.get("XCAGI_BUNDLE_COMPUTER_USE") == "1":
+        from importlib import import_module
+
+        # Load the frozen COM bindings without moving focus or sending desktop input.
+        uia = import_module("pywinauto.uia_defines").IUIA()
+        if not uia.true_condition:
+            raise RuntimeError("frozen Windows UI Automation type library unavailable")
+        print("[frozen-runtime-probe] Windows UI Automation provider initialized", flush=True)
     print("[frozen-runtime-probe] voice and PDF imports begin", file=sys.stderr, flush=True)
     import av
     import faster_whisper

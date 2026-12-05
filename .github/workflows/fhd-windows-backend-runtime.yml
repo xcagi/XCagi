@@ -2,6 +2,11 @@ name: Windows installer candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      bundle_computer_use:
+        description: Include the optional Windows Computer Use drivers in this candidate
+        type: boolean
+        default: false
   pull_request:
     paths: &windows_candidate_paths
       - "xc/pyproject.toml"
@@ -45,6 +50,7 @@ jobs:
     env:
       XCAGI_REQUIRE_WINDOWS_SIGNING: '0'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      XCAGI_BUNDLE_COMPUTER_USE: ${{ inputs.bundle_computer_use && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
