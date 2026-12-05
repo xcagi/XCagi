@@ -124,6 +124,7 @@ def validate_task_artifacts(
     require_gate: bool = True,
 ) -> list[list[dict[str, Any]]]:
     from scripts.dev.task_benchmark_report import (
+        finalize_task_statistics,
         passes_gate,
         startup_blocked_task_ids,
         summarize_trials,
@@ -147,11 +148,15 @@ def validate_task_artifacts(
         if trial_artifact(path) != artifact:
             raise ValueError("task trial artifact checksum differs")
         rows.append([json.loads(line) for line in path.read_text().splitlines() if line.strip()])
-    measured = summarize_trials(json.loads(dataset.read_text())["tasks"], rows)
-    if any(report.get(key) != value for key, value in measured.items()):
+    measured = finalize_task_statistics(
+        summarize_trials(json.loads(dataset.read_text())["tasks"], rows)
+    )
+    if any(key not in report or report[key] != value for key, value in measured.items()):
         raise ValueError("task summary differs from the actual trial outcomes")
     if startup_blocked_task_ids(rows):
-        raise ValueError("task evidence contains trials not admitted to runtime or without execution")
+        raise ValueError(
+            "task evidence contains trials not admitted to runtime or without execution"
+        )
     minimum = report.get("min_required")
     mode = report.get("acceptance_mode")
     if (

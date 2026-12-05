@@ -71,7 +71,7 @@ def holdout(tmp_path, monkeypatch):
             artifacts.append(evidence.trial_artifact(path))
         report = {
             **identity,
-            **summarize_trials(tasks, rows),
+            **finalize_task_statistics(summarize_trials(tasks, rows)),
             "set": benchmark_set,
             "dataset": f"task_{benchmark_set}_set.json",
             "acceptance_mode": mode,
@@ -109,6 +109,14 @@ def test_observation_verifier_rejects_raw_admission_failure(holdout):
     directory, write = holdout
     write(success=False, runtime_admitted=False, responses=0)
     with pytest.raises(ValueError, match="not admitted to runtime"):
+        verifier.write_task_evidence()
+    assert not (directory / "task_holdout_run_mode.json").exists()
+
+
+def test_blocked_report_cannot_substitute_a_measured_zero_for_an_unknown_score(holdout):
+    directory, write = holdout
+    write(success=False, runtime_admitted=False, responses=0, pass_k=0)
+    with pytest.raises(ValueError, match="summary differs"):
         verifier.write_task_evidence()
     assert not (directory / "task_holdout_run_mode.json").exists()
 
