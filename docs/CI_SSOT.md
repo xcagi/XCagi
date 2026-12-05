@@ -11,3 +11,5 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 工程检查在锁定依赖环境执行 `python scripts/dev/ssot_cli.py gate --product`，逐一检查登记在本产品仓的已启用域，遇到漂移即失败。输出同时列出官网团队负责的跨仓域。原有 `gate` 和 `drift` 保留全部已启用域的联验语义。
 
 使用独立部署检验三方账号契约时，可通过工程已有的 `XCMAX_REPO` 指向网站父工程，通过 `MODSTORE_DEPLOY_ROOT` 指向商店部署目录，再执行 `python scripts/dev/ssot_plugins/account_system.py check`。这两处路径只定位外部资料，宿主校验仍读取当前 XCagi 检出。
+
+真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验、140 分钟上限及 0.4 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。

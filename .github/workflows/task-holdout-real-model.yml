@@ -1,8 +1,6 @@
-name: XCMAX Holdout 13x3 Real Model and Database Evidence
+name: XCagi Holdout 13x3 Real Model and Database Evidence
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       holdout_route:
@@ -17,18 +15,33 @@ permissions:
 
 concurrency:
   group: sqlite-model-holdout-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
-    working-directory: FHD
+    working-directory: xc
 
 jobs:
+  verify-dispatch:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require an approved dispatch from protected XCagi main
+        working-directory: .
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REPOSITORY_ID" != 1484367460 || "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo '::error::Holdout requires a first manual dispatch on protected XCagi main.'
+            exit 1
+          fi
+
   original-model-holdout:
-    if: >-
-      github.repository == 'xcagi/XCMAX' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: verify-dispatch
+    # Re-running only the paid job must not reuse a successful prior preflight.
+    if: github.run_attempt == 1
     runs-on: ubuntu-22.04
     timeout-minutes: 140
     # Both environments must also restrict deployments to main and require
@@ -43,9 +56,6 @@ jobs:
       XCAGI_PRODUCT_SKU: enterprise
       TZ: Asia/Shanghai
       XCAGI_SKIP_INTENT_LLM: ""
-    defaults:
-      run:
-        working-directory: FHD
     steps:
       - name: Checkout exact protected main revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -58,10 +68,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -69,12 +79,8 @@ jobs:
       - name: Install pinned backend and model runtime dependencies
         run: |
           set -euo pipefail
-          pins="$(python scripts/dev/check_requirements_lock.py --test-toolchain-pins)"
-          read -r -a requirements <<< "$pins"
-          uv pip install --system --python "$(command -v python)" \
-            -r requirements-server-api.txt \
-            -r ops/deploy/requirements-dev.txt "${requirements[@]}"
-          uv pip check --system --python "$(command -v python)"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Bind the existing holdout route
         if: inputs.holdout_route == 'existing'
@@ -241,7 +247,7 @@ jobs:
         run: |
           python -m pytest -q --tb=short \
             tests/benchmarks/test_task_success.py \
-            --junitxml=holdout-13x3-junit.xml
+            --junitxml=test_reports/holdout-13x3-junit.xml
 
       - name: Verify original raw trials, same SHA and hard gate
         run: |
@@ -340,8 +346,8 @@ jobs:
             xc/test_reports/holdout_13x3_status.json
             xc/test_reports/holdout_runtime_preflight.json
             xc/test_reports/holdout_runtime_evidence/
-            xc/holdout-13x3-junit.xml
-          if-no-files-found: warn
+            xc/test_reports/holdout-13x3-junit.xml
+          if-no-files-found: error
           retention-days: 14
 
       - name: Stop the isolated MiMo gateway

@@ -189,25 +189,22 @@ def test_ai_review_keeps_pr_and_manual_run_groups_separate():
 
 
 def test_real_model_secrets_require_an_exact_protected_main_revision():
-    source = "xc/.github/workflows/task-holdout-real-model.yml"
+    source = ".github/workflows/task-holdout-real-model.yml"
     doc = workflow(source)
-    assert set(doc["on"]) == {"push", "workflow_dispatch"}
-    assert doc["on"]["push"] == {"branches": ["main"]}
+    assert set(doc["on"]) == {"workflow_dispatch"}
+    assert doc["defaults"]["run"]["working-directory"] == "xc"
     inputs = doc["on"]["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"holdout_route"}
     assert inputs["holdout_route"]["type"] == "choice"
     assert inputs["holdout_route"]["options"] == ["mimo", "existing"]
     assert inputs["holdout_route"]["default"] == "mimo"
     assert doc["permissions"] == {"contents": "read"}
-    assert set(doc["jobs"]) == {"original-model-holdout"}
+    assert set(doc["jobs"]) == {"verify-dispatch", "original-model-holdout"}
+    preflight = doc["jobs"]["verify-dispatch"]
+    assert preflight["permissions"] == {} and "environment" not in preflight
+    assert len(preflight["steps"]) == 1 and "uses" not in preflight["steps"][0]
     job = doc["jobs"]["original-model-holdout"]
-    # The explicit conjunction rejects PRs, forks, candidate refs, and main
-    # without server-side branch protection before the environment is entered.
-    assert job["if"] == (
-        "github.repository == 'xcagi/XCMAX' && "
-        "github.ref == 'refs/heads/main' && github.ref_protected && "
-        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
-    )
+    assert job["needs"] == "verify-dispatch" and job["if"] == "github.run_attempt == 1"
     assert job["environment"] == (
         "${{ inputs.holdout_route == 'existing' && 'xcmax-model-holdout' || "
         "'xcmax-integration-holdout-3680' }}"
@@ -233,8 +230,35 @@ def test_real_model_secrets_require_an_exact_protected_main_revision():
     )
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"GITHUB_REPOSITORY_ID": "1"},
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_REF": "refs/heads/feature"},
+        {"GITHUB_REF_PROTECTED": "false"},
+        {"GITHUB_RUN_ATTEMPT": "2"},
+    ],
+)
+def test_real_holdout_dispatch_guard_excludes_untrusted_runs(overrides):
+    doc = workflow(".github/workflows/task-holdout-real-model.yml")
+    gate = doc["jobs"]["verify-dispatch"]["steps"][0]
+    env = {
+        "GITHUB_REPOSITORY_ID": "1484367460",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    result = subprocess.run(
+        ["bash", "-c", gate["run"]], env={**env, **overrides}, capture_output=True
+    )
+    assert (result.returncode == 0) == (not overrides)
+
+
 def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
-    doc = workflow("xc/.github/workflows/task-holdout-real-model.yml")
+    doc = workflow(".github/workflows/task-holdout-real-model.yml")
     job = doc["jobs"]["original-model-holdout"]
     assert job["timeout-minutes"] == "140"
     assert {key: value for key, value in job["env"].items() if key.startswith("TASK_")} == {
@@ -255,7 +279,11 @@ def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
     assert 'assert report["execution_mode"] == "model_workflow"' in verifier
     assert 'assert not report["startup_blocked_tasks"]' in verifier
     assert 'assert report["gate_passed"] is True' in verifier
-    assert steps["Upload raw receipts even on failures"]["if"] == "always()"
+    assert "--junitxml=test_reports/holdout-13x3-junit.xml" in run
+    upload = steps["Upload raw receipts even on failures"]
+    assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "error"
+    assert "xc/test_reports/holdout-13x3-junit.xml" in upload["with"]["path"].splitlines()
+    assert "uv sync --locked" in steps["Install pinned backend and model runtime dependencies"]["run"]
 
 
 def test_runtime_contract_keeps_native_and_scheduled_coverage():
