@@ -454,7 +454,7 @@ def evaluate(
         # Legacy manifests may still produce offline reports, but cannot mint host grants.
         scope = {}
         if "tenant_id" in manifest or "life_id" in manifest:
-            from app.domain.identity.certification import validate_scope
+            from app.domain.autonomy_certificate_scope import validate_scope
 
             scope = validate_scope(manifest)
         artifacts = manifest.get("artifacts")

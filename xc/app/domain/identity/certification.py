@@ -9,7 +9,8 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+
+from app.domain.autonomy_certificate_scope import validate_scope
 
 # Release engineering must pin the independent auditor's public key in the
 # trusted product build. Neither Mod keys nor a runtime env override are valid.
@@ -52,19 +53,6 @@ def _time(value: Any) -> datetime:
     if stamp.tzinfo is None:
         raise ValueError("certificate time must be timezone-aware")
     return stamp.astimezone(UTC)
-
-
-def validate_scope(value: Any) -> dict[str, Any]:
-    """Use the exact host tenant and canonical persistent UUID4, not session hints."""
-    if not isinstance(value, dict):
-        raise ValueError("missing independent certificate scope")
-    tenant, life = value.get("tenant_id"), value.get("life_id")
-    if type(tenant) is not int or tenant <= 0 or not isinstance(life, str):
-        raise ValueError("invalid independent certificate scope")
-    identifier = UUID(life)
-    if identifier.version != 4 or str(identifier) != life:
-        raise ValueError("invalid independent certificate life_id")
-    return {"tenant_id": tenant, "life_id": life}
 
 
 def validate_payload(

@@ -546,6 +546,55 @@ def test_signed_manifest_and_artifacts_bind_exact_life(tmp_path, field):
     assert report["highest_certifiable_level"] is None
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_scoped_gate_cli_emits_verdict_without_product_dependencies(tmp_path, valid):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    scope = {"tenant_id": 93}
+    if valid:
+        scope["life_id"] = "11111111-1111-4111-8111-111111111111"
+    write_fixture(tmp_path, scope=scope)
+    manifest = json.loads((tmp_path / "manifest.json").read_bytes())
+    manifest.update(ci_run_id=12, ci_run_attempt=1, captured_at=stamp(datetime.now(UTC)))
+    raw = json.dumps(manifest).encode()
+    (tmp_path / "manifest.json").write_bytes(raw)
+    (tmp_path / "manifest.hmac").write_text(hmac.new(KEY, raw, hashlib.sha256).hexdigest())
+    script = Path(__file__).resolve().parents[2] / "scripts/dev/autonomy_operating_gate.py"
+    report_file = tmp_path / "verdict.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(script),
+            "--evidence-dir",
+            str(tmp_path),
+            "--source-sha",
+            SHA,
+            "--ci-run-id",
+            "12",
+            "--ci-run-attempt",
+            "1",
+            "--target-level",
+            "L1",
+            "--report",
+            str(report_file),
+        ],
+        env={**os.environ, "XCAGI_INDEPENDENT_AUDIT_HMAC_KEY": KEY.decode()},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert report_file.is_file(), result.stderr
+    report = json.loads(report_file.read_bytes())
+    assert result.returncode == (0 if valid else 1)
+    assert report["checks"]["L01"] == ("PASS" if valid else "BLOCKED")
+    assert report["levels"]["L1"] == ("PASS" if valid else "BLOCKED")
+
+
 def test_partial_life_scope_cannot_pass_signed_gate(tmp_path):
     report = verify(write_fixture(tmp_path, scope={"tenant_id": 93}))
     assert report["checks"]["L01"] == "BLOCKED"
