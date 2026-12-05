@@ -97,7 +97,7 @@ def _table_spec(text: str) -> dict[str, Any]:
     lines = _lines(text)
     # Tabs inside quoted cells belong to the cell. When both separators are
     # unquoted in the header, retain the established priority for pasted TSV.
-    text = re.sub(r"\A(?:[ \t]*[\r\n]+)+", "", text)
+    text = re.sub(r"\A(?:[^\S\r\n]*[\r\n]+)+", "", text)
     separators = set()
     for token in re.finditer(r'"(?:[^"]|"")*"|[,\t\r\n]', text):
         value = token.group()
