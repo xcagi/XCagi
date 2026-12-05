@@ -291,7 +291,6 @@
         "scripts/dev/test_change_classifier.py",
         "xc/.github/workflows/ci-cd.yml",
         ".github/workflows/fhd-ci-cd.yml",
-        "xc/.github/workflows/agent-cross-module-contracts.yml",
         ".github/workflows/fhd-agent-cross-module-contracts.yml",
         "xc/.github/workflows/para-nightly-release.yml",
         ".github/workflows/fhd-para-nightly-release.yml",
