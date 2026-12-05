@@ -203,6 +203,18 @@ async def retry_delivery_receipts_best_effort(
         return {"installed_reported": 0, "runtime_reported": 0, "pending": 1}
 
 
+def _confirmed_record(response: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    envelope = response.get("receipt", response)
+    record = envelope.get("record") if isinstance(envelope, dict) else None
+    if (
+        not isinstance(record, dict)
+        or record.get("receipt_id") != payload["receipt_id"]
+        or record.get("stage") != payload["stage"]
+    ):
+        raise DeliveryRemoteError("商店未确认本次交付回执的标识与阶段")
+    return record
+
+
 async def _retry_owner_receipts(request: Request, market_token: str, owner: str) -> dict[str, int]:
     from app.application.private_mod_delivery_artifacts import (
         custom_delivery_remote_json,
@@ -235,12 +247,13 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
                     ):
                         summary["pending"] += 1
                         continue
-                await custom_delivery_remote_json(
+                response = await custom_delivery_remote_json(
                     market_token,
                     endpoint,
                     method="POST",
                     payload=row["payload"],
                 )
+                _confirmed_record(response, payload)
                 row["installed_reported"] = True
                 _save(path, row)
                 summary["installed_reported"] += 1
@@ -258,7 +271,7 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
                 method="POST",
                 payload=runtime,
             )
-            record = response.get("record") or (response.get("receipt") or {}).get("record") or {}
+            record = _confirmed_record(response, runtime)
             row["runtime_reported"] = record.get("verified") is True
             row["failure_reported"] = record.get("failure_recorded") is True
             row["runtime_response"] = response

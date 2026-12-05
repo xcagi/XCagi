@@ -97,7 +97,30 @@ def _normalized_route_key(route: EffectiveRoute) -> set[tuple[str, str]]:
     }
 
 
-def _remove_app_local_route_contexts(routes: Any, target_ids: set[int], seen: set[int]) -> int:
+@dataclass(eq=False)
+class _HiddenAlias:
+    parent: list
+    index: int
+    route: Any
+    keys: set[tuple[str, str]]
+
+
+def restore_host_aliases(app: FastAPI) -> None:
+    hidden = getattr(app.state, "_mod_hidden_aliases", [])
+    if not hidden:
+        return
+    present = set().union(
+        *(_normalized_route_key(route) for route in iter_effective_routes(app.routes))
+    )
+    for alias in reversed(hidden.copy()):
+        if not present.intersection(alias.keys):
+            alias.parent.insert(alias.index, alias.route)
+            hidden.remove(alias)
+
+
+def _remove_app_local_route_contexts(
+    routes: Any, targets: dict[int, set[tuple[str, str]]], seen: set[int], hidden: list
+) -> int:
     """Remove route contexts from one app without mutating shared routers."""
     if id(routes) in seen:
         return 0
@@ -105,14 +128,17 @@ def _remove_app_local_route_contexts(routes: Any, target_ids: set[int], seen: se
     removed = 0
     for route in list(routes or []):
         original_route = getattr(route, "original_route", None)
-        if id(route) in target_ids or id(original_route) in target_ids:
-            routes.remove(route)
+        keys = targets.get(id(route)) or targets.get(id(original_route))
+        if keys:
+            index = next(i for i, item in enumerate(routes) if item is route)
+            hidden.append(_HiddenAlias(routes, index, route, keys))
+            del routes[index]
             removed += 1
             continue
         effective_candidates = getattr(route, "effective_candidates", None)
         if callable(effective_candidates):
-            candidates = list(effective_candidates())
-            removed += _remove_app_local_route_contexts(candidates, target_ids, seen)
+            candidates = effective_candidates()
+            removed += _remove_app_local_route_contexts(candidates, targets, seen, hidden)
             route._effective_candidates = candidates
             original_router = getattr(route, "original_router", None)
             get_version = getattr(original_router, "_get_routes_version", None)
@@ -120,7 +146,7 @@ def _remove_app_local_route_contexts(routes: Any, target_ids: set[int], seen: se
                 route._effective_candidates_version = get_version()
         if isinstance(route, Mount):
             removed += _remove_app_local_route_contexts(
-                getattr(route, "routes", []), target_ids, seen
+                getattr(route, "routes", []), targets, seen, hidden
             )
     return removed
 
@@ -152,19 +178,22 @@ def remove_superseded_host_aliases(
     if not new_keys:
         return []
 
-    target_ids: set[int] = set()
+    targets: dict[int, set[tuple[str, str]]] = {}
     removed_paths: set[str] = set()
     for route in before:
         endpoint_name = str(getattr(route.endpoint, "__name__", ""))
         if not endpoint_name.endswith("_host_alias"):
             continue
         if _normalized_route_key(route).intersection(new_keys):
-            target_ids.add(id(route.original_route))
+            targets[id(route.original_route)] = _normalized_route_key(route)
             removed_paths.add(route.path)
 
-    if not target_ids:
+    if not targets:
         return []
-    removed = _remove_app_local_route_contexts(root_routes, target_ids, set())
+    hidden = getattr(app.state, "_mod_hidden_aliases", None)
+    if hidden is None:
+        hidden = app.state._mod_hidden_aliases = []
+    removed = _remove_app_local_route_contexts(root_routes, targets, set(), hidden)
     if not removed:
         return []
     app.openapi_schema = None

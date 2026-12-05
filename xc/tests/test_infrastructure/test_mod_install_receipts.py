@@ -179,3 +179,160 @@ def test_changed_extraction_is_rejected_before_any_install(signed_mod, tmp_path)
             owner_scope="tenant:1",
         )
     assert (root / "fixture-mod/logic.py").read_text() == "verified"
+
+
+def _fail_publication(monkeypatch, state, failure):
+    replace = receipts.os.replace
+
+    def replace_except_publication(source, destination):
+        path = Path(destination)
+        if path.parent == state and (
+            (failure == "receipt" and path.name == "receipt.json")
+            or (failure == "archive" and path.suffix == ".zip")
+        ):
+            raise OSError("simulated publication failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(receipts.os, "replace", replace_except_publication)
+
+
+@pytest.mark.parametrize("failure", ["receipt", "archive"])
+@pytest.mark.parametrize("previously_installed", [False, True])
+def test_failed_install_publication_preserves_previous_install(
+    signed_mod, monkeypatch, failure, previously_installed
+):
+    root, install = signed_mod
+    state = root / ".install-receipts/fixture-mod"
+    target = root / "fixture-mod"
+    if previously_installed:
+        install("1.0.0", "old")
+    old_receipt = receipts.read_verified_install("fixture-mod", mods_root=str(root))
+    with monkeypatch.context() as faults:
+        _fail_publication(faults, state, failure)
+        with pytest.raises(OSError, match="simulated publication failure"):
+            install("1.1.0", "new")
+
+    assert receipts.read_verified_install("fixture-mod", mods_root=str(root)) == old_receipt
+    if previously_installed:
+        assert (target / "logic.py").read_text() == "old"
+    else:
+        assert not target.exists()
+
+    assert install("1.1.0", "new") is False
+    assert (
+        receipts.read_verified_install("fixture-mod", mods_root=str(root))["package_version"]
+        == "1.1.0"
+    )
+
+
+def test_activation_receipt_failure_restores_pending_package_for_retry(signed_mod, monkeypatch):
+    root, install = signed_mod
+    state = root / ".install-receipts/fixture-mod"
+    install("1.0.0", "old")
+    install("1.1.0", "new", loaded=True)
+    monkeypatch.setattr(receipts, "PROCESS_ID", "restarted-process")
+    pending = receipts.read_verified_install("fixture-mod", mods_root=str(root))
+    with monkeypatch.context() as faults:
+        _fail_publication(faults, state, "receipt")
+        with pytest.raises(OSError, match="simulated publication failure"):
+            receipts.activate_pending_install("fixture-mod", mods_root=str(root))
+
+    assert (root / "fixture-mod/logic.py").read_text() == "old"
+    assert receipts.read_verified_install("fixture-mod", mods_root=str(root)) == pending
+    assert receipts.activate_pending_install("fixture-mod", mods_root=str(root)) is True
+    assert (root / "fixture-mod/logic.py").read_text() == "new"
+    assert (
+        receipts.read_verified_install("fixture-mod", mods_root=str(root))["requires_restart"]
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    "operation,stop_after,expected",
+    [
+        ("new", "target", None),
+        ("upgrade", "backup", "old"),
+        ("upgrade", "receipt", "new"),
+        ("activate", "target", "old"),
+    ],
+)
+def test_publication_recovers_after_process_exit(
+    signed_mod, tmp_path, operation, stop_after, expected
+):
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    from app.infrastructure.mods import trusted_keys
+
+    root, install = signed_mod
+    if operation != "new":
+        install("1", "old")
+    if operation == "activate":
+        install("2", "new", loaded=True)
+    source = tmp_path / "new-source"
+    source.mkdir()
+    manifest = {"id": "fixture-mod", "name": "Fixture", "version": "2"}
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    (source / "logic.py").write_text("new")
+    package = ModPackage(str(source)).create_package(
+        str(tmp_path / "new-package"),
+        include_signature=True,
+        private_key=str(tmp_path / "test-key.pem"),
+    )
+    public = tmp_path / "public.pem"
+    public.write_bytes(
+        trusted_keys.load_trusted_public_keys()[0].public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    worker = textwrap.dedent("""
+        import json, os, sys
+        from pathlib import Path
+        from app.infrastructure.mods import install_receipts as installs
+        root, source, package = map(Path, sys.argv[1:4])
+        op, point = sys.argv[4:]
+        state = root / ".install-receipts" / "fixture-mod"
+        replace = os.replace
+        def crash_after_rename(src, dst):
+            replace(src, dst)
+            dest = Path(dst)
+            if ((point == "target" and dest == root / "fixture-mod")
+                or (point == "backup" and dest.parent == state and dest.name.startswith("previous-"))
+                or (point == "receipt" and dest == state / "receipt.json")):
+                os._exit(91)
+        os.replace = crash_after_rename
+        if op == "activate":
+            installs.activate_pending_install("fixture-mod", mods_root=str(root))
+        else:
+            installs.install_extracted(mods_root=str(root), extracted_root=str(source),
+                manifest=json.loads((source / "manifest.json").read_text()), package_path=str(package),
+                verify_signature=True, was_loaded=False, owner_scope="tenant:1")
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", worker, str(root), str(source), package, operation, stop_after],
+        env={**os.environ, "XCAGI_MOD_PUBLIC_KEY": str(public)},
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=30,
+    )
+    assert result.returncode == 91
+    if stop_after == "backup":
+        from app.infrastructure.mods.mod_manager import ModManager
+
+        # The live directory is temporarily absent, so discovery must first recover it.
+        assert "fixture-mod" in ModManager(mods_root=str(root)).load_all_mods()
+    else:
+        receipts.recover_before_discovery(str(root))
+    receipts.recover_before_discovery(str(root))
+    current = receipts.read_verified_install("fixture-mod", mods_root=str(root))
+    active = root / "fixture-mod"
+    if expected is None:
+        assert not active.exists() and current is None
+    else:
+        assert (active / "logic.py").read_text() == expected
+        assert current["package_version"] == (
+            "1" if operation == "upgrade" and stop_after == "backup" else "2"
+        )
+        assert current["requires_restart"] == (operation == "activate")
+    assert not (root / ".install-receipts/fixture-mod/.publishing.json").exists()

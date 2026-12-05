@@ -5,11 +5,32 @@ import stat
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from threading import local
 from typing import Iterator
+
+_bundle_owners = local()
 
 
 @contextmanager
-def state_lock(directory: Path) -> Iterator[None]:
+def reserve_bundle_member(directory: Path) -> Iterator[None]:
+    """Reserve the existing receipt lock across preflight recheck, apply and undo."""
+    key = (os.getpid(), directory.resolve())
+    with state_lock(directory):
+        previous = getattr(_bundle_owners, "keys", ())
+        _bundle_owners.keys = (*previous, key)
+        try:
+            yield
+        finally:
+            _bundle_owners.keys = previous
+
+
+@contextmanager
+def state_lock(directory: Path, *, join_caller: bool = False) -> Iterator[None]:
+    key = (os.getpid(), directory.resolve())
+    held = getattr(_bundle_owners, "held", ())
+    if key in getattr(_bundle_owners, "keys", ()) or (join_caller and key in held):
+        yield
+        return
     path = directory / ".state.lock"
     if path.is_symlink():
         raise OSError("Invalid Mod state lock")
@@ -38,9 +59,11 @@ def state_lock(directory: Path) -> Iterator[None]:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _bundle_owners.held = (*held, key)
         try:
             yield
         finally:
+            _bundle_owners.held = held
             handle.seek(0)
             if sys.platform == "win32":
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)

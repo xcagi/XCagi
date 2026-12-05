@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.application.mod_update_discovery import private_release_digest
 from app.application.private_mod_delivery_artifacts import DeliveryRemoteError
 from app.fastapi_routes.mod_store_routes import ModStoreSimpleResponse, _request_payload
 from app.fastapi_routes.private_mod_delivery_context import (
@@ -122,6 +123,7 @@ async def mod_store_private_delivery(request: Request) -> ModStoreSimpleResponse
                 "latest_version": latest_version,
                 "update_available": bool(
                     not integrated
+                    and private_release_digest(remote)
                     and latest_version
                     and is_newer_version(latest_version, local_version)
                 ),

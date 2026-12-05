@@ -27,6 +27,68 @@ jobs:
       - run: python -m pip install 'PyYAML==6.0.3'
       - run: python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
       - run: python scripts/dev/docs_ssot_lint.py --strict
+  mod-ecosystem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Check out the pinned store contract
+        uses: actions/checkout@v4
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          persist-credentials: false
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/modstore_server
+            成都修茈科技有限公司/MODstore_deploy/modman
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Install the locked employee frontend compiler
+        run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - name: Verify Mod store and rollback controls
+        run: npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
+        working-directory: xc/frontend
+      - name: Use the current host packager at the store build path
+        run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
+      - name: Verify signed Mod lifecycle and store receipts
+        env:
+          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
+        run: >-
+          uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
+          tests/release_gate/test_wave2_scaffold.py
+          tests/test_dev/test_build_mod.py
+          tests/test_infrastructure/test_mod_install_receipts.py
+          tests/test_infrastructure/test_mod_runtime_lifecycle.py
+          tests/test_infrastructure/test_mod_bundle_lifecycle.py
+          tests/test_deep_mods/test_mod_http_uninstall.py
+          tests/test_deep_mods/test_mod_rollback.py
+          tests/test_deep_mods/test_mod_uninstall_authorization.py
+          tests/test_application/test_mod_update_discovery.py
+          tests/test_application/test_mod_delivery_receipt_outbox.py
+          tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
+          tests/test_application/test_mod_store_sibling_contract.py
+          tests/test_deep_mods/test_private_employee_delivery.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mod-ecosystem-junit
+          path: ${{ runner.temp }}/mod-ecosystem.xml
+          if-no-files-found: warn
   runtime-contracts:
     runs-on: ubuntu-latest
     services:

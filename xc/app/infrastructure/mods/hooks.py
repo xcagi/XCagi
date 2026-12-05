@@ -3,18 +3,38 @@ Mod Hook System - Event subscription and trigger mechanism
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import RLock
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 
+_registering_mod: ContextVar[str | None] = ContextVar("registering_hook_mod", default=None)
+
+
+@contextmanager
+def registering_mod_hooks(mod_id: str) -> Iterator[None]:
+    token = _registering_mod.set(mod_id)
+    initialized = False
+    try:
+        yield
+        initialized = True
+    finally:
+        _registering_mod.reset(token)
+        if not initialized:
+            get_hook_manager().unsubscribe_mod(mod_id)
+
+
 class HookManager:
     _instance = None
 
     def __init__(self):
-        self._subscribers: dict[str, list[Callable]] = {}
+        self._subscribers: dict[str, list[tuple[str | None, Callable]]] = {}
+        self._lock = RLock()
 
     @classmethod
     def get_instance(cls) -> "HookManager":
@@ -22,42 +42,51 @@ class HookManager:
             cls._instance = cls()
         return cls._instance
 
-    def subscribe(self, event: str, handler: Callable) -> None:
-        if event not in self._subscribers:
-            self._subscribers[event] = []
-        self._subscribers[event].append(handler)
-        logger.debug("Hook subscribed: %s -> %s", event, handler.__name__)
+    def subscribe(self, event: str, handler: Callable, *, mod_id: str | None = None) -> None:
+        with self._lock:
+            subscribers = self._subscribers.setdefault(event, [])
+            mod_id = mod_id or _registering_mod.get()
+            entry = (mod_id, handler)
+            if mod_id is None or entry not in subscribers:
+                subscribers.append(entry)
 
     def unsubscribe(self, event: str, handler: Callable) -> None:
-        if event in self._subscribers:
-            try:
-                self._subscribers[event].remove(handler)
-                logger.debug("Hook unsubscribed: %s -> %s", event, handler.__name__)
-            except ValueError:
-                pass
+        with self._lock:
+            subscribers = self._subscribers.get(event, [])
+            for index, (_, callback) in enumerate(subscribers):
+                if callback == handler:
+                    subscribers.pop(index)
+                    break
+
+    def unsubscribe_mod(self, mod_id: str) -> None:
+        with self._lock:
+            for event, entries in list(self._subscribers.items()):
+                remaining = [entry for entry in entries if entry[0] != mod_id]
+                if remaining:
+                    self._subscribers[event] = remaining
+                else:
+                    del self._subscribers[event]
 
     def trigger(self, event: str, *args, **kwargs) -> None:
-        if event not in self._subscribers:
-            return
-
-        for handler in self._subscribers[event]:
+        with self._lock:
+            subscribers = tuple(self._subscribers.get(event, ()))
+        for _, handler in subscribers:
             try:
                 handler(*args, **kwargs)
             except RECOVERABLE_ERRORS as e:
                 logger.error("Hook handler failed: %s -> %s: %s", event, handler.__name__, e)
 
     def list_subscribers(self, event: str) -> list[str]:
-        if event not in self._subscribers:
-            return []
-        return [h.__name__ for h in self._subscribers[event]]
+        with self._lock:
+            return [handler.__name__ for _, handler in self._subscribers.get(event, ())]
 
 
 def get_hook_manager() -> HookManager:
     return HookManager.get_instance()
 
 
-def subscribe(event: str, handler: Callable) -> None:
-    get_hook_manager().subscribe(event, handler)
+def subscribe(event: str, handler: Callable, *, mod_id: str | None = None) -> None:
+    get_hook_manager().subscribe(event, handler, mod_id=mod_id)
 
 
 def trigger(event: str, *args, **kwargs) -> None:

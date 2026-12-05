@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from heapq import heappop, heappush
 
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_BUNDLE, normalize_artifact
+from ..hooks import get_hook_manager, registering_mod_hooks
 from ..manifest import ModMetadata
 from ..registry import ModRegistry
 from .ports import (
@@ -20,6 +23,32 @@ from .ports import (
     RecordFailure,
     TrustedChild,
 )
+
+
+def _dependency_order(mods: list[ModMetadata]) -> Iterator[ModMetadata]:
+    """Visit providers before consumers. Leave unresolved cycles for normal admission checks."""
+    ordered = sorted(mods, key=lambda mod: (not mod.primary, mod.id.lower()))
+    by_id = {mod.id: mod for mod in ordered}
+    rank = {mod.id: index for index, mod in enumerate(ordered)}
+    graph = TopologicalSorter(
+        {
+            mod.id: [dep for dep in mod.dependencies if dep != "xcagi" and dep in by_id]
+            for mod in ordered
+        }
+    )
+    try:
+        graph.prepare()
+    except CycleError:
+        # Independent components can still be drained via get_ready()/done().
+        pass
+    ready: list[int] = []
+    while graph.is_active():
+        for mid in graph.get_ready():
+            heappush(ready, rank[mid])
+        mid = ordered[heappop(ready)].id
+        yield by_id.pop(mid)
+        graph.done(mid)
+    yield from by_id.values()
 
 
 @dataclass(frozen=True)
@@ -122,11 +151,12 @@ class ModLifecycle:
             return False
         try:
             effective_id = (metadata.id or mod_id).strip()
-            self._ports.backend(effective_id, mod_path, metadata)
-            registry.register_mod(metadata)
             from app.infrastructure.mods.install_receipts import mark_runtime_loaded
 
-            mark_runtime_loaded(effective_id, mods_root=self._state.mods_root)
+            with registering_mod_hooks(effective_id):
+                self._ports.backend(effective_id, mod_path, metadata)
+                mark_runtime_loaded(effective_id, mods_root=self._state.mods_root)
+                registry.register_mod(metadata)
             if effective_id not in self._state._loaded_mods:
                 self._state._loaded_mods.append(effective_id)
             self._ports.logger.info(
@@ -159,12 +189,11 @@ class ModLifecycle:
                         try:
                             self._ports.init(init_fn, mod_id=mod_id)
                         except TypeError as exc:
-                            self._ports.logger.warning(
-                                "mod init hook %s for %s failed: %s",
-                                metadata.backend_init,
-                                mod_id,
-                                exc,
-                            )
+                            # Signature adaptation occurs before the call. A TypeError
+                            # from initialization must fail admission and clear its hooks.
+                            raise ValueError(
+                                f"Mod {mod_id} init hook {metadata.backend_init} failed: {exc}"
+                            ) from exc
             except RECOVERABLE_ERRORS as e:
                 self._ports.logger.error(
                     "Failed to load backend entry for %s: %s", mod_id, e, exc_info=True
@@ -180,6 +209,7 @@ class ModLifecycle:
                 instance.cleanup()
             except BOUNDARY_ERRORS as e:
                 self._ports.logger.error("Error cleaning up mod %s: %s", mod_id, e)
+        get_hook_manager().unsubscribe_mod(mod_id)
         registry.unregister_mod(mod_id)
         if mod_id in self._state._loaded_mods:
             self._state._loaded_mods.remove(mod_id)
@@ -193,13 +223,15 @@ class ModLifecycle:
         return True
 
     def load_all(self) -> list[str]:
+        from app.infrastructure.mods.install_receipts import recover_before_discovery
+
+        recover_before_discovery(self._state.mods_root)
         self._state._recent_load_failures = []
         self._state._blueprint_failures = []
         mods = self._ports.scan()
-        mods.sort(key=lambda m: (not m.primary, (m.id or "").lower()))
         self._ports.logger.info("[ModManager] load_all_mods: scanned %s mods", len(mods))
         loaded: list[str] = []
-        for metadata in mods:
+        for metadata in _dependency_order(mods):
             try:
                 from app.enterprise.mod_entitlements import is_mod_visible_for_enterprise
 
@@ -221,7 +253,7 @@ class ModLifecycle:
                     self._ports.record(
                         metadata.id,
                         "dependencies",
-                        "load_all 阶段依赖未满足（可能需先加载其他 mod）",
+                        "依赖未满足（未加载、版本不匹配或循环依赖）",
                     )
                     continue
             if self._ports.load(metadata.id):

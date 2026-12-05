@@ -733,3 +733,94 @@ def test_state_lock_rejects_symlink_target(tmp_path):
     with pytest.raises(OSError):
         with state_lock(tmp_path):
             pass
+
+
+def test_signed_uninstall_releases_owner_and_removes_private_archives(
+    uninstall_client, signed_runtime_mod, isolated_manager
+):
+    from app.infrastructure.mods.install_receipts import read_verified_install
+
+    target = signed_runtime_mod.install()
+    state = signed_runtime_mod.root / ".install-receipts" / target.name
+    response = uninstall_client.delete(
+        f"/api/mods/{target.name}", headers=_authenticated(uninstall_client, "mod-session-1")
+    )
+    assert response.json()["success"] is True
+    assert {path.name for path in state.iterdir()} == {".state.lock"}
+    signed_runtime_mod.install(owner="tenant:2")
+    assert read_verified_install(target.name)["owner_scope"] == "tenant:2"
+
+
+def test_pending_only_signed_install_can_be_removed_without_runtime_metadata(
+    uninstall_client, signed_runtime_mod, upload_manager
+):
+    target = signed_runtime_mod.install(loaded=True)
+    assert not target.exists()
+    response = uninstall_client.delete(
+        f"/api/mods/{target.name}", headers=_authenticated(uninstall_client, "mod-session-1")
+    )
+    assert response.json()["success"] is True
+    state = signed_runtime_mod.root / ".install-receipts" / target.name
+    assert {path.name for path in state.iterdir()} == {".state.lock"}
+
+
+def test_failed_signed_uninstall_restores_disk_and_can_be_retried(
+    uninstall_client, signed_runtime_mod, isolated_manager, monkeypatch
+):
+    from app.application import mod_uninstall
+    from app.infrastructure.mods.install_receipts import read_verified_install
+
+    target = signed_runtime_mod.install()
+    original = mod_uninstall.os.replace
+
+    def fail_at_receipt(source, destination):
+        if Path(source).name == "receipt.json":
+            raise OSError("simulated rename failure")
+        return original(source, destination)
+
+    headers = _authenticated(uninstall_client, "mod-session-1")
+    with monkeypatch.context() as patch:
+        patch.setattr(mod_uninstall.os, "replace", fail_at_receipt)
+        failed = uninstall_client.delete(f"/api/mods/{target.name}", headers=headers)
+    assert failed.status_code == 409
+    assert read_verified_install(target.name)["owner_scope"] == "tenant:1"
+    assert uninstall_client.delete(f"/api/mods/{target.name}", headers=headers).json()["success"]
+
+
+def test_new_process_recovers_interrupted_uninstall_before_owner_check(
+    uninstall_client, signed_runtime_mod, isolated_manager
+):
+    import subprocess
+    import sys
+
+    from app.infrastructure.mods.install_receipts import read_verified_install
+
+    target = signed_runtime_mod.install()
+    state = signed_runtime_mod.root / ".install-receipts" / target.name
+    script = """
+import os, sys
+from pathlib import Path
+from app.infrastructure.mods.state_lock import state_lock
+from app.infrastructure.mods.uninstall_state import retire_signed_install
+state, active = map(Path, sys.argv[1:])
+move = os.replace
+def interrupt(source, destination):
+    move(source, destination)
+    if source.name == 'receipt.json':
+        os._exit(67)
+os.replace = interrupt
+with state_lock(state):
+    retire_signed_install(state, active, lambda _: True)
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(state), str(target)])
+    assert result.returncode == 67
+    assert not target.exists()
+    response = uninstall_client.delete(
+        f"/api/mods/{target.name}", headers=_authenticated(uninstall_client, "mod-session-2")
+    )
+    assert response.status_code == 403
+    assert read_verified_install(target.name)["owner_scope"] == "tenant:1"
+    response = uninstall_client.delete(
+        f"/api/mods/{target.name}", headers=_authenticated(uninstall_client, "mod-session-1")
+    )
+    assert response.json()["success"] is True

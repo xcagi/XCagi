@@ -113,6 +113,10 @@
           {{ mod.uninstallationInProgress ? '卸载中...' : '卸载 MOD' }}
         </button>
 
+        <button v-if="rollbackOption" type="button" class="btn btn-lg btn-secondary" :disabled="rollingBack" @click="rollbackVersion">
+          {{ rollingBack ? '处理中…' : rollbackOption.cancel_pending ? `撤销待生效更新，保留 v${rollbackOption.to_version}` : `回滚到 v${rollbackOption.to_version}（重启后生效）` }}
+        </button>
+
         <button v-if="hasUpdate" class="btn btn-lg btn-warning" @click="$emit('update', mod)" :disabled="mod.updateInProgress">
           <i class="fa fa-refresh"></i>
           {{ mod.updateInProgress ? '更新中...' : '更新 MOD' }}
@@ -123,7 +127,7 @@
 </template>
 
 <script>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { appAlert } from '@/utils/appDialog'
 
@@ -135,12 +139,57 @@ export default {
       required: true,
     },
   },
-  emits: ['install', 'uninstall', 'update'],
-  setup(props) {
+  emits: ['install', 'uninstall', 'update', 'rolled-back'],
+  setup(props, { emit }) {
     const userRating = ref(0)
     const userComment = ref('')
     const statistics = ref(null)
     const ratings = ref([])
+
+    const rollbackOption = ref(null)
+    const rollingBack = ref(false)
+    const installedId = computed(() => props.mod.is_installed ? props.mod.pkg_id || props.mod.id : '')
+    let revision = 0
+
+    const loadRollback = async () => {
+      const read = ++revision
+      rollbackOption.value = null
+      if (!installedId.value) return
+      try {
+        const response = await apiFetch(`/api/mods/${encodeURIComponent(installedId.value)}/rollback`)
+        if (!response.ok) return
+        const { data } = await response.json()
+        if (read === revision && data?.from_version && data?.to_version && typeof data.cancel_pending === 'boolean') {
+          rollbackOption.value = data
+        }
+      } catch {
+        // Only display actions backed by the current authenticated host response.
+      }
+    }
+    watch(installedId, loadRollback, { immediate: true })
+
+    const rollbackVersion = async () => {
+      const id = installedId.value
+      const option = rollbackOption.value
+      if (!id || !option || rollingBack.value) return
+      rollingBack.value = true
+      try {
+        const query = new URLSearchParams({ from_version: option.from_version, to_version: option.to_version })
+        const response = await apiFetch(`/api/mods/${encodeURIComponent(id)}/rollback?${query}`, { method: 'POST' })
+        const result = await response.json()
+        if (response.ok && result.success) {
+          emit('rolled-back')
+          await appAlert(result.message)
+        } else {
+          await appAlert(typeof result.detail === 'string' ? result.detail : '回滚未完成，请刷新后重试')
+        }
+      } catch {
+        await appAlert('无法确认回滚结果，请刷新扩展状态')
+      } finally {
+        rollingBack.value = false
+        if (installedId.value === id) await loadRollback()
+      }
+    }
 
     const isDependencySatisfied = (depId) => {
       if (depId === 'xcagi') return true
@@ -211,6 +260,9 @@ export default {
       userComment,
       statistics,
       ratings,
+      rollbackOption,
+      rollingBack,
+      rollbackVersion,
       isDependencySatisfied,
       hasUpdate,
       formatDate,
