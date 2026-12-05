@@ -8,7 +8,10 @@ from typing import Any
 from uuid import uuid4
 
 from app.application.agent_orchestrator.business_action_ledger import canonical_hash
-from app.application.employee_runtime.loader import list_installed_pack_records
+from app.application.employee_runtime.loader import (
+    list_installed_pack_records,
+    verify_direct_python_pack_trust,
+)
 from app.db.models.neuro_event_log import NeuroEventLog
 from app.db.session import get_host_db
 from app.domain.employee.events import (
@@ -41,16 +44,70 @@ _SOURCE = "employee_trigger"
 EVENT_RECEIPT = "_employee_event_receipt"
 
 
-def _trigger_recipients(event_type: str, data: dict[str, Any]) -> dict[str, str]:
+def _eligible_binding(record: dict[str, Any]) -> TriggerBinding | None:
+    from app.mod_sdk.product_plane import (
+        automatic_employee_runtime_enabled,
+        employee_pack_allowed_in_runtime,
+    )
+
+    manifest = record.get("manifest") or {}
+    employee = str(record.get("pack_id") or manifest.get("id") or "").strip()
+    binding = TriggerBinding.from_manifest(employee, manifest)
+    if not employee or not binding.active:
+        return None
+    if not automatic_employee_runtime_enabled():
+        # Never enable control-plane employees or schedules in the enterprise plane.
+        if binding.required_autonomy_level is None or not employee_pack_allowed_in_runtime(
+            employee, manifest
+        ):
+            return None
+        pack_dir = record.get("pack_dir")
+        if not pack_dir or not verify_direct_python_pack_trust(pack_dir)[0]:
+            return None
+    return binding
+
+
+def _trigger_recipient_bindings(
+    event_type: str, data: dict[str, Any]
+) -> dict[str, tuple[str, TriggerBinding]]:
     target = str(data.get("employee_id") or data.get("target_employee") or "").strip()
     recipients = {}
     for record in list_installed_pack_records():
         manifest = record.get("manifest") or {}
         employee = str(record.get("pack_id") or manifest.get("id") or "").strip()
-        if employee and (not target or target == employee):
-            if event_type in TriggerBinding.from_manifest(employee, manifest).event_types:
-                recipients[employee] = canonical_hash(manifest)
+        if target and target != employee:
+            continue
+        binding = _eligible_binding(record)
+        if binding is not None and event_type in binding.event_types:
+            recipients[employee] = (canonical_hash(manifest), binding)
     return recipients
+
+
+def _trigger_recipients(event_type: str, data: dict[str, Any]) -> dict[str, str]:
+    return {
+        employee: digest
+        for employee, (digest, _) in _trigger_recipient_bindings(event_type, data).items()
+    }
+
+
+def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
+    if level is None:
+        return True  # Existing management-plane triggers keep their original contract.
+    from app.application.tenant_workspace_prefs import (
+        enforce_autonomy_for_actor,
+        workspace_life_identity,
+    )
+
+    try:
+        actor_id = int(context["user_id"])
+        identity = workspace_life_identity(actor_id)
+        if identity is None or str(identity.get("tenant_id")) != str(context["tenant_id"]):
+            return False
+        enforce_autonomy_for_actor(actor_id, required_level=level)
+    except RECOVERABLE_ERRORS as exc:
+        logger.info("employee autonomy admission denied (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 def bind_employee_event(
@@ -179,12 +236,9 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
         from app.infrastructure.auth.agent_mod_scope import validate_actor_context
         from app.infrastructure.tenant_scope import tenant_scope
         from app.infrastructure.workspace import workspace_root
-        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
-
         event_type = getattr(event, "event_type", "")
         if (
-            not automatic_employee_runtime_enabled()
-            or event_type not in binding.event_types
+            event_type not in binding.event_types
             or not _event_matches_employee(event, employee_id)
             or not isinstance(event.payload, dict)
         ):
@@ -212,15 +266,19 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
             if row is None:
                 return
             source = json.loads(row.payload)
+            current = _trigger_recipient_bindings(event_type, payload).get(employee_id)
             if (
                 source["event_digest"] != canonical_hash([event_type, payload])
                 or employee_id not in source["recipients"]
-                or _trigger_recipients(event_type, payload).get(employee_id)
-                != source["recipients"][employee_id]
+                or current is None
+                or current[0] != source["recipients"][employee_id]
             ):
                 return
             context = _original_trigger_context(source, db)
         if context is None or validate_actor_context(context):
+            return
+        # Re-read the installed policy, not the stale subscription or payload.
+        if not _autonomy_event_allowed(context, current[1].required_autonomy_level):
             return
         task = str(
             payload.get("task") or payload.get("message") or f"事件触发 remediation：{event_type}"
@@ -287,24 +345,7 @@ def refresh_employee_triggers(pack_id: str | None = None) -> dict[str, Any]:
     """扫描已安装员工包并（重新）注册 NeuroBus 触发订阅。"""
     from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
 
-    if not automatic_employee_runtime_enabled():
-        try:
-            from app.neuro_bus.bus import get_neuro_bus
-
-            bus = get_neuro_bus()
-            for employee_id in list(_ACTIVE_SUBSCRIPTIONS):
-                _unsubscribe_employee(bus, employee_id)
-        except RECOVERABLE_ERRORS:
-            pass
-        logger.info(
-            "enterprise client: employee event triggers are disabled by product-plane policy"
-        )
-        return {
-            "registered": [],
-            "active_employees": [],
-            "event_types": [],
-            "disabled_by_product_plane": True,
-        }
+    enterprise_plane = not automatic_employee_runtime_enabled()
     try:
         from app.neuro_bus.bus import get_neuro_bus
 
@@ -315,6 +356,7 @@ def refresh_employee_triggers(pack_id: str | None = None) -> dict[str, Any]:
 
     pid_filter = str(pack_id or "").strip()
     registered: list[dict[str, Any]] = []
+    active: set[str] = set()
 
     for pack in list_installed_pack_records():
         manifest = pack.get("manifest") or {}
@@ -325,8 +367,8 @@ def refresh_employee_triggers(pack_id: str | None = None) -> dict[str, Any]:
             continue
 
         _unsubscribe_employee(bus, eid)
-        binding = TriggerBinding.from_manifest(eid, manifest)
-        if not binding.active:
+        binding = _eligible_binding(pack)
+        if binding is None:
             continue
 
         subs: list[tuple[str, Any]] = []
@@ -348,13 +390,20 @@ def refresh_employee_triggers(pack_id: str | None = None) -> dict[str, Any]:
 
         if subs:
             _ACTIVE_SUBSCRIPTIONS[eid] = subs
+            active.add(eid)
             logger.info("employee triggers registered (event_count=%d)", len(subs))
 
-    return {
+    for eid in list(_ACTIVE_SUBSCRIPTIONS):
+        if (not pid_filter or eid == pid_filter) and eid not in active:
+            _unsubscribe_employee(bus, eid)
+    result = {
         "registered": registered,
         "active_employees": list(_ACTIVE_SUBSCRIPTIONS.keys()),
         "event_types": sorted({e for subs in _ACTIVE_SUBSCRIPTIONS.values() for e, _ in subs}),
     }
+    if enterprise_plane:
+        result["disabled_by_product_plane"] = not bool(_ACTIVE_SUBSCRIPTIONS)
+    return result
 
 
 def publish_employee_task_failed(
