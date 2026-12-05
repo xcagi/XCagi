@@ -12,7 +12,10 @@ def release_version(value: Any) -> tuple[int, ...] | None:
     match = _RELEASE.fullmatch(str(value or "").strip())
     if not match:
         return None
-    parts = tuple(int(part) for part in match[1].split("."))
+    try:
+        parts = tuple(int(part) for part in match[1].split("."))
+    except ValueError:
+        return None
     return parts + (0,) * (4 - len(parts))
 
 

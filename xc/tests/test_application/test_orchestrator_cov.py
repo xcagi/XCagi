@@ -358,6 +358,52 @@ def test_record_tool_usage_entry_already_set_returns_true():
     assert result is True
 
 
+@pytest.mark.parametrize(
+    "billing_status",
+    ["insufficient_balance", "market_debit_failed", "market_debit_pending"],
+)
+def test_record_tool_usage_entry_denial_survives_reentry(billing_status):
+    orch, _, _ = _make_orchestrator()
+    run = _make_run()
+    tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
+    billing_mod = MagicMock()
+    billing_mod.record_tool_usage.return_value = {
+        "usage_id": "uid_1",
+        "usage_key": "key_1",
+        "entry_type": "tool_call",
+        "billing_status": billing_status,
+        "billing_source": "market_wallet",
+        "cost_units": 5,
+        "wallet_debit": {"status": billing_status},
+    }
+    with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+        assert tool_call.metadata["billing_status"] == billing_status
+        run.status = "running"
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+    billing_mod.record_tool_usage.assert_called_once()
+    assert run.metadata["tool_usage_entry_count"] == 1
+
+
+def test_record_tool_usage_entry_storage_failure_blocks_reentry():
+    orch, _, _ = _make_orchestrator()
+    run = _make_run()
+    tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
+    billing_mod = MagicMock()
+    billing_mod.record_tool_usage.side_effect = sqlite3.OperationalError("database is locked")
+    with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+        assert tool_call.metadata["usage_ledger"]["status"] == "failed"
+        assert run.metadata["tool_usage_ledger_status"] == "failed"
+        run.status = "running"
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+    billing_mod.record_tool_usage.assert_called_once()
+
+
 # ---------------------------------------------------------------------------
 # Lines 552-554: wallet_debit is truthy → set metadata
 # ---------------------------------------------------------------------------

@@ -272,7 +272,8 @@ class TestCheckHelpers:
         ):
             from_url.return_value.ping.side_effect = ConnectionError("down")
             assert _check_redis()["status"] == "unhealthy"
-        from_url.assert_called_once_with(url)
+        from_url.assert_called_once_with(url, socket_connect_timeout=2, socket_timeout=2)
+        from_url.return_value.close.assert_called_once()
 
     def test_check_pgvector_disabled_no_url(self) -> None:
         from app.fastapi_routes.health_k8s import _check_pgvector

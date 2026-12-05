@@ -168,3 +168,42 @@ async def test_app_service_persist(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert plan["feature_count"] == 3
     assert latest_plan() is not None
     assert Path(tmp_path / "plans.jsonl").is_file()
+
+@pytest.mark.asyncio
+async def test_reflection_keeps_original_plan_immutable():
+    original = heuristic_quarterly_plan("风险核对", quarter="2026-Q4")
+    before = json.dumps(original.to_dict(), ensure_ascii=False)
+    revised = await StrategicPlanner().reflect_and_revise(original, critique="风险过高")
+    assert revised is not original
+    assert revised.features[-1].risk == "high"
+    assert json.dumps(original.to_dict(), ensure_ascii=False) == before
+
+    class BrokenChat:
+        async def chat(self, messages, **kwargs):
+            return "{}"
+
+    revised = await StrategicPlanner(chat=BrokenChat()).reflect_and_revise(
+        original, critique="补充指标"
+    )
+    assert revised.revisions[-1]["source"] == "llm_failed"
+    assert json.dumps(original.to_dict(), ensure_ascii=False) == before
+
+
+@pytest.mark.asyncio
+async def test_invalid_plan_request_preserves_latest(tmp_path, monkeypatch):
+    from app.application.autonomy.strategic_plan_app_service import (
+        build_quarterly_plan,
+        build_quarterly_plan_sync,
+        latest_plan,
+    )
+
+    monkeypatch.setenv("XCAGI_STRATEGIC_PLAN_LOG", str(tmp_path / "plans.jsonl"))
+    build_quarterly_plan_sync("原计划", quarter="2026-Q4")
+    original = latest_plan()
+    for arguments in ({"quarter": "2026-Q9"}, {"persist": "false"}, {"goal": 123}):
+        with pytest.raises(ValueError):
+            await build_quarterly_plan(use_llm=False, **arguments)
+        assert latest_plan() == original
+    with pytest.raises(ValueError):
+        build_quarterly_plan_sync(quarter="invalid")
+    assert latest_plan() == original

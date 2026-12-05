@@ -17,8 +17,9 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import tempfile
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from .backup_retention import (
     WEEKLY_MARKER,
     cleanup_local_backups,
 )
+from .db import quick_check_ok
 from .desktop_runtime_paths import ensure_desktop_dirs, is_desktop_mode
 from .migrate import backup_database
 
@@ -94,6 +96,9 @@ def stop_backup_scheduler(timeout: float = 5.0) -> None:
             return
         _stop_event.set()
         _thread.join(timeout=timeout)
+        if _thread.is_alive():
+            logger.warning("scheduler shutdown timed out; retaining worker ownership")
+            return
         _stop_event = None
         _thread = None
         logger.info("desktop backup scheduler stopped")
@@ -121,20 +126,28 @@ def _run_once(data_dir: str | os.PathLike[str] | None) -> None:
     dirs = ensure_desktop_dirs(data_dir)
     backups_dir = dirs["backups"]
 
-    if not _has_backup_today(backups_dir):
+    # Backup names are UTC timestamps (see migrate.backup_database).
+    now = datetime.now(UTC)
+    today = _valid_backups_today(backups_dir, now)
+    # Retry external copies of retained snapshots before new-backup retention.
+    _retry_external_backups(backups_dir)
+    if not today:
         version = os.environ.get("XCAGI_VERSION", "unknown")
         result = backup_database(data_dir, version=version)
         if result is not None:
             logger.info("scheduled backup created: %s", result.name)
+            today = [result]
             _sync_to_external(result)
-            # 周日额外复制一份为 weekly 备份（保留 4 周，灾备硬约束）。
-            if datetime.now().weekday() == 6:  # 0=Monday, 6=Sunday
-                weekly = _make_weekly_copy(result)
-                if weekly is not None:
-                    _sync_to_external(weekly)
         else:
             logger.warning("scheduled backup failed (see migrate.backup_database logs)")
 
+    # A failed weekly copy must not be masked by an existing daily snapshot.
+    if now.weekday() == 6 and today and not any(
+        _WEEKLY_MARKER in path.stem for path in today
+    ):
+        weekly = _make_weekly_copy(max(today, key=lambda path: path.name))
+        if weekly is not None:
+            _sync_to_external(weekly)
     _cleanup_old_backups(backups_dir, retention_days=_RETENTION_DAYS)
 
 
@@ -154,7 +167,7 @@ def _make_weekly_copy(daily_backup: Path) -> Path | None:
     )
     weekly_path = daily_backup.parent / weekly_name
     try:
-        shutil.copy2(daily_backup, weekly_path)
+        _copy_backup_atomic(daily_backup, weekly_path)
         logger.info("weekly backup created: %s", weekly_path.name)
         return weekly_path
     except OSError as exc:
@@ -174,26 +187,65 @@ def _sync_to_external(backup_file: Path) -> None:
     target_dir = Path(external).expanduser()
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(backup_file, target_dir / backup_file.name)
+        destination = target_dir / backup_file.name
+        if destination.exists():
+            if destination.resolve() == backup_file.resolve():
+                return
+            source_stat, target_stat = backup_file.stat(), destination.stat()
+            if (
+                source_stat.st_size == target_stat.st_size
+                and source_stat.st_mtime_ns == target_stat.st_mtime_ns
+            ):
+                return
+        _copy_backup_atomic(backup_file, destination)
         logger.info("backup synced to external: %s", target_dir / backup_file.name)
     except OSError as exc:
         # USB 未插入 / 权限不足 / 磁盘满 —— 仅警告，本地备份已成功
         logger.warning("external backup sync failed (non-fatal): %s", exc)
 
 
-def _has_backup_today(backups_dir: Path) -> bool:
-    """检查 backups/ 目录里是否有今天的定时备份。
+def _copy_backup_atomic(source: Path, destination: Path) -> None:
+    """Never publish a partially copied backup under its final filename."""
+    fd, name = tempfile.mkstemp(prefix=".backup-copy-", dir=destination.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        shutil.copy2(source, temporary)
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-    定时备份文件名格式：xcagi-{version}-{YYYYMMDDHHMMSS}.db
-    只看文件名里的日期前缀（YYYYMMDD），不看 mtime（mtime 可能被复制操作改）。
-    weekly 备份（含 weekly 标记）也算"今天的备份"，避免周日重复跑 daily。
-    """
-    today = datetime.now().strftime("%Y%m%d")
+
+def _retry_external_backups(backups_dir: Path) -> None:
+    if not (os.environ.get("XCAGI_EXTERNAL_BACKUP_DIR") or "").strip():
+        return
     for path in backups_dir.glob("xcagi-*.db"):
-        match = _BACKUP_STAMP_RE.match(path.name)
-        if match is not None and match.group("stamp").startswith(today):
-            return True
-    return False
+        if _BACKUP_STAMP_RE.fullmatch(path.name) and _valid_snapshot(path):
+            _sync_to_external(path)
+
+
+def _valid_snapshot(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0 and quick_check_ok(path)
+    except OSError:
+        return False
+
+
+def _valid_backups_today(backups_dir: Path, now: datetime) -> list[Path]:
+    today = now.strftime("%Y%m%d")
+    return [
+        path
+        for path in backups_dir.glob("xcagi-*.db")
+        if (match := _BACKUP_STAMP_RE.fullmatch(path.name))
+        and match.group("stamp").startswith(today)
+        and _valid_snapshot(path)
+    ]
+
+
+def _has_backup_today(backups_dir: Path) -> bool:
+    return bool(_valid_backups_today(backups_dir, datetime.now(UTC)))
 
 
 def _cleanup_old_backups(backups_dir: Path, retention_days: int) -> None:

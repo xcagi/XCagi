@@ -167,21 +167,29 @@ async def ops_strategic_plan(request: Request):
     gate = admin_routes._require_market_admin_session(request)
     if gate is not None:
         return gate
+    from app.application.autonomy.strategic_plan_app_service import (
+        build_quarterly_plan,
+        validate_plan_request,
+    )
+
     try:
         body = await request.json()
     except RECOVERABLE_ERRORS:
-        body = {}
+        return JSONResponse({"success": False, "message": "invalid JSON"}, status_code=400)
     if not isinstance(body, dict):
-        body = {}
-    from app.application.autonomy.strategic_plan_app_service import build_quarterly_plan
-
-    plan = await build_quarterly_plan(
-        body.get("goal"),
-        critique=body.get("critique"),
-        quarter=body.get("quarter"),
-        use_llm=bool(body.get("use_llm", True)),
-        persist=bool(body.get("persist", True)),
-    )
+        return JSONResponse({"success": False, "message": "JSON object required"}, status_code=400)
+    arguments = {
+        "goal": body.get("goal"),
+        "critique": body.get("critique"),
+        "quarter": body.get("quarter"),
+        "use_llm": body.get("use_llm", True),
+        "persist": body.get("persist", True),
+    }
+    try:
+        validate_plan_request(**arguments)
+    except ValueError as exc:
+        return JSONResponse({"success": False, "message": str(exc)}, status_code=400)
+    plan = await build_quarterly_plan(**arguments)
     return {"success": True, "data": plan}
 
 
