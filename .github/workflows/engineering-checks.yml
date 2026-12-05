@@ -137,6 +137,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q
           tests/test_desktop/test_run_fastapi_migrate_backup_gate.py
+          tests/test_desktop/test_desktop_runtime_cov.py
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
