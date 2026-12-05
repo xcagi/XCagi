@@ -186,7 +186,7 @@ def _trace_intent_test_run(
     payload: dict[str, Any],
     *,
     message: str,
-    body: dict[str, Any],
+    actor_context: dict[str, Any],
 ) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("run_id") or payload.get("agent_run_id"):
         return payload
@@ -205,12 +205,17 @@ def _trace_intent_test_run(
             },
             message=message,
             runtime_context={
+                **{
+                    k: actor_context[k]
+                    for k in ("user_id", "tenant_id", "mod_id")
+                    if k in actor_context
+                },
                 "route": "/api/ai/intent/test",
                 "source": "ai_intent_route",
                 "primary_intent": str(data.get("primary_intent") or ""),
                 "tool_key": str(data.get("tool_key") or ""),
             },
-            user_id=str(body.get("user_id") or body.get("userId") or "ai-intent-route"),
+            user_id=str(actor_context.get("user_id") or "ai-intent-route"),
             source="ai_intent_route",
             channel="intent_test_route",
             intent="intent_recognition",
@@ -311,15 +316,19 @@ def ai_chat_unified_batch_alias(request: Request, body: dict = Body(default_fact
 
 
 @router.post("/api/ai/intent/test")
-def ai_intent_test(body: dict = Body(default_factory=dict)):
+def ai_intent_test(request: Request, body: dict = Body(default_factory=dict)):
     from app.domain.app_pure.ai_chat_helpers import recognize_intents
+    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+        _runtime_context_with_authenticated_actor,
+    )
 
     message = body.get("message", "")
     if not message:
         return JSONResponse({"success": False, "message": "消息内容不能为空"}, status_code=400)
+    actor_context = _runtime_context_with_authenticated_actor(request, None)
     try:
         payload = {"success": True, "data": recognize_intents(message)}
-        return _trace_intent_test_run(payload, message=message, body=body or {})
+        return _trace_intent_test_run(payload, message=message, actor_context=actor_context)
     except RECOVERABLE_ERRORS:
         return JSONResponse(
             {"success": False, "message": "意图识别失败，请稍后重试"}, status_code=500
@@ -329,13 +338,7 @@ def ai_intent_test(body: dict = Body(default_factory=dict)):
 @router.get("/api/intent/health")
 def intent_health():
     try:
-        from app.application.facades.intent_facade import BertIntentClassifier
-
-        model_path = os.environ.get("INTENT_MODEL_PATH")
-        classifier = (
-            BertIntentClassifier(model_path=model_path) if model_path else BertIntentClassifier()
-        )
-        return {"status": "ok", "model_available": classifier.is_available()}
+        return {"status": "ok", "model_available": _bert_intent_classifier().is_available()}
     except RECOVERABLE_ERRORS as e:
         logger.error("intent health: %s", e)
         return JSONResponse(

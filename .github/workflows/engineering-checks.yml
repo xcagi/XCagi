@@ -232,6 +232,16 @@ jobs:
           tests/test_routes/test_admin_employee_admission.py
           tests/test_routes/test_private_employee_admission.py
           tests/test_domain
+      - name: Verify public intent routes and offline business routing
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_routes/test_ai_chat_helpers.py
+          tests/benchmarks/test_ai_title_routing.py
+          tests/test_routes/test_ai_chat.py
+          tests/test_mod_sdk/test_compat_facades.py
+          tests/test_phase54_routes.py
+          tests/test_services/test_bert_intent_service.py
+          tests/test_engines/test_bert_intent_cov.py
       - name: Run business scenarios and verify receipts
         run: |
           uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"

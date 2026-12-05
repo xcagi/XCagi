@@ -14,8 +14,16 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, cast
 
+from app.domain.context.current_request import current_tenant_id, get_current_request
 from app.domain.neuro.cognition.llm_port import get_llm_port
-from app.domain.shared_services.intent_slot_helpers import SLOT_DEFINITIONS, intent_messages
+from app.domain.shared_services.intent_slot_helpers import (
+    INTENT_DESCRIPTIONS,
+    SLOT_DEFINITIONS,
+    intent_messages,
+)
+from app.domain.shared_services.intent_slot_helpers import (
+    cn_to_number as cn_to_number,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.performance.cache_manager import get_intent_deepseek_cache
 
@@ -49,39 +57,6 @@ def _make_intent_cache_key(message: str) -> str:
     return hashlib.sha256(f"intent_deepseek:v1:{message.strip().lower()}".encode()).hexdigest()
 
 
-INTENT_DESCRIPTIONS = {
-    "shipment_generate": "生成发货单、开单、打单、做出货单",
-    "customers": "查看客户列表、购买单位、客户管理",
-    "products": "查看产品列表、产品规格、产品库",
-    "shipments": "查看发货记录、订单列表、出货记录",
-    "wechat_send": "发微信、发消息给客户",
-    "print_label": "打印标签、标签导出、商标打印、商标",
-    "upload_file": "上传文件、导入数据、解析Excel",
-    "materials": "原材料库存、材料库查询",
-    "shipment_template": "发货单模板、模板设置",
-    "template_extract": "提取模板、导出模板、提取Excel模板结构",
-    "excel_decompose": "分解Excel、提取词条、表头提取",
-    "business_docking": "业务对接、上传Excel、模板提取",
-    "template_preview": "模板预览、模板列表、模板管理",
-    "shipment_records": "出货记录、出货记录查询、出货记录导出",
-    "wechat": "微信联系人、联系人列表、联系人缓存",
-    "printer_list": "打印机列表、默认打印机",
-    "settings": "系统设置、系统信息、开机启动",
-    "tools_table": "工具表、工具能力列表",
-    "other_tools": "其他工具",
-    "ai_ecosystem": "AI生态、AI能力页",
-    "show_images": "查看图片、产品图片",
-    "show_videos": "查看视频",
-    "greet": "问候、打招呼",
-    "goodbye": "告别、再见",
-    "help": "请求帮助、功能介绍",
-    "negation": "否定指令、不要做某事",
-    "customer_export": "导出客户列表、导出Excel",
-    "customer_edit": "修改客户信息、修改设置",
-    "customer_supplement": "补充客户信息、添加联系人",
-}
-
-
 _INTENT_SCHEMA = {
     "type": "object",
     "required": ["intent"],
@@ -98,6 +73,10 @@ _MAX_INTENT_RESPONSE_CHARS = 32_768
 
 
 class DeepSeekIntentRecognizer:
+    _cache_key = staticmethod(_make_intent_cache_key)
+    _cache_fallback = True
+    _message_limit: int | None = _MAX_INTENT_MESSAGE_CHARS
+
     def __init__(
         self,
         api_key: str | None = None,
@@ -118,9 +97,17 @@ class DeepSeekIntentRecognizer:
         self, message: str, context: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
         """带槽位提取的意图识别（带缓存）"""
-        if len(message) > _MAX_INTENT_MESSAGE_CHARS:
+        if self._message_limit is not None and len(message) > self._message_limit:
             return self._fallback_result(message)
-        cache_key = None if context else _make_intent_cache_key(message)
+        port = get_llm_port()
+        shared = (
+            not context
+            and not self.api_key
+            and get_current_request() is None
+            and current_tenant_id() is None
+            and port.allows_shared_cache()
+        )
+        cache_key = self._cache_key(message) if shared else None
         cached = _intent_recognition_cache.get(cache_key) if cache_key else None
         if cached:
             logger.debug("DeepSeek intent cache hit")
@@ -129,9 +116,10 @@ class DeepSeekIntentRecognizer:
         logger.info("[INTENT_CACHE] 缓存未命中，需要调用 DeepSeek API")
 
         messages = intent_messages(message, context, INTENT_DESCRIPTIONS, SLOT_DEFINITIONS)
-        structured = await get_llm_port().complete_structured(
+        structured = await port.complete_structured(
             messages,
             schema=_INTENT_SCHEMA,
+            timeout_seconds=self.timeout,
             max_repairs=self.max_retries - 1,
             profile="intent",
             temperature=0.1,
@@ -142,7 +130,7 @@ class DeepSeekIntentRecognizer:
             if structured is None
             else self._normalize_intent_payload(structured, message)
         )
-        if cache_key:
+        if cache_key and (structured is not None or self._cache_fallback):
             _intent_recognition_cache.set(cache_key, result)
         return result
 
@@ -279,34 +267,7 @@ class DeepSeekIntentRecognizer:
 
         return normalized
 
-    def _cn_to_number(self, cn: str) -> int:
-        """中文数字转整数"""
-        cn_map = {
-            "零": 0,
-            "〇": 0,
-            "一": 1,
-            "二": 2,
-            "两": 2,
-            "三": 3,
-            "四": 4,
-            "五": 5,
-            "六": 6,
-            "七": 7,
-            "八": 8,
-            "九": 9,
-            "十": 10,
-        }
-        try:
-            if cn in cn_map:
-                return cn_map[cn]
-            result = 0
-            for char in cn:
-                if char in cn_map:
-                    result = result * 10 + cn_map[char]
-            return result if result > 0 else int(cn)
-        except RECOVERABLE_ERRORS:
-            digits = re.search(r"\d+", cn)
-            return int(digits.group()) if digits else 0
+    _cn_to_number = staticmethod(cn_to_number)
 
     def _fallback_result(self, message: str, raw_response: str = "") -> dict[str, Any]:
         return {
@@ -385,36 +346,6 @@ def get_deepseek_api_key() -> str:
     except RECOVERABLE_ERRORS:
         logger.debug("suppressed exception", exc_info=True)
     return ""
-
-
-def cn_to_number(cn: str) -> int:
-    """中文数字转整数"""
-    cn_map = {
-        "零": 0,
-        "〇": 0,
-        "一": 1,
-        "二": 2,
-        "两": 2,
-        "三": 3,
-        "四": 4,
-        "五": 5,
-        "六": 6,
-        "七": 7,
-        "八": 8,
-        "九": 9,
-        "十": 10,
-    }
-    try:
-        if cn in cn_map:
-            return cn_map[cn]
-        result = 0
-        for char in cn:
-            if char in cn_map:
-                result = result * 10 + cn_map[char]
-        return result if result > 0 else int(cn)
-    except RECOVERABLE_ERRORS:
-        digits = re.search(r"\d+", cn)
-        return int(digits.group()) if digits else 0
 
 
 # NEURO-DDD: 为 Services 层类添加 instrumentation

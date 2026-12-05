@@ -257,8 +257,11 @@ class TestCnToNumberDeep:
 
 class TestRecognizeAsyncDeep:
     @pytest.fixture
-    def recognizer(self) -> DeepSeekIntentRecognizer:
-        return DeepSeekIntentRecognizer(api_key="k", max_retries=2)
+    def recognizer(self):
+        from app.domain.context.current_request import tenant_scope
+
+        with tenant_scope(None):
+            yield DeepSeekIntentRecognizer(max_retries=2)
 
     async def test_recognize_cache_hit(
         self, recognizer: DeepSeekIntentRecognizer, monkeypatch: pytest.MonkeyPatch

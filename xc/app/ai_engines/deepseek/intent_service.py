@@ -1,77 +1,25 @@
-"""
-DeepSeek 意图识别服务 v2
+"""Public DeepSeek classifier contract over the shared structured intent recognizer."""
 
-支持意图组合识别：
-- 主意图识别
-- 槽位信息提取（单位、数量、规格、联系人等）
-- 复合意图理解
+from __future__ import annotations
 
-原始模块位于 app/services/deepseek_intent_service.py
-"""
+from typing import Any
 
-import logging
-from typing import Any, cast
-
-from app.domain.shared_services.intent_slot_helpers import SLOT_DEFINITIONS, intent_messages
+from app.domain.shared_services.deepseek_intent_service import DeepSeekIntentRecognizer
+from app.domain.shared_services.intent_slot_helpers import (
+    INTENT_DESCRIPTIONS as INTENT_DESCRIPTIONS,
+)
+from app.domain.shared_services.intent_slot_helpers import SLOT_DEFINITIONS as SLOT_DEFINITIONS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.performance.cache_manager import cache_key, get_intent_deepseek_cache
-
-logger = logging.getLogger(__name__)
+from app.utils.performance.cache_manager import cache_key
 
 
-_intent_recognition_cache = get_intent_deepseek_cache()
+class DeepseekIntentClassifier(DeepSeekIntentRecognizer):
+    _cache_fallback = False
+    _message_limit = None  # This public classifier accepts inputs up to the bound model's budget.
 
-INTENT_DESCRIPTIONS = {
-    "shipment_generate": "生成发货单、开单、打单、做出货单",
-    "customers": "查看客户列表、购买单位、客户管理",
-    "products": "查看产品列表、产品规格、产品库",
-    "shipments": "查看发货记录、订单列表、出货记录",
-    "wechat_send": "发微信、发消息给客户",
-    "print_label": "打印标签、标签导出、商标打印、商标",
-    "upload_file": "上传文件、导入数据、解析Excel",
-    "materials": "原材料库存、材料库查询",
-    "shipment_template": "发货单模板、模板设置",
-    "template_extract": "提取模板、导出模板、提取Excel模板结构",
-    "business_docking": "业务对接、上传Excel、模板提取",
-    "template_preview": "模板预览、模板列表、模板管理",
-    "shipment_records": "出货记录、出货记录查询、出货记录导出",
-    "wechat": "微信联系人、联系人列表、联系人缓存",
-    "printer_list": "打印机列表、默认打印机",
-    "settings": "系统设置、系统信息、开机启动",
-    "tools_table": "工具表、工具能力列表",
-    "other_tools": "其他工具",
-    "ai_ecosystem": "AI生态、AI能力页",
-    "excel_decompose": "分解Excel、提取词条、表头提取",
-    "show_images": "查看图片、产品图片",
-    "show_videos": "查看视频",
-    "greet": "问候、打招呼",
-    "goodbye": "告别、再见",
-    "help": "请求帮助、功能介绍",
-    "negation": "否定指令、不要做某事",
-    "customer_export": "导出客户列表、导出Excel",
-    "customer_edit": "修改客户信息、修改设置",
-    "customer_supplement": "补充客户信息、添加联系人",
-}
-
-
-class DeepseekIntentClassifier:
-    def __init__(
-        self,
-        api_key: str | None = None,
-        confidence_threshold: float = 0.5,
-        timeout: float = 30.0,
-        max_retries: int = 3,
-    ):
-        self.api_key = api_key
-        self.confidence_threshold = confidence_threshold
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self._client = None
-
-    def _get_api_key(self) -> str:
-        from app.domain.shared_services.deepseek_intent_service import get_deepseek_api_key
-
-        return self.api_key or get_deepseek_api_key()
+    @staticmethod
+    def _cache_key(message: str) -> str:
+        return cache_key("deepseek-classifier:v1", message)
 
     def load_model(self) -> bool:
         return True
@@ -79,60 +27,32 @@ class DeepseekIntentClassifier:
     async def recognize(
         self, message: str, context: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
-        key = None if context else cache_key("deepseek-classifier:v1", message)
-        cached = _intent_recognition_cache.get(key) if key else None
-        if cached:
-            return cast("dict[str, Any]", cached)
+        # Direct SDK imports can run outside the HTTP/worker bootstrap. Importing
+        # the provider registry wires the same structured port without model I/O.
+        from app.infrastructure.llm.providers import registry as _registry  # noqa: F401
 
-        messages = intent_messages(message, context, INTENT_DESCRIPTIONS, SLOT_DEFINITIONS)
-        from app.infrastructure.llm.invoke import chat_completion_openai_format
+        if self.max_retries <= 0:
+            return self._fallback_result(message)
+        try:
+            return await super().recognize(message, context)
+        except RECOVERABLE_ERRORS as exc:
+            # The shared port decides whether a transport can be retried. This
+            # public API returns its documented unknown result without redispatch.
+            return self._fallback_result(message, type(exc).__name__)
 
-        last_error = None
-        for attempt in range(self.max_retries):
-            try:
-                result_data = await chat_completion_openai_format(
-                    messages,
-                    temperature=0.1,
-                    max_tokens=300,
-                    profile="intent",
-                )
-                if not result_data or not result_data.get("choices"):
-                    raise ValueError("empty LLM response")
-                content = result_data["choices"][0]["message"]["content"]
+    def _normalize_intent_payload(
+        self, data: dict[str, Any], original_message: str
+    ) -> dict[str, Any]:
+        return {**data, "source": "deepseek"}
 
-                content = content.strip()
-                if content.startswith("```json"):
-                    content = content[7:]
-                if content.startswith("```"):
-                    content = content[3:]
-                if content.endswith("```"):
-                    content = content[:-3]
-                content = content.strip()
-
-                import json
-
-                result = json.loads(content)
-                result["source"] = "deepseek"
-                if key:
-                    _intent_recognition_cache.set(key, result)
-                return cast("dict[str, Any]", result)
-
-            except RECOVERABLE_ERRORS as e:
-                last_error = e
-                logger.warning("DeepSeek API 调用失败（第 %s 次）：%s", attempt + 1, e)
-                if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (attempt + 1))
-
+    def _fallback_result(self, message: str, raw_response: str = "") -> dict[str, Any]:
         return {
             "intent": "unk",
             "confidence": 0.0,
             "slots": {},
-            "reasoning": f"API 调用失败：{last_error}",
+            "reasoning": f"API 调用失败：{raw_response or '未获得可用的意图响应'}",
             "source": "deepseek",
         }
 
     def predict(self, text: str) -> dict[str, Any]:
         return {"intent": "unk", "confidence": 0.0, "source": "deepseek"}
-
-
-import asyncio

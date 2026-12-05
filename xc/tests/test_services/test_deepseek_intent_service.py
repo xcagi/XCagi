@@ -340,7 +340,10 @@ class TestNormalizeSlots:
 class TestRecognizeAsync:
     @pytest.fixture
     def recognizer(self):
-        return DeepSeekIntentRecognizer(api_key="k", confidence_threshold=0.5, max_retries=1)
+        from app.domain.context.current_request import tenant_scope
+
+        with tenant_scope(None):
+            yield DeepSeekIntentRecognizer(confidence_threshold=0.5, max_retries=1)
 
     async def test_recognize_cache_hit(self, recognizer):
         msg = "CACHE_HIT_UNIQUE_MESSAGE_001"

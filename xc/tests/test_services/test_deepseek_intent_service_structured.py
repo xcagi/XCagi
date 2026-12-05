@@ -80,3 +80,109 @@ async def test_non_http_entrypoints_wire_structured_completion(monkeypatch, entr
     assert result["intent"] == "shipment_generate"
     assert result["source"] == "deepseek"
     complete.assert_awaited_once()
+
+
+@pytest.mark.parametrize("engine_api", [False, True], ids=["domain", "engine"])
+@pytest.mark.asyncio
+async def test_request_scoped_clients_isolate_same_intent_without_caching_secrets(
+    monkeypatch, engine_api
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
+    from app.domain.context.current_request import tenant_scope
+    from app.domain.shared_services import deepseek_intent_service as domain
+    from app.infrastructure.llm.client import llm_client_scope
+    from app.utils.performance.cache_manager import LRUTTLCache
+
+    cache = LRUTTLCache()
+    monkeypatch.setattr(domain, "_intent_recognition_cache", cache)
+    subject = DeepseekIntentClassifier() if engine_api else DeepSeekIntentRecognizer()
+    calls = []
+    with tenant_scope(None):
+        for owner, intent in (("first", "products"), ("second", "customers")):
+            complete = Mock(return_value=_payload('{"intent":"' + intent + '","slots":{}}'))
+            client = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=complete))
+            )
+            with llm_client_scope(client, f"{owner}-model"):
+                result = await subject.recognize("上一步选中的内容")
+            assert result["intent"] == intent
+            complete.assert_called_once()
+            calls.append(complete.call_args.kwargs["model"])
+    assert calls == ["first-model", "second-model"] and len(cache) == 0
+
+
+@pytest.mark.parametrize("engine_api", [False, True], ids=["domain", "engine"])
+@pytest.mark.parametrize("reason", ["denial", "unknown", "refusal"])
+@pytest.mark.asyncio
+async def test_intent_recognizer_does_not_repeat_denied_or_uncertain_requests(engine_api, reason):
+    import httpx
+
+    from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
+
+    subject = (DeepseekIntentClassifier if engine_api else DeepSeekIntentRecognizer)(max_retries=3)
+    exceptions = {
+        "denial": httpx.HTTPStatusError(
+            "denied",
+            request=httpx.Request("POST", "https://example.invalid"),
+            response=httpx.Response(403),
+        ),
+        "unknown": httpx.ReadTimeout("response not received"),
+    }
+    if reason == "refusal":
+        provider = AsyncMock(return_value={"choices": [{"message": {"refusal": "declined"}}]})
+    else:
+        provider = AsyncMock(side_effect=exceptions[reason])
+    with patch("app.infrastructure.llm.invoke.chat_completion_openai_format", provider):
+        if engine_api or reason == "refusal":
+            result = await subject.recognize("识别一次", [{"role": "user", "content": "原任务"}])
+            assert result["intent"] == ("unk" if engine_api else None)
+        else:
+            with pytest.raises(type(exceptions[reason])):
+                await subject.recognize("识别一次", [{"role": "user", "content": "原任务"}])
+    provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("engine_api", [False, True], ids=["domain", "engine"])
+@pytest.mark.asyncio
+async def test_recognizer_deadline_cancels_the_original_model_call(engine_api):
+    import asyncio
+
+    from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
+
+    subject = (DeepseekIntentClassifier if engine_api else DeepSeekIntentRecognizer)(timeout=0.03)
+    cancelled = asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    with patch(
+        "app.infrastructure.llm.invoke.chat_completion_openai_format", AsyncMock(side_effect=hold)
+    ) as provider:
+        result = await asyncio.wait_for(subject.recognize("检查延时"), timeout=2)
+    assert result["intent"] == ("unk" if engine_api else None) and cancelled.is_set()
+    provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_public_classifier_preserves_raw_intent_fields_and_its_model_input_range():
+    from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
+
+    raw = '{"intent":"pack_custom","confidence":0.81,"slots":{"sku":"A1"},"review":["a","b"]}'
+    provider = AsyncMock(return_value=_payload(raw))
+    with patch("app.infrastructure.llm.invoke.chat_completion_openai_format", provider):
+        result = await DeepseekIntentClassifier().recognize("货" * 4097)
+        bounded = await DeepSeekIntentRecognizer().recognize("货" * 4097)
+    assert result == {
+        "intent": "pack_custom",
+        "confidence": 0.81,
+        "slots": {"sku": "A1"},
+        "review": ["a", "b"],
+        "source": "deepseek",
+    }
+    assert bounded["intent"] is None and provider.await_count == 1

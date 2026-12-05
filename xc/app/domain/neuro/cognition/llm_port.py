@@ -33,6 +33,7 @@ class LLMProviderSource:
     get_by_id: Callable[[str], Any]
     get_active: Callable[[], Any]
     complete_structured: Callable[..., Awaitable[dict[str, Any] | None]] | None = None
+    has_request_client: Callable[[], bool] | None = None
 
 
 _source: LLMProviderSource | None = None
@@ -53,6 +54,11 @@ class LLMPort:
 
     def __init__(self, default_provider: str | None = None) -> None:
         self._default_provider = default_provider
+
+    def allows_shared_cache(self) -> bool:
+        """Only an explicitly unscoped source can use process-wide public results."""
+        source = _source
+        return bool(source and source.has_request_client and not source.has_request_client())
 
     async def complete_structured(
         self, messages: list[dict[str, str]], **kwargs: Any

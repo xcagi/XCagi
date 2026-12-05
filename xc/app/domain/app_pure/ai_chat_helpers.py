@@ -197,7 +197,7 @@ def build_shipment_preview_response_dict(
 
 
 def recognize_intents(message: str) -> dict[str, Any]:
-    from app.domain.app_pure.intent_recognition_app import recognize_intents as _recognize
+    from app.domain.shared_services.intent_service import recognize_intents as _recognize
 
     result = _recognize(message)
     return {

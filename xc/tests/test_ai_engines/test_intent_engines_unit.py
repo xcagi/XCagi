@@ -92,6 +92,14 @@ class TestDeepseekIntentCache:
         assert cache.get("a") is None
 
 
+@pytest.fixture
+def public_intent_scope():
+    from app.domain.context.current_request import tenant_scope
+
+    with tenant_scope(None):
+        yield
+
+
 class TestDeepseekIntentClassifier:
     def test_constants_nonempty(self):
         assert "shipment_generate" in INTENT_DESCRIPTIONS
@@ -115,10 +123,10 @@ class TestDeepseekIntentClassifier:
         assert out["source"] == "deepseek"
 
     @pytest.mark.asyncio
-    async def test_recognize_cache_hit(self):
+    async def test_recognize_cache_hit(self, public_intent_scope):
         clf = DeepseekIntentClassifier()
         with patch(
-            "app.ai_engines.deepseek.intent_service._intent_recognition_cache"
+            "app.domain.shared_services.deepseek_intent_service._intent_recognition_cache"
         ) as mock_cache:
             mock_cache.get.return_value = {"intent": "greet", "confidence": 0.99}
             out = await clf.recognize("hi")
@@ -129,7 +137,7 @@ class TestDeepseekIntentClassifier:
     async def test_recognize_api_failure_returns_unk(self):
         clf = DeepseekIntentClassifier(api_key="k", max_retries=1)
         with patch(
-            "app.ai_engines.deepseek.intent_service._intent_recognition_cache"
+            "app.domain.shared_services.deepseek_intent_service._intent_recognition_cache"
         ) as mock_cache:
             mock_cache.get.return_value = None
             with patch(
@@ -205,21 +213,20 @@ class TestRasaNLUService:
 @pytest.mark.parametrize("use_domain_recognizer", [True, False], ids=["domain", "engine"])
 @pytest.mark.asyncio
 async def test_history_dependent_intents_do_not_share_the_public_message_cache(
-    monkeypatch, use_domain_recognizer
+    monkeypatch, use_domain_recognizer, public_intent_scope
 ):
     from unittest.mock import AsyncMock
 
     from app.ai_engines.deepseek import intent_service as engine
     from app.domain.shared_services import deepseek_intent_service as domain
 
-    module = domain if use_domain_recognizer else engine
     recognizer = (
         domain.DeepSeekIntentRecognizer()
         if use_domain_recognizer
         else engine.DeepseekIntentClassifier()
     )
     cache = LRUTTLCache()
-    monkeypatch.setattr(module, "_intent_recognition_cache", cache)
+    monkeypatch.setattr(domain, "_intent_recognition_cache", cache)
     targets = ["customers", "products", "help"]
     responses = [
         {"choices": [{"message": {"content": json.dumps({"intent": target, "slots": {}})}}]}
