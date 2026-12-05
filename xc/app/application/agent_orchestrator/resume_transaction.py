@@ -24,7 +24,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 )
 from app.application.agent_orchestrator.task_models import TaskControlCommand, tenant_id_of_run
 from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTaskExecutionRecord
-from app.domain.task_lifecycle.adapters import WAITING_STATES
+from app.domain.task_lifecycle.adapters import WAITING_STATES, execution_transition_allowed
 
 
 def _verified_xiaox_child_effects(db: Any, run: AgentRun, effects: list[str]) -> set[str]:
@@ -519,6 +519,11 @@ def resume_and_enqueue(
         )
         context = merge_runtime_context(run, runtime_context)
         next_status = resumed_run_status(run)
+        queue_state = "waiting_approval" if next_status == "waiting_user" else next_status
+        if execution is not None and not execution_transition_allowed(
+            str(execution.state), queue_state
+        ):
+            raise ApprovalGrantError("现有执行回执不允许恢复，请核对原任务")
         changed = (
             db.query(AgentRunRecord)
             .filter(
@@ -540,10 +545,16 @@ def resume_and_enqueue(
             action="resume",
             requested_by=principal_id,
         )
-        db.query(AgentTaskCommandRecord).filter(
-            AgentTaskCommandRecord.run_id == run_id,
-            AgentTaskCommandRecord.status == "requested",
-        ).update(
+        pending = db.query(AgentTaskCommandRecord).filter(
+            AgentTaskCommandRecord.run_id == run_id, AgentTaskCommandRecord.status == "requested"
+        )
+        # Control writers take the same run-row fence before publishing their intent.
+        if (
+            pending.filter(AgentTaskCommandRecord.action.in_(("pause", "cancel"))).first()
+            is not None
+        ):
+            raise ApprovalGrantError("原任务有待生效的暂停或取消指令")
+        pending.update(
             {AgentTaskCommandRecord.status: "superseded", AgentTaskCommandRecord.applied_at: now},
             synchronize_session=False,
         )
@@ -583,11 +594,6 @@ def resume_and_enqueue(
         if next_status == "queued":
             queue.enqueue_in_session(db, run, requested_by=principal_id)
         elif execution is not None:
-            from app.domain.task_lifecycle.adapters import execution_transition_allowed
-
-            queue_state = "waiting_approval" if next_status == "waiting_user" else next_status
-            if not execution_transition_allowed(str(execution.state), queue_state):
-                raise ApprovalGrantError("任务队列已结束，不能改回暂停")
             execution.state = queue_state
             execution.updated_at = now
     return run
