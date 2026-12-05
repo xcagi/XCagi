@@ -1,0 +1,119 @@
+name: Verify original backend shard receipts
+on:
+  push:
+    branches: [verification/backend-originals-dabfb6f3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Independently reconcile artifact digests and distinct original nodes
+        env:
+          READ_ACTIONS_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import collections
+          import hashlib
+          import io
+          import json
+          import os
+          import re
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          import zipfile
+          from pathlib import Path
+          
+          ROOT = "https://api.github.com/repos/xcagi/XCagi/"
+          SOURCE = "dabfb6f3a0c401fc5822972844929ac627ff075a"
+          OUT = Path(os.environ["RUNNER_TEMP"]) / "receipt"
+          OUT.mkdir(exist_ok=True)
+          def fetch(path):
+              req = urllib.request.Request(ROOT + path)
+              req.add_unredirected_header("Authorization", "Bearer " + os.environ["READ_ACTIONS_TOKEN"])
+              return urllib.request.urlopen(req, timeout=90).read()
+          
+          def junit_key(node):
+              path, left, params = node.partition("[")
+              split = path.split("::")
+              split[0] = split[0].removesuffix(".py").replace("/", ".")
+              split[-1] += left + params
+              return (".".join(split[:-1]), split[-1])
+          
+          groups = {}
+          all_failed = []
+          attempts = []
+          all_assigned = set()
+          files = set()
+          outcomes = collections.Counter()
+          extra_collection_skips = set()
+          for run in (47574428835, 47575064449):
+              index = json.loads(fetch("actions/runs/" + str(run) + "/artifacts?per_page=100"))
+              for artifact in index['artifacts']:
+                  aid = artifact['id']
+                  raw = fetch("actions/artifacts/" + str(aid) + "/zip")
+                  assert "sha256:" + hashlib.sha256(raw).hexdigest() == artifact["digest"]
+                  (OUT / (str(run)+"-"+str(aid)+".zip")).write_bytes(raw)
+                  with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                      assert z.testzip() is None and z.read("tested-commit.txt").decode().strip() == SOURCE
+                      rec = {"run": run, "artifact": aid, "name": artifact['name'], "digest": artifact['digest']}
+                      if "collection.json" not in z.namelist() or "full.xml" not in z.namelist():
+                          attempts.append(dict(rec, accepted=False, reason="no collection/JUnit"))
+                          continue
+                      c = json.loads(z.read("collection.json"))
+                      assigned = json.loads(z.read("assigned-nodes.json"))
+                      selected_files = set(z.read("assigned-files.txt").decode().splitlines())
+                      expected = collections.Counter(junit_key(n) for n in assigned)
+                      cases = list(ET.fromstring(z.read("full.xml")).iter("testcase"))
+                      raw_counts = collections.Counter()
+                      observed = collections.Counter()
+                      failed = []
+                      extras = []
+                      unknown = []
+                      for case in cases:
+                          key = (case.get("classname", ""), case.get("name", ""))
+                          state = next((t for t in ("error", "failure", "skipped") if case.find(t) is not None), "passed")
+                          if key not in expected:
+                              if key[0] == "" and state == "skipped" and case.find(state).get('message') == 'collection skipped':
+                                  extras.append(key[1])
+                                  continue
+                              unknown.append(key)
+                              continue
+                          raw_counts[state] += 1
+                          observed[key] += 1
+                          if state in ("failure", "error"):
+                              reason = case.find(state).get("message", "")[:260]
+                              failed.append({"class":key[0],"name":key[1],"state":state,"diagnostic":reason,"artifact":aid,"group":c["group"]})
+                      missing = expected - observed
+                      rec.update(group=c["group"],assigned=c["assigned_tests"],raw_cases=len(cases),assigned_outcomes=dict(raw_counts),missing=sum(missing.values()),unassigned_unexpected=len(unknown),extra_collection_skips=extras)
+                      rec["accepted"] = not missing and not unknown and len(assigned) == c["assigned_tests"]
+                      attempts.append(rec)
+                      if not rec["accepted"]:
+                          continue
+                      assert c["group"] not in groups, c["group"]
+                      assert len(assigned) == len(set(assigned)) and not (set(assigned) & all_assigned)
+                      assert not (selected_files & files)
+                      all_assigned.update(assigned)
+                      files.update(selected_files)
+                      groups[c["group"]]=rec
+                      all_failed.extend(failed)
+                      extra_collection_skips.update(extras)
+                      outcomes.update(raw_counts)
+          summary={"source":SOURCE,"repo_id":1484367460,"planned_groups":8,"planned_nodes":56718,"planned_nonempty_modules":2144,"completed_groups":sorted(groups),"assigned_distinct_nodes":len(all_assigned),"assigned_distinct_files":len(files),"assigned_junit_outcomes":dict(outcomes),"failed_distinct_nodes":len({(i["class"], i["name"]) for i in all_failed}),"extra_collection_skipped_modules":sorted(extra_collection_skips),"all_disjoint_nodes_verified":len(groups)==8 and len(all_assigned)==56718 and len(files)==2144,"attempts":attempts}
+          if len(groups)==8: assert summary["all_disjoint_nodes_verified"]
+          (OUT/"summary.json").write_text(json.dumps(summary,indent=2))
+          (OUT/"failed-nodes.json").write_text(json.dumps(all_failed,indent=2))
+          print("VERIFIED_SUITE_SUMMARY",json.dumps({k:v for k,v in summary.items() if k!="attempts"},separators=(",",":")))
+          for group,rec in sorted(groups.items()):
+              print("VERIFIED_GROUP", group, rec["artifact"], rec["digest"], rec["assigned_outcomes"])
+          print("TOP_FAILED_MODULES",json.dumps(collections.Counter(i["class"].split(".Test")[0] for i in all_failed).most_common(35)))
+          
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-backend-originals-dabfb6f3
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 30
