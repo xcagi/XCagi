@@ -72,7 +72,6 @@ domains:
       - xc/mobile-flutter-poc/lib/src/api/mobile_api.dart#versionName
       - xc/config/download_release.json#marketing_version
       - xc/config/release_train.json#product_version
-      - 成都修茈科技有限公司/xc/config/release_train.json#product_version
       - xc/assets/contracts/openapi.json#info.version
       - xc/setup.iss#MyAppVersion
       - xc/tools/XcagiDownloader/Models/AppSettings.cs#fallback-version

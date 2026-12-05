@@ -1,0 +1,7 @@
+# XCagi CI SSOT
+
+XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.github/workflows/` 保存迁入的工作流源，GitHub 不会从该目录调度。
+
+[原仓 CI SSOT](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/CI_SSOT.md#共享工程状态与-pr-生命周期) 用于追溯迁入规则，原仓部署和共享台账仍归 XCMAX 管理。
+
+XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。

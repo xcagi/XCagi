@@ -723,6 +723,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="三产品线统一控制面生成器")
     parser.add_argument("command", choices=("generate", "check"))
     args = parser.parse_args()
+    if not CAPABILITY_BUILDER.is_file():
+        parser.exit(1, "产品线完整校验需要官网工程的能力证据生成器，请在含官网工程的集成检出运行。\n")
     return generate() if args.command == "generate" else check()
 
 
