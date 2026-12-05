@@ -12,11 +12,11 @@
 | **XCAGI 稳定产品版本** | `1.0.0.7` | 对外版本、发布目录、下载清单、Windows 文件/产品版本、Python/FastAPI、Android / HarmonyOS `versionName` |
 | **工具链兼容版本** | `1.0.0` | npm/Electron、Dart/Flutter、iOS/macOS `MARKETING_VERSION` |
 
-Windows 候选使用四段产品版本 `1.0.0.7`。每次构建以源码 SHA、安装包摘要和 Actions 回执识别。同版历史交付、真机验收与正式发布可在[产品版本与交付状态说明](docs/architecture/PRODUCT_VERSION_SSOT.md)中分别核对。npm、Electron、Dart pub 和 Apple 市场版本使用三段映射 `1.0.0`。
+Windows 候选使用上表四段产品版本。每次构建以源码 SHA、安装包摘要和 Actions 回执识别。同版历史交付、真机验收与正式发布可在[产品版本与交付状态说明](docs/architecture/PRODUCT_VERSION_SSOT.md)中分别核对。npm、Electron、Dart pub 和 Apple 市场版本自动取产品版本前三段；表中工具链版本为生成投影。
 
 ## 🔗 必须同步的锚点
 
-完整锚点以 [`verify_version_anchors.py`](scripts/dev/verify_version_anchors.py) 的 `ANCHORS` 为准，由 `version_sync.py --apply` 同步，禁止另维护重复版本表。独立子工程保留自己的包版本。
+完整锚点以 [`verify_version_anchors.py`](scripts/dev/verify_version_anchors.py) 的 `ANCHORS` 为准，由 `version_sync.py --apply` 同步。只编辑上表四段产品版本；工具链行、发布火车当前值、候选下载配置及桌面安装包名均为派生值。独立子工程保留自己的包版本。`build-info.json` 是构建身份回执，不随源码版本同步改写；必须由实际构建重新生成。已发布制品、Android 历史制品身份及历史验收记录保持原样。
 
 ## 🔒 稳定版规则（本文件即动态 SSOT）
 
