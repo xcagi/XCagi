@@ -196,7 +196,7 @@ def test_lock_failure_preserves_pending_and_executor(isolated, monkeypatch):
     pending(action_id)
     calls = []
     ledger.register_action_executor(
-        "test", lambda payload: calls.append(payload), action_id=action_id
+        "test", lambda payload: calls.append(payload) or {"ok": True}, action_id=action_id
     )
     with monkeypatch.context() as locked:
         locked.setattr(
@@ -241,3 +241,36 @@ def test_unverified_executor_receipt_never_completes_or_replays(isolated, receip
         action_id, success=True, approver="admin", outcome={"ok": True}
     )
     assert verified["state"] == "executed"
+    assert verified["execution_status"] == "executed"
+
+
+@pytest.mark.parametrize("error", [TimeoutError("lost reply"), RuntimeError("adapter fault")])
+def test_executor_exception_after_effect_requires_original_reconciliation(isolated, error):
+    action_id = str(uuid4())
+    pending(action_id)
+    effects = []
+
+    def execute(_):
+        effects.append(action_id)
+        raise error
+
+    row = ledger.resume_action(action_id, approver="admin", executor=execute)
+    assert row["state"] == "approved"
+    assert row["execution_status"] == "outcome_unknown"
+    assert ledger.get_action_state(action_id)["outcome"]["reconciliation_required"]
+    with pytest.raises(ledger.ApprovalStateError):
+        ledger.resume_action(action_id, approver="admin", executor=execute)
+    assert effects == [action_id]
+    verified = ledger.complete_action(
+        action_id, success=True, approver="admin", outcome={"ok": True}
+    )
+    assert verified["state"] == verified["execution_status"] == "executed"
+
+
+def test_explicit_failed_executor_receipt_can_settle_failure(isolated):
+    action_id = str(uuid4())
+    pending(action_id)
+    row = ledger.resume_action(
+        action_id, approver="admin", executor=lambda _: {"ok": False, "error": "refused"}
+    )
+    assert row["state"] == row["execution_status"] == "execution_failed"

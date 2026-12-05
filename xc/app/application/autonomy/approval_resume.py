@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterator, cast
 
 from app.domain.autonomy.audit_log import append_autonomy_audit
 from app.domain.autonomy.autonomy_guard import RiskDecision, evaluate_risk
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS
 from app.utils.process_lock import exclusive_file_lock
 
 _FHD_ROOT = Path(__file__).resolve().parents[3]
@@ -425,10 +425,13 @@ def resume_action(
                 "_approval": {"approver": actor, "approval_id": approval_id},
             }
         )
-    except RECOVERABLE_ERRORS:
-        logging.getLogger(__name__).exception("approved action execution failed")
-        outcome = {"ok": False, "error": "action_execution_failed"}
-        ok = False
+    except BOUNDARY_ERRORS:
+        # The executor boundary cannot know whether an exception occurred before
+        # or after a remote write. Keep the original claim for reconciliation.
+        logging.getLogger(__name__).exception("approved action execution outcome unknown")
+        return _record_unverified_outcome(
+            action_id, approval_id, {"error": "action_execution_interrupted"}
+        )
     else:
         outcome = raw_outcome if isinstance(raw_outcome, dict) else {"result": raw_outcome}
         flags = [outcome[key] for key in ("ok", "success") if key in outcome]
