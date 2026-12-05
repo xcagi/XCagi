@@ -15,11 +15,16 @@ import re
 from typing import TYPE_CHECKING, Any, cast
 
 from app.domain.context.current_request import current_tenant_id, get_current_request
+from app.domain.conversation.services.chinese_number import (
+    cn_to_number as parse_chinese_number,
+)
+from app.domain.conversation.services.chinese_number import quantity_token_with_unit
 from app.domain.neuro.cognition.llm_port import get_llm_port
 from app.domain.shared_services.intent_slot_helpers import (
     INTENT_DESCRIPTIONS,
     SLOT_DEFINITIONS,
     intent_messages,
+    parse_intent_quantity,
 )
 from app.domain.shared_services.intent_slot_helpers import (
     cn_to_number as cn_to_number,
@@ -28,27 +33,6 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.performance.cache_manager import get_intent_deepseek_cache
 
 logger = logging.getLogger(__name__)
-
-_QUANTITY_CHARS = frozenset("0123456789一二两三四五六七八九十零")
-
-
-def _quantity_before_tins(text: str) -> str | None:
-    """Return the first contiguous quantity immediately before 桶 in linear time."""
-    search_from = 0
-    while True:
-        bucket = text.find("桶", search_from)
-        if bucket < 0:
-            return None
-        start = bucket
-        while start and text[start - 1] in " \t\r\n":
-            start -= 1
-        end = start
-        while start and text[start - 1] in _QUANTITY_CHARS:
-            start -= 1
-        if start < end:
-            return text[start:end]
-        search_from = bucket + 1
-
 
 _intent_recognition_cache = get_intent_deepseek_cache()
 
@@ -165,9 +149,13 @@ class DeepSeekIntentRecognizer:
             value = str(value).strip()
 
             if key == "quantity_tins":
-                quantity = _quantity_before_tins(value) or _quantity_before_tins(message)
+                quantity = quantity_token_with_unit(value) or quantity_token_with_unit(message)
                 if quantity:
-                    normalized[key] = self._cn_to_number(quantity)
+                    count = parse_intent_quantity(quantity)
+                    if count is not None:
+                        normalized[key] = count
+                elif (count := parse_chinese_number(value)) is not None:
+                    normalized[key] = count
                 else:
                     digits = re.search(r"\d+", value)
                     normalized[key] = int(digits.group()) if digits else value
