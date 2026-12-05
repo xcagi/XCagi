@@ -534,6 +534,22 @@ def _portable_fallback_body(body: dict[str, Any]) -> bool:
     return portable(history)
 
 
+def _bound_remediation_request(body: dict[str, Any], route: ModelRoute, available: int) -> int:
+    """Bound a text request and its output before the durable reservation is admitted."""
+    if _portable_fallback_body(body):
+        # UTF-8 bytes give a conservative bound for byte-tokenized text and
+        # include the serialized tool declarations and message framing.
+        prompt_bound = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        if prompt_bound < available:
+            body["max_output_tokens"] = min(body["max_output_tokens"], available - prompt_bound)
+            return min(route.context_window, prompt_bound + body["max_output_tokens"])
+    # Media, remote references and encrypted provider state cannot be counted
+    # from their wire text. Their only qualified bound is the route window.
+    if route.context_window <= available:
+        return route.context_window
+    raise HTTPException(402, "Employee remediation token budget is insufficient")
+
+
 class _ModelCallLimitReached(Exception):
     """Raised inside a binding mutation so the refusal can be committed first."""
 
@@ -566,7 +582,7 @@ def _claim(
     verification_job: str = "",
     request_digest: str = "",
     inventory_job: str = "",
-    inventory_body: dict[str, Any] | None = None,
+    prepared_body: dict[str, Any] | None = None,
 ) -> tuple[Any, int]:
     from app.application.agent_orchestrator.task_context import ensure_run_trace
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
@@ -601,6 +617,26 @@ def _claim(
                 not verification_job or verification_job != expected_job
             ):
                 raise HTTPException(403, "Model request is not bound to the host verification task")
+            if metadata.get("model_reconciliation_required"):
+                raise HTTPException(409, "Previous model usage requires reconciliation")
+            calls = metadata.setdefault("model_requests", {})
+            if any(item.get("state") in {"reserved", "unknown"} for item in calls.values()):
+                raise HTTPException(409, "A model request is still in progress or unconfirmed")
+            from app.domain.employee.trigger_binding import (
+                event_model_budget_remaining,
+                event_repair_limits,
+            )
+
+            try:
+                patch_limit, _, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+                patch_reservation = 0
+                if patch_limit:
+                    available = event_model_budget_remaining(patch_limit, calls)
+                    if prepared_body is None:
+                        raise HTTPException(409, "Employee remediation request is missing")
+                    patch_reservation = _bound_remediation_request(prepared_body, route, available)
+            except ValueError as exc:
+                raise HTTPException(409, "Employee remediation budget requires reconciliation") from exc
             inventory_context: dict[str, Any] = {}
             if inventory_job or metadata.get("active_phase") == "goal_inventory":
                 from app.application.agent_runtime.goal_admission import inventory_request_context
@@ -611,16 +647,11 @@ def _claim(
 
                 try:
                     inventory_context = inventory_request_context(
-                        run, metadata, inventory_body or {}, inventory_job
+                        run, metadata, prepared_body or {}, inventory_job
                     )
                 except AgentRuntimeContractError as exc:
                     raise HTTPException(403, str(exc)) from exc
-                inventory_context["inventory_wire_digest"] = canonical_digest(inventory_body)
-            if metadata.get("model_reconciliation_required"):
-                raise HTTPException(409, "Previous model usage requires reconciliation")
-            calls = metadata.setdefault("model_requests", {})
-            if any(item.get("state") in {"reserved", "unknown"} for item in calls.values()):
-                raise HTTPException(409, "A model request is still in progress or unconfirmed")
+                inventory_context["inventory_wire_digest"] = canonical_digest(prepared_body)
             configured_calls = config.get("max_model_calls", route.max_model_calls)
             if (
                 type(configured_calls) is not int
@@ -660,6 +691,7 @@ def _claim(
             calls[request_id] = {
                 "state": "reserved",
                 "reserved_units": reserve,
+                **({"patch_token_reservation": patch_reservation} if patch_limit else {}),
                 "model": route.model,
                 "expected_response_model": route.response_model,
                 "gateway_kind": route.gateway_kind,
@@ -1502,7 +1534,7 @@ async def forward_responses(request: Request):
                     verification_job=verification_job,
                     request_digest=request_digest,
                     inventory_job=inventory_job,
-                    inventory_body=body if inventory_job else None,
+                    prepared_body=body,
                 )
             )
             claimed = True
