@@ -183,10 +183,16 @@ def test_withdraw_recovers_after_business_commit_without_repeating_business(
 
             monkeypatch.setattr(service, "_withdraw_knowledge", withdraw_knowledge)
         elif failure.startswith("persist_"):
-            original_persist = rag_service._repository._persist_locked
+            repository = rag_service._repository
+            original_persist = repository._persist_locked
+            document_id = batch["knowledge"]["match_ref"]
             calls = []
 
             def persist():
+                # On recovery, the vector projection can save the original document
+                # before the retry deletes it. Inject the fault only at deletion.
+                if document_id in repository.datasets["office-docking"].documents:
+                    return original_persist()
                 calls.append(1)
                 if len(calls) == 1:
                     if failure == "persist_after":
@@ -209,6 +215,9 @@ def test_withdraw_recovers_after_business_commit_without_repeating_business(
             monkeypatch.setattr(ais, "_save_ledger", save)
         with pytest.raises(OSError):
             service.withdraw(MagicMock(), tenant_id=42, owner_user_id=7, batch_id=batch["batch_id"])
+        if failure.startswith("persist_"):
+            committed = repository.read_committed_dataset("office-docking")
+            assert (document_id in committed["documents"]) is (failure == "persist_before")
         result = service.withdraw(
             MagicMock(), tenant_id=42, owner_user_id=7, batch_id=batch["batch_id"]
         )

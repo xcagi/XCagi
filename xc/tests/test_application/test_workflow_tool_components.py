@@ -228,6 +228,7 @@ def test_excel_read_actions_use_registered_contract_and_real_owned_upload(
 ):
     from app.application.agent_orchestrator.result_verification import summarize_verification
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     actor = owned_csv_capability.actor
     repo = owned_csv_capability.repo
@@ -258,10 +259,25 @@ def test_excel_read_actions_use_registered_contract_and_real_owned_upload(
     assert get_tool_action_spec("excel_analysis", "export").read_only is False
     verification = summarize_verification(run)
     assert verification["accepted"] is True
-    assert verification["steps"][0]["status"] == "not_required"
-    assert verification["independently_verified_steps"] == 0
-    assert verification["contract_only_steps"] == 1
     output = run.steps[0].output
+    if action in {"read", "query"}:
+        (step_report,) = verification["steps"]
+        assert step_report["status"] == "verified"
+        assert verification["independently_verified_steps"] == 1
+        assert verification["contract_only_steps"] == 0
+        (readback,) = [c for c in step_report["checks"] if c["source"] == "owned_workbook_readback"]
+        assert readback["status"] == "passed"
+        evidence = readback["evidence"]
+        assert evidence["source_sha256"] == owned_csv_capability.upload["sha256"]
+        assert evidence["verification_scope"] == "complete_returned_result"
+        assert evidence["business_fact_verified"] is True
+        assert evidence["verified_fields"] == sorted(output)
+        assert evidence["observed_sha256"] == evidence["current_sha256"] == canonical_digest(output)
+        assert output["data"]["source"]["file"] == params["file_path"]
+    else:
+        assert verification["steps"][0]["status"] == "not_required"
+        assert verification["independently_verified_steps"] == 0
+        assert verification["contract_only_steps"] == 1
     data = output["data"]
     if action == "read":
         assert data["records"] == [{"item": "paint", "count": 2}]
