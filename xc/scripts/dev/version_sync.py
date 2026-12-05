@@ -21,7 +21,6 @@ from scripts.dev.verify_version_anchors import (
     PRODUCT_VERSION,
     TOOLCHAIN_VERSION,
     _canonical_version,
-    _toolchain_version,
 )
 
 
@@ -36,7 +35,9 @@ def _replace_version_in_text(text: str, pattern: str, new_version: str) -> tuple
             return m.group(0)
         changed = True
         # 把 group(1) 替换为新版本，保留 group(0) 的前后缀
-        return m.group(0).replace(old, new_version)
+        start, end = m.span(1)
+        offset = m.start()
+        return m.group(0)[: start - offset] + new_version + m.group(0)[end - offset :]
 
     new_text = re.sub(pattern, _repl, text, count=1)
     return new_text, changed
@@ -56,10 +57,13 @@ def sync(
 ) -> int:
     """Preview or write anchors; an explicit override supersedes VERSION.md."""
     try:
-        product_version = override_version or _canonical_version()
-        toolchain_version = override_toolchain_version or (
-            _derive_toolchain_version(product_version) if override_version else _toolchain_version()
-        )
+        canonical = _canonical_version()
+        product_version = override_version or canonical
+        toolchain_version = _derive_toolchain_version(product_version)
+        if override_toolchain_version is not None and override_toolchain_version != toolchain_version:
+            raise ValueError("toolchain version must be derived from the product version")
+        if apply and product_version != canonical:
+            raise ValueError("edit VERSION.md before applying a new product version")
     except (FileNotFoundError, ValueError) as error:
         print(f"错误：无法解析目标版本：{error}", file=sys.stderr)
         return 2
