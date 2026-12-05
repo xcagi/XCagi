@@ -423,7 +423,8 @@ def repair_unknown_stamped_revision(
         stamped,
         target,
     )
-    backup_database(data_dir, version="pre-revfix")
+    if backup_database(data_dir, version="pre-revfix") is None:
+        raise RuntimeError("revision repair backup failed; refusing to restamp database")
     _restamp_direct(db, target)
     logger.warning(
         "alembic version restamped %s -> %s; upgrade will replay migrations from there",
