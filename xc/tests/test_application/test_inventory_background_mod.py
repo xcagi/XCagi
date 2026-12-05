@@ -210,7 +210,10 @@ def test_unreconciled_mod_database_preserves_enterprise_and_legacy_stock(tmp_pat
                     reserved_quantity=0,
                 )
             )
+        context["idempotency_key"] = "inventory-background:unreconciled-stock-in"
         monkeypatch.setenv("XCAGI_MOD_DATABASE_URL_PRIVATE_A", str(engines["archived_a"].url))
+        with pytest.raises(UnreconciledModDatabase):
+            db_mod.database_url_for_active_extension(str(engines["host"].url))
         with ThreadPoolExecutor(max_workers=1) as pool:
             with pytest.raises(UnreconciledModDatabase):
                 pool.submit(_stock_in, context).result(timeout=20)
