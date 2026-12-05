@@ -34,15 +34,9 @@ def test_response_evidence_requires_settled_original_runtime_request(metadata, e
     assert module._completed_model_requests(metadata) == expected
 
 
-@pytest.mark.parametrize(
-    "workflow_path",
-    [
-        ROOT / ".github/workflows/intent-benchmark.yml",
-        ROOT.parent / ".github/workflows/fhd-intent-benchmark.yml",
-    ],
-)
 @pytest.mark.parametrize("job_name", ["acceptance", "task-holdout"])
-def test_workflow_preserves_raw_evidence_and_uses_one_verification_gate(workflow_path, job_name):
+def test_workflow_preserves_raw_evidence_and_uses_one_verification_gate(job_name):
+    workflow_path = ROOT / ".github/workflows/intent-benchmark.yml"
     job = yaml.safe_load(workflow_path.read_text())["jobs"][job_name]
     steps = job["steps"]
     holdout = job_name == "task-holdout"
@@ -88,3 +82,54 @@ def test_workflow_preserves_raw_evidence_and_uses_one_verification_gate(workflow
         "xc/test_reports/task_benchmark_trial_*.jsonl",
     } <= set(paths)
     assert artifact["with"]["if-no-files-found"] == "error"
+
+
+@pytest.fixture
+def protected_holdout_steps():
+    path = ROOT.parent / ".github/workflows/task-holdout-real-model.yml"
+    workflow = yaml.safe_load(path.read_text())
+    return workflow["jobs"]["original-model-holdout"]["steps"]
+
+
+def test_protected_run_qualifies_then_executes_before_verifying(protected_holdout_steps):
+    steps = protected_holdout_steps
+    qualify = next(s for s in steps if s.get("id") == "qualify")
+    runner = next(s for s in steps if "tests/benchmarks/test_task_success.py" in s.get("run", ""))
+    verifier = next(s for s in steps if s.get("id") == "verify")
+    assert steps.index(qualify) < steps.index(runner) < steps.index(verifier)
+    for step in (qualify, runner, verifier):
+        assert step.get("if", "success()") == "success()"
+        assert not step.get("continue-on-error")
+    assert "--junitxml=test_reports/holdout-13x3-junit.xml" in runner["run"]
+    assert shlex.split(verifier["run"].splitlines()[0]) == [
+        "python",
+        "scripts/dev/verify_task_benchmark_evidence.py",
+        "--set",
+        "holdout",
+        "--minimum",
+        "1.0",
+    ]
+
+
+def test_protected_run_preserves_source_bound_raw_evidence_on_failure(protected_holdout_steps):
+    steps = protected_holdout_steps
+    verifier = next(s for s in steps if s.get("id") == "verify")
+    marker = next(s for s in steps if "holdout_13x3_status.json" in s.get("run", ""))
+    upload = next(s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@"))
+    assert steps.index(verifier) < steps.index(marker) < steps.index(upload)
+    assert marker["env"]["QUALIFICATION"] == "${{ steps.qualify.outcome }}"
+    assert marker["env"]["VERIFICATION"] == "${{ steps.verify.outcome }}"
+    assert marker["if"] == upload["if"] == "always()"
+    assert not upload.get("continue-on-error")
+    assert upload["with"]["if-no-files-found"] == "error"
+    name = upload["with"]["name"]
+    assert all(f"${{{{ github.{key} }}}}" in name for key in ("sha", "run_id", "run_attempt"))
+    assert {
+        "xc/test_reports/task_holdout_report.json",
+        "xc/test_reports/task_holdout_run_mode.json",
+        "xc/test_reports/task_benchmark_trial_*.jsonl",
+        "xc/test_reports/holdout_13x3_status.json",
+        "xc/test_reports/holdout_runtime_preflight.json",
+        "xc/test_reports/holdout_runtime_evidence/",
+        "xc/test_reports/holdout-13x3-junit.xml",
+    } <= set(upload["with"]["path"].splitlines())
