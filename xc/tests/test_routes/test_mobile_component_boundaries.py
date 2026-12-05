@@ -605,7 +605,7 @@ async def test_independent_worklists_preserve_real_tenant_filter(database, tenan
     port = _database_port(database)
     queries = MobileReadModels(MobileReadModelsPorts(database=port))
     component = WorklistRoutes(
-        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda: {}), _principal
+        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda request, user: {}), _principal
     )
     with tenant_scope(tenant):
         customers = _payload(await component.mobile_customers(1, 20, Principal()))

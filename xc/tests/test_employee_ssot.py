@@ -132,7 +132,11 @@ def test_mobile_employee_ssot_payload_matches_kotlin_dto():
     import app.fastapi_routes.mobile_api
     from app.fastapi_routes.mobile_api_extensions import _employee_ssot_payload
 
-    payload = _employee_ssot_payload()
+    from types import SimpleNamespace
+    from fastapi import Request
+
+    principal = SimpleNamespace(id=1, tier="admin", role="admin", tenant_id=None)
+    payload = _employee_ssot_payload(Request({"type": "http", "headers": []}), principal)
     assert {"schema_version", "admin", "enterprise", "contacts"} <= set(payload)
     assert len(payload["admin"]["departments"]) == 6
     assert len(payload["enterprise"]["layers"]) == 4

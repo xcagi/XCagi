@@ -132,6 +132,7 @@ def test_published_rollback_step_executes_from_its_workflow_directory(tmp_path) 
             "RUNNER_TEMP": str(tmp_path),
             "RELEASE_SHA": sha,
             "EVIDENCE_JSON": json.dumps(evidence),
+            "CLAIMS_SHA256": hashlib.sha256(json.dumps(evidence).encode()).hexdigest(),
         },
         capture_output=True,
         text=True,
@@ -141,13 +142,18 @@ def test_published_rollback_step_executes_from_its_workflow_directory(tmp_path) 
     registered = json.loads((tmp_path / "upgrade-rollback-verification.json").read_text())
     assert registered["structural_passed"] is True
     assert registered["passed"] is False
+    assert not (tmp_path / "upgrade-rollback-raw.json").exists()
+    upload = workflow["jobs"]["verify"]["steps"][-1]["with"]["path"]
+    assert upload == "${{ runner.temp }}/upgrade-rollback-verification.json"
+    claims_file = tmp_path / "original-claims.json"
+    claims_file.write_text(json.dumps(evidence))
     # Registering inputs is useful, but the release consumer must retain failure.
     verify = subprocess.run(
         [
             sys.executable,
             str(repo / "xc/scripts/release/verify_upgrade_rollback_evidence.py"),
             "--evidence",
-            str(tmp_path / "upgrade-rollback-raw.json"),
+            str(claims_file),
             "--release-sha",
             sha,
         ],
@@ -177,6 +183,45 @@ def test_readback_preflight_runs_without_checkout_and_rejects_invalid_sha(
         timeout=5,
     )
     assert result.returncode == 1, result.stdout + result.stderr
+
+
+def test_readback_publishes_only_release_identity_and_counts(tmp_path):
+    repo = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load(
+        (repo / ".github/workflows/fhd-release-convergence-readback.yml").read_text()
+    )
+    step = workflow["jobs"]["readback"]["steps"][0]
+    sha = "a" * 40
+    rid = f"xcagi-1.0.0.7-{sha}"
+    rows = [
+        {"name": "origin_main", "status": "matched", "git_sha": sha, "secret": "private-host"},
+        {"name": "private-device", "status": "matched", "account": "private-account"},
+    ]
+    response = {"ok": True, "data": {
+        "schema": "release-convergence/v1", "release_sha": sha, "release_id": rid,
+        "converged": True, "blockers": [], "sources": rows,
+        "active_purchased_accounts": 3, "reported_installations": 7,
+        "serial_number": "private-device",
+    }}
+    input_file = tmp_path / "input.json"
+    input_file.write_text(json.dumps(response))
+    mock = tmp_path / "curl"
+    mock.write_text('#!/bin/bash\ncp "$INPUT" "${!#}"\n')
+    mock.chmod(0o755)
+    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env={
+        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "ADMIN_TOKEN": "fixture", "RELEASE_SHA": sha, "PRODUCT_VERSION": "1.0.0.7",
+        "ENDPOINT": "fixture", "RUNNER_TEMP": str(tmp_path), "GITHUB_RUN_ID": "1",
+        "INPUT": str(input_file),
+    }, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    artifact = (tmp_path / "release-convergence.json").read_text()
+    assert "private-" not in artifact + result.stdout + result.stderr
+    data = json.loads(artifact)["data"]
+    assert data["sources"] == [{"name": "origin_main", "status": "matched", "git_sha": sha,
+                                "release_id": None, "artifact_sha256": None}]
+    assert data["reported_installations"] == 7
+    assert not (tmp_path / "convergence-response.json").exists()
 
 
 def _native_windows(root, sha):
@@ -510,9 +555,29 @@ def test_mac_evidence_archive_excludes_installed_application_and_runtime_data(tm
     assert uploaded == permitted
 
 
-def test_formal_publication_requires_complete_native_jobs_and_rechecks_original_bytes():
+def _desktop_release_contracts():
     repo = Path(__file__).resolve().parents[3]
-    workflow = yaml.safe_load((repo / "xc/.github/workflows/release-desktop.yml").read_text())
+    sources = repo / "xc/.github/workflows"
+    active = repo / ".github/workflows"
+    yield sources / "release-desktop.yml", sources / "windows-candidate-acceptance.yml"
+    for path in sorted(active.iterdir()):
+        if path.suffix not in {".yml", ".yaml"}:
+            continue
+        workflow = yaml.safe_load(path.read_text()) or {}
+        jobs = workflow.get("jobs", {})
+        if (
+            path.stem in {"release-desktop", "fhd-release-desktop"}
+            or workflow.get("name") == "Release Desktop"
+            or {"windows", "macos", "generate-manifest"} <= jobs.keys()
+        ):
+            # A GitHub-callable workflow must resolve the target in the active root.
+            yield path, active / "fhd-windows-candidate-acceptance.yml"
+
+
+@pytest.mark.parametrize(("path", "candidate_path"), list(_desktop_release_contracts()),
+                         ids=lambda path: str(path.relative_to(Path(__file__).resolve().parents[3])))
+def test_formal_publication_requires_complete_native_jobs_and_rechecks_original_bytes(path, candidate_path):
+    workflow = yaml.safe_load(path.read_text())
     acceptance = workflow["jobs"]["windows-acceptance"]
     assert acceptance["needs"] == "windows"
     assert acceptance["uses"] == "./.github/workflows/fhd-windows-candidate-acceptance.yml"
@@ -564,13 +629,13 @@ def test_formal_publication_requires_complete_native_jobs_and_rechecks_original_
             path.startswith("xc/release/xcagi-v${{ inputs.version }}/enterprise/")
             for path in upload["with"]["path"].splitlines()
         )
-    spec = importlib.util.spec_from_file_location(
-        "workflow_publisher", repo / "scripts/dev/publish_ci_workflows_to_root.py"
-    )
-    publisher = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(publisher)
-    _, rendered = publisher._render_fhd(repo / "xc/.github/workflows/release-desktop.yml")
-    assert yaml.safe_load(rendered)["jobs"]["windows-acceptance"]["uses"] == acceptance["uses"]
+    candidate = yaml.load(candidate_path.read_text(), Loader=yaml.BaseLoader)
+    assert set(acceptance["with"]) <= set(candidate["on"]["workflow_call"]["inputs"])
+    runner = candidate["jobs"]["isolated-install"]
+    assert runner["runs-on"] == "windows-latest"
+    assert runner["strategy"]["matrix"]
+    assert any("actions/upload-artifact@" in step.get("uses", "")
+               and "windows-candidate-evidence-" in step["with"]["name"] for step in runner["steps"])
 
 
 @pytest.mark.parametrize("current", [False, True])

@@ -94,14 +94,12 @@ async def platform_shell_employee_tools():
     return {"success": True, "data": build_employee_tools_status()}
 
 
-def _employee_directory_for_request(request: Request) -> tuple[list[dict], bool]:
+def _include_admin_employees(request: Request) -> bool:
     from app.infrastructure.auth.dependencies import get_logged_in_user
     from app.infrastructure.auth.tenant_context import is_platform_admin
-    from app.mod_sdk.employee_directory import visible_employee_directory
 
     user = get_logged_in_user(request)
-    include_admin = is_platform_admin(user)
-    return visible_employee_directory(request, include_admin=include_admin), include_admin
+    return is_platform_admin(user)
 
 
 @router.get("/employee-directory", dependencies=[Depends(require_identified_user)])
@@ -110,7 +108,10 @@ async def platform_shell_employee_directory(request: Request, response: Response
 
     展示口径包含 prompt-only 员工（对话型专家），执行类接口仍只取 runtime_ok。
     """
-    employees, include_admin = _employee_directory_for_request(request)
+    from app.mod_sdk.employee_directory import visible_employee_directory
+
+    include_admin = _include_admin_employees(request)
+    employees = visible_employee_directory(request, include_admin=include_admin)
     response.headers["Cache-Control"] = "private, no-store"
     return {
         "success": True,
@@ -130,16 +131,14 @@ async def platform_shell_employee_ssot(request: Request, response: Response):
     * ``admin`` - admin 6 depts + on-duty employees.
     * ``enterprise`` - enterprise 4 layers + listed/unlisted employees.
     """
-    from app.mod_sdk.employee_directory import scope_employee_ssot
-    from app.mod_sdk.employee_ssot import derive_employee_ssot
+    from app.mod_sdk.employee_directory import employee_ssot_for_request
 
-    employees, include_admin = _employee_directory_for_request(request)
     response.headers["Cache-Control"] = "private, no-store"
-    payload = derive_employee_ssot(installed_ids={row["pack_id"] for row in employees})
     return {
         "success": True,
-        "data": scope_employee_ssot(payload, employees, include_admin=include_admin),
+        "data": employee_ssot_for_request(request, include_admin=_include_admin_employees(request)),
     }
+
 
 
 class OfficeSampleCleanupBody(BaseModel):

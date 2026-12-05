@@ -114,7 +114,10 @@ def client(monkeypatch):
             "mod_ids": {"private-b"} if sid == "b" else {"private-a"},
         },
     )
+    from app.fastapi_routes.mobile_api import router as mobile_router
+
     app = FastAPI()
+    app.include_router(mobile_router)
     app.include_router(router)
     app.include_router(system_router)
     with TestClient(app) as api:
@@ -183,6 +186,44 @@ def test_enterprise_ssot_cannot_leak_admin_roster_or_private_contacts(client, se
     assert set(data["employee_descriptions"]) == allowed
     prompt = next(row for row in data["contacts"] if row["employee_id"] == "prompt")
     assert prompt["installed"] is True and prompt["runnable"] is False
+
+
+@pytest.mark.parametrize(
+    "session", ["a", "b", "platform", "tenant-admin", "role-only", "tier-only"]
+)
+def test_mobile_directory_matches_web_scope_and_installation_state(client, session):
+    expected = get(client, "employee-ssot", session).json()["data"]
+    response = client.get("/api/mobile/v1/employee-ssot", headers={"X-Session-ID": session})
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.json()["success"] is True
+    assert response.json()["data"] == expected
+
+
+@pytest.mark.parametrize("commercial_session_available", [True, False])
+def test_mobile_bearer_uses_its_bound_session_for_private_installs(
+    client, monkeypatch, commercial_session_available
+):
+    from app.fastapi_routes.mobile_api import get_mobile_user
+    from app.fastapi_routes.mobile_extensions import backends
+    from app.security.mobile_jwt import issue_mobile_tokens
+
+    user = SimpleNamespace(id=1, role="user", tier="enterprise", tenant_id=11)
+    client.app.dependency_overrides[get_mobile_user] = lambda: user
+    monkeypatch.setattr(
+        backends,
+        "session_owner",
+        lambda sid: 1 if sid == "a" and commercial_session_available else None,
+    )
+    authorization = issue_mobile_tokens(user_id=user.id, session_id="a")["access_token"]
+    response = client.get(
+        "/api/mobile/v1/employee-ssot", headers={"Authorization": f"Bearer {authorization}"}
+    )
+    assert response.status_code == 200
+    employees = {row["employee_id"] for row in response.json()["data"]["contacts"]}
+    assert "shared" in employees
+    assert ("private-a" in employees) is commercial_session_available
+    assert "private-b" not in employees
 
 
 def test_platform_admin_sees_real_host_directory_and_six_departments(client):

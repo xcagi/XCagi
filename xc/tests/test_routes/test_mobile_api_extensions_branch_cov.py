@@ -1091,27 +1091,21 @@ class TestMobileGroupMode:
 class TestMobileEmployeeSsot:
     @pytest.mark.asyncio
     async def test_user_none_returns_401(self, m):
-        result = await m.mobile_employee_ssot(user=None)
+        from fastapi import Request, Response
+
+        result = await m.mobile_employee_ssot(Request({"type": "http", "headers": []}), Response(), user=None)
         assert result.status_code == 401
 
     @pytest.mark.asyncio
     async def test_success(self, m):
-        with patch.object(m, "_employee_ssot_payload", return_value={"departments": []}):
-            result = await m.mobile_employee_ssot(user=_user())
-        assert result is not None
+        from fastapi import Request, Response
 
-    @pytest.mark.asyncio
-    async def test_installed_employee_pack_ids_error(self, m):
-        """branch: _installed_employee_pack_ids raises → caught."""
-        with (
-            patch(
-                "app.application.ops_closure_status._installed_employee_pack_ids",
-                side_effect=ValueError("boom"),
-            ),
-            patch("app.mod_sdk.employee_ssot.derive_employee_ssot", return_value={"ok": True}),
-        ):
-            result = await m.mobile_employee_ssot(user=_user())
-        assert result is not None
+        request, response, user = Request({"type": "http", "headers": []}), Response(), _user()
+        with patch.object(m, "_employee_ssot_payload", return_value={"departments": []}) as build:
+            result = await m.mobile_employee_ssot(request, response, user=user)
+        build.assert_called_once_with(request, user)
+        assert result["data"] == {"departments": []}
+        assert response.headers["Cache-Control"] == "private, no-store"
 
 
 # ============================================================

@@ -339,8 +339,6 @@ _employee_catalog = EmployeeCatalog(
         admin_employee_items=contracts.late_callback(lambda: _admin_employee_items),
         admin_duty_mod_item=contracts.late_callback(lambda: _admin_duty_mod_item),
         mobile_mod_items=contracts.late_callback(lambda: _mobile_mod_items),
-        installed_employee_ids=backends.installed_employee_ids,
-        employee_ssot=backends.employee_ssot,
     )
 )
 _mobile_mod_items: contracts.MobileModItemsCall = _employee_catalog._mobile_mod_items
@@ -364,7 +362,21 @@ _upsert_admin_duty_mod_item: contracts.UpsertAdminDutyModItemCall = (
 _ai_circle_employee_profiles: contracts.AiCircleEmployeeProfilesCall = (
     _employee_catalog._ai_circle_employee_profiles
 )
-_employee_ssot_payload: contracts.EmployeeSsotPayloadCall = _employee_catalog._employee_ssot_payload
+
+
+def _employee_ssot_payload(request: Request, user: contracts.MobilePrincipal) -> dict[str, Any]:
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+    from app.mod_sdk.employee_directory import employee_ssot_for_request
+
+    if request.headers.get("Authorization", "").startswith("Bearer "):
+        # Private Mod receipts belong to the verified mobile session.
+        sid = _mobile_session_id_from_request(request)
+        headers = []
+        if sid and backends.session_owner(sid) == user.id:
+            headers.append((b"x-session-id", sid.encode("latin-1")))
+        request = Request({**request.scope, "headers": headers})
+    return employee_ssot_for_request(request, include_admin=is_platform_admin(user))
+
 
 _worklists = WorklistRoutes(
     WorklistRoutesPorts(

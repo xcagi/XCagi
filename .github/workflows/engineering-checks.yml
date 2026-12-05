@@ -28,6 +28,16 @@ jobs:
       - run: python scripts/dev/docs_ssot_lint.py --strict
   runtime-contracts:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_migration_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
     timeout-minutes: 30
     defaults:
       run:
@@ -43,6 +53,21 @@ jobs:
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - name: Verify SQLite migrations against the host models
         run: uv run --no-sync python scripts/dev/ssot_cli.py check db-schema
+      - name: Verify PostgreSQL history and transactional recovery
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: xcagi_ci
+          PGPASSWORD: local_ci_only
+          PGHOST: 127.0.0.1
+          XCMAX_MIGRATION_TEST_ONLY: '1'
+        run: |
+          createdb xcagi_agent_test
+          export DATABASE_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_migration_test"
+          uv run --no-sync python scripts/dev/verify_pg_history_upgrade.py
+          unset DATABASE_URL
+          export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
+          export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
+          uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_db/test_agent_schema_concurrency.py tests/test_db/test_finance_archive_postgres.py
       - name: Verify product employee archives
         env:
           PYTHONPATH: packages/xcagi_common

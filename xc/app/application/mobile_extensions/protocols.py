@@ -155,7 +155,7 @@ class CompactTextCall(Protocol):
 
 
 class EmployeeSsotPayloadCall(Protocol):
-    def __call__(self) -> dict[str, Any]: ...
+    def __call__(self, request: Request, user: MobilePrincipal) -> dict[str, Any]: ...
 
 
 class EnrichPairingPayloadCall(Protocol):
@@ -420,10 +420,6 @@ class DutyRosterCall(Protocol):
     def __call__(self) -> dict[str, Any]: ...
 
 
-class EmployeeSsotCall(Protocol):
-    def __call__(self, *, installed_ids: set[str]) -> dict[str, Any]: ...
-
-
 class EnsureSyncSchemaCall(Protocol):
     def __call__(self, conn: sqlite3.Connection) -> None: ...
 
@@ -492,10 +488,6 @@ class InstallModCall(Protocol):
     async def __call__(
         self, pkg_id: str, version: str, activate: bool = True
     ) -> ModStoreInstallResult: ...
-
-
-class InstalledEmployeeIdsCall(Protocol):
-    def __call__(self) -> set[str]: ...
 
 
 class IsDesktopCall(Protocol):

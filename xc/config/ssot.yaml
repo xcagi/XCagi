@@ -53,6 +53,7 @@ domains:
     enabled: true
     ssot: xc/VERSION.md
     derived:
+      - xc/Dockerfile#version
       - xc/pyproject.toml#[project]version
       - xc/XCAGI/pyproject.toml#[project]version
       - xc/frontend/package.json#version

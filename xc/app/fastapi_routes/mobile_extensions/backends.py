@@ -66,12 +66,6 @@ async def install_foundation(edition: str | None) -> ModStoreInstallResult:
     return cast("ModStoreInstallResult", await operation(edition))
 
 
-def installed_employee_ids() -> set[str]:
-    from app.application.ops_closure_status import _installed_employee_pack_ids as operation
-
-    return cast("set[str]", operation())
-
-
 def market_base_url() -> str:
     from app.fastapi_routes.market_account import _market_base_url as operation
 
@@ -161,12 +155,6 @@ def duty_roster() -> dict[str, Any]:
     from app.mod_sdk.employee_ssot import derive_admin_duty_roster as operation
 
     return cast("dict[str, Any]", operation())
-
-
-def employee_ssot(*, installed_ids: set[str]) -> dict[str, Any]:
-    from app.mod_sdk.employee_ssot import derive_employee_ssot as operation
-
-    return cast("dict[str, Any]", operation(installed_ids=installed_ids))
 
 
 def execute_employee(

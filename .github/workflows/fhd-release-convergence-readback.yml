@@ -36,27 +36,48 @@ jobs:
         run: |
           set -euo pipefail
           test -n "${ADMIN_TOKEN:-}"
-          printf '%s' "$RELEASE_SHA" | grep -Eq '^[0-9a-f]{40}$'
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PRODUCT_VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
+          umask 077
+          raw="${RUNNER_TEMP}/convergence-response.json"
+          trap 'rm -f "$raw"' EXIT
+          echo '{"ok":false,"data":{"converged":false,"blockers":["readback_not_verified"]}}' > "${RUNNER_TEMP}/release-convergence.json"
           expected_release_id="xcagi-${PRODUCT_VERSION}-${RELEASE_SHA}"
           for attempt in $(seq 1 40); do
             if curl --fail-with-body --silent --show-error \
               --connect-timeout 15 --max-time 45 \
               -H "Authorization: Bearer ${ADMIN_TOKEN}" \
               "${ENDPOINT}?release-readback=${GITHUB_RUN_ID}-${attempt}" \
-              -o "${RUNNER_TEMP}/release-convergence.json"; then
+              -o "$raw"; then
               if jq -e --arg sha "$RELEASE_SHA" --arg rid "$expected_release_id" '
                 .ok == true and
                 .data.release_sha == $sha and
                 .data.release_id == $rid and
                 .data.converged == true and
-                (.data.blockers | length) == 0
-              ' "${RUNNER_TEMP}/release-convergence.json" >/dev/null; then
+                .data.blockers == [] and
+                .data.schema == "release-convergence/v1"
+              ' "$raw" >/dev/null 2>&1; then
+                jq --arg sha "$RELEASE_SHA" --arg rid "$expected_release_id" '
+                  def count_value: if type == "number" and . >= 0 and . == floor then . else null end;
+                  {ok:true, data:{
+                    schema:"release-convergence/v1", release_sha:$sha, release_id:$rid,
+                    converged:true, blockers:[],
+                    active_purchased_accounts:(.data.active_purchased_accounts | count_value),
+                    reported_installations:(.data.reported_installations | count_value),
+                    sources:[.data.sources[] |
+                      select(.name as $name | ["origin_main","modstore_production","fhd_production",
+                        "desktop_stable_manifest","windows_stable_feed","macos_stable_feed"] | index($name)) |
+                      {name, status:(if .status == "matched" then "matched" else "unverified" end),
+                       git_sha:(if .git_sha == $sha then $sha else null end),
+                       release_id:(if .release_id == $rid then $rid else null end),
+                       artifact_sha256:(.artifact_sha256 | select(type == "string" and test("^[0-9a-f]{64}$")) // null)}]
+                  }}' "$raw" > "${RUNNER_TEMP}/convergence-summary.tmp" 2>/dev/null
+                mv "${RUNNER_TEMP}/convergence-summary.tmp" "${RUNNER_TEMP}/release-convergence.json"
                 exit 0
               fi
             fi
             sleep 30
           done
-          jq . "${RUNNER_TEMP}/release-convergence.json" || true
           exit 1
 
       - name: Upload anonymized convergence evidence
