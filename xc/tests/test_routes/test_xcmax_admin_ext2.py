@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.testclient import TestClient
 
 import app.fastapi_routes.xcmax_admin as admin_routes
@@ -437,8 +437,7 @@ class TestRemoteDutyHealth:
     @pytest.mark.asyncio
     async def test_jsonresponse_body_parsing(self):
         req = MagicMock(spec=Request)
-        mock_resp = MagicMock()
-        mock_resp.body = json.dumps({"healthy": True}).encode("utf-8")
+        mock_resp = JSONResponse({"healthy": True})
         with patch(
             "app.fastapi_routes.xcmax_admin._market_admin_proxy",
             new=AsyncMock(return_value=mock_resp),
@@ -450,14 +449,23 @@ class TestRemoteDutyHealth:
     @pytest.mark.asyncio
     async def test_jsonresponse_body_invalid_json(self):
         req = MagicMock(spec=Request)
-        mock_resp = MagicMock()
-        mock_resp.body = b"not json"
+        mock_resp = Response(b"not json", media_type="application/json")
         with patch(
             "app.fastapi_routes.xcmax_admin._market_admin_proxy",
             new=AsyncMock(return_value=mock_resp),
         ):
             result = await admin_routes._remote_duty_health(req)
         assert result == {}
+
+    @pytest.mark.asyncio
+    async def test_failed_status_is_unavailable_even_with_a_health_payload(self):
+        response = JSONResponse({"healthy": True}, status_code=503)
+        with patch(
+            "app.fastapi_routes.xcmax_admin._market_admin_proxy",
+            new=AsyncMock(return_value=response),
+        ):
+            result = await admin_routes._remote_duty_health(MagicMock(spec=Request))
+        assert result == {"ok": False, "error": "remote_duty_health_unavailable"}
 
     @pytest.mark.asyncio
     async def test_non_dict_non_jsonresponse(self):

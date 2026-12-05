@@ -572,6 +572,37 @@ def test_negative_cases_block_level_upgrade(tmp_path, change, blocked):
     assert report["levels"]["L6"] == "BLOCKED"
 
 
+@pytest.mark.parametrize(
+    "field,invalid",
+    [
+        ("employees", "sales"),
+        ("systems", {"ERP": True, "CRM": True}),
+        ("employees", ["sales", " sales "]),
+        ("systems", ["ERP", "  "]),
+        ("scenario_id", None),
+        ("scenario_id", " case1 "),
+        ("approval_id", True),
+        ("customer_acceptance_id", {}),
+    ],
+)
+def test_business_gate_requires_distinct_entities_and_receipt_ids(tmp_path, field, invalid):
+    def mutate(data):
+        data["business"]["scenarios"][0][field] = invalid
+
+    report = verify(write_fixture(tmp_path, mutate))
+    assert report["checks"]["L03"] == "BLOCKED"
+    assert report["levels"]["L4"] == "BLOCKED"
+
+
+def test_business_gate_accepts_erp_record_ids(tmp_path):
+    def mutate(data):
+        data["business"]["scenarios"][0].update(
+            scenario_id=1, employees=[12, 13], approval_id=123, customer_acceptance_id=456
+        )
+
+    assert verify(write_fixture(tmp_path, mutate))["checks"]["L03"] == "PASS"
+
+
 def test_decomposition_profile_does_not_upgrade_legacy_aggregate_evidence(tmp_path):
     path = write_fixture(tmp_path)
     assert verify(path)["checks"]["L08"] == "PASS"
