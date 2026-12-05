@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 /**
  * mods.ts store 增强测试
  * 覆盖：readEntitledModIdsFromAuthPayload、initialize、fetchMods、setActiveModId、
@@ -643,6 +644,48 @@ describe('mods store – fetchModsOnce', () => {
     expect(store.loadError).toBe('something went wrong')
   })
 
+  it.each([true, false])('discards an older account listing after decoding (disabled = %s)', async (disabled) => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const store = useModsStore()
+    const body = Promise.withResolvers<unknown>()
+    const reading = Promise.withResolvers<void>()
+    updateProductReadAccountScope({ tenantId: 1 })
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: () => { reading.resolve(); return body.promise } })
+    const first = store.fetchMods()
+    await reading.promise
+    updateProductReadAccountScope({ tenantId: 2 })
+    mockApiFetch.mockResolvedValueOnce(makeModsResponse(sampleMods))
+    await store.fetchMods({ skipEntitledApply: true })
+    expect(store.mods).toEqual(sampleMods)
+    body.resolve({ success: true, data: [], mods_disabled: disabled })
+    await expect(first).resolves.toEqual({ ok: false })
+    expect(store.mods).toEqual(sampleMods)
+    expect(store.loadError).toBeNull()
+    expect(mockApiFetch.mock.calls.filter(([path]) => path === '/api/mods/')).toHaveLength(2)
+  })
+
+  it('keeps the newer initialization in flight and applies its own options', async () => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const store = useModsStore()
+    const firstResponse = Promise.withResolvers<unknown>()
+    const secondResponse = Promise.withResolvers<unknown>()
+    mockApiFetch.mockReturnValueOnce(firstResponse.promise).mockReturnValueOnce(secondResponse.promise)
+    updateProductReadAccountScope({ tenantId: 1 })
+    const first = store.initialize(true, { accountUsername: 'first', entitledModIds: [] })
+    updateProductReadAccountScope({ tenantId: 2 })
+    const second = store.initialize(true, { accountUsername: 'second', entitledModIds: ['attendance-industry'] })
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+    firstResponse.resolve(makeModsResponse([], { mods_disabled: true }))
+    await first
+    const joined = store.initialize()
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+    secondResponse.resolve(makeModsResponse(sampleMods))
+    await Promise.all([second, joined])
+    expect(store.entitledModIds).toEqual(['attendance-industry'])
+    expect(store.mods).toEqual(sampleMods)
+    expect(store.activeModId).toBe('attendance-industry')
+  })
+
   it('clears loadError on successful fetch', async () => {
     const store = useModsStore()
     store.loadError = 'previous error'
@@ -1053,6 +1096,22 @@ describe('mods store – applyEntitledActiveMod', () => {
     store.mods = sampleMods as never[]
     await store.applyEntitledActiveMod([])
     // Should not change activeModId from default
+  })
+
+  it('preserves a new account selection when an older entitlement read finishes', async () => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const { bootstrapHostConfig } = await import('@/stores/hostConfig')
+    const ready = Promise.withResolvers<void>()
+    vi.mocked(bootstrapHostConfig).mockImplementationOnce(() => ready.promise)
+    const store = useModsStore()
+    store.mods = sampleMods as never[]
+    updateProductReadAccountScope({ tenantId: 1 })
+    const first = store.applyEntitledActiveMod(['attendance-industry'], { force: true })
+    updateProductReadAccountScope({ tenantId: 2 })
+    store.setActiveModId('mod-from-second-account')
+    ready.resolve()
+    await first
+    expect(store.activeModId).toBe('mod-from-second-account')
   })
 
   it('sets active mod based on entitled mod ids with force', async () => {

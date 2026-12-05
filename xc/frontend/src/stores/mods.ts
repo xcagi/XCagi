@@ -49,10 +49,26 @@ export const useModsStore = defineStore('mods', () => {
   /** 仅在为 true 时表示「已成功拉取过 /api/mods/」；失败时为 false，可再次 initialize */
   const isLoaded = ref(false)
   const loadedAccountEpoch = ref(-1)
+  const entitledModIds = ref<string[]>([])
   const loadError = ref<string | null>(null)
-  let initInFlight: Promise<void> | null = null
+  let initInFlight: { current: () => boolean; promise: Promise<void> } | null = null
+  let catalogSession = captureAuthSession()
   let pendingInitOptions: ModsInitializeOptions | null = null
   let lastInitAccountUsername = ''
+
+  function syncCatalogSession() {
+    if (catalogSession()) return
+    catalogSession = captureAuthSession()
+    mods.value = []
+    modRoutes.value = []
+    entitledModIds.value = []
+    activeModId.value = readActiveModId()
+    loadError.value = null
+    isLoaded.value = false
+    loadedAccountEpoch.value = -1
+    pendingInitOptions = null
+    lastInitAccountUsername = ''
+  }
 
   function resolveModsAccountUsername(): string {
     const pending = String(pendingInitOptions?.accountUsername || '').trim()
@@ -90,10 +106,9 @@ export const useModsStore = defineStore('mods', () => {
   }
 
   function reloadActiveModForTenantScope(scope?: string) {
+    syncCatalogSession()
     activeModId.value = readActiveModId(scope)
   }
-
-  const entitledModIds = ref<string[]>([])
 
   const selection = useModsActiveSelection({
     mods,
@@ -161,20 +176,23 @@ export const useModsStore = defineStore('mods', () => {
     }))
   }
 
-  async function fetchModsOnce(fetchOpts?: FetchModsOptions): Promise<{
+  async function fetchModsOnce(current: () => boolean, fetchOpts?: FetchModsOptions): Promise<{
     ok: boolean
     modsDisabled?: boolean
     /** 连接被拒绝/中断等，适合稍长间隔再试（例如刚启动 Vite 或 run.py） */
     transportError?: boolean
   }> {
     try {
+      if (!current()) return { ok: false }
       // no-store：装/卸 Mod 后必须立刻看到新列表，避免 304 复用旧缓存导致“装完不出现”。
       const response = await apiFetch('/api/mods/', { timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS, cache: 'no-store' })
+      if (!current()) return { ok: false }
       if (!response.ok) {
         loadError.value = `HTTP ${response.status}`
         return { ok: false }
       }
       const data = await response.json()
+      if (!current()) return { ok: false }
       if (!data.success) {
         // 后端 list_mods 异常时返回 message；部分接口用 error —— 都要展示，避免统一成含糊的「列表失败」
         const apiErr = typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : ''
@@ -205,15 +223,18 @@ export const useModsStore = defineStore('mods', () => {
       if (postTasks.length) {
         await Promise.all(postTasks)
       }
+      if (!current()) return { ok: false }
       loadError.value = null
       void fetchPlatformShellCapabilities(true).catch((e) => console.warn('[mods] platform-shell capabilities:', e))
       await applyModFacadeFlagsFromListing(mods.value, activeModId.value)
+      if (!current()) return { ok: false }
       applyEditionPackPlatformShell(mods.value.map((m) => String(m.id || '')))
       if (typeof performance !== 'undefined' && performance.mark) {
         performance.mark('mods_list_ok')
       }
       return { ok: true }
     } catch (error) {
+      if (!current()) return { ok: false }
       if (isApiFetchTimeoutError(error)) {
         loadError.value = 'Mod 列表请求超时，请确认后端已启动'
         console.warn('[mods] /api/mods/ 超时:', error)
@@ -229,38 +250,42 @@ export const useModsStore = defineStore('mods', () => {
   }
 
   async function fetchModsWithRetry(fetchOpts?: FetchModsOptions): Promise<{ ok: boolean; modsDisabled?: boolean }> {
+    syncCatalogSession()
+    const current = catalogSession
     const desktopFast = typeof window !== 'undefined' && Boolean((window as Window & { xcagiDesktop?: unknown }).xcagiDesktop)
     const retryDelay = (transport: boolean) => (desktopFast ? (transport ? 600 : 150) : transport ? 1200 : 400)
     const emptyRetryDelay = desktopFast ? 250 : 500
     const emptyRetryDelay2 = desktopFast ? 400 : 800
 
-    let r = await fetchModsOnce(fetchOpts)
+    let r = await fetchModsOnce(current, fetchOpts)
+    if (!current()) return { ok: false }
     if (r.modsDisabled) return r
     if (!r.ok) {
       await delay(retryDelay(Boolean(r.transportError)))
-      r = await fetchModsOnce(fetchOpts)
+      r = await fetchModsOnce(current, fetchOpts)
     }
     if (r.modsDisabled) return r
-    if (r.ok && mods.value.length === 0) {
+    if (current() && r.ok && mods.value.length === 0) {
       const mismatch = await shouldRetryModsListWhenEmpty()
-      if (mismatch) {
+      if (current() && mismatch) {
         await delay(emptyRetryDelay)
-        r = await fetchModsOnce(fetchOpts)
+        r = await fetchModsOnce(current, fetchOpts)
         if (r.modsDisabled) return r
-        if (r.ok && mods.value.length === 0) {
+        if (current() && r.ok && mods.value.length === 0) {
           await delay(emptyRetryDelay2)
-          r = await fetchModsOnce(fetchOpts)
+          r = await fetchModsOnce(current, fetchOpts)
         }
       }
     }
-    return r
+    return current() ? r : { ok: false }
   }
 
   /** A null result is an unconfirmed fetch, never an authoritative revocation. */
   async function fetchModRoutes(): Promise<ModRoute[] | null> {
     const current = captureAuthSession()
     const data = await fetchModRoutesPayloadShared()
-    if (!current() || data === null) {
+    if (!current()) return null
+    if (data === null) {
       // Retain no previous account's route listing if a new account is offline.
       if (loadedAccountEpoch.value >= 0 && loadedAccountEpoch.value !== productReadAccountEpoch.value) modRoutes.value = []
       return null
@@ -296,13 +321,16 @@ export const useModsStore = defineStore('mods', () => {
   }
 
   async function initialize(force = false, options?: ModsInitializeOptions) {
-    pendingInitOptions = options ?? null
+    syncCatalogSession()
+    const sessionCurrent = catalogSession
+    if (options || !initInFlight?.current()) pendingInitOptions = options ?? null
     const uname = String(options?.accountUsername || '').trim()
     if (uname) lastInitAccountUsername = uname
     // 同步原版模式状态到后端
     if (clientModsUiOff.value) {
       try {
         const { syncClientModsStateToBackend } = await import('@/utils/apiBase')
+        if (!sessionCurrent()) return
         syncClientModsStateToBackend()
       } catch {
         // ignore
@@ -324,17 +352,16 @@ export const useModsStore = defineStore('mods', () => {
       isLoaded.value = false
     }
 
-    if (initInFlight) {
-      await initInFlight
+    if (initInFlight?.current()) {
+      await initInFlight.promise
       // 并发调用：等首轮结束后若仍失败（后端晚于前端启动），再拉一次
-      if (!isLoaded.value && !force) {
-        await initialize(false)
+      if (sessionCurrent() && !isLoaded.value && !force) {
+        await initialize(false, options)
       }
       return
     }
 
-    const sessionCurrent = captureAuthSession()
-    initInFlight = (async () => {
+    const promise = (async () => {
       if (clientModsUiOff.value) {
         mods.value = []
         modRoutes.value = []
@@ -348,6 +375,7 @@ export const useModsStore = defineStore('mods', () => {
         resetModFacadeProbes()
       }
       const r = await fetchModsWithRetry()
+      if (!sessionCurrent()) return
       const authoritativeRoutes = await fetchModRoutes()
       // Ignore a finished old account initialization after A -> B -> A switches.
       if (!sessionCurrent()) return
@@ -370,16 +398,17 @@ export const useModsStore = defineStore('mods', () => {
         if (mods.value.length > 0) {
           isLoaded.value = true
           loadError.value = null
-        } else if (await shouldRetryModsListWhenEmpty()) {
-          isLoaded.value = false
-          const hint = await fetchModLoadingStatusHint()
-          loadError.value = hint || '检测到 Mod 目录有扩展但后端未加载成功，请查看后端日志，或稍后刷新页面'
-        } else if (await confirmServerReportsZeroDiscoveredMods()) {
-          isLoaded.value = true
-          loadError.value = null
         } else {
-          isLoaded.value = false
-          loadError.value = (await fetchModLoadingStatusHint()) || 'Mod 列表为空，且未能确认后端磁盘扫描结果 — 请确认后端已启动后刷新'
+          const mismatch = await shouldRetryModsListWhenEmpty()
+          if (!sessionCurrent()) return
+          const confirmedEmpty = !mismatch && await confirmServerReportsZeroDiscoveredMods()
+          if (!sessionCurrent()) return
+          const hint = confirmedEmpty ? null : await fetchModLoadingStatusHint()
+          if (!sessionCurrent()) return
+          isLoaded.value = confirmedEmpty
+          loadError.value = confirmedEmpty ? null : hint || (mismatch
+            ? '检测到 Mod 目录有扩展但后端未加载成功，请查看后端日志，或稍后刷新页面'
+            : 'Mod 列表为空，且未能确认后端磁盘扫描结果 — 请确认后端已启动后刷新')
         }
       }
       try {
@@ -401,12 +430,15 @@ export const useModsStore = defineStore('mods', () => {
       }
     })()
 
+    initInFlight = { current: sessionCurrent, promise }
     try {
-      await initInFlight
+      await promise
       if (sessionCurrent() && isLoaded.value) loadedAccountEpoch.value = productReadAccountEpoch.value
     } finally {
-      initInFlight = null
-      pendingInitOptions = null
+      if (initInFlight?.promise === promise) {
+        initInFlight = null
+        pendingInitOptions = null
+      }
     }
   }
 
