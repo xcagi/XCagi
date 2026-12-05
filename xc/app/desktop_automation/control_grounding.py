@@ -40,8 +40,7 @@ def native_candidates(controls: list[dict], query: str) -> list[dict]:
     ]
     exact, related = [], []
     for item in controls:
-        if not item.get("enabled"):
-            continue
+        # Disabled matches remain evidence; do not promote an OCR fallback.
         label = item.get("name")
         if not isinstance(label, str) or not label.strip():
             continue
@@ -51,6 +50,28 @@ def native_candidates(controls: list[dict], query: str) -> list[dict]:
         elif any(word in name or name in word for word in keywords):
             related.append(item)
     return exact or related
+
+
+def native_grounding(controls: dict, query: str) -> dict | None:
+    """Only one exact, enabled match in a complete tree is reliable evidence."""
+    candidates = native_candidates(controls["controls"], query)
+    target = _normalized(validate_query(query))
+    exact = [item for item in candidates if _normalized(item["name"]) == target]
+    if controls["truncated"] or len(exact) > 1:
+        status = "ambiguous"
+    elif len(exact) == 1:
+        status = "candidate" if exact[0].get("enabled") is True else "unavailable"
+    elif candidates:
+        status = "no_reliable_match"
+    else:
+        return None
+    return {
+        "source": "uia",
+        "status": status,
+        "match_count": len(candidates),
+        "candidates": candidates,
+        "truncated": controls["truncated"],
+    }
 
 
 def _finite(value: Any) -> bool:

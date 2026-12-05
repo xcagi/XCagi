@@ -262,25 +262,24 @@ class PyAutoGuiComputer:
                 if controls is not None:
                     observation["native_controls"] = controls
             if query is not None:
-                candidates = (
-                    control_grounding.native_candidates(controls["controls"], query)
+                native = (
+                    control_grounding.native_grounding(controls, query)
                     if controls is not None
-                    else []
+                    else None
                 )
-                if controls is not None and candidates:
-                    observation["grounding"] = {
-                        "source": "uia",
-                        "status": "candidate"
-                        if len(candidates) == 1 and not controls["truncated"]
-                        else "ambiguous",
-                        "match_count": len(candidates),
-                        "candidates": candidates,
-                        "truncated": controls["truncated"],
-                    }
+                if native is not None:
+                    observation["grounding"] = native
                 else:
-                    observation["grounding"] = control_grounding.ground_text(
-                        image, query, (observation["input_width"], observation["input_height"])
-                    )
+                    try:
+                        observation["grounding"] = control_grounding.ground_text(
+                            image, query, (observation["input_width"], observation["input_height"])
+                        )
+                    except BOUNDARY_ERRORS:
+                        # OCR is optional; retain the screenshot without a fabricated candidate.
+                        observation["grounding"] = {
+                            "source": "local_ocr",
+                            "status": "unavailable",
+                        }
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if any(latest[k] != observation[k] for k in (*_SPACE_FIELDS, "sha256")):
@@ -508,6 +507,12 @@ class PyAutoGuiComputer:
 
                     def before_invoke() -> bool:
                         nonlocal started
+                        if cancelled():
+                            return False
+                        gui.failSafeCheck()
+                        latest, _ = self._capture(gui)
+                        if any(latest[key] != expected[key] for key in (*_SPACE_FIELDS, "sha256")):
+                            return False
                         if cancelled():
                             return False
                         gui.failSafeCheck()
