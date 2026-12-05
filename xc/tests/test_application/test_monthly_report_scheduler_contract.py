@@ -61,7 +61,9 @@ def test_month_range_validates_and_crosses_year_boundary() -> None:
 
 def test_generate_monthly_summary_aggregates_all_dimensions() -> None:
     inbound = _AggregateQuery([("approved", 2, 10), ("rejected", 1, 5), (None, None, None)])
-    approvals = _AggregateQuery([("approved", 2), (None, None)])
+    approvals = _AggregateQuery(
+        [("approved", 5), ("rejected", 3), ("pending", 4), (None, None)]
+    )
     transactions = _AggregateQuery([("sale", 3, 7.5), (None, None, None)])
     db = _AggregateDb([inbound, approvals, transactions])
 
@@ -74,9 +76,9 @@ def test_generate_monthly_summary_aggregates_all_dimensions() -> None:
     assert result["summary"] == {
         "total_inbound_amount": 15.0,
         "total_inbound_count": 3,
-        "total_approved_count": 2,
-        "total_rejected_count": 1,
-        "total_approval_count": 2,
+        "total_approved_count": 5,
+        "total_rejected_count": 3,
+        "total_approval_count": 12,
         "total_transaction_amount": 7.5,
         "total_transaction_count": 3,
         "by_inbound_status": {

@@ -18,5 +18,10 @@ def list_webhooks(tenant_id: int) -> list[dict[str, Any]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except RECOVERABLE_ERRORS:
         return []
-    rows = (data.get("tenants") or {}).get(str(tenant_id), []) if isinstance(data, dict) else []
+    tenants = data.get("tenants") if isinstance(data, dict) else None
+    if not isinstance(tenants, dict):
+        return []
+    rows = tenants.get(str(tenant_id))
+    if not isinstance(rows, list):
+        return []
     return [row for row in rows if isinstance(row, dict)]
