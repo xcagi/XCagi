@@ -504,3 +504,28 @@ async def test_fresh_download_after_reported_failure_has_new_immutable_receipts(
     assert [row["stage"] for row in sent] == ["installed", "running"]
     assert all(row["receipt_token"] == grant["receipt_token"] for row in sent)
     assert old_path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_legacy_global_employee_grant_does_not_claim_installation(pending, monkeypatch):
+    request, root = pending
+    path = next(root.glob("mod-delivery-receipts/*/*.json"))
+    row = json.loads(path.read_text())
+    row["payload"]["artifact_kind"] = "employee"
+    outbox._save(path, row)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("legacy global employee grant is not owner-scoped installation proof")
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", unexpected
+    )
+    assert await outbox.retry_delivery_receipts(request, "current-token") == {
+        "installed_reported": 0,
+        "runtime_reported": 0,
+        "pending": 1,
+    }
+    saved = json.loads(path.read_text())
+    assert saved["last_error"] == "private_employee_runtime_mod_required"
+    assert saved["payload"] == row["payload"]
+    assert saved["installed_reported"] is False
