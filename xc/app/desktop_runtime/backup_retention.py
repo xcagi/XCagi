@@ -48,24 +48,33 @@ def configured_local_backup_keep() -> int:
 
 
 def _pending_rollback_backup(backups_dir: Path) -> Path | None:
-    """Resolve a pending Electron rollback backup only when it is in backups_dir."""
+    """Resolve a known rollback backup; propagate ambiguous marker errors."""
     marker = backups_dir.parent / "rollback-marker.json"
     try:
-        payload = json.loads(marker.read_text(encoding="utf-8"))
-        raw_path = str(payload.get("databaseBackupPath") or "").strip()
-        if not raw_path:
-            return None
-        candidate = Path(raw_path).expanduser().resolve()
-        resolved_dir = backups_dir.resolve()
-        if candidate.parent != resolved_dir:
-            logger.warning(
-                "ignoring rollback backup outside XCAGI backups directory: %s",
-                candidate,
-            )
-            return None
-        return candidate
-    except (OSError, ValueError, TypeError):
+        content = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+
+    payload = json.loads(content)
+    if not isinstance(payload, dict):
+        raise ValueError("rollback marker must be a JSON object")
+    raw_path = payload.get("databaseBackupPath")
+    if raw_path is None:
+        return None
+    if not isinstance(raw_path, str):
+        raise ValueError("rollback database backup path must be a string")
+    raw_path = raw_path.strip()
+    if not raw_path:
+        return None
+    candidate = Path(raw_path).expanduser().resolve()
+    resolved_dir = backups_dir.resolve()
+    if candidate.parent != resolved_dir:
+        logger.warning(
+            "ignoring rollback backup outside XCAGI backups directory: %s",
+            candidate,
+        )
+        return None
+    return candidate
 
 
 def _remove_backup_family(path: Path) -> bool:
@@ -136,7 +145,13 @@ def cleanup_local_backups(
                 mandatory.add(resolved)
         except OSError:
             continue
-    rollback_backup = _pending_rollback_backup(backups_dir)
+    try:
+        rollback_backup = _pending_rollback_backup(backups_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
+        # An unreadable or malformed pending marker may reference any backup.
+        # Do not prune recovery points until its identity can be determined.
+        logger.warning("skipping automatic backup cleanup: invalid rollback marker: %s", exc)
+        return []
     if rollback_backup is not None:
         mandatory.add(rollback_backup)
 
