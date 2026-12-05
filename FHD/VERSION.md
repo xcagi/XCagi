@@ -26,7 +26,7 @@
 Windows 使用 `release-desktop` 的 `windows_installer_only=true,candidate_only=true`；Mac 使用 `release-desktop-mac-ota` 的 `candidate_only=true` 分别原生构建两架构。不得用会部署生产的大编排代替候选构建。
 Windows 五模式必须同候选全部通过；五模式是隔离安装链检查，不能替代现场 15 项原场景及客户实际旧包升级验收；未签名交付仍保持 stable OTA 关闭。历史制品、证据和发布记录不回写、不跨 SHA 继承；候选通过不等于客户验收或已发布。
 
-任何版本变更都必须先修改本文件，再执行 `version_sync.py --apply` / `verify_version_anchors.py`，并同步 README、CHANGELOG、CI 发布约定、下载清单和 `specs/product-lines-3-plus-2.md`；未完成同步前不得发布。
+任何版本变更都必须先修改本文件，再执行 `version_sync.py --apply` / `verify_version_anchors.py`，并同步 README、CHANGELOG、CI 发布约定、下载清单和 `README.md`；未完成同步前不得发布。
 
 ## 🎯 当前定位（1.0 稳定版）
 

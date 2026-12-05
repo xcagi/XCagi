@@ -1,6 +1,6 @@
 # XCAGI 企业 AI 桌面平台
 
-XCAGI 位于 [XCMAX](https://github.com/xcagi/XCMAX) 的 `FHD/` 子树。Windows 与 macOS 共用由 `main` 构建的宿主；客户定制通过版本化 Mod、账号权益和数据归属隔离交付。
+XCAGI 源码位于本仓 `FHD/`，产品宪章见[仓库首页](../README.md)。Windows 与 macOS 共用由 `main` 构建的宿主；客户定制通过版本化 Mod、账号权益和数据归属隔离交付。
 
 本页只保留入口。功能、版本、架构和发布事实在既有 SSOT 中维护，避免重复说明漂移。
 

@@ -105,7 +105,7 @@ version_scan:
     - FHD/docs/DELIVERABLE_PRODUCT.md
     - FHD/docs/SSOT_INDEX.md
     - docs/workmap.md
-    - specs/product-lines-3-plus-2.md
+    - README.md
 
 # 发布火车 SSOT 的已知镜像（**长期保留**，非待办事项）。
 # canonical 是仓内唯一 SSOT；mirror 是 MODstore 独立运行时（公网 CVM）的
