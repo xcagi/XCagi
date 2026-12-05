@@ -320,8 +320,7 @@ class TestCleanupWeeklyBackups:
 
         # 10 天前的 weekly 备份（超过 daily 7 天，但小于 weekly 28 天）
         old_stamp = (datetime.now() - timedelta(days=10)).strftime("%Y%m%d%H%M%S")
-        weekly_file = backups_dir / f"xcagi-10.0.0-weekly-{old_stamp}.db"
-        weekly_file.write_bytes(b"x")
+        weekly_file = _make_backup_file(backups_dir, "10.0.0-weekly", old_stamp)
         old_ts = (datetime.now() - timedelta(days=10)).timestamp()
         os.utime(weekly_file, (old_ts, old_ts))
 
@@ -336,8 +335,7 @@ class TestCleanupWeeklyBackups:
         backups_dir = dirs["backups"]
 
         old_stamp = (datetime.now() - timedelta(days=30)).strftime("%Y%m%d%H%M%S")
-        weekly_file = backups_dir / f"xcagi-10.0.0-weekly-{old_stamp}.db"
-        weekly_file.write_bytes(b"x")
+        weekly_file = _make_backup_file(backups_dir, "10.0.0-weekly", old_stamp)
         old_ts = (datetime.now() - timedelta(days=30)).timestamp()
         os.utime(weekly_file, (old_ts, old_ts))
 
@@ -359,8 +357,7 @@ class TestCleanupWeeklyBackups:
         os.utime(daily_file, (daily_ts, daily_ts))
 
         # 10 天前的 weekly（应保留）
-        weekly_file = backups_dir / f"xcagi-10.0.0-weekly-{daily_stamp}.db"
-        weekly_file.write_bytes(b"x")
+        weekly_file = _make_backup_file(backups_dir, "10.0.0-weekly", daily_stamp)
         os.utime(weekly_file, (daily_ts, daily_ts))
 
         _cleanup_old_backups(backups_dir, retention_days=7)
@@ -380,7 +377,7 @@ class TestHasBackupTodayWeekly:
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
         today = datetime.now(UTC).strftime("%Y%m%d")
-        (dirs["backups"] / f"xcagi-10.0.0-weekly-{today}120000.db").write_bytes(b"x")
+        _make_backup_file(dirs["backups"], "10.0.0-weekly", f"{today}120000")
 
         assert _has_backup_today(dirs["backups"]) is True
 

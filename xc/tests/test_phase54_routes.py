@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
+from app.application.inventory_app_service import InventoryAppService
 from app.fastapi_routes import ai_assistant as ai_routes_mod
 from app.fastapi_routes import inventory as inventory_routes
 from app.fastapi_routes import materials as materials_routes
@@ -73,8 +74,6 @@ def mock_inventory_svc(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     svc.parse_optional_datetime = lambda v: v
 
     def _inventory_svc():
-        from app.application.inventory_app_service import InventoryAppService
-
         inst = InventoryAppService.__new__(InventoryAppService)
         inst._facade = svc
         return inst
@@ -348,15 +347,108 @@ def test_inventory_combined_alert_merges_materials(
     assert body["total_alerts"] == 2
 
 
-def test_inventory_combined_alert_materials_exception(
-    inventory_client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize(
+    "inventory_ok, materials_ok",
+    [(False, True), (True, False), (False, False), (True, True)],
+)
+def test_inventory_combined_alert_source_status(
+    inventory_client, mock_inventory_svc, monkeypatch, inventory_ok, materials_ok
+):
+    # A failed source may contain stale rows. Only rows from successful reads count.
+    mock_inventory_svc.get_inventory_alert.return_value = {
+        "success": inventory_ok, "data": [{"id": 1}],
+    }
     mat_svc = MagicMock()
-    mat_svc.get_low_stock_materials.side_effect = ConnectionError("materials database unavailable")
+    mat_svc.get_low_stock_materials.return_value = {
+        "success": materials_ok, "data": [{"id": 2}],
+    }
     monkeypatch.setattr("app.application.get_material_application_service", lambda: mat_svc)
-    body = inventory_client.get("/api/inventory/combined-alert").json()
-    assert body["success"] is True
-    assert body["material_low_stock"] == []
+    response = inventory_client.get("/api/inventory/combined-alert")
+    body = response.json()
+    complete = inventory_ok and materials_ok
+    assert response.status_code == (200 if complete else 503)
+    assert body["success"] is complete
+    assert body["inventory_alerts"] == ([{"id": 1}] if inventory_ok else [])
+    assert body["material_low_stock"] == ([{"id": 2}] if materials_ok else [])
+    if complete:
+        assert body["total_alerts"] == 2
+    else:
+        assert body["total_alerts"] is None
+        assert body["known_alert_count"] == inventory_ok + materials_ok
+        assert body["unavailable_sources"] == [
+            source for source, ok in (("inventory_alerts", inventory_ok),
+                                      ("material_low_stock", materials_ok)) if not ok
+        ]
+
+
+def test_low_stock_sql_failure_and_recovery(trusted_actor):
+    from sqlalchemy import text
+
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+    from app.db.models.material import Material
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
+    actor = trusted_actor(role="admin")
+    app = FastAPI()
+    app.include_router(inventory_routes.router)
+    with owned_tenant_scope(actor.tenant_id), TestClient(app, headers=actor.headers) as client:
+        def tool_read():
+            return execute_registered_workflow_tool(
+                "inventory", "low_stock_alert", {"_runtime_context": actor.context}
+            )
+
+        combined_url = "/api/inventory/combined-alert"
+        assert client.get(combined_url).json() == {
+            "success": True, "inventory_alerts": [], "material_low_stock": [], "total_alerts": 0,
+        }
+        assert tool_read()["data"] == []
+        # Rename only this fixture's table so all three entry points hit a real SQL read error.
+        with actor.factory.begin() as db:
+            db.execute(text("ALTER TABLE materials RENAME TO offline_materials"))
+        partial = client.get(combined_url)
+        assert partial.status_code == 503
+        assert partial.json()["success"] is False
+        assert partial.json()["total_alerts"] is None
+        assert partial.json()["unavailable_sources"] == ["material_low_stock"]
+        assert tool_read()["success"] is False
+        with actor.factory.begin() as db:
+            db.execute(text("ALTER TABLE offline_materials RENAME TO materials"))
+            db.add(Material(tenant_id=actor.tenant_id, material_code="LOW-1", name="树脂",
+                            quantity=2, min_stock=5))
+        recovered = client.get(combined_url)
+        assert recovered.status_code == 200
+        assert recovered.json()["total_alerts"] == 1
+        for rows in (
+            recovered.json()["material_low_stock"], tool_read()["data"],
+        ):
+            assert [item["material_code"] for item in rows] == ["LOW-1"]
+
+
+def test_low_stock_pool_timeout_preserves_available_source(
+    inventory_client, mock_inventory_svc, materials_client, mock_material_svc, monkeypatch
+):
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    from app.application.material_app_service import MaterialApplicationService
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+
+    # Exercise the same read failure at the direct HTTP and registered-tool boundaries.
+    repository = MagicMock()
+    repository.find_low_stock.side_effect = SQLAlchemyTimeoutError("pool exhausted")
+    service = MaterialApplicationService(repository)
+    monkeypatch.setattr("app.application.get_material_application_service", lambda: service)
+    monkeypatch.setattr("app.application.material_app_service._material_app_service", service)
+    mock_material_svc.get_low_stock_materials.side_effect = service.get_low_stock_materials
+    assert materials_client.get("/api/materials/low-stock").status_code == 500
+    assert execute_registered_workflow_tool("inventory", "low_stock_alert")["success"] is False
+    partial = inventory_client.get("/api/inventory/combined-alert")
+    assert partial.status_code == 503
+    assert partial.json()["inventory_alerts"] == [{"id": 1}]
+    assert partial.json()["unavailable_sources"] == ["material_low_stock"]
+    mock_inventory_svc.get_inventory_alert.side_effect = SQLAlchemyTimeoutError("pool exhausted")
+    both = inventory_client.get("/api/inventory/combined-alert")
+    assert both.status_code == 503
+    assert both.json()["unavailable_sources"] == ["inventory_alerts", "material_low_stock"]
 
 
 def test_inventory_locations_missing_warehouse(inventory_client: TestClient) -> None:
