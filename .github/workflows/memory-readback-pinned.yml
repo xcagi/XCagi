@@ -1,0 +1,64 @@
+name: Pinned memory regression readback
+on:
+  push:
+    branches: [verification/memory-readback-47b61769]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: 47b617692f715ecfe2616b4eebf14e8e6fa2215f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 47b617692f715ecfe2616b4eebf14e8e6fa2215f
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run all seven original modules and preserve per-module JUnit
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/memory-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/memory-readback/tested-commit.txt"
+          status=0
+          for module in \
+            tests/test_application/test_memory_v2_agent_routes.py \
+            tests/test_application/test_terminal_memory_recall.py \
+            tests/test_infrastructure/test_user_memory_vector_revisions.py \
+            tests/test_infrastructure/test_user_memory_vector_store.py \
+            tests/test_services/test_user_memory_components.py \
+            tests/test_user_memory_recall.py \
+            tests/test_user_memory_turn_capture.py
+          do
+            uv run --no-sync pytest -q "$module" --junitxml="$RUNNER_TEMP/memory-readback/$(basename "$module" .py).xml" || status=1
+          done
+          exit "$status"
+      - name: Verify JUnit counts
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          reports = list((Path(os.environ["RUNNER_TEMP"]) / "memory-readback").glob("*.xml"))
+          cases = [case for path in reports for case in ET.parse(path).iter("testcase")]
+          assert len(reports) == 7 and len(cases) == 127, (len(reports), len(cases))
+          assert all(all(case.find(tag) is None for tag in ("failure", "error", "skipped")) for case in cases)
+          print("127 passed in seven modules on", os.environ["TARGET_REVISION"])
+          PY
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: memory-original-47b61769
+          path: ${{ runner.temp }}/memory-readback
+          if-no-files-found: error
+          retention-days: 14
