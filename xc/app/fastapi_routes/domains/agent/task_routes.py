@@ -586,6 +586,23 @@ def create_agent_task(
                 body["deduplicated"] = True
                 body["idempotent_replay"] = True
                 return JSONResponse(body, status_code=status_code)
+            if (
+                result.deduplicated
+                and projected.status == "queued"
+                and get_task_execution_repository().get(projected.run_id) is None
+            ):
+                return JSONResponse(
+                    {
+                        "success": False,
+                        "error_code": "task_execution_receipt_missing",
+                        "message": "原任务缺少执行队列回执，请核对原任务",
+                        "run_id": projected.run_id,
+                        "task_id": task_id,
+                        "deduplicated": True,
+                        "reconciliation_required": True,
+                    },
+                    status_code=409,
+                )
             result = type(result)(run=projected, deduplicated=result.deduplicated)
         response = run_response(result.run, principal=principal)
         response["deduplicated"] = result.deduplicated

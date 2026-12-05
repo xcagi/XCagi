@@ -47,15 +47,14 @@ from app.application.market_llm.responses import (
 )
 from app.infrastructure import modstore_transport as _transport
 from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
-from app.legacy.market_llm import openai_compat
-from app.legacy.market_llm.openai_compat import (
+from app.application.market_llm.responses import (
     _market_sse_payload_has_content as _market_sse_payload_has_content,
 )
-from app.legacy.market_llm.openai_compat import _normalize_stream_choice as _normalize_stream_choice
-from app.legacy.market_llm.openai_compat import (
+from app.application.market_llm.responses import _normalize_stream_choice as _normalize_stream_choice
+from app.application.market_llm.responses import (
     _platform_stream_payload_to_openai_chunk as _platform_stream_payload_to_openai_chunk,
 )
-from app.legacy.market_llm.openai_compat import _to_openai_object as _to_openai_object
+from app.application.market_llm.responses import _to_openai_object as _to_openai_object
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
 from .stream_content_guard import _stream_payload_has_content
@@ -957,7 +956,7 @@ class _ModstoreOpenAICompletions:
             self._adapter.stream_chat_completion_sync,
             self._adapter.model_name,
         )
-        yield from openai_compat.stream_response(
+        yield from streaming.stream_openai_response(
             ports,
             messages=messages,
             model=model,

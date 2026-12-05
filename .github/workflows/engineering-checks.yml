@@ -200,6 +200,10 @@ jobs:
           tests/test_application/test_agent_run_diagnostics.py
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
+          tests/test_application/test_subtask_contract_admission.py
+          tests/test_application/test_queue_approval_expiry.py
+          tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
+          tests/test_routes/test_agent_routes.py
           tests/test_domain
       - name: Run business scenarios and verify receipts
         run: |

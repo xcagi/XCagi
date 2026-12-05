@@ -14,8 +14,11 @@ from fastapi import HTTPException as HTTPException
 from fastapi import Query as Query
 from fastapi.responses import JSONResponse, Response
 
-from app.fastapi_routes.tools_execute import run_tools_execute_agent
-from app.fastapi_routes.xcagi_compat_product_actions import price_list_word_response
+from app.fastapi_routes.xcagi_compat_product_actions import (
+    normalize_product_create as _normalize_products_create_payload,
+    price_list_word_response,
+    submit_product_action as _run_products_compat_agent,
+)
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission
 from app.infrastructure.auth.db_token import verify_db_read_token_header
 from app.infrastructure.persistence.compat_db.compat_db_base import (
@@ -37,7 +40,6 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 from .export_flow import ProductExports
 from .export_routes import ProductExportRoutes
 from .mutation_flow import ProductMutations, mutation_preflight, service_enabled
-from .mutation_flow import _normalize_products_create_payload as _normalize_products_create_payload
 from .mutation_routes import ProductMutationRoutes
 from .port_contracts import (
     load_business_visibility,
@@ -105,16 +107,6 @@ def _products_compat_preflight(
         verify_write=_products_write_raise,
         business_block=_business_mod_json_block,
         parse_id=_product_parse_id,
-    )
-
-
-def _run_products_compat_agent(
-    *, request: Request, action: str, params: dict[str, Any], route_path: str
-) -> tuple[dict[str, Any], int]:
-    return run_tools_execute_agent(
-        request=request,
-        body={"tool_id": "products", "action": action, "params": params},
-        route_path=route_path,
     )
 
 

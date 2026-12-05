@@ -91,7 +91,7 @@ def deactivate_template_row(template_id: int, *, allow_unassigned: bool, log_usa
     tenant_sql, tenant_bind = templates_tenant_where_sql(allow_legacy_null=allow_unassigned)
     statement = text(
         "UPDATE templates SET is_active = 0, updated_at = :updated_at "
-        f"WHERE id = :id AND ({tenant_sql}) RETURNING id"
+        f"WHERE id = :id AND ({tenant_sql}) AND (is_active IS NULL OR is_active <> 0) RETURNING id"
     ).bindparams(bindparam("updated_at", type_=DateTime()))
     with get_db() as db:
         row = db.execute(
@@ -103,7 +103,14 @@ def deactivate_template_row(template_id: int, *, allow_unassigned: bool, log_usa
             },
         ).fetchone()
         if row is None:
-            return False
+            # A concurrent or repeated delete must not rewrite the original audit or timestamp.
+            inactive = db.execute(
+                text(
+                    f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql}) AND is_active = 0"
+                ),
+                {"id": template_id, **tenant_bind},
+            ).fetchone()
+            return inactive is not None
         if log_usage:
             db.execute(
                 text(

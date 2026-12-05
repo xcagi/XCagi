@@ -185,3 +185,72 @@ def test_delegated_parent_does_not_acquire_a_childs_approval_deadline(approval_s
     _expire(state)
     assert state.queue.get(state.run.run_id).state == "waiting_approval"
     assert "approval_timeout" not in state.runs.get(state.run.run_id).metadata
+
+
+def test_late_decision_expires_the_original_before_worker_poll(approval_storage, monkeypatch):
+    state = approval_storage
+    monkeypatch.setattr(state.queue, "_approval_timeout_seconds", 0)
+    state.queue.enqueue_waiting_approval(state.run, approver="owner")
+    other = state.runs.save(AgentRun("owner", "other pending review", status="waiting_user"))
+    state.queue.enqueue_waiting_approval(other, approver="owner")
+    assert state.queue.resolve_approval(state.run.run_id, "approve", "owner") is None
+    stored = state.runs.get(state.run.run_id)
+    assert stored.to_dict()["approval_status"] == "expired"
+    assert state.queue.get(state.run.run_id).last_error_code == "approval_timeout"
+    assert state.queue.get(other.run_id).state == "waiting_approval"
+    assert state.queue.resolve_approval(state.run.run_id, "approve", "owner") is None
+    reloaded = state.runs.get(state.run.run_id)
+    assert len([e for e in reloaded.events if e.event_type == "approval.timed_out"]) == 1
+
+
+def test_signed_grant_due_at_queue_deadline_commits_expiry_without_consumption(
+    tmp_path, monkeypatch
+):
+    from app.application.agent_orchestrator.approval_grant import (
+        ApprovalGrantError,
+        issue_approval_grant,
+    )
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.db.models.agent_approval import AgentApprovalConsumption
+
+    monkeypatch.setenv("SECRET_KEY", "deadline-approval-test-" * 4)
+    engine = create_engine(f"sqlite:///{tmp_path / 'late-signed.db'}")
+    try:
+        factory = sessionmaker(bind=engine)
+        runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+        queue = SQLAlchemyTaskExecutionRepository(
+            session_factory=factory, approval_timeout_seconds=0
+        )
+        step = AgentStep("write", "customers", "create", status="waiting_user", risk="high")
+        run = AgentRun("owner", "approve", status="waiting_user", steps=[step])
+        run.add_event("task.approval_required", data={"step_id": step.step_id})
+        runs.save(run)
+        queue.enqueue_waiting_approval(run, approver="owner")
+        AgentApprovalConsumption.__table__.create(engine, checkfirst=True)
+        grant = issue_approval_grant(run, principal_id="owner")["grant"]
+        with pytest.raises(ApprovalGrantError, match="已超时"):
+            approve_and_enqueue(
+                runs,
+                queue,
+                run_id=run.run_id,
+                token=grant,
+                principal_id="owner",
+                runtime_context={},
+            )
+        engine.dispose()
+        assert queue.get(run.run_id).state == "rejected"
+        assert runs.get(run.run_id).to_dict()["approval_status"] == "expired"
+        assert queue.lifecycle(run.run_id)["history"][-1]["code"] == "approval_timeout"
+        with factory() as db:
+            assert db.query(AgentApprovalConsumption).count() == 0
+        assert queue.claim("replacement-worker", lease_seconds=30) is None
+    finally:
+        engine.dispose()
+
+
+def test_legacy_utc_timestamp_expires_at_exact_boundary():
+    from app.application.agent_orchestrator.task_execution_models import approval_deadline_elapsed
+
+    started = "2026-01-02T03:04:05"
+    assert not approval_deadline_elapsed(started, "2026-01-02T11:04:05.999999+08:00", 1)
+    assert approval_deadline_elapsed(started, "2026-01-02T11:04:06+08:00", 1)

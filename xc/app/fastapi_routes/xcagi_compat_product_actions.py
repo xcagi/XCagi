@@ -1,4 +1,4 @@
-"""Document-export operations behind product compatibility routes."""
+"""Product commands and document exports shared by host routes and the ERP Mod."""
 
 from __future__ import annotations
 
@@ -6,8 +6,38 @@ from datetime import date
 from typing import Any, Callable
 from urllib.parse import quote
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import Response
+
+
+def normalize_product_create(payload: dict[str, Any] | None) -> dict[str, Any]:
+    data = dict(payload or {})
+    name = str(
+        data.get("name")
+        or data.get("product_name")
+        or data.get("name_or_model")
+        or data.get("model_number")
+        or data.get("product_code")
+        or ""
+    ).strip()
+    if name:
+        data.setdefault("name", name)
+        data.setdefault("product_name", name)
+        data.setdefault("name_or_model", name)
+    data.setdefault("unit_name", data.get("unit") or "个")
+    return data
+
+
+def submit_product_action(
+    *, request: Request, action: str, params: dict[str, Any], route_path: str
+) -> tuple[dict[str, Any], int]:
+    from app.fastapi_routes.tools_execute import run_tools_execute_agent
+
+    return run_tools_execute_agent(
+        request=request,
+        body={"tool_id": "products", "action": action, "params": dict(params)},
+        route_path=route_path,
+    )
 
 
 def price_list_word_response(

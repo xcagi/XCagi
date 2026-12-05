@@ -130,18 +130,21 @@ def products_product_names(keyword: str = "") -> dict[str, Any]:
 
 
 def _run_product_capability(request: Request, action: str, body: dict[str, Any]) -> JSONResponse:
-    from app.fastapi_routes.tools_execute import run_tools_execute_agent
-    from app.legacy.routes.product.mutation_flow import _normalize_products_create_payload
+    from app.fastapi_routes.xcagi_compat_product_actions import (
+        normalize_product_create,
+        submit_product_action,
+    )
 
     if request is None:
         raise HTTPException(status_code=401, detail="产品操作需要已绑定的登录会话")
     gate = _write_gate(request)
     if gate:
         return JSONResponse(gate, status_code=403)
-    params = _normalize_products_create_payload(body) if action == "create" else dict(body)
-    result, status = run_tools_execute_agent(
+    params = normalize_product_create(body) if action == "create" else body
+    result, status = submit_product_action(
         request=request,
-        body={"tool_id": "products", "action": action, "params": params},
+        action=action,
+        params=params,
         route_path=str(request.url.path),
     )
     return JSONResponse(result, status_code=status)

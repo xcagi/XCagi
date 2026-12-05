@@ -153,6 +153,28 @@ def test_background_contract_plan_enters_original_queue_once(admission_env):
     assert len(env.invocations) == 1
 
 
+def test_admission_returns_receipt_if_worker_starts_before_response(admission_env, monkeypatch):
+    env = admission_env
+    publish = env.repository.create_task_run
+
+    def publish_then_claim(run, **kwargs):
+        receipt, created = publish(run, **kwargs)
+        claim = env.queue.claim("early-worker", lease_seconds=60)
+        assert created and claim.run_id == receipt.run_id
+        started = env.repository.get(claim.run_id)
+        started.status = "running"
+        env.repository.save(started)
+        return receipt, created
+
+    monkeypatch.setattr(env.repository, "create_task_run", publish_then_claim)
+    receipt = _start(env, "already-claimed", queue=env.queue)
+    assert env.repository.get(receipt.run_id).status == "running"
+    assert env.queue.get(receipt.run_id).lease_owner == "early-worker"
+    replay = _start(env, "already-claimed", queue=env.queue)
+    assert replay.run_id == receipt.run_id and replay.status == "running"
+    assert _counts(env) == (1, 1) and env.queue.get(receipt.run_id).execution_count == 1
+
+
 def test_background_admission_rolls_back_task_run_parent_link_and_queue(admission_env, monkeypatch):
     from app.db.models.agent import AgentTaskExecutionRecord
 

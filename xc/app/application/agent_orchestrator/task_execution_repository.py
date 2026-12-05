@@ -6,7 +6,8 @@ import copy
 import logging
 import random
 import threading
-from datetime import datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 from weakref import WeakSet
 
@@ -24,11 +25,17 @@ from app.application.agent_orchestrator.task_execution_models import (
     _approval_timeout_run,
     _deadline,
     _same_execution_run,
+    approval_deadline_elapsed,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
-from app.domain.task_lifecycle.adapters import APPROVAL_STATES, LEASED_STATES
+from app.domain.task_lifecycle.adapters import (
+    APPROVAL_STATES,
+    LEASED_STATES,
+    LegacyTransitionError,
+    execution_requeue_allowed,
+)
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_repository import AgentRunRepository
@@ -91,7 +98,6 @@ class InMemoryTaskExecutionRepository:
                     created_at=now,
                 )
             from app.application.agent_orchestrator.run_lifecycle import safe_continuation_error
-            from app.domain.task_lifecycle.adapters import execution_requeue_allowed
 
             recovery = run.metadata.get("recovery") or {}
             retryable = (
@@ -131,6 +137,33 @@ class InMemoryTaskExecutionRepository:
                 self._book.put("agent", row.tenant_id, row.run_id, body)
             self._rows[row.run_id] = copy.deepcopy(row)
             return copy.deepcopy(row)
+
+    @contextmanager
+    def staged_execution(self, run: AgentRun, *, initial: bool) -> Iterator[None]:
+        """Publish the queue state together with the in-process run update."""
+        with self._lock:
+            key = ("agent", tenant_id_of_run(run), run.run_id)
+            previous = copy.deepcopy(self._book.rows.get(key))
+            row = copy.deepcopy(self._rows.get(run.run_id))
+            if initial and (row is not None or (previous is not None and any(previous.values()))):
+                raise ValueError("原任务已存在执行记录，不能再次首次入队")
+            if row is not None and (
+                row.state in LEASED_STATES or not execution_requeue_allowed(row.state)
+            ):
+                raise LegacyTransitionError("当前执行状态不能恢复入队")
+            try:
+                self.enqueue(run, requested_by=run.user_id)
+                yield
+            except BaseException:
+                if row is None:
+                    self._rows.pop(run.run_id, None)
+                else:
+                    self._rows[run.run_id] = row
+                if previous is None:
+                    self._book.rows.pop(key, None)
+                else:
+                    self._book.rows[key] = previous
+                raise
 
     def get(self, run_id: str) -> AgentTaskExecution | None:
         with self._lock:
@@ -425,6 +458,8 @@ class InMemoryTaskExecutionRepository:
             target = "queued" if decision == "approve" else "rejected"
             if decision not in {"approve", "reject"}:
                 raise TaskLifecycleError("未知审批决定")
+            if self.expire_approval_if_due(run_id):
+                return None
             if target == "queued":
                 from app.domain.task_lifecycle.adapters import execution_transition_allowed
 
@@ -474,20 +509,19 @@ class InMemoryTaskExecutionRepository:
         self._book.put("agent", row.tenant_id, row.run_id, body)
         self._rows[row.run_id] = copy.deepcopy(row)
 
-    def _expire_approvals_locked(self, current: str) -> None:
+    def _expire_approvals_locked(self, current: str, *, run_id: str | None = None) -> bool:
         from app.domain.task_lifecycle.control import remember
 
-        moment = datetime.fromisoformat(current.replace("Z", "+00:00"))
-        for row in list(self._rows.values()):
+        elapsed = False
+        rows = list(self._rows.values()) if run_id is None else [self._rows[run_id]]
+        for row in rows:
             if row.state not in APPROVAL_STATES:
                 continue
             body = self._book.get("agent", row.tenant_id, row.run_id)
             started = str(body.get("approval_requested_at") or row.updated_at or "")
-            if not started:
+            if not approval_deadline_elapsed(started, current, self._approval_timeout_seconds):
                 continue
-            age = (moment - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
-            if age < self._approval_timeout_seconds:
-                continue
+            elapsed = True
             run = self._run_repository.get(row.run_id) if self._run_repository is not None else None
             if (
                 _same_execution_run(run, row)
@@ -514,6 +548,14 @@ class InMemoryTaskExecutionRepository:
             )
             self._book.put("agent", row.tenant_id, row.run_id, body)
             self._rows[row.run_id] = copy.deepcopy(row)
+
+        return elapsed
+
+    def expire_approval_if_due(self, run_id: str) -> bool:
+        with self._lock:
+            return run_id in self._rows and self._expire_approvals_locked(
+                utc_now_iso(), run_id=run_id
+            )
 
     def clear(self) -> None:
         with self._lock:

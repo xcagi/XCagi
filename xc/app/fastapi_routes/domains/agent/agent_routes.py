@@ -26,6 +26,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
 from app.application.agent_orchestrator.task_execution_repository import (
+    InMemoryTaskExecutionRepository,
     get_task_execution_repository,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -506,14 +507,12 @@ def answer_agent_clarification(
                 step_id=step_id,
                 parameters=parameters,
                 requested_by=principal.user_id,
-                queue=queue if durable else None,
+                queue=queue,
             )
             if run is None:
                 return JSONResponse(
                     {"success": False, "message": "任务状态已变化，请刷新原任务"}, status_code=409
                 )
-            if not durable:
-                queue.enqueue(run, requested_by=principal.user_id)
         notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
     except ClarificationAnswerError as exc:
@@ -591,6 +590,10 @@ def continue_agent_run(
                     authenticated_binding=principal.mod_authorization,
                     authenticated_actor_binding=principal.actor_authorization,
                 )
+                if isinstance(
+                    queue, InMemoryTaskExecutionRepository
+                ) and queue.expire_approval_if_due(run_id):
+                    raise ApprovalGrantError("审批已超时")
                 claims = consume_approval_grant(
                     str(data.get("approval_grant") or ""),
                     run=current,

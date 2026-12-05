@@ -155,6 +155,20 @@ class BackgroundTaskExecutionMixin:
         }
         run.add_event("task.queued", "已补充信息，任务等待继续执行")
         if queue is not None:
+            from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+            from app.application.agent_orchestrator.task_execution_repository import (
+                InMemoryTaskExecutionRepository,
+            )
+
+            if isinstance(self._repo, InMemoryAgentRunRepository):
+                if (
+                    parent_snapshot is not None
+                    or not isinstance(queue, InMemoryTaskExecutionRepository)
+                    or not self._repo.save_if_unchanged(run, previous, queue=queue)
+                ):
+                    return None
+                return self._repo.get(run_id)
+
             from app.application.agent_orchestrator.run_sql_repository import (
                 SQLAlchemyAgentRunRepository,
             )

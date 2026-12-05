@@ -508,3 +508,38 @@ def test_failed_delete_audit_rolls_back_row(files):
     assert delete_template(1).status_code == 500
     with engine.connect() as db:
         assert db.scalar(text("SELECT is_active FROM templates WHERE id = 1")) == 1
+
+
+def test_competing_database_deletes_record_one_transition(files, monkeypatch):
+    from app.infrastructure.skills.template_manager import delete_template
+
+    base, _runtime, engine = files
+    with engine.begin() as db:
+        db.execute(
+            text("CREATE TABLE template_usage_log (template_id INTEGER, action TEXT, result TEXT)")
+        )
+        db.execute(text("INSERT INTO templates (id, tenant_id, is_active) VALUES (1,11,NULL)"))
+    proofs = []
+    monkeypatch.setattr(
+        compat, "record_template_mutation", lambda db, tid, action: proofs.append((tid, action))
+    )
+    ready = Barrier(2, timeout=5)
+
+    def remove():
+        with tenant_scope(11):
+            ready.wait()
+            return delete_template(1)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = [workers.submit(remove) for _ in range(2)]
+        assert all(f.result(timeout=10)["success"] for f in results)
+    with engine.connect() as db:
+        first_time = db.scalar(text("SELECT updated_at FROM templates WHERE id=1"))
+    assert first_time is not None
+    _delete(base, "db:1", expected=200)
+    with engine.connect() as db:
+        assert db.scalar(text("SELECT updated_at FROM templates WHERE id=1")) == first_time
+        assert db.execute(text("SELECT template_id, action FROM template_usage_log")).all() == [
+            (1, "delete")
+        ]
+    assert proofs == [(1, "delete")]

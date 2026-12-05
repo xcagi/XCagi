@@ -517,8 +517,15 @@ raise SystemExit(99)
     assert queue.get(run.run_id).recovery_count == 1
 
 
-@pytest.mark.parametrize("open_effect", [False, True])
-@pytest.mark.parametrize("approval_source", ["grant", "workspace", "workspace_legacy"])
+@pytest.mark.parametrize(
+    "approval_source,open_effect",
+    [
+        (source, effect)
+        for source in ("grant", "workspace", "workspace_legacy")
+        for effect in (False, True)
+    ]
+    + [("workspace_expired", False)],
+)
 def test_restart_preserves_exact_queued_approval_before_first_write(
     trusted_actor, monkeypatch, open_effect, approval_source
 ):
@@ -646,6 +653,14 @@ def test_restart_preserves_exact_queued_approval_before_first_write(
                 assert repository.get(run.run_id).status == "waiting_user"
                 assert queue.get(run.run_id) is None and notified == []
                 pinned.nodes[0].params["file_paths"] = node.params["file_paths"]
+            if approval_source == "workspace_expired":
+                monkeypatch.setattr(queue, "_approval_timeout_seconds", 0)
+                queue.enqueue_waiting_approval(run, approver=run.user_id)
+                assert service.continue_run(run.run_id, **args) is None
+                assert queue.get(run.run_id).last_error_code == "approval_timeout"
+                assert repository.get(run.run_id).to_dict()["approval_status"] == "expired"
+                assert notified == []
+                return
             approved = service.continue_run(run.run_id, **args)
             if parent is not None:
                 assert checked == [parent.run_id, parent.run_id]
