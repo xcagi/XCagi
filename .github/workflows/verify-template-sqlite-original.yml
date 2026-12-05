@@ -1,0 +1,36 @@
+name: Pinned template-sqlite-original regression
+on:
+  push:
+    branches: [verification/template-sqlite-original-7078bd9c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7078bd9cd42db8491940ec9b503c979fa239a6a9
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7078bd9cd42db8491940ec9b503c979fa239a6a9
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: template-sqlite-original-7078bd9c
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
