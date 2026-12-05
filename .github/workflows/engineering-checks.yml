@@ -252,6 +252,8 @@ jobs:
           tests/release_gate/test_release_identity_transaction.py
           tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_tenant_workspace_prefs.py::test_life_identity_is_atomic_and_survives_upgrade_and_real_backup
+          tests/test_neuro_bus/test_cognitive_full_stack.py
           tests/test_scripts/test_autonomy_operating_gate.py
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingCloseGap

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -214,6 +215,145 @@ def test_self_reflection_whitelist_and_promotion(tmp_path, monkeypatch):
     assert promoted.stage == "promoted"
     soft = json.loads(Path(tmp_path / "soft.json").read_text(encoding="utf-8"))
     assert soft["w_latency"] == pytest.approx(0.55)
+
+
+def test_reflection_promotion_retries_only_unapplied_policy(tmp_path):
+    from app.domain.neuro.evolution.evolution_handler import EvolutionHandler
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    handler = EvolutionHandler()
+
+    def reflect(**payload):
+        return asyncio.run(handler.handle(NeuroEvent("evolution.reflect", payload)))
+
+    patch = reflect(
+        target="soft_constraints", proposal={"w_cost": 0.37, "sla_ms": {"conscious": 150}}
+    )["reflection"]
+    patch_id = patch["patch_id"]
+    for stage in ("shadow", "canary"):
+        assert reflect(action="advance", patch_id=patch_id, to_stage=stage)["advanced"]
+
+    # The real policy destination cannot accept a file until the operator repairs it.
+    policy = tmp_path / "soft.json"
+    policy.mkdir()
+    promotion = {"action": "advance", "patch_id": patch_id, "to_stage": "promoted"}
+    assert reflect(**promotion).get("advanced", False) is False
+    assert SelfReflectionEngine().get_patch(patch_id).stage == "canary"
+    policy.rmdir()
+
+    assert reflect(**promotion)["advanced"] is True
+    assert json.loads(policy.read_text(encoding="utf-8"))["w_cost"] == pytest.approx(0.37)
+    assert json.loads(policy.read_text(encoding="utf-8"))["sla_ms"]["conscious"] == 150
+    assert SelfReflectionEngine().get_patch(patch_id).stage == "promoted"
+    # A late redelivery of the same event cannot overwrite a later policy decision.
+    save_soft_constraints(SoftConstraints(w_cost=0.52), path=policy)
+    ledger = tmp_path / "reflection.jsonl"
+    before = ledger.read_bytes()
+    assert reflect(**promotion)["reflection"]["stage"] == "promoted"
+    assert json.loads(policy.read_text(encoding="utf-8"))["w_cost"] == pytest.approx(0.52)
+    assert ledger.read_bytes() == before
+
+
+def test_legacy_promotion_without_write_receipt_is_never_replayed(tmp_path):
+    engine = SelfReflectionEngine()
+    patch = engine.critique_and_propose(
+        target="soft_constraints", critique="", proposal={"w_cost": 0.7}
+    )
+    legacy = {**patch.to_dict(), "stage": "promoted"}
+    legacy.pop("policy_write_state")
+    with (tmp_path / "reflection.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(legacy) + "\n")
+    assert engine.advance(patch.patch_id, to_stage="promoted") is None
+    assert not (tmp_path / "soft.json").exists()
+
+
+def test_incomplete_promotion_cannot_overwrite_a_later_policy(tmp_path, monkeypatch):
+    engine = SelfReflectionEngine()
+    patch = engine.critique_and_propose(
+        target="soft_constraints", critique="", proposal={"w_cost": 0.6}
+    )
+    for stage in ("shadow", "canary"):
+        assert engine.advance(patch.patch_id, to_stage=stage)
+    append = engine._append
+
+    def interrupt_before_final_receipt(record):
+        if record.stage == "promoted":
+            raise OSError("final ledger write unavailable")
+        append(record)
+
+    monkeypatch.setattr(engine, "_append", interrupt_before_final_receipt)
+    with pytest.raises(OSError):
+        engine.advance(patch.patch_id, to_stage="promoted")
+    reopened = SelfReflectionEngine()
+    assert reopened.get_patch(patch.patch_id).policy_write_state == "pending"
+    policy = tmp_path / "soft.json"
+    assert json.loads(policy.read_text())["w_cost"] == pytest.approx(0.6)
+    save_soft_constraints(SoftConstraints(w_cost=0.9), path=policy)
+    assert reopened.advance(patch.patch_id, to_stage="promoted") is None
+    assert json.loads(policy.read_text())["w_cost"] == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("original", ["{", '["future"]', '{"w_cost":"invalid"}', '{"future":3}'])
+def test_invalid_existing_policy_is_preserved_during_promotion(tmp_path, original):
+    engine = SelfReflectionEngine()
+    patch = engine.critique_and_propose(
+        target="soft_constraints", critique="", proposal={"w_cost": 0.7}
+    )
+    for stage in ("shadow", "canary"):
+        assert engine.advance(patch.patch_id, to_stage=stage)
+    policy = tmp_path / "soft.json"
+    policy.write_text(original, encoding="utf-8")
+    with pytest.raises(ValueError):
+        engine.advance(patch.patch_id, to_stage="promoted")
+    assert policy.read_text(encoding="utf-8") == original
+    assert SelfReflectionEngine().get_patch(patch.patch_id).policy_write_state == ""
+
+
+@pytest.mark.parametrize(
+    "proposal",
+    [
+        {},
+        {"kind": "candidate_plan_selection", "acceptance": "BLOCKED"},
+        {"w_cost": 0.5, "unexpected": "unused"},
+        {"w_cost": True},
+        {"w_cost": "0.5"},
+        {"w_cost": -1},
+        {"w_cost": float("inf")},
+        {"w_cost": float("nan")},
+        {"sla_ms": []},
+        {"sla_ms": {}},
+        {"sla_ms": {"nonexistent": 30}},
+        {"sla_ms": {"conscious": 0}},
+    ],
+)
+def test_only_executable_policy_updates_can_enter_the_write_journal(tmp_path, proposal):
+    engine = SelfReflectionEngine()
+    patch = engine.critique_and_propose(target="soft_constraints", critique="", proposal=proposal)
+    for stage in ("shadow", "canary"):
+        assert engine.advance(patch.patch_id, to_stage=stage)
+    with pytest.raises(ValueError):
+        engine.advance(patch.patch_id, to_stage="promoted")
+    assert not (tmp_path / "soft.json").exists()
+    assert SelfReflectionEngine().get_patch(patch.patch_id).policy_write_state == ""
+
+
+def test_first_policy_write_preserves_bundle_seed(tmp_path, monkeypatch):
+    from app.domain.neuro.cognition.plan_constraints import load_soft_constraints
+    from app.neuro_bus.routing import policy_paths
+
+    monkeypatch.delenv("XCAGI_SOFT_CONSTRAINTS_PATH")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    seed = bundle / "soft_constraints.json"
+    seed.write_text('{"w_cost": 0.25}', encoding="utf-8")
+    monkeypatch.setattr(policy_paths, "BUNDLED_POLICIES_DIR", bundle)
+    monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "user"))
+    constraints = load_soft_constraints()
+    assert constraints.w_cost == pytest.approx(0.25)
+    constraints.w_cost = 0.3
+    assert save_soft_constraints(constraints) == tmp_path / "user" / seed.name
+    assert load_soft_constraints().w_cost == pytest.approx(0.3)
+    assert seed.read_text(encoding="utf-8") == '{"w_cost": 0.25}'
 
 
 def test_orchestrator_enriches_unknown_intent():
