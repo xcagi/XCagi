@@ -1125,7 +1125,12 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "可选。只读控件文字定位，优先 UIA，找不到时尝试本机 OCR；返回候选，不执行点击。仍须审批原 snapshot_id 上的动作。",
+            "description": "要定位的控件名称或视觉描述。执行必须另行审批并绑定本次快照。",
+        },
+        "grounding_mode": {
+            "type": "string",
+            "enum": ["text", "visual"],
+            "description": "默认 text 检查 UIA 和本机 OCR。visual 需要 grounding_query，可用本地 UI-TARS 提供只读坐标建议。",
         },
     },
     "additionalProperties": False,
@@ -1154,7 +1159,7 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_execute")] = {
                     "required": ["action"],
                     "properties": {"action": {"type": "string"}},
                 },
-                "description": 'browser: navigate(url), click(target), fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
+                "description": 'browser: navigate(url), click(target), fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；唯一文字目标可单步 click_text(text)，使用同一文字查询的快照；目标移动时检查 recovery.snapshot_id 并发起新的审批。Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
             },
             "verification": {
                 "type": "object",

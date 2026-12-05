@@ -235,3 +235,16 @@ def test_optional_backend_is_not_loaded_on_other_platforms(foreground, monkeypat
     assert native.inspect_window_controls() is None
     assert not invoke()
     backend.assert_not_called()
+
+
+def test_click_text_rejects_renamed_native_button_at_invoke(foreground):
+    _, button, pattern = foreground
+
+    def rename():
+        button.name = "Delete"
+        return True
+
+    assert not native.invoke_observed_button(
+        42, 40, "submit", expected_name="Submit", before_invoke=rename
+    )
+    pattern.Invoke.assert_not_called()

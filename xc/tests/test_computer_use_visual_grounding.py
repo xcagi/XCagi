@@ -1,0 +1,177 @@
+"""Local GUI model boundary and consent, using a synthetic display."""
+
+import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from PIL import Image
+
+from app.application.computer_use import ComputerUseService
+from app.desktop_automation import computer_desktop, visual_grounding
+
+
+@pytest.fixture
+def screen(tmp_path, monkeypatch):
+    frame = Image.new("RGB", (32, 24), "white")
+    gui = Mock(FAILSAFE=True)
+    gui.size.return_value = (16, 12)
+    gui.screenshot.side_effect = frame.copy
+    monkeypatch.setattr(computer_desktop.platform, "system", lambda: "Linux")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("DISPLAY", ":1")
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_VLM_PATH", str(tmp_path))
+    ocr = Mock(return_value={"source": "local_ocr", "status": "no_reliable_match"})
+    monkeypatch.setattr(computer_desktop.control_grounding, "ground_text", ocr)
+    predictor = Mock(return_value=("Action: click(start_box='(56,42)')", (112, 84)))
+    monkeypatch.setattr(visual_grounding, "_predict_point", predictor)
+    return computer_desktop.PyAutoGuiComputer(gui=gui), gui, frame, ocr, predictor
+
+
+def test_service_dispatches_only_explicit_visual_query_and_returns_a_candidate(
+    screen, tmp_path, monkeypatch
+):
+    computer, gui, _, _, predictor = screen
+    service = ComputerUseService(tmp_path / "receipts")
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "1")
+    monkeypatch.setattr(service, "_owner", lambda _: "test-owner")
+    monkeypatch.setattr(service, "_desktop", lambda: computer)
+    for params in ({"grounding_mode": "visual"}, {"grounding_mode": "remote"}):
+        assert (
+            service.invoke("computer_observe", params, {})["error_code"]
+            == "computer_params_invalid"
+        )
+    assert (
+        service.invoke("computer_observe", {"grounding_query": "gear"}, {})["grounding"]["source"]
+        == "local_ocr"
+    )
+    predictor.assert_not_called()
+    params = {"grounding_query": "gear", "grounding_mode": "visual"}
+    result = service.invoke("computer_observe", params, {})
+    assert result["snapshot_id"] and result["grounding"] == {
+        "source": "local_ui_tars",
+        "status": "candidate",
+        "candidate": {"x": 8, "y": 6},
+        "coordinate_space": "input",
+    }
+    snapshot = service._read(service._path("test-owner", "observation", result["snapshot_id"]))
+    assert "text_target" not in snapshot and "data_url" not in snapshot
+    predictor.assert_called_once()
+    gui.click.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["ambiguous", "unreliable", "candidate"])
+def test_visual_cannot_replace_existing_ocr_evidence(screen, status):
+    computer, _, _, ocr, predictor = screen
+    ocr.return_value["status"] = status
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["grounding"] == ocr.return_value
+    predictor.assert_not_called()
+
+
+def test_visual_cannot_replace_native_ambiguity(screen, monkeypatch):
+    computer, _, _, ocr, predictor = screen
+    monkeypatch.setattr(computer_desktop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        computer_desktop.windows_controls,
+        "inspect_window_controls",
+        lambda: {"controls": [], "truncated": True},
+    )
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["grounding"]["status"] == "ambiguous"
+    ocr.assert_not_called()
+    predictor.assert_not_called()
+
+
+@pytest.mark.parametrize("location", ["", "org/model", "https://example.test/model"])
+def test_missing_or_remote_weights_do_not_invoke_model(screen, monkeypatch, location):
+    computer, _, _, _, predictor = screen
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_VLM_PATH", location)
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["grounding"] == {"source": "local_ui_tars", "status": "unavailable"}
+    predictor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "NONE",
+        "Action: click(start_box='(112,42)')",
+        "Action: click(start_box='(-1,0)')",
+        "Action: click(start_box='(24,0)')\nAction: click(start_box='(30,0)')",
+        "Action: type('text')",
+    ],
+)
+def test_out_of_bounds_and_instruction_output_never_become_candidates(screen, response):
+    computer, gui, _, _, predictor = screen
+    predictor.return_value = (response, (112, 84))
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["grounding"]["status"] in ("unreliable", "no_reliable_match")
+    assert "candidate" not in result["grounding"]
+    gui.click.assert_not_called()
+
+
+def test_screen_change_during_inference_invalidates_the_suggestion(screen):
+    computer, gui, frame, _, predictor = screen
+
+    def move_window(*_):
+        frame.putpixel((0, 0), (1, 2, 3))
+        return ("Action: click(start_box='(0,0)')", (112, 84))
+
+    predictor.side_effect = move_window
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["code"] == "stale_observation" and "grounding" not in result
+    gui.click.assert_not_called()
+
+
+def test_model_failure_retains_screen_and_hides_private_diagnostics(screen):
+    computer, _, _, _, predictor = screen
+    predictor.side_effect = RuntimeError("private screen or model path")
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["data_url"].startswith("data:image/png;base64,")
+    assert result["grounding"] == {"source": "local_ui_tars", "status": "unavailable"}
+    assert "private screen" not in str(result)
+
+
+def test_prediction_uses_local_weights_and_processor_grid(tmp_path, monkeypatch):
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        inference_mode=nullcontext,
+    )
+    processor, model = Mock(), Mock(device="cpu")
+    model.config.vision_config.patch_size = 14
+    model.eval.return_value = model
+    transformers = SimpleNamespace(
+        Qwen2_5_VLProcessor=Mock(),
+        Qwen2_5_VLForConditionalGeneration=Mock(),
+    )
+    transformers.Qwen2_5_VLProcessor.from_pretrained.return_value = processor
+    transformers.Qwen2_5_VLForConditionalGeneration.from_pretrained.return_value = model
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    processor.return_value.to.return_value = {
+        "input_ids": SimpleNamespace(shape=[1, 12]),
+        "image_grid_thw": [SimpleNamespace(tolist=lambda: [1, 4, 8])],
+    }
+    sequence = MagicMock()
+    model.generate.return_value = sequence
+    processor.batch_decode.return_value = ["Action: click(start_box='(56,28)')"]
+    response, size = visual_grounding._predict_point(Image.new("RGB", (32, 24)), "gear", tmp_path)
+    assert response.startswith("Action:") and size == (112, 56)
+    sequence.__getitem__.assert_called_once_with((slice(None), slice(12, None)))
+    transformers.Qwen2_5_VLProcessor.from_pretrained.assert_called_once_with(
+        tmp_path,
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    transformers.Qwen2_5_VLForConditionalGeneration.from_pretrained.assert_called_once_with(
+        tmp_path,
+        local_files_only=True,
+        use_safetensors=True,
+        trust_remote_code=False,
+        dtype="auto",
+        device_map={"": "cpu"},
+    )
+    visual_grounding._load_model.cache_clear()

@@ -1,0 +1,92 @@
+name: Computer Use live desktop acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/computer-use-desktop.yml"
+      - "xc/app/application/computer_use.py"
+      - "xc/app/application/agent_orchestrator/tool_executor.py"
+      - "xc/app/application/agent_orchestrator/verification_surface.py"
+      - "xc/app/desktop_automation/**"
+      - "xc/app/infrastructure/document_parsing/ocr.py"
+      - "xc/tests/fixtures/computer_use_runtime.py"
+      - "xc/tests/fixtures/windows_controls_live.ps1"
+      - "xc/tests/test_computer_use_x11_live.py"
+      - "xc/tests/test_windows_controls_live.py"
+      - "xc/pyproject.toml"
+      - "xc/uv.lock"
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Live desktop on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            expected_tests: 1
+          - os: windows-latest
+            expected_tests: 4
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PYTHONPATH: .
+      XCAGI_SKIP_INTENT_LLM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install isolated X11 display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth scrot tk fonts-dejavu-core
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use ${{ runner.os == 'Linux' && '--extra pdf-ocr' || '' }}
+      - name: Exercise OCR and mouse input on a private X11 display
+        if: runner.os == 'Linux'
+        env:
+          XCAGI_COMPUTER_USE_X11_LIVE: "1"
+          XDG_SESSION_TYPE: x11
+        run: |
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_x11_live.py
+      - name: Exercise UI Automation against a real WPF window
+        if: runner.os == 'Windows'
+        env:
+          XCAGI_TEST_WINDOWS_UIA_LIVE: "1"
+        run: |
+          uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:GITHUB_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py
+      - name: Check source revision and zero skipped tests
+        shell: python
+        env:
+          EXPECTED_TESTS: ${{ matrix.expected_tests }}
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+          from xml.etree import ElementTree
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"]
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"], "desktop.xml")).findall("./testsuite")
+          assert suite.attrib["name"] == os.environ["GITHUB_SHA"]
+          assert int(suite.attrib["tests"]) >= int(os.environ["EXPECTED_TESTS"])
+          assert all(suite.attrib[field] == "0" for field in ("errors", "failures", "skipped"))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: desktop-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop.xml
+          if-no-files-found: error
+          retention-days: 7

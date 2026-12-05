@@ -665,3 +665,68 @@ def test_native_button_rechecks_screen_at_invoke_boundary(desktop, monkeypatch):
     assert result["code"] == "control_unavailable"
     assert result["executed"] is False and not result["may_have_executed"]
     assert not gui.calls
+
+
+def test_click_text_uses_reobserved_ocr_and_cannot_reuse_other_query(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
+    point = {"x": 2, "y": 3}
+    monkeypatch.setattr(
+        module.control_grounding,
+        "ground_text",
+        lambda *_: {
+            "source": "local_ocr",
+            "status": "candidate",
+            "coordinate_space": "input",
+            "candidate": point.copy(),
+        },
+    )
+    observed = computer.observe(grounding_query="保存")
+    expected = {
+        **observed,
+        "text_target": module.control_grounding.bind_text_target("保存", observed),
+    }
+    step = {"action": "click_text", "text": "保存"}
+    for invalid in (
+        [{**step, "text": "删除"}],
+        [step, step],
+        [{**step, "x": 6}],
+        [{**step, "text": ""}],
+    ):
+        assert computer.execute(invalid, None, expected, lambda: False)["executed"] is False
+    assert computer.execute([step], None, observed, lambda: False)["executed"] is False
+    assert not gui.calls
+
+    point["x"] = 5
+    refusal = computer.execute([step], None, expected, lambda: False)
+    assert refusal["status"] == "stale_observation" and refusal["executed"] is False
+    assert not gui.calls
+    fresh = refusal["fresh_observation"]
+    expected = {**fresh, "text_target": module.control_grounding.bind_text_target("保存", fresh)}
+    result = computer.execute([step], None, expected, lambda: False)
+    assert result["executed"] and result["status"] == "needs_verification"
+    assert [(action, args) for action, args, _ in gui.calls] == [("click", (5, 3))]
+
+
+def test_click_text_cannot_promote_visual_prediction_or_ambiguous_text(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
+    grounded = {
+        "source": "local_ocr",
+        "coordinate_space": "input",
+        "status": "candidate",
+        "candidate": {"x": 3, "y": 4},
+    }
+    monkeypatch.setattr(module.control_grounding, "ground_text", lambda *_: grounded.copy())
+    original = computer.observe(grounding_query="保存")
+    expected = {
+        **original,
+        "text_target": module.control_grounding.bind_text_target("保存", original),
+    }
+    step = [{"action": "click_text", "text": "保存"}]
+    for change in ({"source": "local_ui_tars"}, {"source": "local_ocr", "status": "ambiguous"}):
+        grounded.update(change)
+        assert (
+            computer.execute(step, None, expected, lambda: False)["code"] == "control_unavailable"
+        )
+    assert not gui.calls

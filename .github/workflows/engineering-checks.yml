@@ -231,6 +231,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_windows_controls.py
           tests/test_computer_use_desktop.py
+          tests/test_computer_use_visual_grounding.py
           tests/test_computer_use_service.py
           tests/test_computer_use_agent.py
           tests/test_dev/test_push_preflight.py
