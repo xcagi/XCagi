@@ -447,7 +447,11 @@ class RunKnowledge:
                 metadata=metadata,
             )
             feedback = {**metadata, **receipt}
-            if retry and previous.get("conversation_status") == "written":
+            if (
+                retry
+                and previous.get("conversation_status") == "written"
+                and feedback["conversation_status"] in {"skipped", "unavailable"}
+            ):
                 feedback["conversation_status"] = "written"
             if run.metadata.get("memory_feedback") == feedback:
                 return

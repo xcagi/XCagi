@@ -258,6 +258,8 @@ def record_run_outcome(
     tool_calls: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
     """Record the transcript and submit an observed candidate for MemoryV2 review."""
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
     from app.application.agent_orchestrator.business_action_ledger import canonical_hash
     from app.application.agent_task_context import scoped_conversation_user_id
     from app.application.ai_chat.conversation_history import (
@@ -288,8 +290,10 @@ def record_run_outcome(
     ):
         return {**receipt, "reason": "memory_owner_unavailable"}
     try:
-        authorized = authorized_memory_context(conversation_owner, context, write=True)
-    except RECOVERABLE_ERRORS:
+        authorized = authorized_memory_context(
+            conversation_owner, context, write=True, raise_on_unavailable=True
+        )
+    except (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS):
         return {**receipt, "memory_status": "unavailable", "reason": "memory_authority_unavailable"}
     if authorized is None:
         return {**receipt, "reason": "memory_owner_unavailable"}
@@ -303,6 +307,13 @@ def record_run_outcome(
         )
 
         try:
+            # Legacy receipts without a bound revision can only append to an
+            # untouched transcript. An explicit invalid revision may never disable the fence.
+            revision = context.get("_conversation_revision", 0)
+            if type(revision) is not int or revision < 0:
+                raise ConversationRevisionError(
+                    "terminal receipt has an invalid conversation revision"
+                )
             serialized = json_dumps_safe(_storage_safe({"kind": "agent_run", **metadata}))
             messages = [
                 {
@@ -318,7 +329,10 @@ def record_run_outcome(
                 if content
             ]
             ConversationService().save_turn(
-                session_id=session_id, user_id=str(context["user_id"]), messages=messages
+                session_id=session_id,
+                user_id=str(context["user_id"]),
+                expected_revision=revision,
+                messages=messages,
             )
             receipt["conversation_status"] = "written"
         except (PermissionError, ConversationRevisionError):
@@ -332,7 +346,12 @@ def record_run_outcome(
             logger.debug("Terminal conversation receipt unavailable", exc_info=True)
 
     try:
-        if authorized_memory_context(conversation_owner, context, write=True) != authorized:
+        if (
+            authorized_memory_context(
+                conversation_owner, context, write=True, raise_on_unavailable=True
+            )
+            != authorized
+        ):
             return {**receipt, "reason": "memory_owner_unavailable"}
         result = _terminal_candidate(authorized[0], metadata, feedback_id, tool_calls)
         if not result.get("success"):
@@ -352,7 +371,7 @@ def record_run_outcome(
                 "memory_id": record["memory_id"],
                 "remembered": status == "active",
             }
-    except RECOVERABLE_ERRORS:
+    except (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS):
         logger.debug("Terminal memory candidate unavailable", exc_info=True)
     return {**receipt, "memory_status": "unavailable", "reason": "memory_write_unconfirmed"}
 

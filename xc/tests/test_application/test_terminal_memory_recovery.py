@@ -24,6 +24,8 @@ from tests.test_application.test_terminal_memory_recall import _context, _open_m
     ("unavailable", "after_restart"),
     [
         ("memory", "retry"),
+        ("authority", "retry"),
+        ("authority", "revoked"),
         ("conversation", "retry"),
         ("memory", "revoked"),
         ("memory", "capture_disabled"),
@@ -59,12 +61,28 @@ def test_restart_redelivers_only_recorded_terminal_failures(
     with monkeypatch.context() as unavailable_store:
         if unavailable == "memory":
             unavailable_store.setattr(service, "propose_memory_candidate", outage)
+        elif unavailable == "authority":
+            from sqlalchemy.exc import OperationalError
+
+            def failed_authority_read(*args, **kwargs):
+                raise OperationalError("read actor", {}, ConnectionError("host database offline"))
+
+            unavailable_store.setattr(
+                "app.infrastructure.auth.agent_mod_scope._bound_actor", failed_authority_read
+            )
         else:
             unavailable_store.setattr(ConversationService, "save_turn", outage)
         RunKnowledge(repo).remember_run_outcome_for(original)
     repo.save(original)
     receipt = repo.get(run.run_id).metadata["memory_feedback"]
-    assert receipt[f"{unavailable}_status"] == "unavailable"
+    if unavailable == "authority":
+        assert receipt["memory_status"] == "unavailable"
+        assert receipt["reason"] == "memory_authority_unavailable"
+        assert not service.list_memories(scoped_personal_memory_id(context))
+        with actor.factory() as db:
+            assert db.query(AIConversation).filter_by(session_id="failed-operation").count() == 0
+    else:
+        assert receipt[f"{unavailable}_status"] == "unavailable"
     if after_restart == "revoked":
         with actor.factory.begin() as db:
             db.delete(db.get(Session, actor.session_row_id))
@@ -118,5 +136,140 @@ def test_restart_redelivers_only_recorded_terminal_failures(
     else:
         assert not memories and final["memory_status"] == "skipped"
     with actor.factory() as db:
-        assert db.query(AIConversation).filter_by(session_id="failed-operation").count() == 2
+        expected_count = 0 if (unavailable, after_restart) == ("authority", "revoked") else 2
+        assert (
+            db.query(AIConversation).filter_by(session_id="failed-operation").count()
+            == expected_count
+        )
     assert "memory_feedback" not in restarted.get(historical.run_id).metadata
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["late-delivery", "after-restart"])
+@pytest.mark.parametrize("withdraw", [False, True], ids=["current-revision", "withdrawn-turn"])
+def test_terminal_memory_honors_conversation_revision(
+    monkeypatch, tmp_path, trusted_actor, retry, withdraw
+):
+    from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
+    from app.application.task_conversation_store import TaskConversationStore
+
+    actor = trusted_actor()
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    service = _open_memory_stores(monkeypatch, tmp_path)
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    session_id = "withdrawn-turn"
+    context = _context(actor, session_id)
+    message = "Original operation"
+    bind_chat_turn_context(message, context)
+    message_id = ConversationService().save_message(
+        session_id,
+        str(actor.user_id),
+        "user",
+        message,
+        expected_revision=context["_conversation_revision"],
+    )
+    run = AgentRun(user_id=str(actor.user_id), message=message, status="failed")
+    run.metadata.update(
+        runtime_context=context,
+        task_context={"task_id": run.run_id, "root_run_id": run.run_id},
+    )
+    saved = repo.save(run)
+    assert saved.metadata["runtime_context"]["_conversation_revision"] == 0
+    if retry:
+
+        def offline(*args, **kwargs):
+            raise TimeoutError("memory storage temporarily offline")
+
+        with monkeypatch.context() as offline_memory:
+            offline_memory.setattr(service, "propose_memory_candidate", offline)
+            RunKnowledge(repo).remember_run_outcome_for(saved)
+        repo.save(saved)
+        assert saved.metadata["memory_feedback"]["conversation_status"] == "written"
+        assert saved.metadata["memory_feedback"]["memory_status"] == "unavailable"
+    history = TaskConversationStore()
+    if withdraw:
+        assert (
+            history.delete_messages_from(
+                session_id=session_id,
+                user_id=actor.user_id,
+                message_id=message_id,
+                expected_revision=context["_conversation_revision"],
+            )
+            >= 1
+        )
+    if retry:
+        restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+        assert (
+            reconcile_unavailable_terminal_memory(
+                repository=restarted, cursor={}, stopped=lambda: False
+            )
+            == 1
+        )
+        saved = restarted.get(run.run_id)
+    else:
+        RunKnowledge(repo).remember_run_outcome_for(saved)
+    receipt = saved.metadata["memory_feedback"]
+    if not withdraw:
+        assert (receipt["conversation_status"], receipt["memory_status"]) == ("written", "pending")
+        assert len(service.list_memories(scoped_personal_memory_id(context))) == 1
+        with actor.factory() as db:
+            assert db.query(AIConversation).filter_by(session_id=session_id).count() == 3
+        return
+    assert receipt["conversation_status"] == "denied"
+    assert receipt["reason"] == "conversation_binding_denied"
+    assert service.list_memories(scoped_personal_memory_id(context)) == []
+    assert history.memory_snapshot(
+        session_id=session_id, user_id=actor.user_id, include_messages=True
+    ) == {"revision": 1, "messages": []}
+
+
+@pytest.mark.parametrize(
+    "revision,accepted",
+    [
+        ({}, False),
+        ({"_conversation_revision": None}, False),
+        ({"_conversation_revision": True}, False),
+        ({"_conversation_revision": 1}, True),
+    ],
+    ids=["legacy", "explicit-null", "bool", "current-nonzero"],
+)
+def test_edited_transcript_requires_a_matching_typed_revision(
+    monkeypatch, tmp_path, trusted_actor, revision, accepted
+):
+    from app.application.agent_runtime.pipeline import record_run_outcome
+    from app.application.task_conversation_store import TaskConversationStore
+
+    actor = trusted_actor()
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    authority = _open_memory_stores(monkeypatch, tmp_path)
+    session_id = "edited-conversation"
+    owner = str(actor.user_id)
+    context = {**_context(actor, session_id), **revision}
+    initial = ConversationService().save_message(session_id, owner, "user", "first")
+    history = TaskConversationStore()
+    assert (
+        history.delete_messages_from(
+            session_id=session_id, user_id=actor.user_id, message_id=initial
+        )
+        == 1
+    )
+    receipt = record_run_outcome(
+        user_id=owner,
+        task="task",
+        summary="result",
+        success=False,
+        session_id=session_id,
+        metadata={"run_id": "run-1", "feedback_id": "result-1"},
+        context=context,
+    )
+    snapshot = history.memory_snapshot(
+        session_id=session_id, user_id=actor.user_id, include_messages=True
+    )
+    assert snapshot["revision"] == 1
+    assert len(snapshot["messages"]) == (2 if accepted else 0)
+    assert receipt["conversation_status"] == ("written" if accepted else "denied")
+    assert len(authority.list_memories(scoped_personal_memory_id(context))) == int(accepted)
