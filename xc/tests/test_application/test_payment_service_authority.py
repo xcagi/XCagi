@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -422,8 +423,13 @@ def legacy_receipts(db_session):
 def test_customer_bound_legacy_receipt_remains_refundable(db_session, legacy_receipts):
     with tenant_scope(1):
         first = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
-        retry = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
         assert first["success"] and first["data"]["id"] != 1
+        order = db_session.get(SalesOrder, 1)
+        order.updated_at = datetime(2001, 1, 1)
+        db_session.commit()
+        retry = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
+        db_session.refresh(order)
+        assert order.updated_at == datetime(2001, 1, 1)
         assert retry["success"] and retry["idempotent"]
         assert retry["data"]["id"] == first["data"]["id"]
 
@@ -431,7 +437,8 @@ def test_customer_bound_legacy_receipt_remains_refundable(db_session, legacy_rec
         replay = legacy_receipts.refund(1)
         assert reversal["success"] and reversal["data"]["reversed_of_id"] == 1
         assert replay["success"] and replay["idempotent"] and replay["data"]["id"] == 1
-        order = db_session.get(SalesOrder, 1)
+        db_session.refresh(order)
+        assert order.updated_at > datetime(2001, 1, 1)
         assert (order.paid_amount, order.payment_state) == (Decimal("100.00"), "partial")
         assert len(_allocations(db_session, order.id)) == 3
         assert db_session.query(JournalEntry).count() == 6  # Four fixture entries plus two new.
@@ -448,13 +455,16 @@ def test_legacy_receipts_without_customer_evidence_preserve_ledger(
         return (
             [db_session.execute(select(t.__table__).order_by(t.id)).all() for t in tables],
             db_session.execute(
-                select(SalesOrder.paid_amount, SalesOrder.payment_state).where(
+                select(SalesOrder.__table__).where(
                     SalesOrder.id == order_id
                 )
             ).one(),
         )
 
     with tenant_scope(1):
+        order = db_session.get(SalesOrder, order_id)
+        order.updated_at = datetime(2001, 1, 1)
+        db_session.commit()
         before = snapshot()
         payment = legacy_receipts.payment(order_id, "100.00", idempotency_key="new-installment")
         assert not payment["success"] and payment["code"] == "PAYMENT_RECEIPT_UNVERIFIED"

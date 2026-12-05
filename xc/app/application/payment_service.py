@@ -71,7 +71,14 @@ def _locked_order(db: Any, sales_order_id: int) -> Any:
         SalesOrder.id == int(sales_order_id)
     )
     if (
-        query.update({SalesOrder.paid_amount: SalesOrder.paid_amount}, synchronize_session=False)
+        # Preserve the source revision when the only purpose of the write is locking.
+        query.update(
+            {
+                SalesOrder.paid_amount: SalesOrder.paid_amount,
+                SalesOrder.updated_at: SalesOrder.updated_at,
+            },
+            synchronize_session=False,
+        )
         != 1
     ):
         return None
