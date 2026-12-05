@@ -1,0 +1,37 @@
+name: Independent native development fixture verification
+on:
+  push:
+    branches: [verification/native-development-186]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dbf37878bf14bfe48302417f2ee5c921fbb49e58
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run entire original module and preserve all nodes
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > "$RUNNER_TEMP/tested-commit.txt"
+          test "$(cat "$RUNNER_TEMP/tested-commit.txt")" = "dbf37878bf14bfe48302417f2ee5c921fbb49e58"
+          uv run --no-sync pytest -q tests/test_application/test_xiaox_plan_revision_development.py --junitxml="$RUNNER_TEMP/native-development.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-development-186-dbf37878bf14bfe48302417f2ee5c921fbb49e58
+          path: |
+            ${{ runner.temp }}/tested-commit.txt
+            ${{ runner.temp }}/native-development.xml
+          if-no-files-found: error
