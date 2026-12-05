@@ -179,6 +179,54 @@ def test_local_replay_is_scoped_by_owner_and_tenant():
     assert replay.has_replay("turn-1", owner="8", tenant="2") is False
 
 
+@pytest.mark.parametrize("read", ["events", "status", "has"])
+def test_local_replay_expires_without_new_writes(monkeypatch, read):
+    clock = [100.0]
+    monkeypatch.setattr(replay, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    monkeypatch.setattr(replay, "REPLAY_TTL_SECONDS", 10)
+    replay.claim_runner("ttl")
+    cursor = replay.append("ttl", {"text": "old"})
+    replay.mark_finished("ttl")
+    clock[0] += 9
+    assert replay.events_after("ttl")
+    clock[0] += 1
+    if read == "events":
+        assert replay.events_after("ttl") == []
+    elif read == "status":
+        assert replay.finish_status("ttl") is None
+    else:
+        assert not replay.has_replay("ttl")
+    with pytest.raises(replay.ReplayBackendUnavailable):
+        replay.events_after("ttl", cursor)
+    assert not replay._events and not replay._status and not replay._touched
+
+
+def test_local_unknown_reads_do_not_create_replay_state():
+    for i in range(250):
+        assert replay.events_after(str(i)) == []
+    assert not replay._touched
+
+
+def test_local_expiry_preserves_running_producer(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(replay, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    monkeypatch.setattr(replay, "REPLAY_TTL_SECONDS", 10)
+    replay.claim_runner("active")
+    replay.append("active", {"text": "first"})
+    clock[0] += 11
+    assert replay.events_after("active")
+    replay.mark_finished("active")
+    assert replay.finish_status("active") == "done"
+
+
+def test_redis_claim_does_not_accumulate_local_timestamps():
+    _use_redis(_FakeRedis())
+    for i in range(10):
+        assert replay.claim_runner(str(i))
+        replay.mark_finished(str(i))
+    assert not replay._touched
+
+
 def test_local_claim_allows_only_one_producer():
     assert replay.claim_runner("turn-2", owner="7", tenant="2") is True
     assert replay.claim_runner("turn-2", owner="7", tenant="2") is False
