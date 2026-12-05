@@ -86,6 +86,47 @@ def qualified_routes(account, monkeypatch):
     return primary, alternate, discovery
 
 
+@pytest.mark.parametrize("literal", ["1e309", "-1e309"])
+def test_nonfinite_model_routing_counts_use_existing_defaults(tmp_path, literal):
+    from app.infrastructure.llm.model_router import ModelRouter
+
+    config = tmp_path / "routing.json"
+    config.write_text(
+        '{"rules":{"large_message_length":%s,"large_tool_count":%s,"large_history_turns":%s}}'
+        % (literal, literal, literal),
+        encoding="utf-8",
+    )
+    router = ModelRouter(str(config))
+    assert (
+        router.config.large_message_length,
+        router.config.large_tool_count,
+        router.config.large_history_turns,
+    ) == (2000, 3, 10)
+    value = float(literal)
+    request = RoutingRequest(
+        "hello", tool_count=value, conversation_history_len=value  # type: ignore[arg-type]
+    )
+    assert (request.tool_count, request.conversation_history_len) == (0, 0)
+
+
+def test_capability_filter_records_original_primary_switch(account, monkeypatch):
+    primary, alternate, _ = qualified_routes(account, monkeypatch)
+    original_capabilities = type(primary).qualification_capabilities
+
+    def capabilities(settings):
+        matrix = original_capabilities(settings)
+        matrix["vision"] = "PASS" if settings.route.identity == alternate.route.identity else "FAIL"
+        return matrix
+
+    monkeypatch.setattr(type(primary), "qualification_capabilities", capabilities)
+    router = get_model_router()
+    before = router.status()["primary_changes"]
+    assert router.select_qualified(
+        RoutingRequest("read image", required_capabilities=("vision",)), [primary, alternate]
+    ) is alternate
+    assert router.status()["primary_changes"] == before + 1
+
+
 def test_capability_matching_uses_existing_evidence_without_new_probe(account, monkeypatch):
     primary, alternate, _ = qualified_routes(account, monkeypatch)
     router = get_model_router()
