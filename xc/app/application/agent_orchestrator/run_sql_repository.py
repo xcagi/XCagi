@@ -672,16 +672,25 @@ def preserve_run_evidence(
             assert_legacy_transition("agent", previous.status, run.status)
             _preserve_llm_receipts(run, previous)
             return
+    from app.application.super_employee.para_recovery import can_settle
+
+    settled_para = allow_planning_replacement and can_settle(run, previous)
     settled_pending = allow_planning_replacement and verified_pending_settlement(run, previous)
-    if old.get("non_retryable") and not (settled_pending or settled_xiaox or allow_plan_revision):
+    if old.get("non_retryable") and not (
+        settled_pending or settled_para or settled_xiaox or allow_plan_revision
+    ):
         run.metadata["non_retryable"] = True
     recovery = {
-        **({} if settled_pending or settled_xiaox else copy.deepcopy(old.get("recovery") or {})),
+        **(
+            {}
+            if settled_pending or settled_para or settled_xiaox
+            else copy.deepcopy(old.get("recovery") or {})
+        ),
         **(run.metadata.get("recovery") or {}),
     }
-    if (old.get("recovery") or {}).get(
-        "state"
-    ) == "manual_reconciliation_required" and not settled_xiaox:
+    if (old.get("recovery") or {}).get("state") == "manual_reconciliation_required" and not (
+        settled_para or settled_xiaox
+    ):
         recovery["state"] = "manual_reconciliation_required"
     if recovery:
         run.metadata["recovery"] = recovery
@@ -763,6 +772,7 @@ def preserve_run_evidence(
             elif (
                 (
                     item.status == "failed"
+                    and not (settled_para and field == "steps")
                     and not allow_plan_revision
                     and (
                         old.get("non_retryable")
@@ -1479,7 +1489,7 @@ class SQLAlchemyAgentRunRepository:
                             _TASK_ID_PATH,
                             _TENANT_PATH,
                             _MOD_PATH,
-                        )
+                        ),
                     )
                     .filter(AgentRunRecord.user_id == user_id)
                     .all()

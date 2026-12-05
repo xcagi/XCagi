@@ -82,8 +82,14 @@ def unchanged_receipt_observation(previous, current) -> dict | None:
             report.get("accepted") is False
         )
         if valid and not negative:
-            signature = report.get("catalog_observation_proof")
-            expected = _catalog_observation_proof(previous, report)
+            if report.get("code") == "external_para_original_ack_verified":
+                from app.application.super_employee.para_recovery import observation_signature
+
+                signature = report.get("para_original_ack_proof")
+                expected = observation_signature(previous, report)
+            else:
+                signature = report.get("catalog_observation_proof")
+                expected = _catalog_observation_proof(previous, report)
             valid = bool(
                 isinstance(signature, str)
                 and signature.isascii()
@@ -272,6 +278,8 @@ def verified_execution_frontier(run: AgentRun) -> bool:
         pending_execution_receipt,
     )
 
+    from app.application.super_employee.para_recovery import verified_original
+
     latest = {call.step_id: call for call in run.tool_calls}
     step_ids = {step.step_id for step in run.steps}
     if not run.steps or len(step_ids) != len(run.steps) or set(latest) - step_ids:
@@ -284,7 +292,7 @@ def verified_execution_frontier(run: AgentRun) -> bool:
             if call is None:
                 if control_verification_report(run, step) is None:
                     return False
-            elif not (
+            elif not verified_original(run, step, call) and not (
                 call.status == "completed"
                 and step.output == call.output
                 and (call.output.get("success") is True or pending_execution_receipt(call.output))

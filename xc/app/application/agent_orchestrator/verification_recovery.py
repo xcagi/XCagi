@@ -31,6 +31,7 @@ from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.application.agent_orchestrator.verification_integrity import verified_execution_frontier
+from app.application.super_employee import para_recovery
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled
 from app.domain.task_lifecycle.results import (
     execution_result_error,
@@ -210,6 +211,7 @@ def _can_settle_queue(
                 (previous.metadata.get("recovery") or {}).get("state") == "result_pending"
                 and any(pending_execution_receipt(call.output) for call in run.tool_calls)
             )
+            or para_recovery.can_settle(run, previous)
             or (queue_state == "unknown" and _completed_original_receipts(previous))
         )
         and run.steps
@@ -263,6 +265,8 @@ def _save_observation(
             book = SessionBook(db)
             body = book.get("agent", execution.tenant_id, execution.run_id)
             settle = _can_settle_queue(run, previous, body, execution.state)
+            if para_recovery.can_settle(run, previous) and not settle:
+                raise VerificationRecoveryError("原执行队列仍有未核对的作用，不能结算")
             run.metadata["verification_queue_state"] = "blocked" if settle else execution.state
             if not repository.save_if_unchanged_in_session(db, run, previous):
                 return False
@@ -297,6 +301,8 @@ def _save_observation(
             return False
         body = queue._book.get("agent", execution.tenant_id, execution.run_id)
         settle = _can_settle_queue(run, previous, body, execution.state)
+        if para_recovery.can_settle(run, previous) and not settle:
+            raise VerificationRecoveryError("原执行队列仍有未核对的作用，不能结算")
         run.metadata["verification_queue_state"] = "blocked" if settle else execution.state
         if not repository.save_if_unchanged(run, previous):
             return False
@@ -371,13 +377,16 @@ def reverify_run(
             )
         )
         or can_observe_kellai_delivery(run, steps[call.step_id], call)
+        or para_recovery.pending_original(steps[call.step_id], call)
     ]
     if not calls:
         raise VerificationRecoveryError(
             "原任务没有可重新核验的完整成功回执", code="verification_receipt_not_observable"
         )
     unknown_delivery = any(
-        can_observe_kellai_delivery(run, steps[call.step_id], call) for call in calls
+        can_observe_kellai_delivery(run, steps[call.step_id], call)
+        or para_recovery.pending_original(steps[call.step_id], call)
+        for call in calls
     )
     proof = (
         _stopped_queue_proof(
@@ -419,6 +428,17 @@ def reverify_run(
             },
         )
         restore_verified_artifacts(run, step, call)
+    if len(run.steps) == len(run.tool_calls) == 1 and proof is not None:
+        candidate_step = run.steps[0]
+        if candidate_step.status == "failed" and para_recovery.verified_original(
+            run, candidate_step, run.tool_calls[0]
+        ):
+            candidate_step.status = "completed"
+            if para_recovery.can_settle(run, previous):
+                run.metadata.pop("non_retryable", None)
+                run.metadata.pop("recovery", None)
+            else:
+                candidate_step.status = "failed"
     report = verification_report(run)
     if (
         report.get("accepted") is True
