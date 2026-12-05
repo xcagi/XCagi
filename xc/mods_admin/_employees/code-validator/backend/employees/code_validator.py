@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import keyword
+import unicodedata
 from typing import Any
 
 from app.mod_sdk.employee_failure import _failed
@@ -38,7 +39,7 @@ def _call_name(node: ast.Call) -> str:
 
 def _symbol_lookup(tree: ast.Module, source: str, name: str) -> dict[str, Any]:
     """Locate declarations in the requested lexical scope without executing the source."""
-    segments = name.split(".")
+    segments = [unicodedata.normalize("NFKC", part) for part in name.split(".")]
     definitions = []
     kinds = {
         ast.ClassDef: "class",

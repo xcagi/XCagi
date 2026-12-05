@@ -241,6 +241,11 @@ def test_code_validator_locates_only_requested_python_definitions(
     }
     assert "symbol_lookup" not in validate(source)
     assert validate(source, symbol="Invoice.absent")["symbol_lookup"]["definitions"] == []
+    unicode_source = "class 𝑭ee:\n    def 𝑓(self): pass\n"
+    for spelling in ("𝑭ee.𝑓", "Fee.f"):
+        result = validate(unicode_source, symbol=spelling)["symbol_lookup"]
+        assert result["qualified_name"] == spelling
+        assert result["definitions"] == [{"kind": "function", "line": 2, "end_line": 2}]
     duplicates = validate("def total(): pass\n" * 40, symbol="total")["symbol_lookup"]
     assert duplicates["truncated"] and len(duplicates["definitions"]) == 20
     assert [row["line"] for row in duplicates["definitions"]] == list(range(1, 21))
