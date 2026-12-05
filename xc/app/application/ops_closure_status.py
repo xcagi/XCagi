@@ -109,10 +109,11 @@ def _build_roster_rows(
     missing_remote_set: set[str],
     local_packs: set[str],
     area_map: dict[str, dict[str, str]],
+    catalog_verified: bool = True,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for employee_id in planned:
-        in_catalog = employee_id not in missing_remote_set
+        in_catalog = employee_id not in missing_remote_set if catalog_verified else None
         local_installed = employee_id in local_packs
         area = area_map.get(employee_id) or {}
         rows.append(
@@ -131,23 +132,62 @@ def _build_roster_rows(
 def build_ops_closure_status(remote_health: dict[str, Any] | None) -> dict[str, Any]:
     health = remote_health if isinstance(remote_health, dict) else {}
     staffing = health.get("staffing") if isinstance(health.get("staffing"), dict) else {}
-    if not isinstance(staffing, dict):
-        staffing = {}
-    missing_remote = list(staffing.get("missing_employees") or [])
-    missing_remote_set = set(missing_remote)
+    cr = health.get("change_requests") if isinstance(health.get("change_requests"), dict) else {}
     planned = sorted(all_planned_duty_employee_ids())
+    planned_set = set(planned)
     local_packs = _installed_employee_pack_ids()
-    registered = [pid for pid in planned if pid not in missing_remote_set]
-    missing_local = [pid for pid in registered if pid not in local_packs]
-    area_map = _duty_employee_area_map()
+
+    # Local-only and partial health responses cannot prove catalog or change-request state.
+    remote_source_ok = (
+        bool(health)
+        and health.get("ok") is not False
+        and health.get("success") is not False
+        and not health.get("error")
+        and health.get("source") != "local"
+    )
+    raw_missing = staffing.get("missing_employees")
+    valid_missing = isinstance(raw_missing, list) and all(
+        isinstance(pid, str) and pid.strip() and pid == pid.strip() for pid in raw_missing
+    )
+    reported_missing = sorted(set(raw_missing)) if valid_missing else []
+    remote_planned = staffing.get("planned_count")
+    remote_registered = staffing.get("registered_count")
+    catalog_verified = (
+        remote_source_ok
+        and bool(planned)
+        and not staffing.get("error")
+        and valid_missing
+        and len(raw_missing) == len(reported_missing)
+        and set(reported_missing) <= planned_set
+        and type(remote_planned) is int
+        and remote_planned == len(planned)
+        and type(remote_registered) is int
+        and remote_registered == len(planned) - len(reported_missing)
+    )
+    pending = cr.get("pending")
+    change_requests_verified = (
+        remote_source_ok and not cr.get("error") and type(pending) is int and pending >= 0
+    )
+    remote_verified = catalog_verified and change_requests_verified
+    missing_remote = reported_missing if catalog_verified else []
+    missing_remote_set = set(missing_remote)
+    registered = [pid for pid in planned if pid not in missing_remote_set] if catalog_verified else []
+    # Local absence is observable even when catalog registration is unknown.
+    missing_local = [
+        pid for pid in planned if pid not in local_packs and pid not in missing_remote_set
+    ]
     roster_rows = _build_roster_rows(
         planned,
         missing_remote_set=missing_remote_set,
         local_packs=local_packs,
-        area_map=area_map,
+        area_map=_duty_employee_area_map(),
+        catalog_verified=catalog_verified,
     )
-    cr = health.get("change_requests") if isinstance(health.get("change_requests"), dict) else {}
     blockers: list[dict[str, Any]] = []
+    if not catalog_verified:
+        blockers.append({"code": "REMOTE_STAFFING_UNVERIFIED", "count": 1})
+    if not change_requests_verified:
+        blockers.append({"code": "CHANGE_REQUESTS_UNVERIFIED", "count": 1})
     if missing_remote:
         blockers.append(
             {
@@ -164,24 +204,31 @@ def build_ops_closure_status(remote_health: dict[str, Any] | None) -> dict[str, 
                 "employee_ids": missing_local[:50],
             }
         )
-    if not isinstance(cr, dict):
-        cr = {}
-    pending_cr = int(cr.get("pending") or 0)
+    pending_cr = pending if change_requests_verified else 0
     if pending_cr > 0:
         blockers.append({"code": "PENDING_CHANGE_REQUESTS", "count": pending_cr})
-    deliverable = not missing_remote and pending_cr == 0
+    deliverable = remote_verified and not blockers
     staffing_local = {
         **staffing,
         "planned_count": len(planned),
-        "registered_count": len(registered),
-        "missing_employees": missing_remote,
-        "remote_planned_count": staffing.get("planned_count"),
-        "remote_registered_count": staffing.get("registered_count"),
+        "registered_count": len(registered) if catalog_verified else None,
+        "missing_employees": missing_remote if catalog_verified else None,
+        "remote_planned_count": remote_planned,
+        "remote_registered_count": remote_registered,
     }
     planned_local_installed = [pid for pid in planned if pid in local_packs]
     extra_local_packs = sorted(local_packs - set(planned))
+    actions = (
+        _next_actions(missing_remote, missing_local, pending_cr)
+        if remote_verified
+        else ["先核对远端编制与待审变更的原始状态，再执行补齐操作"]
+    )
     return {
         "deliverable": deliverable,
+        "remote_verified": remote_verified,
+        "catalog_verified": catalog_verified,
+        "change_requests_verified": change_requests_verified,
+        "gap_count": sum(row["count"] for row in blockers),
         "remote_health": health,
         "staffing": staffing_local,
         "planned_employee_ids": planned,
@@ -193,7 +240,7 @@ def build_ops_closure_status(remote_health: dict[str, Any] | None) -> dict[str, 
         "missing_local_employee_packs": missing_local,
         "roster_rows": roster_rows,
         "blockers": blockers,
-        "next_actions": _next_actions(missing_remote, missing_local, pending_cr),
+        "next_actions": actions,
     }
 
 

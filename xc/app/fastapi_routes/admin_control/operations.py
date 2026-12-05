@@ -33,6 +33,8 @@ class Operations:
         if isinstance(health_payload, dict):
             return health_payload
         if hasattr(health_payload, "body"):
+            if getattr(health_payload, "status_code", 200) >= 400:
+                return {"ok": False, "error": "remote_duty_health_unavailable"}
             try:
                 return cast(
                     "dict[str, Any]",
@@ -57,6 +59,9 @@ class Operations:
         merged["registered_employee_ids"] = closure.get("registered_employee_ids")
         merged["planned_local_installed_count"] = closure.get("planned_local_installed_count")
         merged["extra_local_employee_pack_ids"] = closure.get("extra_local_employee_pack_ids")
+        merged["local_employee_pack_ids"] = closure.get("local_employee_pack_ids")
+        merged["remote_verified"] = closure.get("remote_verified")
+        merged["gap_count"] = closure.get("gap_count")
         return merged
 
     async def ops_dispatch(
@@ -168,6 +173,18 @@ class Operations:
         if gate is not None:
             return gate
         before = build_ops_closure_status(await self._duty_health(request))
+        if before.get("remote_verified") is not True:
+            return {
+                "success": False,
+                "data": {
+                    "before": before,
+                    "after": before,
+                    "closed": False,
+                    "onboard": None,
+                    "onboard_ok": False,
+                    "install_results": [],
+                },
+            }
         onboard_result: dict[str, Any] | JSONResponse | None = None
         missing_remote = list(before.get("missing_remote_employees") or [])
         if missing_remote and (not bool(body.get("skip_onboard", False))):
@@ -181,7 +198,7 @@ class Operations:
                 return onboard_result
         mid = build_ops_closure_status(await self._duty_health(request))
         install_results: list[dict[str, Any]] = []
-        if not bool(body.get("skip_install", False)):
+        if mid.get("remote_verified") is True and not bool(body.get("skip_install", False)):
             from app.fastapi_routes.mod_store_routes import _install_from_catalog
 
             for employee_id in list(mid.get("missing_local_employee_packs") or []):
@@ -191,7 +208,7 @@ class Operations:
                     install_results.append(
                         {
                             "employee_id": employee_id,
-                            "success": bool(data.get("success", True)),
+                            "success": data.get("success") is True,
                             "message": str(data.get("message") or ""),
                         }
                     )
@@ -207,12 +224,18 @@ class Operations:
         after = build_ops_closure_status(await self._duty_health(request))
         onboard_ok = True
         if isinstance(onboard_result, dict):
-            onboard_ok = bool(onboard_result.get("success", True))
+            onboard_ok = (
+                onboard_result.get("success") is not False
+                and onboard_result.get("ok") is not False
+                and (onboard_result.get("success") is True or onboard_result.get("ok") is True)
+            )
+        closed = after.get("deliverable") is True and after.get("remote_verified") is True
         return {
-            "success": True,
+            "success": closed,
             "data": {
                 "before": before,
                 "after": after,
+                "closed": closed,
                 "onboard": onboard_result,
                 "onboard_ok": onboard_ok,
                 "install_results": install_results,
