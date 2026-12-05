@@ -95,11 +95,20 @@ def _word_spec(text: str) -> dict[str, Any]:
 
 def _table_spec(text: str) -> dict[str, Any]:
     lines = _lines(text)
-    header = next((line for line in text.splitlines() if line.strip()), "")
+    # Tabs inside quoted cells belong to the cell. When both separators are
+    # unquoted in the header, retain the established priority for pasted TSV.
+    text = re.sub(r"\A(?:[ \t]*[\r\n]+)+", "", text)
+    separators = set()
+    for token in re.finditer(r'"(?:[^"]|"")*"|[,\t\r\n]', text):
+        value = token.group()
+        if value in {"\r", "\n"}:
+            break
+        if value in {",", "\t"}:
+            separators.add(value)
     matrix = []
-    if len(lines) > 1 and ("," in header or "\t" in header):
-        suffix = ".tsv" if "\t" in header and "," not in header else ".csv"
-        handle, reader, _ = delimited_reader(text.encode("utf-8"), suffix=suffix)
+    if len(lines) > 1 and separators:
+        delimiter = "\t" if "\t" in separators else ","
+        handle, reader, _ = delimited_reader(text.encode("utf-8"), delimiter=delimiter)
         with handle:
             try:
                 matrix = [row for row in reader if row]

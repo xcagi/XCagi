@@ -246,10 +246,16 @@ def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, del
 
     from openpyxl import load_workbook
 
-    header = ["客户", "备注", "金额", "   "]
+    name = "客户, 全名" if delimiter == "\t" else "客户\t全名"
+    header = [name, "备注", "金额", "   "]
     row = ["成都,修茈", '一期\n\n二期 "已确认"\t含税', "0020", "保留尾空格 "]
     request = StringIO(newline="")
-    csv.writer(request, delimiter=delimiter).writerows([header, row])
+    writer = csv.writer(
+        request,
+        delimiter=delimiter,
+        quoting=csv.QUOTE_ALL if suffix == "csv" else csv.QUOTE_MINIMAL,
+    )
+    writer.writerows([header, row])
     tool = "csv-generate-employee" if suffix == "csv" else "excel-generate-employee"
     generation = document_calls(tool, {"user_request": request.getvalue()}, "generate")
     [receipt] = generation.result["artifacts"]
@@ -263,4 +269,4 @@ def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, del
             result = [list(cells) for cells in workbook.active.values]
         finally:
             workbook.close()
-    assert result == [["客户", "备注", "金额", "列4"], row]
+    assert result == [[name, "备注", "金额", "列4"], row]
