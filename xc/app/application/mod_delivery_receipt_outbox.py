@@ -72,16 +72,67 @@ def record_installed_delivery(
 
     client = desktop_installation_id()
     identity = _digest([owner, ticket_id, artifact_kind, artifact_id, package_sha256, client])
-    path = _directory(owner) / (identity + ".json")
+    from app.infrastructure.mods.state_lock import state_lock
+
+    directory = _directory(owner)
+    with state_lock(directory):
+        return _record_delivery_grant(
+            directory=directory,
+            identity=identity,
+            owner=owner,
+            ticket_id=ticket_id,
+            artifact_kind=artifact_kind,
+            artifact_id=artifact_id,
+            version=version,
+            package_sha256=package_sha256,
+            receipt_token=receipt_token,
+            client=client,
+            host_sha=build_identity()["git_sha"],
+        )
+
+
+def _record_delivery_grant(
+    *,
+    directory: Path,
+    identity: str,
+    owner: str,
+    ticket_id: int,
+    artifact_kind: str,
+    artifact_id: str,
+    version: str,
+    package_sha256: str,
+    receipt_token: str,
+    client: str,
+    host_sha: str,
+) -> str:
+    path = directory / (identity + ".json")
     if path.exists():
-        return identity
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            previous.get("owner") != owner
+            or previous.get("ticket_id") != ticket_id
+            or not isinstance(previous.get("payload"), dict)
+        ):
+            raise ValueError("Delivery receipt identity mismatch")
+        if (
+            previous["payload"].get("receipt_token") == receipt_token
+            or not (previous.get("failure_reported") or previous.get("runtime_reported"))
+        ):
+            return identity
+        # An explicit new server grant may belong to a new production generation,
+        # even when the artifact bytes have not changed. Preserve the old terminal
+        # evidence and use a fresh stable receipt ID for the new grant.
+        identity = _digest([identity, receipt_token])
+        path = directory / (identity + ".json")
+        if path.exists():
+            return identity
     payload = {
         "artifact_kind": artifact_kind,
         "artifact_id": artifact_id,
         "installed_version": version,
         "package_sha256": package_sha256,
         "host": "XCAGI Desktop",
-        "host_sha": build_identity()["git_sha"],
+        "host_sha": host_sha,
         "client_instance_id": client,
         "receipt_token": receipt_token,
         "stage": "installed",
