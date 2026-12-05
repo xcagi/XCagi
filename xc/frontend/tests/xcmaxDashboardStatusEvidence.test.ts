@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it, vi, afterEach } from 'vitest'
@@ -6,11 +6,13 @@ import { expect, it, vi, afterEach } from 'vitest'
 // Match the external dashboard root used by the host's Web static mount.
 async function loadDashboard() {
   const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-  const root = resolve(process.env.XCMAX_MONOREPO_ROOT?.trim() || productRoot)
+  const requested = resolve(process.env.XCMAX_MONOREPO_ROOT?.trim() || productRoot)
+  const root = existsSync(requested) ? realpathSync(requested) : requested
   const html = resolve(root, 'XCAGI-Full-Pipeline.html')
   const entry = resolve(root, 'docs/xcagi-dashboard/app.js')
-  if (!statSync(html, { throwIfNoEntry: false })?.isFile() ||
-      !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
+  const originalFile = (file: string) =>
+    statSync(file, { throwIfNoEntry: false })?.isFile() && realpathSync(file) === file
+  if (!originalFile(html) || !originalFile(entry)) {
     throw new Error(
       `Dashboard evidence requires XCMAX_MONOREPO_ROOT with XCAGI-Full-Pipeline.html and docs/xcagi-dashboard/app.js (checked ${root})`,
     )
