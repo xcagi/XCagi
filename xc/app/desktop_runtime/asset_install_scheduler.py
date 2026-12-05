@@ -74,7 +74,10 @@ def _command_identity(
         type(command.get("id")) is not int
         or command["id"] != command_id
         or command.get("installation_id") != installation_id
-        or any(type(identity[key]) is not int or identity[key] <= 0 for key in ("purchase_id", "catalog_id"))
+        or any(
+            type(identity[key]) is not int or identity[key] <= 0
+            for key in ("purchase_id", "catalog_id")
+        )
         or not identity["pkg_id"]
         or not identity["version"]
         or not re.fullmatch(r"[0-9a-f]{64}", identity["sha256"])
@@ -229,7 +232,8 @@ async def poll_asset_install_commands_once(
 ) -> dict[str, Any]:
     from app.application.desktop_delivery_receipt import desktop_installation_id
     from app.desktop_runtime.desktop_runtime_paths import is_desktop_mode
-    from app.fastapi_routes.market_account import _market_base_url, _proxy_json, latest_session_market_token
+    from app.fastapi_routes.market_account import _proxy_json, latest_session_market_token
+    from app.fastapi_routes.market_bridge.settings import _market_api_base_url
 
     if not is_desktop_mode():
         return {"processed": 0, "reason": "not_desktop"}
@@ -237,7 +241,7 @@ async def poll_asset_install_commands_once(
     if not token:
         return {"processed": 0, "reason": "market_login_required"}
     installation_id = desktop_installation_id()
-    market = _market_base_url().rstrip("/")
+    market = _market_api_base_url().rstrip("/")
     encoded_installation_id = quote(installation_id, safe="")
     payload = await _proxy_json(
         "GET",

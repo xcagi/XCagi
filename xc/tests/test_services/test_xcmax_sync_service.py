@@ -707,3 +707,27 @@ def test_push_rejects_missing_durable_acknowledgement(body):
     assert result["sent"] == 0 and result["failed"] == 1
     db.mark_outbox_sent.assert_not_called()
     assert db.mark_outbox_failed.call_args.kwargs["retry"] is True
+
+
+def test_outbox_retry_does_not_starve_unrelated_entity_or_overtake_same_entity(tmp_path, monkeypatch):
+    from app.db.xcmax_sync import SyncDb
+
+    monkeypatch.setattr("app.db.xcmax_sync._db_path", tmp_path / "sync.db")
+    db = SyncDb()
+    for i in range(200):
+        db.append_change("personnel", str(i), "insert", {"v": 1})
+    for row in db.get_pending_outbox(limit=200):
+        db.mark_outbox_failed(row["id"], "temporarily unavailable", retry=True)
+    db.append_change("personnel", "0", "update", {"v": 2})
+    db.append_change("personnel", "new", "insert", {"v": 1})
+    next_row = db.get_pending_outbox(limit=1)[0]
+    assert next_row["entity_id"] == "new"
+    rows = db.get_pending_outbox(limit=500)
+    assert not any(row["entity_id"] == "0" and row["operation"] == "update" for row in rows)
+    first = next(row for row in rows if row["entity_id"] == "0")
+    db.mark_outbox_sent(first["id"])
+    db.mark_outbox_failed(first["id"], "late failure", retry=True)
+    assert any(
+        row["entity_id"] == "0" and row["operation"] == "update"
+        for row in db.get_pending_outbox(limit=500)
+    )

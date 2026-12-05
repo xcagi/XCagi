@@ -40,8 +40,12 @@ def _make_backup_file(backups_dir: Path, version: str, stamp: str) -> Path:
     """在 backups/ 创建一个名为 xcagi-{version}-{stamp}.db 的占位备份。"""
     backups_dir.mkdir(parents=True, exist_ok=True)
     p = backups_dir / f"xcagi-{version}-{stamp}.db"
-    with sqlite3.connect(p) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS backup_fixture (id INTEGER)")
+    conn = sqlite3.connect(p)
+    try:
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS backup_fixture (id INTEGER)")
+    finally:
+        conn.close()
     return p
 
 
@@ -70,7 +74,7 @@ class TestHasBackupToday:
     def test_returns_false_when_only_yesterday_backup(self, tmp_path, monkeypatch):
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+        yesterday = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y%m%d")
         _make_backup_file(dirs["backups"], "v1", f"{yesterday}120000")
 
         assert _has_backup_today(dirs["backups"]) is False
