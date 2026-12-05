@@ -121,6 +121,8 @@ jobs:
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
+      - name: Verify desktop model manifest and download recovery
+        run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then

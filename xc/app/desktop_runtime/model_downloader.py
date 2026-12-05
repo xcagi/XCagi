@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -49,7 +50,9 @@ def _sha256(path: Path) -> str:
 
 def load_manifest(path: str | os.PathLike[str]) -> list[ModelAsset]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    assets = raw.get("models", raw)
+    assets = raw.get("models") if isinstance(raw, dict) else raw
+    if not isinstance(assets, list):
+        raise ValueError("model manifest must contain a list of models")
     return [ModelAsset(**item) for item in assets]
 
 
@@ -144,7 +147,22 @@ def download_model(
             )
 
     request = _download_request(asset, resume_from)
-    response = urllib.request.urlopen(request, timeout=connect_timeout)
+    try:
+        response = urllib.request.urlopen(request, timeout=connect_timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 416 or not resume_from:
+            raise
+        exc.close()
+        # An unsatisfiable range can mean the previous download completed before
+        # publication, or that the saved prefix no longer matches the remote file.
+        if (
+            (asset.size is None or resume_from == asset.size)
+            and _sha256(partial).lower() == asset.sha256.lower()
+        ):
+            os.replace(partial, target)
+            return target
+        response = urllib.request.urlopen(_download_request(asset, 0), timeout=connect_timeout)
+        resume_from = 0
     try:
         status = _response_status(response)
         content_range = str(response.headers.get("Content-Range") or "")
