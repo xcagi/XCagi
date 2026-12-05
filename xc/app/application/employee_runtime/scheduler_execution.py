@@ -227,6 +227,12 @@ def run_employee_cron_job(
         configured = _facade()._jobs.get(jid)
         if configured is None:
             return {"success": False, "error": f"unknown employee cron job: {jid}"}
+        if source == "cron" and not configured.enabled:
+            return {
+                "success": False,
+                "error_code": "employee_cron_disabled",
+                "error": "定时员工已停用，不允许自动派发",
+            }
         job = copy.deepcopy(configured)
         if job.next_run_at is None:
             job.next_run_at = _facade()._next_daily_run(
