@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +18,7 @@ from app.desktop_runtime.migrate import backup_database
 
 def _backup(backups_dir: Path, name: str, age_days: int = 0) -> Path:
     path = backups_dir / name
-    path.write_bytes(b"backup")
+    _database(path)
     timestamp = (datetime.now() - timedelta(days=age_days)).timestamp()
     os.utime(path, (timestamp, timestamp))
     return path
@@ -122,7 +122,7 @@ def test_same_second_backups_preserve_versions_and_retention(tmp_path, monkeypat
     dirs = ensure_desktop_dirs(tmp_path)
     live = dirs["data"] / "xcagi.db"
     _database(live)
-    now = datetime.now()
+    now = datetime.now(UTC).replace(tzinfo=None)
     monkeypatch.setenv("XCAGI_LOCAL_BACKUP_KEEP", "2")
     with patch("app.desktop_runtime.migrate.utc_now_naive", return_value=now):
         before = backup_database(tmp_path, version="1.0.0.7")
@@ -182,3 +182,79 @@ def test_backup_succeeds_without_pruning_when_rollback_marker_is_invalid(tmp_pat
     with sqlite3.connect(result) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert connection.execute("SELECT count(*) FROM proof").fetchone() == (1,)
+
+
+def test_empty_snapshot_cannot_displace_recoverable_business_data(tmp_path, monkeypatch):
+    from app.desktop_runtime.migrate import recover_if_corrupt
+
+    monkeypatch.setenv("XCAGI_LOCAL_BACKUP_KEEP", "1")
+    dirs = ensure_desktop_dirs(tmp_path)
+    live = dirs["data"] / "xcagi.db"
+    _database(live)
+    original = backup_database(tmp_path, version="original")
+    assert original is not None
+    with sqlite3.connect(live) as db:
+        db.execute("DROP TABLE proof")
+    assert backup_database(tmp_path, version="empty") is None
+    assert list(dirs["backups"].glob("xcagi-*.db")) == [original]
+    live.write_bytes(b"corrupt database")
+    assert recover_if_corrupt(tmp_path)["action"] == "restored"
+    with sqlite3.connect(live) as db:
+        assert db.execute("SELECT id FROM proof").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize("unusable", ["damaged", "schema_empty"])
+def test_recent_unusable_snapshot_cannot_take_the_only_retention_slot(tmp_path, unusable):
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    today = datetime.now(UTC).strftime("%Y%m%d")
+    original = backups / f"xcagi-v1-{today}000001.db"
+    _database(original)
+    broken = backups / f"xcagi-v1-{today}000002.db"
+    if unusable == "damaged":
+        broken.write_bytes(b"not a database")
+    else:
+        with sqlite3.connect(broken) as db:
+            db.execute("VACUUM")
+    assert broken.stat().st_size > 0
+    os.utime(original, (broken.stat().st_mtime - 10,) * 2)
+    cleanup_local_backups(backups, keep=1)
+    assert original.is_file()
+    with sqlite3.connect(original) as db:
+        assert db.execute("SELECT id FROM proof").fetchall() == [(1,)]
+    assert not broken.exists()
+
+
+def test_scheduler_ignores_allocated_snapshot_with_no_business_tables(tmp_path):
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+    with sqlite3.connect(backups / f"xcagi-v1-{stamp}.db") as db:
+        db.execute("VACUUM")
+    assert not _has_backup_today(backups)
+
+@pytest.mark.parametrize("version", [0, 17])
+def test_pre_migration_snapshot_preserves_empty_schema_and_last_business_backup(
+    tmp_path, monkeypatch, version
+):
+    from unittest.mock import Mock
+
+    from app.desktop_runtime import migrate
+
+    monkeypatch.setenv("XCAGI_LOCAL_BACKUP_KEEP", "1")
+    dirs = ensure_desktop_dirs(tmp_path)
+    live = dirs["data"] / "xcagi.db"
+    _database(live)
+    good = backup_database(tmp_path, version="original")
+    with sqlite3.connect(live) as db:
+        db.execute("DROP TABLE proof")
+        db.execute(f"PRAGMA user_version = {version}")
+    upgrade = Mock()
+    monkeypatch.setattr(migrate, "run_alembic_upgrade", upgrade)
+    assert migrate.ensure_startup_migration(tmp_path)["action"] == "upgraded"
+    upgrade.assert_called_once_with(tmp_path)
+    assert good is not None and good.is_file()
+    before_migration, = set(dirs["backups"].glob("xcagi-*.db")) - {good}
+    with sqlite3.connect(before_migration) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (version,)
+        assert db.execute("SELECT name FROM sqlite_schema").fetchall() == []
