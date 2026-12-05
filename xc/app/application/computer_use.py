@@ -312,7 +312,9 @@ class ComputerUseService:
             record.get("state") != "finished"
             or not isinstance(result, dict)
             or type(result.get("success")) is not bool
-            or result.get("request_id", request_id) != request_id
+            or result.get("request_id") != request_id
+            or (record.get("run_id") and result.get("run_id") != record["run_id"])
+            or (result["success"] and result.get("verified") is not True)
         ):
             result = _failure(
                 "computer_outcome_unknown",

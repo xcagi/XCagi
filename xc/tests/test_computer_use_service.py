@@ -146,7 +146,13 @@ def test_unreadable_effect_cannot_repeat_input_after_restart(setup, monkeypatch,
     assert path.read_bytes() == damaged
 
 
-@pytest.mark.parametrize("damage", ["unfinished", "missing_success", "other_request"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "unfinished", "missing_success", "other_request", "missing_request",
+        "other_run", "missing_verified", "unverified",
+    ],
+)
 def test_readback_requires_a_matching_terminal_result(setup, damage):
     service, adapter, params, context, *_ = setup
     assert service.invoke("computer_execute", params, context)["verified"] is True
@@ -156,8 +162,16 @@ def test_readback_requires_a_matching_terminal_result(setup, damage):
         record["state"] = "running"
     elif damage == "missing_success":
         del record["result"]["success"]
-    else:
+    elif damage == "missing_request":
+        del record["result"]["request_id"]
+    elif damage == "other_request":
         record["result"]["request_id"] = "other-request"
+    elif damage == "other_run":
+        record["result"]["run_id"] = "other-run"
+    elif damage == "missing_verified":
+        del record["result"]["verified"]
+    else:
+        record["result"]["verified"] = False
     service._write(path, record)
     query = {"request_id": params["request_id"]}
     for action, body in (("computer_result", query), ("computer_execute", params)):
