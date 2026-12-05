@@ -211,8 +211,9 @@ def test_unreconciled_mod_database_preserves_enterprise_and_legacy_stock(tmp_pat
                 )
             )
         monkeypatch.setenv("XCAGI_MOD_DATABASE_URL_PRIVATE_A", str(engines["archived_a"].url))
-        with pytest.raises(UnreconciledModDatabase):
-            _stock_in(context)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(UnreconciledModDatabase):
+                pool.submit(_stock_in, context).result(timeout=20)
         for name, factory in factories.items():
             with tenant_scope(1), factory() as db:
                 assert db.query(InventoryTransaction).count() == 0
