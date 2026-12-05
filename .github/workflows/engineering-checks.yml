@@ -60,6 +60,9 @@ jobs:
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
+      - name: Verify worksheet selection and submission receipts
+        run: npm test -- src/composables/useChatOfficeDocking.test.ts src/components/chat/ChatOfficeDockingReview.test.ts src/api/salesContract.test.ts
+        working-directory: xc/frontend
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
@@ -111,7 +114,7 @@ jobs:
         ports:
           - 5432/tcp
         options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: xc
@@ -138,6 +141,11 @@ jobs:
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_io_failure_keeps_existing_snapshot
+      - name: Verify office import selection, approval and original contract previews
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_routes/test_sales_contract_owned_preview.py
+          tests/application/test_office_parse_elt.py
       - name: Verify traditional file transfers preserve overlapping sources
         run: >-
           uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py
@@ -353,6 +361,7 @@ jobs:
           tests/test_attendance/test_upgrade_owner_constraints.py
           tests/test_routes/test_attendance_industry_management.py
           tests/test_scripts/test_structure_gates.py
+          tests/test_scripts/test_task_benchmark_execution.py::test_greetings_reject_planned_and_executed_product_reads
           tests/test_dev/test_ssot_plugins.py::test_ci_workflows_adapter_run_check
           tests/test_dev/test_ssot_plugins.py::test_ci_workflow_rejects_missing_entry_trigger_or_jobs
           tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files
@@ -453,6 +462,10 @@ jobs:
           tests/test_application/test_planner_component_boundaries.py
           tests/langgraph_absorption/test_langgraph_runtime_contract.py
           tests/test_application/test_registered_capabilities.py
+          tests/test_application/test_mcp_tools.py::test_cancelled_mcp_call_leaves_model_sdk_unloaded_in_fresh_process
+          tests/test_application/test_mcp_tools.py::test_real_mcp_timeout_cancels_the_original_call_without_reconnect
+          tests/test_application/test_mcp_tools.py::test_unknown_transport_outcome_cannot_reconnect_even_for_trusted_reads
+          tests/test_application/test_model_request_reliability.py
           tests/neuro/test_intent_conscious_processor_path.py
           tests/test_neuro_plan.py
           tests/test_services/test_unified_intent_recognizer.py

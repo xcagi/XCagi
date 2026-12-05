@@ -62,7 +62,7 @@ def test_recipe_sheet_saves_into_template_library(tmp_path, monkeypatch):
 
     def fake_ingest(**kwargs):
         captured.update(kwargs)
-        return {"success": True, "template": {"id": 1, "name": "生产打印单"}}, 200
+        return {"success": True, "ingested": True, "template": {"id": 1, "name": "生产打印单"}}, 200
 
     monkeypatch.setattr(
         "app.application.office_template_ingest_app_service.ingest_office_bytes_to_template_library",
@@ -296,7 +296,12 @@ def test_office_tool_submits_for_authenticated_owner(monkeypatch):
 
     def save(path, **kwargs):
         submitted.update(path=path, **kwargs)
-        return {"file_name": "a.xlsx"}
+        return {
+            "file_name": "a.xlsx",
+            "status": "awaiting_approval",
+            "batch_id": "b1",
+            "approval_request_id": "a1",
+        }
 
     monkeypatch.setattr("app.application.office_parse_app_service.save_office_file_elt", save)
     result = _registered_router_excel_import(
@@ -530,7 +535,12 @@ def test_chat_save_picks_named_sheet_like_a_capsule(monkeypatch):
 
     def _save(path, **kwargs):
         seen.update(kwargs)
-        return {"file_name": "a.xlsx", "status": "awaiting_approval"}
+        return {
+            "file_name": "a.xlsx",
+            "status": "awaiting_approval",
+            "batch_id": "b1",
+            "approval_request_id": "a1",
+        }
 
     monkeypatch.setattr("app.application.office_parse_app_service.save_office_file_elt", _save)
     plain = office_chat_elt_reply("@uploads/a.xlsx导入数据库", {"tenant_id": 3, "user_id": 4})
@@ -545,6 +555,178 @@ def test_chat_save_picks_named_sheet_like_a_capsule(monkeypatch):
     listed = office_chat_elt_reply("解析办公 @uploads/a.xlsx", {"tenant_id": 3, "user_id": 4})
     assert "可选工作表模板" in listed["response"]
     assert seen["template_index"] == 1
+
+
+@pytest.mark.parametrize("label", ["没有此表", "隐藏"])
+def test_chat_unknown_sheet_never_stages_entire_workbook(tmp_path, monkeypatch, label):
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    _workbook(tmp_path / "uploads" / "sheet.xlsx")
+    captured = _patch_save(monkeypatch, tmp_path)
+    actor = {"tenant_id": 3, "user_id": 4}
+    refused = office_chat_elt_reply(f"@uploads/sheet.xlsx 工作表：{label} 导入数据库", actor)
+    assert refused["success"] is False and label in refused["response"]
+    assert "body" not in captured and "submit" not in captured
+    approved = office_chat_elt_reply("@uploads/sheet.xlsx 工作表：部门 导入数据库", actor)
+    assert approved["success"] and captured["submit"]["template_id"] == "部门"
+    with Path(captured["submit"]["source_path"]).open("rb") as handle:
+        assert load_workbook(handle).sheetnames == ["部门"]
+    plain = office_chat_elt_reply("@uploads/sheet.xlsx导入数据库", actor)
+    assert plain["success"] and captured["submit"]["template_id"] == ""
+
+
+@pytest.mark.parametrize("change", ["rename", "hide", "reorder"])
+def test_stale_worksheet_selection_does_not_stage_file(tmp_path, monkeypatch, change):
+    from app.application.elt.errors import EltError
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    relative = "uploads/a.xlsx"
+    path = _workbook(tmp_path / relative)
+    parsed = parse_office_file_elt(relative)
+    captured = _patch_save(monkeypatch, tmp_path)
+    book = load_workbook(path)
+    if change == "rename":
+        book["部门"].title = "其他部门"
+    elif change == "hide":
+        book["部门"].sheet_state = "hidden"
+    else:
+        book.move_sheet("部门", offset=-1)
+    book.save(path)
+    book.close()
+    with pytest.raises(EltError) as raised:
+        save_office_file_elt(
+            relative,
+            tenant_id=3,
+            owner_user_id=4,
+            template_index=1,
+            parsed=None if change == "reorder" else parsed,
+            **({"expected_sheet": "部门"} if change == "reorder" else {}),
+        )
+    assert raised.value.status_code == 409
+    assert "body" not in captured and "submit" not in captured
+
+
+def test_http_selected_sheet_identity_survives_parse_save_boundary(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.platform_shell_routes import router
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    relative = "uploads/a.xlsx"
+    path = _workbook(tmp_path / relative)
+    captured = _patch_save(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda _: SimpleNamespace(id=4, tenant_id=3),
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        url = "/api/platform-shell/office/confirm"
+        parsed = client.post(url, json={"intent": "elt_parse", "file_path": relative})
+        chosen = parsed.json()["data"]["templates"][1]["sheet"]
+        book = load_workbook(path)
+        book.move_sheet(chosen, offset=-1)
+        book.save(path)
+        book.close()
+        payload = {"intent": "elt_save", "file_path": relative, "expected_sheet": chosen}
+        refused = client.post(url, json={**payload, "template_index": 1})
+        assert refused.status_code == 409
+        assert "body" not in captured and "submit" not in captured
+        accepted = client.post(url, json={**payload, "template_index": 0})
+        assert accepted.status_code == 200 and accepted.json()["data"]["template_id"] == chosen
+        assert captured["submit"]["template_id"] == chosen
+
+
+def test_recipe_import_honors_selected_sheet(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    relative = "uploads/recipe.xlsx"
+    path = _workbook(tmp_path / relative)
+    book = load_workbook(path)
+    for row in book.worksheets:
+        row["A1"] = "原材料编号"
+        row["B1"] = "工艺流程"
+    book.save(path)
+    book.close()
+    parsed = parse_office_file_elt(relative)
+    assert parsed["detection"]["document_type"] == "recipe_sheet"
+    captured = {}
+
+    def ingest(**kwargs):
+        captured.update(kwargs)
+        return {"success": True, "ingested": True, "template": {"id": "db:3", "db_id": 3}}, 200
+
+    monkeypatch.setattr(
+        "app.application.office_template_ingest_app_service.ingest_office_bytes_to_template_library",
+        ingest,
+    )
+    result = save_office_file_elt(
+        relative, tenant_id=1, owner_user_id=2, template_index=1, parsed=parsed
+    )
+    assert result["status"] == "ingested" and result["template_name"] == "部门"
+    assert load_workbook(BytesIO(captured["file_body"])).sheetnames == ["部门"]
+    assert captured["field_override"] is None
+    from types import SimpleNamespace
+
+    from app.domain.shared_services.tools_workflow_excel_ocr_ops import (
+        _registered_router_excel_import,
+    )
+
+    monkeypatch.setattr(
+        "app.infrastructure.auth.agent_mod_scope._bound_actor",
+        lambda _: SimpleNamespace(id=2, tenant_id=1),
+    )
+    captured.clear()
+    chat = _registered_router_excel_import(
+        "office_stage", {}, {"tenant_id": 1}, "", f"@{relative} 工作表：部门 导入数据库"
+    )
+    assert chat["success"] is False and "办公文件面板" in chat["response"]
+    assert not captured
+
+
+@pytest.mark.parametrize(
+    ("receipt", "code", "expected"),
+    [
+        ({"success": True, "ingested": False}, 200, "failed"),
+        ({"success": True, "ingested": True}, 200, "unknown"),
+        ({"success": True, "ingested": True, "template": {"id": 9}}, 500, "failed"),
+    ],
+)
+def test_recipe_template_status_requires_persistence_receipt(
+    tmp_path, monkeypatch, receipt, code, expected
+):
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    relative = "uploads/recipe.xlsx"
+    _workbook(tmp_path / relative)
+    parsed = parse_office_file_elt(relative)
+    parsed["detection"]["document_type"] = "recipe_sheet"
+    monkeypatch.setattr(
+        "app.application.office_template_ingest_app_service.ingest_office_bytes_to_template_library",
+        lambda **_: (receipt, code),
+    )
+    result = save_office_file_elt(relative, tenant_id=1, owner_user_id=2, parsed=parsed)
+    assert result["status"] == result["auto_ingest"]["status"] == expected
+
+
+@pytest.mark.parametrize("missing", ["status", "approval_request_id", "batch_id"])
+def test_office_chat_marks_incomplete_approval_receipt_unknown(tmp_path, monkeypatch, missing):
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    relative = "uploads/a.xlsx"
+    _workbook(tmp_path / relative)
+    _patch_save(monkeypatch, tmp_path)
+    receipt = {"status": "awaiting_approval", "batch_id": "b1", "approval_request_id": "a1"}
+    del receipt[missing]
+    monkeypatch.setattr(
+        "app.application.elt.docking_approval.submit_docking_write", lambda **_: receipt
+    )
+    reply = office_chat_elt_reply(f"@{relative} 导入数据库", {"tenant_id": 1, "user_id": 2})
+    assert not reply["success"] and "已提交审批" not in reply["response"]
+    assert reply["execution_state"] == "unknown" and reply["reconciliation_required"]
+    assert reply["data"].get(missing) is None
 
 
 def test_office_elt_tool_is_not_cut_at_8s():

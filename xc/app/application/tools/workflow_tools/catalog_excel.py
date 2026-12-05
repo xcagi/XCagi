@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from app.application.tools.workflow_tools.contracts import Payload
+from typing import Any
+
 from app.domain.excel import EXCEL_HEADER_ROW
 
 
-def tool_spec(name: str, description: str, properties: Payload, required: list[str]) -> Payload:
+def tool_spec(
+    name: str, description: str, properties: dict[str, Any], required: list[str]
+) -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
@@ -17,7 +20,7 @@ def tool_spec(name: str, description: str, properties: Payload, required: list[s
     }
 
 
-def excel_tool_specs() -> list[Payload]:
+def excel_tool_specs() -> list[dict[str, Any]]:
     return [
         tool_spec(
             "excel_analysis",

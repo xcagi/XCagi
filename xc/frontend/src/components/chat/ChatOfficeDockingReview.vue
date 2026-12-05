@@ -26,7 +26,7 @@
         </div>
         <p v-if="item.summary" class="office-docking-review__summary">{{ item.summary }}</p>
         <p v-if="item.error" class="office-docking-review__error">{{ item.error }}</p>
-        <div v-if="item.status === 'ready'" class="office-docking-review__templates">
+        <div v-if="canConfirmOfficeItem(item)" class="office-docking-review__templates">
           <button
             type="button"
             class="office-docking-review__capsule"
@@ -52,7 +52,7 @@
     </div>
 
     <footer class="office-docking-review__foot">
-      <span class="office-docking-review__selection-hint">工作表模板可选。保存后进入审批，通过后才入库。</span>
+      <span class="office-docking-review__selection-hint">工作表可选。确认后，配方模板直接保存至模版库，业务数据提交入库审批。</span>
       <button type="button" class="btn" @click="$emit('close')">取消</button>
       <button type="button" class="btn btn-primary" :disabled="processing || !readyCount || committing" @click="$emit('confirm')">
         {{ committing ? '提交中' : '保存并提交入库' }}
@@ -64,6 +64,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ChatOfficeDockingReviewItem } from '@/composables/useChatOfficeDocking'
+import { canConfirmOfficeItem } from '@/composables/officeDocking/officeDockingShared'
 
 const props = defineProps<{
   items: ChatOfficeDockingReviewItem[]
@@ -77,7 +78,7 @@ const emit = defineEmits<{
 }>()
 
 const openId = ref('')
-const readyCount = computed(() => props.items.filter((item) => item.status === 'ready' && item.commitStatus !== 'committed').length)
+const readyCount = computed(() => props.items.filter(canConfirmOfficeItem).length)
 const committing = computed(() => props.items.some((item) => item.commitStatus === 'committing'))
 
 function statusText(item: ChatOfficeDockingReviewItem): string {
@@ -85,6 +86,7 @@ function statusText(item: ChatOfficeDockingReviewItem): string {
   if (item.status === 'error') return '识别失败'
   if (item.commitStatus === 'committed') return '已提交'
   if (item.commitStatus === 'failed') return '提交失败'
+  if (item.commitStatus === 'unknown') return '待核验'
   if (item.commitStatus === 'committing') return '提交中'
   return '待确认'
 }

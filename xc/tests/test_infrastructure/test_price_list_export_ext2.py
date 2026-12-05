@@ -379,19 +379,12 @@ class TestBuildPriceListDocxBytesExtended:
 
 class TestBuildSalesContractTemplatePreviewJsonExtended:
     def test_basic(self):
-        with (
-            patch(
-                "app.infrastructure.documents.price_list_export.resolve_template_path_with_meta",
-                return_value=("/path/to/template.xlsx", "rel/path"),
-            ),
-            patch(
-                "app.infrastructure.documents.price_list_export.read_excel_sales_contract_preview",
-                return_value={"success": True, "data": []},
-            ),
+        with patch(
+            "app.infrastructure.documents.price_list_export.read_excel_sales_contract_preview",
+            return_value={"success": True, "headers": ["SKU"]},
         ):
-            result = build_sales_contract_template_preview_json()
-        assert result["template_hint"] == "/path/to/template.xlsx"
-        assert result["success"] is True
+            result = build_sales_contract_template_preview_json("db:9", original=b"admitted")
+        assert result == {"success": True, "headers": ["SKU"], "template_hint": "db:9"}
 
 
 # ---------------------------------------------------------------------------

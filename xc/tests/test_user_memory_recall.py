@@ -139,3 +139,49 @@ def test_posix_memory_publication_syncs_parent_directory(authority, monkeypatch)
         backend.write({owner(): memory})
     assert calls[-2:] == [False, True]
     assert json.loads(path.read_text())[owner()]["user_id"] == owner()
+
+
+def test_below_floor_vector_uses_current_memory_authority(authority, tmp_path):
+    from app.application.excel_vector_app_service import HashEmbedder
+    from app.application.user_memory_vector_app_service import (
+        UserMemoryRagApplicationService,
+        UserMemoryVectorIngestApplicationService,
+    )
+    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+
+    service, _ = authority
+    scoped_owner = owner()
+    target = remember("交付代号青竹", scope="user", owner_id=scoped_owner)["id"]
+    distractor = remember("海运木箱尺寸", scope="user", owner_id=scoped_owner)["id"]
+    for source_id in (target, distractor):
+        assert service.confirm_memory_candidate(scoped_owner, source_id)["success"]
+
+    # A lagging SQLite projection contains only a different, still-current fact.
+    store = SQLiteUserMemoryVectorStore(str(tmp_path / "lagging.sqlite"))
+    embedder = HashEmbedder()
+    ingest = UserMemoryVectorIngestApplicationService(store, embedder)
+    record = next(
+        item for item in service.list_memories(scoped_owner) if item["memory_id"] == distractor
+    )
+    assert ingest.upsert_governed(
+        user_id=scoped_owner,
+        source_memory_id=distractor,
+        revision=record["revision"],
+        text="海运木箱尺寸",
+    )
+    rag = UserMemoryRagApplicationService(store, embedder)
+    query = "交付代号青竹"
+    projected = rag.query(scoped_owner, query, top_k=1, min_score=0.0)["hits"]
+    assert [item["metadata"]["source_memory_id"] for item in projected] == [distractor]
+    assert projected[0]["score"] < 1.0
+    custom = UserMemoryRagApplicationService(store, embedder, recall_validator=lambda rows: rows)
+    assert custom.query(scoped_owner, query, top_k=1, min_score=1.0)["hits"] == []
+
+    hits = rag.query(scoped_owner, query, top_k=1, min_score=1.0)["hits"]
+    assert [item["metadata"]["source_memory_id"] for item in hits] == [target]
+    assert hits[0]["metadata"]["source"] == "memory_v2"
+    assert hits[0]["metadata"]["source_owner_id"] == scoped_owner
+    assert query in rag.format_for_prompt(scoped_owner, query, hits)
+    assert rag.query(owner("3"), query, top_k=1, min_score=1.0)["hits"] == []
+    service.delete_memory(scoped_owner, target)
+    assert rag.query(scoped_owner, query, top_k=1, min_score=1.0)["hits"] == []

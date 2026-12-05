@@ -72,5 +72,14 @@
     "R07-sales-approval-kill": "tests/test_application/test_sales_closed_loop_restart.py::test_persisted_sales_plan_survives_restart_and_exports_once[True-None]",
     "R07-sales-session-deleted": "tests/test_application/test_sales_closed_loop_restart.py::test_persisted_sales_plan_survives_restart_and_exports_once[False-delete]",
     "R07-sales-message-withdrawn": "tests/test_application/test_sales_closed_loop_restart.py::test_persisted_sales_plan_survives_restart_and_exports_once[False-withdraw]"
+  },
+  "required_parameters": {
+    "R03-confirm-binding": [
+      "absent",
+      "empty",
+      "wrong-digest",
+      "non-ascii",
+      "wrong-type"
+    ]
   }
 }

@@ -708,6 +708,51 @@ def test_real_mcp_timeout_cancels_the_original_call_without_reconnect(monkeypatc
     assert result["reconciliation_required"] is True
 
 
+def test_cancelled_mcp_call_leaves_model_sdk_unloaded_in_fresh_process():
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    script = dedent(
+        """
+        import asyncio
+        import sys
+        import threading
+
+        from app.infrastructure.mcp import client
+        from app.infrastructure.mcp.config import McpServerConfig
+
+        calls = []
+        cancelled = threading.Event()
+
+        async def slow_session(config, action):
+            calls.append(config.name)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        assert "openai" not in sys.modules
+        client._with_session = slow_session
+        result = client.call_tool(
+            McpServerConfig(name="cold", command="unused", timeout_seconds=0.5),
+            "read", {}, retry_safe=True,
+        )
+        assert calls == ["cold"] and cancelled.wait(5)
+        assert not result["success"] and result["retryable"] is False
+        assert result["outcome"] == "unknown" and result["reconciliation_required"] is True
+        assert "openai" not in sys.modules, "MCP timeout imported the unrelated model SDK"
+        """
+    )
+    subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=30,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize(
     "error",
     [

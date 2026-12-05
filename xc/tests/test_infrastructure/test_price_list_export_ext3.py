@@ -1365,19 +1365,12 @@ class TestTemplatePreviewJson:
             build_sales_contract_template_preview_json,
         )
 
-        with (
-            patch(
-                "app.infrastructure.documents.price_list_export.resolve_template_path_with_meta",
-                return_value=(Path("/tmp/contract.docx"), "contract.docx"),
-            ),
-            patch(
-                "app.infrastructure.documents.price_list_export.read_excel_sales_contract_preview",
-                return_value={"success": True, "data": []},
-            ),
+        with patch(
+            "app.infrastructure.documents.price_list_export.read_excel_sales_contract_preview",
+            return_value={"success": True, "headers": ["SKU"]},
         ):
-            result = build_sales_contract_template_preview_json()
-        assert result["success"] is True
-        assert result["template_hint"] == "/tmp/contract.docx"
+            result = build_sales_contract_template_preview_json("db:9", original=b"admitted")
+        assert result == {"success": True, "headers": ["SKU"], "template_hint": "db:9"}
 
     def test_resolve_price_list_docx_template(self):
         from app.infrastructure.documents.price_list_export import (

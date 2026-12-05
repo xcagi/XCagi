@@ -120,6 +120,12 @@ def _check_no_actions(nodes: list[Any], expect: dict[str, Any]) -> tuple[bool, s
     return True, ""
 
 
+def _check_no_tool_calls(execution: dict[str, Any], expect: dict[str, Any]) -> tuple[bool, str]:
+    if expect.get("no_tool_calls") and execution.get("tool_calls") != []:
+        return False, "expected an explicitly empty tool execution record"
+    return True, ""
+
+
 def _check_db_state(expect: dict[str, Any]) -> tuple[bool, str]:
     """执行完成后校验 DB 终态。断言前 dispose 连接池刷新 SQLite 快照。"""
     assertions = expect.get("db_state") or []
@@ -560,9 +566,8 @@ def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
                 result["routing_pass"] = ok
                 result["plan"] = [_action_sig(n) for n in nodes]
                 result["execution"] = executed
-                if expect.get("no_tool_calls") and executed.get("tool_calls"):
-                    exec_ok = False
-                    exec_why = "unexpected tool execution while user input was required"
+                if exec_ok:
+                    exec_ok, exec_why = _check_no_tool_calls(executed, expect)
                 result["exec_pass"] = exec_ok
                 db_ok, db_why = _check_db_state(expect)
                 result["db_pass"] = db_ok

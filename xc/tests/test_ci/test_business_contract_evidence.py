@@ -29,6 +29,7 @@ NAME = "test_e23_kill_after_commit_returns_the_same_row"
 EXPORT_CLASS = "tests.test_application.test_shipment_records_agent_routes"
 EXPORT_NAME = "test_approved_shipment_then_export_uses_full_persisted_plan"
 SALES_CLASS = "tests.test_application.test_sales_closed_loop_restart"
+REVISION_CASES = ("absent", "empty", "wrong-digest", "non-ascii", "wrong-type")
 SALES_CASES = [
     "test_sale_process_loss_and_backup_restore_preserve_one_original_effect[stock_written]",
     "test_sale_process_loss_and_backup_restore_preserve_one_original_effect[committed]",
@@ -55,7 +56,10 @@ def _passing_pair() -> str:
             classname = bits[0][:-3].replace("/", ".")
             if len(bits) > 2:
                 classname += "." + ".".join(bits[1:-1])
-            body += _case(classname, bits[-1])
+            if node_id == REQUIRED_TESTS["R03-confirm-binding"]:
+                body += "".join(_case(classname, f"{bits[-1]}[{case}]") for case in REVISION_CASES)
+            else:
+                body += _case(classname, bits[-1])
     return body
 
 
@@ -369,54 +373,87 @@ def test_r08_readback_fails_when_recovery_inserts_again(monkeypatch):
     test_e23_kill_after_commit_returns_the_same_row()
 
 
-def test_parameterized_required_test_fails_when_one_instance_fails(tmp_path: Path):
-    """整体 nodeid 会聚合全部参数实例：任一参数失败，场景不能算通过。"""
+@pytest.mark.parametrize(
+    ("cases", "outcome", "expected"),
+    [
+        (REVISION_CASES, "", "PASS"),
+        (REVISION_CASES[:1], "", "NOT RUN"),
+        ((REVISION_CASES[0],) * 5, "", "NOT RUN"),
+        ((), "", "NOT RUN"),
+        (REVISION_CASES, "<skipped/>", "NOT RUN"),
+        (REVISION_CASES, "<failure message='boom'/>", "FAIL"),
+    ],
+)
+def test_revision_approval_receipt_requires_every_parameter(tmp_path, cases, outcome, expected):
     base = REQUIRED_TESTS["R03-confirm-binding"]
-    module, _, name = base.partition("::")
+    module, name = base.split("::")
     classname = module[:-3].replace("/", ".")
-    body = ""
-    seen: set[str] = set()
-    for scenario_id, node_id in REQUIRED_TESTS.items():
-        if scenario_id == "R03-confirm-binding" or node_id in seen:
-            continue
-        seen.add(node_id)
-        bits = node_id.split("::")
-        cn = bits[0][:-3].replace("/", ".")
-        if len(bits) > 2:
-            cn += "." + ".".join(bits[1:-1])
-        body += _case(cn, bits[-1])
-    body += _case(classname, f"{name}[None]")
-    body += _case(classname, f'{name}[""]', "<failure message='boom'/>")
-    evidence = _evidence([_write(tmp_path, body)])
-    r03 = next(
-        item for item in evidence["scenarios"] if item["scenario_id"] == "R03-confirm-binding"
+    # A bare JUnit row and repeated successful cases cannot replace a missing revision.
+    body = _case(classname, name)
+    body += "".join(
+        _case(classname, f"{name}[{case}]", outcome if index == 0 else "")
+        for index, case in enumerate(cases)
     )
-    assert r03["status"] == "FAIL"
+    report = _evidence([_write(tmp_path, body)])
+    scenario = next(
+        row for row in report["scenarios"] if row["scenario_id"] == "R03-confirm-binding"
+    )
+    assert scenario["status"] == expected
+    if expected == "PASS":
+        assert len(scenario["attempts"]) == len(REVISION_CASES)
 
 
-def test_parameterized_required_test_passes_when_every_instance_passes(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("suffix", "detail", "expected"),
+    [
+        ("", "<error/>", "FAIL"),
+        ("[new-case]", "", "PASS"),
+        ("[new-case]", "<failure/>", "FAIL"),
+        ("[new-case]", "<skipped/>", "NOT RUN"),
+    ],
+)
+def test_parameter_matrix_keeps_additional_junit_outcomes(tmp_path, suffix, detail, expected):
     base = REQUIRED_TESTS["R03-confirm-binding"]
-    module, _, name = base.partition("::")
+    module, name = base.split("::")
     classname = module[:-3].replace("/", ".")
-    body = ""
-    seen: set[str] = set()
-    for scenario_id, node_id in REQUIRED_TESTS.items():
-        if scenario_id == "R03-confirm-binding" or node_id in seen:
-            continue
-        seen.add(node_id)
-        bits = node_id.split("::")
-        cn = bits[0][:-3].replace("/", ".")
-        if len(bits) > 2:
-            cn += "." + ".".join(bits[1:-1])
-        body += _case(cn, bits[-1])
-    body += _case(classname, f"{name}[None]")
-    body += _case(classname, f'{name}[""]')
-    evidence = _evidence([_write(tmp_path, body)])
-    r03 = next(
-        item for item in evidence["scenarios"] if item["scenario_id"] == "R03-confirm-binding"
+    body = "".join(_case(classname, f"{name}[{case}]") for case in REVISION_CASES)
+    body += _case(classname, name + suffix, detail)
+    report = _evidence([_write(tmp_path, body)])
+    scenario = next(
+        row for row in report["scenarios"] if row["scenario_id"] == "R03-confirm-binding"
     )
-    assert r03["status"] == "PASS"
-    assert len(r03["attempts"]) == 2
+    assert scenario["status"] == expected
+
+
+def test_unlisted_parameter_cannot_replace_required_revision(tmp_path):
+    module, name = REQUIRED_TESTS["R03-confirm-binding"].split("::")
+    classname = module[:-3].replace("/", ".")
+    body = "".join(_case(classname, f"{name}[{case}]") for case in (*REVISION_CASES[:-1], "extra"))
+    scenario = next(
+        row
+        for row in _evidence([_write(tmp_path, body)])["scenarios"]
+        if row["scenario_id"] == "R03-confirm-binding"
+    )
+    assert scenario["status"] == "NOT RUN"
+    assert sum(row["status"] == "PASS" for row in scenario["attempts"]) == 5
+
+
+def test_parameters_without_floor_preserve_existing_attempts(tmp_path):
+    classname, name = "tests.test_other", "test_read"
+    body = _case(classname, name + "[first]") + _case(classname, name + "[second]")
+    attempts = business_gate.junit_attempts(
+        [_write(tmp_path, body)], f"tests/test_other.py::{name}"
+    )
+    assert [item["status"] for item in attempts] == ["PASS", "PASS"]
+
+
+def test_parent_floor_rejects_removing_a_required_revision():
+    parent = {
+        "required_scenarios": ["R03-confirm-binding"],
+        "required_tests": {"R03-confirm-binding": REQUIRED_TESTS["R03-confirm-binding"]},
+        "required_parameters": {"R03-confirm-binding": [*REVISION_CASES, "older-required-case"]},
+    }
+    assert any("older-required-case" in error for error in floor_errors(parent))
 
 
 def test_required_nodes_use_the_explicit_parent_floor_and_catalog():
