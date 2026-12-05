@@ -124,6 +124,48 @@ def test_replays_only_original_receipt_without_repeating_input(setup):
     assert replay["observation"]["width"] == 100
 
 
+@pytest.mark.parametrize("damaged", [b"{}", b"{", b"[]", b"\xff", b'{"state":"finished"}'])
+def test_unreadable_effect_cannot_repeat_input_after_restart(setup, monkeypatch, damaged):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    path.write_bytes(damaged)
+    restarted = ComputerUseService(service.root)
+    monkeypatch.setattr(restarted, "_browser", lambda: adapter)
+
+    query = {"request_id": params["request_id"]}
+    for action, body in (
+        ("computer_result", query),
+        ("computer_stop", query),
+        ("computer_execute", params),
+    ):
+        result = restarted.invoke(action, body, context)
+        assert result["outcome"] == "unknown" and result["reconciliation_required"]
+        assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert len(adapter.calls) == 1
+    assert path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize("damage", ["unfinished", "missing_success", "other_request"])
+def test_readback_requires_a_matching_terminal_result(setup, damage):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    record = service._read(path)
+    if damage == "unfinished":
+        record["state"] = "running"
+    elif damage == "missing_success":
+        del record["result"]["success"]
+    else:
+        record["result"]["request_id"] = "other-request"
+    service._write(path, record)
+    query = {"request_id": params["request_id"]}
+    for action, body in (("computer_result", query), ("computer_execute", params)):
+        result = service.invoke(action, body, context)
+        assert result["reconciliation_required"] and not result["success"]
+    assert len(adapter.calls) == 1
+
+
 def test_same_request_with_changed_plan_is_never_executed(setup):
     service, adapter, params, context, *_ = setup
     service.invoke("computer_execute", params, context)
