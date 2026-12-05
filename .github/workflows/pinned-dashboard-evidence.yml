@@ -1,0 +1,39 @@
+name: Pinned roster and dashboard evidence
+on:
+  push:
+    branches: [verification/dashboard-evidence-703d2153]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 703d21537c389e7da48f430ccc9cd3d4f658de45
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Record source and install the complete lockfile
+        working-directory: xc/frontend
+        run: |
+          test "$(git rev-parse HEAD)" = 703d21537c389e7da48f430ccc9cd3d4f658de45
+          mkdir -p "$RUNNER_TEMP/validation"
+          git rev-parse HEAD > "$RUNNER_TEMP/validation/tested-commit.txt"
+          npm ci --no-audit --no-fund
+      - name: Run the product-owned roster assertions
+        working-directory: xc/frontend
+        run: npm test -- --maxWorkers=1 --no-file-parallelism --reporter=junit --outputFile="$RUNNER_TEMP/validation/roster.xml" tests/adminStatusEvidence.test.ts
+      - name: Run the original external dashboard assertions
+        working-directory: xc/frontend
+        run: npm test -- --maxWorkers=1 --no-file-parallelism --reporter=junit --outputFile="$RUNNER_TEMP/validation/dashboard.xml" tests/xcmaxDashboardStatusEvidence.test.ts
+      - name: Preserve original JUnit and revision
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard-703d2153-evidence
+          path: ${{ runner.temp }}/validation
+          if-no-files-found: error
+          retention-days: 14
