@@ -268,7 +268,7 @@ async def _execute_compat_chat_batch_impl(
 
 def _prepare_compat_chat_body(request: Request, body: XcagiCompatChatBody) -> XcagiCompatChatBody:
     from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
-    from app.application.planner_compat.offline import resolve_chat_mode
+    from app.application.agent_runtime.chat import resolve_chat_mode
 
     incoming = dict(body.context or {})
     for key in ("_conversation_revision", "_conversation_input_fingerprint"):
@@ -299,7 +299,7 @@ def _prepare_compat_chat_body(request: Request, body: XcagiCompatChatBody) -> Xc
 async def _with_attachment_evidence(
     body: XcagiCompatChatBody,
 ) -> tuple[XcagiCompatChatBody, list[dict[str, Any]]]:
-    from app.application.planner_compat.offline import is_offline
+    from app.application.agent_runtime.chat import is_offline
 
     if is_offline(body.mode):
         return body, []

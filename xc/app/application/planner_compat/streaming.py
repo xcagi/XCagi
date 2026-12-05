@@ -14,8 +14,7 @@ from fastapi import Request
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 
 from .admission import ChatAdmission
-from .application import FastPaths
-from .offline import is_offline, offline_turn
+from .application import FastPaths, offline_turn
 from .persona import PersonaEnricher
 from .protocols import ChatTurn, Context, Payload
 
@@ -57,6 +56,8 @@ class CompatStream:
         context = self.admission.context(request, body.context, body.message)
         body.context = context
         from app.infrastructure.llm.model_admission import model_rate_limit_scope
+
+        from app.application.agent_runtime.chat import is_offline
 
         if is_offline(body.mode):
             turn = ChatTurn(body, body.message, context, "compat_chat_offline")

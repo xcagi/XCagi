@@ -300,7 +300,7 @@ def _token_events(
 
 def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, ai_tier: str):
     """Execute every online stream through the scoped Xiaox-backed chat service."""
-    from app.application.planner_compat.offline import is_offline
+    from app.application.agent_runtime.chat import is_offline
 
     facade = _facade()
     encode = facade._sse_event_line

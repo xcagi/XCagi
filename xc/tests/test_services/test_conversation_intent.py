@@ -24,7 +24,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
     ],
 )
 def test_legacy_mode_aliases_match_environment_and_request_scope(monkeypatch, mode, expected):
-    from app.application.planner_compat.offline import is_offline
+    from app.application.agent_runtime.chat import is_offline
 
     monkeypatch.setattr(client, "_mode", "online" if expected == "offline" else "offline")
     monkeypatch.setenv("FHD_LLM_MODE", mode)
@@ -38,7 +38,7 @@ def test_legacy_mode_aliases_match_environment_and_request_scope(monkeypatch, mo
 @pytest.mark.parametrize("mode", [None, "", "deepseek"])
 @pytest.mark.parametrize("default", ["online", "offline"])
 def test_unselected_or_unknown_mode_preserves_current_configuration(monkeypatch, mode, default):
-    from app.application.planner_compat.offline import is_offline
+    from app.application.agent_runtime.chat import is_offline
 
     monkeypatch.setattr(client, "_mode", default)
     with client.request_llm_mode(mode):
@@ -239,7 +239,7 @@ async def test_offline_attachment_evidence_never_starts_model_enrichment(monkeyp
 @pytest.mark.parametrize("explicit", ["online", "offline", "local"])
 def test_explicit_request_mode_precedes_saved_preference(monkeypatch, preference_actor, explicit):
     from app.application import tenant_workspace_prefs as prefs
-    from app.application.planner_compat.offline import resolve_chat_mode
+    from app.application.agent_runtime.chat import resolve_chat_mode
 
     reader = Mock(side_effect=AssertionError("explicit mode must not read a saved default"))
     monkeypatch.setattr(prefs, "get_owner_preferences", reader)
@@ -271,7 +271,7 @@ def test_preference_read_failure_cannot_fall_back_to_online(
 
 def test_untrusted_body_owner_never_selects_another_owners_preferences(monkeypatch):
     from app.application import tenant_workspace_prefs as prefs
-    from app.application.planner_compat.offline import resolve_chat_mode
+    from app.application.agent_runtime.chat import resolve_chat_mode
 
     monkeypatch.setattr(client, "_mode", "online")
     reader = Mock(side_effect=AssertionError("unbound owner must not read preferences"))
@@ -304,7 +304,7 @@ def test_revoked_actor_stops_before_preference_read_or_online_execution(
 @pytest.mark.asyncio
 async def test_saved_modes_are_owner_scoped_across_overlapping_requests(monkeypatch, trusted_actor):
     from app.application import tenant_workspace_prefs as prefs
-    from app.application.planner_compat.offline import resolve_chat_mode
+    from app.application.agent_runtime.chat import resolve_chat_mode
     from app.domain.shared_services import user_preference_service
 
     monkeypatch.setattr(client, "_mode", "online")
@@ -426,7 +426,7 @@ def test_current_preference_wins_and_legacy_is_read_without_rewriting(
     monkeypatch, preference_actor, current, legacy, expected
 ):
     from app.application import tenant_workspace_prefs as prefs
-    from app.application.planner_compat.offline import resolve_chat_mode
+    from app.application.agent_runtime.chat import resolve_chat_mode
 
     monkeypatch.setattr(client, "_mode", "online")
     if current:

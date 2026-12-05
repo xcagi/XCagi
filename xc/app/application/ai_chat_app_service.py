@@ -63,7 +63,7 @@ class AIChatApplicationService:
             if validate_actor_context(context) is not None:
                 raise RuntimeContextOwnershipError("聊天请求的原登录身份已失效")
             tenant_id = context.get("tenant_id")
-        from app.application.planner_compat.offline import resolve_chat_mode
+        from app.application.agent_runtime.chat import resolve_chat_mode
         from app.infrastructure.llm.client import request_llm_mode
         from app.infrastructure.llm.model_admission import model_rate_limit_scope
 
@@ -213,8 +213,11 @@ class AIChatApplicationService:
                 logger.warning("dialogue turn settle failed", exc_info=True)
             return resp
 
-        from app.application.agent_runtime.chat import run_runtime_chat
-        from app.application.planner_compat.offline import is_offline, offline_unavailable_payload
+        from app.application.agent_runtime.chat import (
+            is_offline,
+            offline_unavailable_payload,
+            run_runtime_chat,
+        )
 
         if is_offline(None):
             return _finalize(offline_unavailable_payload())
