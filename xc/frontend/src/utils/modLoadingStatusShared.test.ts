@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
@@ -18,6 +19,24 @@ describe('shared mod loading status', () => {
     await expect(first).resolves.toEqual({ phase: 'loading' })
     apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { phase: 'ready' } }) })
     await expect(fetchModLoadingStatusShared()).resolves.toEqual({ phase: 'ready' })
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a separate request for a new session and leaves that pending request intact', async () => {
+    const { fetchModLoadingStatusShared } = await import('./modLoadingStatusShared')
+    const { invalidateEnterpriseSessionCache } = await import('./authSessionCache')
+    const aResponse = Promise.withResolvers<unknown>()
+    const bResponse = Promise.withResolvers<unknown>()
+    apiFetch.mockReturnValueOnce(aResponse.promise).mockReturnValueOnce(bResponse.promise)
+    const first = fetchModLoadingStatusShared()
+    invalidateEnterpriseSessionCache()
+    const second = fetchModLoadingStatusShared()
+    expect(second).not.toBe(first)
+    aResponse.resolve({ ok: true, json: async () => ({ success: true, data: { phase: 'ready' } }) })
+    await expect(first).resolves.toBeNull()
+    expect(fetchModLoadingStatusShared()).toBe(second)
+    bResponse.resolve({ ok: true, json: async () => ({ success: true, data: { phase: 'loading' } }) })
+    await expect(second).resolves.toEqual({ phase: 'loading' })
     expect(apiFetch).toHaveBeenCalledTimes(2)
   })
 
