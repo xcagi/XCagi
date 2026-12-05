@@ -1,0 +1,60 @@
+name: Read back original registered inventory rejection codes
+on:
+  push:
+    branches: [verification/inventory-original-receipt-a70c6f42]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: a70c6f425245a777eda3e00c13cbc66a3facdf74
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a70c6f425245a777eda3e00c13cbc66a3facdf74
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run one original registered stock receipt case
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/inventory-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/inventory-readback/tested-commit.txt"
+          cat > "$RUNNER_TEMP/stock_probe.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          def pytest_exception_interact(node, call, report):
+              for entry in call.excinfo.traceback:
+                  if entry.name != "verified_inventory":
+                      continue
+                  run = entry.frame.f_locals.get("run")
+                  if run is None:
+                      continue
+                  events = []
+                  for event in run.events:
+                      data = event.data or {}
+                      events.append({"type": event.event_type, "code": data.get("error_code"), "started": data.get("execution_started")})
+                  calls = [{"tool": item.tool_id, "code": (item.output or {}).get("error_code")} for item in run.tool_calls]
+                  safe = {"state": run.status, "events": events, "calls": calls}
+                  Path(os.environ["RUNNER_TEMP"], "inventory-readback", "run-state.json").write_text(json.dumps(safe))
+          PY
+          PYTHONPATH="$RUNNER_TEMP:$PYTHONPATH" uv run --no-sync pytest -p stock_probe -q 'tests/test_application/test_inventory_background_mod.py::test_inventory_readback_binds_original_receipt_and_live_mod_stock[stock_in-None]' --junitxml="$RUNNER_TEMP/inventory-readback/registered.xml"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inventory-original-a70c6f42
+          path: ${{ runner.temp }}/inventory-readback
+          if-no-files-found: error
+          retention-days: 14
