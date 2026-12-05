@@ -490,28 +490,26 @@ class SQLAlchemyTaskExecutionRepository:
                         ).get("effects")
                         or []
                     )
-                    if effects:
-                        import json
-
+                    if effects and has_runs:
                         from app.application.agent_orchestrator.elt_checkpoint_recovery import (
                             checkpoint_step,
                         )
                         from app.application.agent_orchestrator.resume_transaction import (
                             unresolved_effects,
                         )
-                        from app.application.agent_orchestrator.run_models import (
-                            agent_run_from_dict,
+                        from app.application.agent_orchestrator.run_record_mapping import (
+                            _record_to_run,
                         )
-                        from app.db.models.agent import AgentRunRecord
 
                         saved = db.get(AgentRunRecord, candidate.run_id)
-                        if saved is not None:
-                            run = agent_run_from_dict(json.loads(saved.payload_json))
-                            effects = unresolved_effects(
-                                db,
-                                run,
-                                clear_confirmed=True,
-                            )
+                        run = _record_to_run(saved) if saved is not None else None
+                        if (
+                            run is not None
+                            and _same_execution_run(run, candidate)
+                            and saved.user_id == run.user_id
+                            and saved.status == run.status
+                        ):
+                            effects = unresolved_effects(db, run, clear_confirmed=True)
                             approved = checkpoint_step(run)
                             if approved is not None and set(effects) <= {approved.step_id}:
                                 # Let only the exact native router reconcile. The
