@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -260,7 +259,7 @@ def _tick_still_active(configured, original_due):
         current is configured
         and current.enabled
         and current.next_run_at == original_due
-        and scheduler._truthy(os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True)
+        and scheduler._auto_cron_enabled()
         and not (threading.current_thread() is scheduler._thread and scheduler._stop_event.is_set())
     )
 
@@ -388,9 +387,7 @@ def run_employee_cron_job(
             return {"success": False, "error": f"unknown employee cron job: {jid}"}
         if source == "cron" and (
             not configured.enabled
-            or not _facade()._truthy(
-                os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True
-            )
+            or not _facade()._auto_cron_enabled()
         ):
             return {
                 "success": False,
