@@ -197,6 +197,10 @@ def recall_authoritative_memories(
         )
     ranked = sorted(hits, key=lambda hit: hit["score"], reverse=True)
     related = relation_recall_hits(user_id, query, memory_service=authority)
+    # Re-read current revisions before selecting top-k: a concurrent correction
+    # while computing relation paths must not return the old direct fact.
+    ranked = filter_recalled_memories(user_id, ranked, memory_service=authority)
+    related = filter_recalled_memories(user_id, related, memory_service=authority)
     return merge_relation_hits(ranked, related, limit=limit, min_score=min_score)
 
 

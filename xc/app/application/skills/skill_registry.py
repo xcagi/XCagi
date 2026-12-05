@@ -40,7 +40,9 @@ def _workspace_roots() -> list[Path]:
     if configured:
         roots.extend(Path(item).expanduser() for item in configured.split(os.pathsep) if item)
     repo_root = Path(__file__).resolve().parents[4]
-    roots.extend([repo_root / ".agents" / "skills", repo_root / ".openhands" / "skills"])
+    product_root = repo_root / "xc"
+    for root in (product_root, repo_root):
+        roots.extend([root / ".agents" / "skills", root / ".openhands" / "skills"])
     return roots
 
 
@@ -64,7 +66,9 @@ def _parse_skill(path: Path) -> Skill | None:
             parsed = yaml.safe_load(front)
         except (yaml.YAMLError, RecursionError):
             return None
-        meta = parsed if isinstance(parsed, dict) else {}
+        if not isinstance(parsed, dict):
+            return None
+        meta = parsed
     name = meta.get("name") or path.parent.name
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_NAME_CHARS:
         return None
@@ -73,7 +77,9 @@ def _parse_skill(path: Path) -> Skill | None:
     if not isinstance(description, str):
         return None
     description = description.strip()[:300]
-    raw_triggers = meta.get("triggers") or meta.get("when") or []
+    raw_triggers = meta.get("triggers", meta.get("when", []))
+    if raw_triggers is None:
+        raw_triggers = []
     if isinstance(raw_triggers, str):
         raw_triggers = [raw_triggers]
     if not isinstance(raw_triggers, list):
@@ -103,9 +109,9 @@ def load_skills(roots: list[Path] | None = None) -> list[Skill]:
             except (OSError, RuntimeError, ValueError):
                 continue
             skill = _parse_skill(path)
-            if skill is None or skill.name in seen:
+            if skill is None or skill.name.casefold() in seen:
                 continue
-            seen.add(skill.name)
+            seen.add(skill.name.casefold())
             skills.append(skill)
     return skills
 
