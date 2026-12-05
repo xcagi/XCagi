@@ -73,7 +73,9 @@ def expire_sql_approvals(
     for record in rows:
         body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
         started = str(body.get("approval_requested_at") or record.updated_at or "")
-        if not approval_deadline_elapsed(started, current, timeout_seconds):
+        if not approval_deadline_elapsed(
+            started, current, timeout_seconds, expiry_scan=candidate is None
+        ):
             continue
         elapsed = True
         # Xiaox parents park on delegated receipts, clarification or a

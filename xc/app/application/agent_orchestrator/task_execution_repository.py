@@ -541,7 +541,9 @@ class InMemoryTaskExecutionRepository:
                 continue
             body = self._book.get("agent", row.tenant_id, row.run_id)
             started = str(body.get("approval_requested_at") or row.updated_at or "")
-            if not approval_deadline_elapsed(started, current, self._approval_timeout_seconds):
+            if not approval_deadline_elapsed(
+                started, current, self._approval_timeout_seconds, expiry_scan=run_id is None
+            ):
                 continue
             elapsed = True
             run = self._run_repository.get(row.run_id) if self._run_repository is not None else None
