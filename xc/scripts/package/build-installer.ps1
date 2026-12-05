@@ -22,6 +22,9 @@ $Version = $Version.TrimStart("v", "V")
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
   throw "Invalid stable product version '$Version'; expected x.y.z or x.y.z.w"
 }
+if ($Version -cne (Resolve-ProductVersion)) {
+  throw "Installer version must match the checked-out VERSION.md"
+}
 $ToolchainVersion = (($Version -split '\.')[0..2] -join '.')
 
 function Assert-TextFileContains {
@@ -89,21 +92,14 @@ Assert-FileExists $backendExe "Windows backend executable"
 
 $desktopSku = Join-Path $Root "desktop\resources\product-sku.json"
 Write-SkuJson -Path $desktopSku -Sku $ProductSku
-$buildSha = $env:XCAGI_BUILD_SHA
-if (-not $buildSha) {
-  $buildSha = $env:GITHUB_SHA
-}
-if (-not $buildSha) {
-  try {
-    $buildSha = (git -C $Root rev-parse HEAD).Trim()
-  } catch {
-    $buildSha = ''
-  }
-}
-if ($buildSha -notmatch '^[0-9a-fA-F]{40}$') {
+$buildSha = (git -C $Root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $buildSha -notmatch '^[0-9a-fA-F]{40}$') {
   throw "Windows installer requires an exact 40-character Git SHA, got '$buildSha'"
 }
 $buildSha = $buildSha.ToLowerInvariant()
+if ($env:XCAGI_BUILD_SHA -and $env:XCAGI_BUILD_SHA.ToLowerInvariant() -cne $buildSha) {
+  throw "Installer build identity differs from checked-out Git HEAD"
+}
 $env:XCAGI_BUILD_SHA = $buildSha
 $releaseId = "xcagi-$Version-$buildSha"
 $buildInfoPath = Join-Path $Root "desktop\resources\build-info.json"
