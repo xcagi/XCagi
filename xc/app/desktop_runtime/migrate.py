@@ -597,8 +597,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_desktop_environment(args.data_dir)
     if args.backup:
         backup = backup_database(args.data_dir, args.version)
-        if backup:
-            print(str(backup))
+        if backup is None:
+            logger.error("requested database backup failed; refusing to continue")
+            return 1
+        print(str(backup))
     if args.upgrade:
         run_alembic_upgrade(args.data_dir, args.upgrade)
     if args.export_config:
