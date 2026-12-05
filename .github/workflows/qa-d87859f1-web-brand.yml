@@ -48,3 +48,35 @@ jobs:
           name: web-brand-d87859f1-${{ matrix.suite }}
           path: ${{ runner.temp }}/web-proof
           if-no-files-found: error
+
+  support-archive-main:
+    name: Download the actual support archive at d50a7c42
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d50a7c42b1353c5b892cb90eba51147f5a86ee02
+          persist-credentials: false
+      - name: Bind the main source
+        run: |
+          mkdir -p "$RUNNER_TEMP/support-proof"
+          test "$(git rev-parse HEAD)" = d50a7c42b1353c5b892cb90eba51147f5a86ee02
+          git rev-parse HEAD > "$RUNNER_TEMP/support-proof/tested-commit.txt"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install the locked product test dependencies
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+        working-directory: xc
+      - name: Run the stock authenticated updater download test
+        run: uv run --no-sync pytest -q 'tests/test_desktop/test_support_bundle_customer_redaction.py::test_support_bundle_jsonl_preserves_records[updater]' --junitxml="$RUNNER_TEMP/support-proof/updater.xml"
+        working-directory: xc
+      - name: Preserve the exact-source JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: support-main-d50a7c42-updater-original
+          path: ${{ runner.temp }}/support-proof
+          if-no-files-found: error
