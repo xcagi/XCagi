@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.application import payment_service as psvc
+from app.application.sales_app_service import SalesAppService
 from app.db.db_base import Base
-from app.db.models import Customer, JournalEntry, ReceivableAllocation, SalesOrder
-from app.infrastructure.tenant_scope import tenant_scope
+from app.db.models import Customer, JournalEntry, JournalEntryLine, ReceivableAllocation, SalesOrder
 from app.domain.shared_services import accounting_services as asvc
+from app.infrastructure.tenant_scope import tenant_scope
 
 
 @pytest.fixture(scope="function")
@@ -250,6 +252,34 @@ class TestRefund:
 
 
 class TestDecimalSafety:
+    def test_registered_payment_preserves_decimal_input_and_retry_identity(self, db_session):
+        from app.application.facades.tools_facade import execute_registered_workflow_tool
+
+        with tenant_scope(1):
+            order = _make_order(db_session, Decimal("300.00"))
+            params = {"order_id": order.id, "idempotency_key": "exact-payment"}
+            invalid = "100.00000000000000001"
+            expected = psvc.payment(sales_order_id=order.id, amount=invalid)
+            assert expected["success"] is False
+
+            rejected = execute_registered_workflow_tool(
+                "sales", "payment", {**params, "amount": invalid}
+            )
+            assert rejected == expected
+            assert _allocations(db_session, order.id) == []
+            assert db_session.query(JournalEntry).count() == 0
+            assert order.paid_amount == Decimal("0.00")
+
+            valid = {**params, "amount": "100.01"}
+            paid = execute_registered_workflow_tool("sales", "payment", valid)
+            replay = execute_registered_workflow_tool("sales", "payment", valid)
+            assert paid["success"] and replay["success"] and replay["idempotent"]
+            assert replay["data"]["id"] == paid["data"]["id"]
+            assert len(_allocations(db_session, order.id)) == 1
+            assert db_session.query(JournalEntry).count() == 1
+            db_session.refresh(order)
+            assert order.paid_amount == Decimal("100.01")
+
     def test_decimal_precision_kept(self, db_session):
         """金额比较使用 Decimal，避免浮点误差。"""
         with tenant_scope(1):
@@ -378,3 +408,60 @@ def test_payment_uses_caller_owned_transaction(db_session):
         assert db_session.query(JournalEntry).count() == 0
         db_session.refresh(order)
         assert order.paid_amount == Decimal("0")
+
+
+@pytest.fixture
+def legacy_receipts(db_session):
+    # Load a snapshot independently of today's payment and refund writers.
+    sql = Path(__file__).parents[1] / "fixtures" / "legacy_sales_receipts.sql"
+    sqlite = db_session.connection().connection.driver_connection
+    sqlite.executescript(sql.read_text(encoding="utf-8"))
+    return SalesAppService()
+
+
+def test_customer_bound_legacy_receipt_remains_refundable(db_session, legacy_receipts):
+    with tenant_scope(1):
+        first = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
+        retry = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
+        assert first["success"] and first["data"]["id"] != 1
+        assert retry["success"] and retry["idempotent"]
+        assert retry["data"]["id"] == first["data"]["id"]
+
+        reversal = legacy_receipts.refund(1)
+        replay = legacy_receipts.refund(1)
+        assert reversal["success"] and reversal["data"]["reversed_of_id"] == 1
+        assert replay["success"] and replay["idempotent"] and replay["data"]["id"] == 1
+        order = db_session.get(SalesOrder, 1)
+        assert (order.paid_amount, order.payment_state) == (Decimal("100.00"), "partial")
+        assert len(_allocations(db_session, order.id)) == 3
+        assert db_session.query(JournalEntry).count() == 6  # Four fixture entries plus two new.
+
+
+@pytest.mark.parametrize(
+    ("order_id", "receipt_id"), [(2, 2), (3, 3)], ids=["unbound-payment", "unbound-reversal"]
+)
+def test_legacy_receipts_without_customer_evidence_preserve_ledger(
+    db_session, legacy_receipts, order_id, receipt_id
+):
+    def snapshot():
+        tables = (ReceivableAllocation, JournalEntry, JournalEntryLine)
+        return (
+            [db_session.execute(select(t.__table__).order_by(t.id)).all() for t in tables],
+            db_session.execute(
+                select(SalesOrder.paid_amount, SalesOrder.payment_state).where(
+                    SalesOrder.id == order_id
+                )
+            ).one(),
+        )
+
+    with tenant_scope(1):
+        before = snapshot()
+        payment = legacy_receipts.payment(order_id, "100.00", idempotency_key="new-installment")
+        assert not payment["success"] and payment["code"] == "PAYMENT_RECEIPT_UNVERIFIED"
+        assert payment["retryable"] is False
+        assert snapshot() == before
+
+        refund = legacy_receipts.refund(receipt_id)
+        assert not refund["success"] and refund["code"] == "REFUND_RECEIPT_UNVERIFIED"
+        assert refund["retryable"] is False
+        assert snapshot() == before
