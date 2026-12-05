@@ -556,7 +556,7 @@ def execute_employee_task_local(
                 "retryable": False,
                 "execution": {"outcome": "not_executed", "committed": False},
             }
-    candidates = candidate_pack_ids(employee_id) if "_actor_authorization" in context else []
+    candidates = candidate_pack_ids(employee_id)
     if denial := host_employee_denial(candidates, input_data or {}, context):
         return denial
     reader = next((pack for pack in candidates if pack in EMPLOYEE_BY_SUFFIX.values()), None)
