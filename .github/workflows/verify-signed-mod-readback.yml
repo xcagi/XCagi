@@ -1,0 +1,57 @@
+name: Pinned signed-mod-readback regression
+on:
+  push:
+    branches: [verification/signed-mod-readback-f1d6f9d2]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f1d6f9d218bb47fecc036921f2107f6a78ddc148
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = f1d6f9d218bb47fecc036921f2107f6a78ddc148
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_dev/test_signed_mod_build.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          uv run --no-sync python - <<'PY'
+          import json, os, sqlite3, subprocess, sys, tempfile
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as t:
+              root=Path(t)
+              source=root/'employee'
+              source.mkdir()
+              (source/'manifest.json').write_text(json.dumps({'id':'signed-check','version':'1.0.0','name':'Finance Check','artifact':'mod'}))
+              (source/'example.txt').write_text('independent business field')
+              out=root/'new'/'packages'
+              cli=[sys.executable,'scripts/build_mod.py','--src',str(source),'--out',str(out)]
+              refused=subprocess.run([*cli,'--sign'],capture_output=True,text=True)
+              assert refused.returncode!=0 and 'requires --private-key' in refused.stderr and not refused.stdout and not (root/'new').exists()
+              accepted=subprocess.run(cli,capture_output=True,text=True,check=True)
+              import zipfile, hashlib
+              package,=out.glob('*.xcmod')
+              with zipfile.ZipFile(package) as z:
+                  assert z.testzip() is None and z.read('example.txt')==b'independent business field'
+              data={'missing_key_exit':refused.returncode,'missing_key_output_directory_created':False,'valid_developer_build_exit':accepted.returncode,'file_readback':True,'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest()}
+              print('VERIFIED_PHYSICAL',json.dumps(data))
+              (Path(os.environ['RUNNER_TEMP'])/'receipt'/'build-readback.json').write_text(json.dumps(data,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: signed-mod-readback-f1d6f9d2
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
