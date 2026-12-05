@@ -237,10 +237,8 @@ def pull_from_remote(
         with _open_sync_request(_DIRECT_HTTP_OPENER, req, timeout=10) as resp:
             body = json.loads(resp.read(1024 * 512).decode("utf-8", errors="replace"))
         changes = body.get("data") or []
-        if changes:
-            db.enqueue_inbox(changes, remote_cursor=int(changes[-1].get("id") or 0))
-            db.update_remote_cursor(int(changes[-1].get("id") or 0))
-        return {"pulled": len(changes), "since_cursor": cursor}
+        pulled = db.store_pulled_changes(changes) if changes else 0
+        return {"pulled": pulled, "since_cursor": cursor}
     except RECOVERABLE_ERRORS as exc:
         logger.warning("pull_from_remote failed: %s", exc)
         return {"pulled": 0, "error": str(exc)}

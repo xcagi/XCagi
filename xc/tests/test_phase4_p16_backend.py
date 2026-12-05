@@ -285,6 +285,7 @@ def test_push_outbox_recoverable_error() -> None:
 
 def test_pull_from_remote_with_changes() -> None:
     fake_db = MagicMock()
+    fake_db.store_pulled_changes.return_value = 1
     fake_db.get_status.return_value = {"remote_cursor": 0}
     body = json.dumps({"data": [{"id": 5, "entity_type": "x"}]}).encode("utf-8")
     with (
@@ -293,8 +294,7 @@ def test_pull_from_remote_with_changes() -> None:
     ):
         out = svc.pull_from_remote(remote_host="h", remote_port=1)
     assert out["pulled"] == 1
-    fake_db.enqueue_inbox.assert_called_once()
-    fake_db.update_remote_cursor.assert_called_once_with(5)
+    fake_db.store_pulled_changes.assert_called_once_with(json.loads(body)["data"])
 
 
 def test_pull_from_remote_empty() -> None:

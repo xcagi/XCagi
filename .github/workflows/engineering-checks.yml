@@ -373,6 +373,9 @@ jobs:
           tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files
           tests/test_services/test_xcmax_sync_dal_boundary.py
           tests/test_im_sync.py
+          tests/test_services/test_xcmax_sync_pull_page.py
+          tests/test_services/test_xcmax_sync_service.py::TestPullFromRemote
+          tests/test_phase4_p16_backend.py::test_pull_from_remote_with_changes
           tests/test_routes/test_mobile_sync_ai_changes.py
           tests/test_routes/test_mobile_component_boundaries.py
           tests/test_ci/test_workflow_trigger_lanes.py
