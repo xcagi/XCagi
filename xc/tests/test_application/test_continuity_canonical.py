@@ -151,7 +151,15 @@ def test_registered_plan_persists_one_original_run_without_json_ledger(continuit
     assert len(original.tool_calls) == 1
     assert first["state_dimensions"] == run_state_dimensions(original)
     assert first["state_dimensions"]["execution_status"] == "completed"
-    assert first["state_dimensions"]["verification_status"] == "not_required"
+    assert first["state_dimensions"]["verification_status"] == "passed"
+    assert first["independent_verified"] is True
+    assert first["verification"]["independently_verified_steps"] == 1
+    report = original.tool_calls[0].metadata["verification"]
+    assert report["status"] == "verified" and report["accepted"] is True
+    (readback,) = [check for check in report["checks"] if check["source"] == "business_readback"]
+    assert readback["status"] == "passed"
+    assert readback["evidence"]["entity"] == "customers"
+    assert readback["evidence"]["tenant_id"] == str(case.actor.tenant_id)
     assert not ledger_path(case.workspace).exists()
     replay = case.invoke(steps=_steps())
     read = case.invoke("read", task_id=first["task_id"])
@@ -582,16 +590,16 @@ def test_caller_approval_flags_cannot_release_canonical_write(continuity_case, m
 def test_host_employee_tool_verifies_original_sql_child_without_replay(
     continuity_case, monkeypatch
 ):
-    from app.application.agent_orchestrator.result_verification import freeze_verification_contract
-    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.result_verification import latest_step_call
+    from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+    from app.application.agent_orchestrator.task_background import task_execution_context
     from app.application.agent_orchestrator.verification_readback import verify_independent_result
-    from tests.test_application.test_verification_readback import invocation
 
     case = continuity_case
-    host = invocation(
-        case.actor,
-        tool="employee",
+    step = AgentStep(
+        node_id="effect",
+        tool_id="employee",
         action="execute",
         params={
             "employee_id": "clerk",
@@ -600,23 +608,38 @@ def test_host_employee_tool_verifies_original_sql_child_without_replay(
             "steps": _steps(),
         },
     )
-    host.context.update(
-        workspace_root=str(case.workspace),
-        workspace_path=str(case.workspace),
-        node_id=host.step.node_id,
+    context = {
+        **case.actor.context,
+        "workspace_root": str(case.workspace),
+        "workspace_path": str(case.workspace),
+    }
+    run = AgentRun(
+        user_id=str(case.actor.user_id),
+        message="read the original customer records",
+        status="queued",
+        steps=[step],
+        metadata={"runtime_context": context},
     )
-    host.run.metadata["runtime_context"] = copy.deepcopy(host.context)
-    freeze_verification_contract(
-        host.run, host.step, host.call, get_tool_action_spec("employee", "execute"), host.context
+    case.repository.save(run)
+    AgentOrchestrator(repository=case.repository)._execute_step(
+        run, step, runtime_context=context, node_outputs={}
     )
-    case.repository.save(host.run)
-    output = AgentToolExecutor().execute(host.step, runtime_context=host.context)
+    run = case.repository.get(run.run_id)
+    step = run.steps[0]
+    call = latest_step_call(run, step)
+    assert call is not None and len(run.tool_calls) == 1
+    output = call.output
     assert output["success"] is True, output
+    context = {
+        **context,
+        **task_execution_context(run, step),
+        "run_id": run.run_id,
+        "step_id": step.step_id,
+        "node_id": step.node_id,
+    }
     child_id = output["data"]["agent_run_id"]
     child = case.repository.get(child_id)
-    assert (
-        child is not None and child.metadata["runtime_context"]["parent_run_id"] == host.run.run_id
-    )
+    assert child is not None and child.metadata["runtime_context"]["parent_run_id"] == run.run_id
     calls_before = len(case.calls)
 
     def forbid_execution(*args, **kwargs):
@@ -624,15 +647,22 @@ def test_host_employee_tool_verifies_original_sql_child_without_replay(
 
     monkeypatch.setattr(TaskContinuityRuntime, "dispatch", forbid_execution)
     verified = verify_independent_result(
-        run=host.run, step=host.step, call=host.call, output=output, context=host.context
+        run=run, step=step, call=call, output=output, context=context
     )
     assert verified["status"] == "verified", verified
     assert verified["checks"][0]["source"] == "canonical_employee_run"
     assert len(case.calls) == calls_before
     assert not ledger_path(case.workspace).exists()
-    forged = copy.deepcopy(output)
-    forged["data"]["agent_run_id"] = host.run.run_id
+    unrecorded = copy.deepcopy(call)
+    unrecorded.call_id += "-unrecorded"
     rejected = verify_independent_result(
-        run=host.run, step=host.step, call=host.call, output=forged, context=host.context
+        run=run, step=step, call=unrecorded, output=output, context=context
+    )
+    assert rejected["code"] == "employee_original_call_changed", rejected
+
+    forged = copy.deepcopy(output)
+    forged["data"]["agent_run_id"] = run.run_id
+    rejected = verify_independent_result(
+        run=run, step=step, call=call, output=forged, context=context
     )
     assert rejected["status"] != "verified"
