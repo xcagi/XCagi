@@ -263,6 +263,10 @@ jobs:
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
+          tests/test_application/test_task_cost_budget.py
+          tests/test_application/test_xiaox_model_gateway.py::test_budget_denies_before_network_or_wallet_debit
+          tests/test_application/test_goal_verification_budget.py::test_corrupt_review_reserve_cannot_offset_model_charge
+          tests/test_scripts/test_task_benchmark_assertions.py
           tests/test_windows_controls.py
           tests/test_computer_use_desktop.py
           tests/test_computer_use_visual_grounding.py
