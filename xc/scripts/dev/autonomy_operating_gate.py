@@ -451,6 +451,12 @@ def evaluate(
             or _stamp(manifest.get("captured_at")) > now + timedelta(minutes=2)
         ):
             raise ValueError("manifest source/auditor/clock provenance invalid")
+        # Legacy manifests may still produce offline reports, but cannot mint host grants.
+        scope = {}
+        if "tenant_id" in manifest or "life_id" in manifest:
+            from app.domain.identity.certification import validate_scope
+
+            scope = validate_scope(manifest)
         artifacts = manifest.get("artifacts")
         if (
             not isinstance(artifacts, dict)
@@ -485,6 +491,8 @@ def evaluate(
                 data, manifest, "source_sha", "release_artifact_sha256", "deployment_receipt_sha256"
             ):
                 raise ValueError(f"{kind}: not exact-source, deployed-artifact production evidence")
+            if scope and validate_scope(data) != scope:
+                raise ValueError(f"{kind}: tenant or life identity mismatch")
             payloads[kind] = data
         checks["L01"] = "PASS"
         provenance = {
@@ -499,6 +507,7 @@ def evaluate(
                 "artifacts",
             )
         }
+        provenance.update(scope)
         provenance["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         if expected_ci_run_id is not None:
             provenance.update(ci_run_id=expected_ci_run_id, ci_run_attempt=expected_ci_run_attempt)
@@ -637,6 +646,7 @@ def _issue_certificate(
         SCHEMA,
         canonical_payload,
         validate_payload,
+        validate_scope,
     )
 
     highest = report.get("highest_certifiable_level")
@@ -652,6 +662,7 @@ def _issue_certificate(
     payload = {
         "schema": SCHEMA,
         "source_sha": report["source_sha"],
+        **validate_scope(provenance),
         **{
             key: provenance[key]
             for key in (
