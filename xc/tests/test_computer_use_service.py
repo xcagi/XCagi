@@ -135,6 +135,35 @@ def test_same_request_with_changed_plan_is_never_executed(setup):
     assert len(adapter.calls) == 1
 
 
+@pytest.mark.parametrize("field", ["run_id", "step_id"])
+def test_execution_receipt_cannot_complete_another_task_or_step(setup, field):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    restarted = ComputerUseService(service.root)
+    other = restarted.invoke("computer_execute", params, {**context, field: "another"})
+    assert other["error_code"] == "computer_request_conflict"
+    assert not other["verified"] and not other["retryable"]
+    assert restarted.invoke("computer_execute", params, context)["verified"] is True
+    assert len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize("missing", [("run_id",), ("step_id",), ("run_id", "step_id")])
+def test_incomplete_historical_binding_requires_reconciliation_on_execute(setup, missing):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    original = {k: v for k, v in service._read(path).items() if k not in missing}
+    service._write(path, original)
+
+    restarted = ComputerUseService(service.root)
+    result = restarted.invoke("computer_execute", params, context)
+    assert result["error_code"] == "computer_outcome_unknown"
+    assert result["reconciliation_required"] and not result["verified"] and not result["retryable"]
+    lookup = restarted.invoke("computer_result", {"request_id": params["request_id"]}, context)
+    assert lookup["receipt_state"] == "finished" and lookup["verified"] is True
+    assert restarted._read(path) == original and len(adapter.calls) == 1
+
+
 @pytest.mark.parametrize(
     "mutation", ["unapproved", "waiting", "wrong_step", "tampered_params", "wrong_tenant"]
 )

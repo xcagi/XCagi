@@ -172,6 +172,21 @@ def test_retrieval_keeps_worksheet_provenance_for_existing_chunks(tmp_path: Path
             "office-docking", chunks=chunks
         )
         service._repository._persist_locked()
+
+    # Chunk-only snapshots have no matching document rows. A new service can
+    # publish another document alongside them and a later reader retains both.
+    def reopen():
+        return DatasetRagApplicationService(
+            storage_path=tmp_path / "rag.json",
+            embedder=lambda _text: [],
+            rebuild_workers_enabled=False,
+            vector_index_backend_name="none",
+        )
+
+    assert reopen().ingest_document(
+        dataset_id="office-docking", tenant_id="2", source="new", text="additional record"
+    )["success"]
+    service = reopen()
     access = DatasetAccessContext(
         actor_id="41", tenant_id="2", permissions=frozenset({"dataset.read"})
     )
@@ -909,7 +924,7 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
         patch.object(dataset_rag_module, "_dataset_rag_app_service", svc),
     ):
         ingest = client.post(
-            "/api/knowledge/v1/datasets/route-docs/documents",
+            "/api/knowledge/v1/datasets/persy-knowledge/documents",
             json={
                 "text": "Route dataset evidence says XCauto is the server model.",
                 "source": "route-policy.md",
@@ -919,7 +934,7 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
             },
         )
         query = client.post(
-            "/api/knowledge/v1/datasets/route-docs/query",
+            "/api/knowledge/v1/datasets/persy-knowledge/query",
             json={
                 "query": "What is the server model?",
                 "top_k": 1,
@@ -930,6 +945,11 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
             },
         )
 
+        legacy = client.post(
+            "/api/knowledge/v1/query", json={"query": "What is the server model?", "top_k": 1}
+        )
+    assert legacy.status_code == 200, legacy.text
+    assert [row["source"] for row in legacy.json()["chunks"]] == ["route-policy.md"]
     assert ingest.status_code == 200
     assert ingest.json()["success"] is True
     assert query.status_code == 200, query.text

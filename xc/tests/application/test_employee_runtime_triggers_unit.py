@@ -296,3 +296,103 @@ def test_refresh_employee_triggers_registers(monkeypatch: pytest.MonkeyPatch):
         out = trig.refresh_employee_triggers()
     assert out["active_employees"] == ["test-emp"]
     assert any(r["event_type"] == EVENT_TASK_FAILED for r in out["registered"])
+
+
+@pytest.mark.parametrize("level", [None, True, "4", 3, 7])
+def test_invalid_explicit_autonomy_level_disables_trigger(level):
+    binding = TriggerBinding.from_manifest(
+        "emp-a", {"triggers": {"on_error": True, "required_autonomy_level": level}}
+    )
+    assert not binding.active
+
+
+def test_enterprise_subscription_requires_explicit_trusted_business_pack(monkeypatch):
+    from app.mod_sdk import product_plane
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setattr(
+        product_plane, "is_control_plane_employee", lambda eid, manifest: eid == "daily-orchestrator"
+    )
+    monkeypatch.setattr(
+        trig, "verify_direct_python_pack_trust", lambda path: (path == "/trusted", "test")
+    )
+
+    def record(eid, path, level=None):
+        triggers = {"on_error": True}
+        if level is not None:
+            triggers["required_autonomy_level"] = level
+        return {"pack_id": eid, "pack_dir": path, "manifest": {"triggers": triggers}}
+
+    packs = [
+        record("daily-orchestrator", "/trusted", 4),
+        record("legacy", "/trusted"),
+        record("unsigned", "/untrusted", 4),
+        record("business", "/trusted", 5),
+    ]
+    monkeypatch.setattr(trig, "list_installed_pack_records", lambda: packs)
+    assert set(trig._trigger_recipients(EVENT_TASK_FAILED, {})) == {"business"}
+    bus = MagicMock()
+    with patch("app.neuro_bus.bus.get_neuro_bus", return_value=bus):
+        assert trig.refresh_employee_triggers()["active_employees"] == ["business"]
+        packs.pop()
+        assert trig.refresh_employee_triggers()["active_employees"] == []
+        bus.unsubscribe.assert_called_once()
+
+
+@pytest.mark.parametrize("level", [4, 5, 6])
+def test_enterprise_event_admission_uses_current_certification_before_sql_dispatch(
+    monkeypatch, trusted_actor, level
+):
+    from app.application import tenant_workspace_prefs as prefs
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+    from app.mod_sdk import product_plane
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    actor = trusted_actor(user_id=17, tenant_id=7, role="admin")
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setattr(product_plane, "is_control_plane_employee", lambda *args: False)
+    monkeypatch.setattr(trig, "verify_direct_python_pack_trust", lambda path: (True, "test"))
+    pack = {
+        "pack_id": "emp-a",
+        "pack_dir": "/trusted",
+        "manifest": {"triggers": {"on_error": True, "required_autonomy_level": level}},
+    }
+    monkeypatch.setattr(trig, "list_installed_pack_records", lambda: [pack])
+    monkeypatch.setattr(prefs, "workspace_life_identity", lambda _: {"tenant_id": 7})
+    gate = MagicMock(side_effect=ValueError("independent_certification_missing"))
+    monkeypatch.setattr(prefs, "enforce_autonomy_for_actor", gate)
+    payload = {"employee_id": "emp-a", "task": "review a failure", "required_autonomy_level": 1}
+    event = NeuroEvent(
+        EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
+    )
+    handle = trig._make_handler("emp-a", BINDING)
+    handle(event)
+    gate.assert_called_once_with(17, required_level=level)
+    with actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+    gate.side_effect = None
+    with patch(
+        "app.application.employee_runtime.agent.EmployeeAgent.run",
+        side_effect=AssertionError("direct trigger execution"),
+    ):
+        handle(event)
+        handle(event)
+    with actor.factory() as db:
+        assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
+        run = repository.get(db.query(AgentRunRecord.run_id).scalar())
+        assert run.status == "waiting_user" and not run.tool_calls
+    pack["manifest"]["triggers"]["required_autonomy_level"] = 6 if level != 6 else 5
+    handle(event)
+    new_event = NeuroEvent(
+        EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
+    )
+    monkeypatch.setattr(prefs, "workspace_life_identity", lambda _: {"tenant_id": 8})
+    handle(new_event)
+    with actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1

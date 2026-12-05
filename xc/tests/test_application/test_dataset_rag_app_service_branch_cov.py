@@ -28,7 +28,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -38,7 +37,6 @@ from app.application.dataset_rag_app_service import (
     DATASET_ADMIN_PERMISSION,
     DATASET_READ_PERMISSION,
     DATASET_WRITE_PERMISSION,
-    REBUILD_TERMINAL_STATUSES,
     DatasetAccessContext,
     DatasetDocument,
     DatasetRagApplicationService,
@@ -68,7 +66,6 @@ from app.application.dataset_rag_app_service import (
     reset_dataset_rag_app_service_for_tests,
 )
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
 
 
@@ -1871,128 +1868,115 @@ class TestLoadPersistedStateBoundary:
         # 不应抛异常
         assert svc._datasets == {}
 
-    def test_invalid_json(self, tmp_path):
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "{broken",
+            '["not", "dict"]',
+            '{"version":2,"datasets":{}}',
+            '{"datasets":{},"datasets":{}}',
+            '{"datasets":[]}',
+            '{"datasets":{"ds1":null}}',
+            '{"datasets":{"ds1":{"documents":"bad","chunks":[]}}}',
+            '{"datasets":{"ds1":{"documents":{},"chunks":"bad"}}}',
+            '{"datasets":{"ds1":{"documents":{},"chunks":[null]}}}',
+            '{"datasets":{"ds1":{"documents":{"doc":null},"chunks":[]}}}',
+            '{"datasets":{"ds1":{"documents":{},"chunks":[],"rebuild_jobs":[]}}}',
+            '{"datasets":{"ds1":{"documents":{},"chunks":[],"index":"bad"}}}',
+            '{"datasets":{},"owned_commit":{}}',
+        ],
+    )
+    def test_unreadable_snapshot_blocks_write_until_repaired(self, tmp_path, raw):
         storage = tmp_path / "store.json"
-        storage.write_text("not valid json {{{")
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets == {}
+        svc = _make_svc(tmp_path)
+        assert _ingest(svc)["success"]
+        committed = storage.read_bytes()
+        storage.write_text(raw, encoding="utf-8")
 
-    def test_non_dict_root(self, tmp_path):
-        storage = tmp_path / "store.json"
-        storage.write_text(json.dumps(["not", "dict"]))
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets == {}
+        result = _ingest(svc, dataset_id="new")
+        assert result["success"] is False
+        assert result["error_code"] == "dataset_storage_unavailable"
+        assert storage.read_text(encoding="utf-8") == raw
+        with pytest.raises(OSError):
+            _make_svc(tmp_path)
 
-    def test_datasets_not_dict(self, tmp_path):
-        storage = tmp_path / "store.json"
-        storage.write_text(json.dumps({"datasets": ["not", "dict"]}))
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets == {}
+        # Same service and same lock can retry after recovery from a known generation.
+        storage.write_bytes(committed)
+        assert _ingest(svc, dataset_id="new")["success"]
+        assert set(_make_svc(tmp_path)._datasets) == {"ds1", "new"}
 
-    def test_dataset_payload_not_dict(self, tmp_path):
+    @pytest.mark.parametrize(
+        "corruption", ["document_key", "document_tenant", "chunk_key", "chunk_tenant"]
+    )
+    def test_inconsistent_document_ownership_blocks_republication(self, tmp_path, corruption):
         storage = tmp_path / "store.json"
-        storage.write_text(json.dumps({"datasets": {"ds1": "not dict"}}))
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert "ds1" not in svc._datasets
+        svc = _make_svc(tmp_path)
+        receipt = _ingest(svc)
+        snapshot = json.loads(storage.read_bytes())
+        dataset = snapshot["datasets"]["ds1"]
+        document = dataset["documents"][receipt["document"]["document_id"]]
+        chunk = dataset["chunks"][0]
+        if corruption == "document_key":
+            document["document_id"] = "another"
+        elif corruption == "document_tenant":
+            document["metadata"]["tenant_id"] = "another"
+        elif corruption == "chunk_key":
+            chunk["metadata"]["document_id"] = ["invalid"]
+        else:
+            chunk["metadata"]["tenant_id"] = "another"
+        damaged = json.dumps(snapshot).encode()
+        storage.write_bytes(damaged)
+        assert _ingest(svc, dataset_id="new")["error_code"] == "dataset_storage_unavailable"
+        assert storage.read_bytes() == damaged
 
-    def test_documents_not_dict(self, tmp_path):
+    def test_transient_read_failure_preserves_existing_generation(self, tmp_path, monkeypatch):
+        svc = _make_svc(tmp_path)
+        writer = _make_svc(tmp_path)
+        assert _ingest(writer)["success"]
         storage = tmp_path / "store.json"
-        storage.write_text(
-            json.dumps(
-                {"datasets": {"ds1": {"documents": "not dict", "chunks": [], "rebuild_jobs": {}}}}
-            )
-        )
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets["ds1"].documents == {}
+        committed = storage.read_bytes()
+        original = Path.open
 
-    def test_chunks_not_list(self, tmp_path):
-        storage = tmp_path / "store.json"
-        storage.write_text(
-            json.dumps(
-                {"datasets": {"ds1": {"documents": {}, "chunks": "not list", "rebuild_jobs": {}}}}
-            )
-        )
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets["ds1"].chunks == []
+        def unavailable(path, *args, **kwargs):
+            if path == storage:
+                raise PermissionError("temporarily unreadable")
+            return original(path, *args, **kwargs)
 
-    def test_rebuild_jobs_not_dict(self, tmp_path):
-        storage = tmp_path / "store.json"
-        storage.write_text(
-            json.dumps(
-                {"datasets": {"ds1": {"documents": {}, "chunks": [], "rebuild_jobs": "not dict"}}}
-            )
-        )
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        assert svc._datasets["ds1"].rebuild_jobs == {}
+        with monkeypatch.context() as patcher:
+            patcher.setattr(Path, "open", unavailable)
+            assert _ingest(svc, dataset_id="new")["error_code"] == "dataset_storage_unavailable"
+        assert storage.read_bytes() == committed
+        assert _ingest(svc, dataset_id="new")["success"]
+        assert set(writer.status()["datasets"]) == {"ds1", "new"}
 
-    def test_index_not_dict(self, tmp_path):
+    def test_failed_file_flush_does_not_publish_or_survive_in_memory(self, tmp_path, monkeypatch):
+        import os
+
+        svc = _make_svc(tmp_path)
+        assert _ingest(svc)["success"]
         storage = tmp_path / "store.json"
-        storage.write_text(
-            json.dumps(
-                {
-                    "datasets": {
-                        "ds1": {
-                            "documents": {},
-                            "chunks": [],
-                            "rebuild_jobs": {},
-                            "index": "not dict",
-                        }
-                    }
-                }
-            )
-        )
-        svc = DatasetRagApplicationService(
-            embedder=_make_embedder(),
-            allowed_roots=[tmp_path],
-            storage_path=storage,
-            rebuild_workers_enabled=False,
-            vector_index_backend_name="none",
-        )
-        # index is reset to {} then refreshed with metadata by _refresh_index_metadata
-        assert isinstance(svc._datasets["ds1"].index, dict)
-        assert "chunk_count" in svc._datasets["ds1"].index
+        committed = storage.read_bytes()
+
+        def failed_flush(_fd):
+            raise OSError("simulated device flush failure")
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(os, "fsync", failed_flush)
+            result = _ingest(svc, dataset_id="new")
+            assert result["success"] is False
+            assert result["error_code"] == "dataset_storage_unavailable"
+        assert storage.read_bytes() == committed
+        assert not list(tmp_path.glob(".store.json-*"))
+        assert set(svc.status()["datasets"]) == {"ds1"}
+        assert set(_make_svc(tmp_path).status()["datasets"]) == {"ds1"}
+
+    def test_legacy_snapshot_without_optional_headers_and_index(self, tmp_path):
+        storage = tmp_path / "store.json"
+        storage.write_text('{"datasets":{"ds1":{"documents":{},"chunks":[]}}}')
+        svc = _make_svc(tmp_path)
+        assert set(svc._datasets) == {"ds1"}
+        assert _ingest(svc)["success"]
+        assert _make_svc(tmp_path).status("ds1")["document_count"] == 1
 
     def test_valid_persisted_state(self, tmp_path):
         svc = _make_svc(tmp_path)

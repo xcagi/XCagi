@@ -112,3 +112,150 @@ def test_import_forces_actor_tenant_and_requires_write(tmp_path) -> None:
     assert service.status("kb-copy", access_context=_ctx("t9"))["document_count"] == 1
     assert denied["success"] is False
     assert denied["error_code"] == "dataset_permission_denied"
+
+
+def test_overwrite_preserves_other_tenants_hidden_documents_faqs_and_jobs(tmp_path) -> None:
+    service = _service(tmp_path)
+    _seed(service, tenant="t1")
+    _seed(service, tenant="t2")
+    hidden = service.ingest_document(
+        dataset_id="kb-src",
+        tenant_id="t1",
+        source="private",
+        text="Private meeting",
+        metadata={"acl": {"allow_actors": ["bob"]}},
+        access_context=_ctx(),
+    )["document"]["document_id"]
+    service.set_qa_pairs(
+        "kb-src", [{"q": "other?", "a": "private answer"}], access_context=_ctx("t2")
+    )
+    job = service.start_rebuild_index(dataset_id="kb-src", access_context=_ctx("t2"))["job"]
+    archive = service.export_dataset("kb-src", access_context=_ctx())
+    assert hidden not in {row["document_id"] for row in archive["documents"]}
+    assert service.import_dataset("kb-src", archive, overwrite=True, access_context=_ctx())[
+        "success"
+    ]
+    reader = _service(tmp_path)
+    assert reader.status("kb-src", access_context=_ctx("t2"))["document_count"] == 1
+    assert hidden in {row["document_id"] for row in reader.status("kb-src")["documents"]}
+    assert reader.qa_pairs("kb-src", access_context=_ctx("t2"))["total"] == 1
+    assert (
+        reader.get_rebuild_job("kb-src", job["job_id"], access_context=_ctx("t2"))["job"]["status"]
+        == job["status"]
+    )
+
+
+def test_invalid_restore_keeps_previous_snapshot_and_inherits_historical_doc_acl(tmp_path) -> None:
+    from copy import deepcopy
+
+    service = _service(tmp_path)
+    _seed(service)
+    snapshot = service.export_dataset("kb-src", access_context=_ctx())
+    original = (tmp_path / "datasets.json").read_bytes()
+    for error in ("duplicate", "orphan", "acl", "count", "bad_row"):
+        broken = deepcopy(snapshot)
+        if error == "duplicate":
+            broken["documents"].append(broken["documents"][0])
+            broken["document_count"] += 1
+        elif error == "orphan":
+            broken["chunks"][0]["metadata"]["document_id"] = "missing"
+        elif error == "acl":
+            broken["documents"][0]["metadata"]["acl"] = {"allow_actors": ["alice"]}
+            broken["chunks"][0]["metadata"]["acl"] = {}
+        elif error == "count":
+            broken["documents"][0]["chunk_count"] += 1
+        else:
+            broken["documents"][0] = {}
+        result = service.import_dataset("kb-src", broken, overwrite=True, access_context=_ctx())
+        assert result["error_code"] == "dataset_import_invalid"
+        assert (tmp_path / "datasets.json").read_bytes() == original
+    snapshot.pop("version")
+    snapshot["documents"][0]["metadata"]["acl"] = {"allow_actors": ["alice"]}
+    assert service.import_dataset("copy", snapshot, access_context=_ctx())["success"]
+    restored = _service(tmp_path).export_dataset("copy", access_context=_ctx())
+    assert all(row["metadata"]["acl"] == {"allow_actors": ["alice"]} for row in restored["chunks"])
+
+
+def test_mixed_standalone_and_current_documents_round_trip_with_tenant_and_sheet_provenance(
+    tmp_path,
+) -> None:
+    from copy import deepcopy
+
+    from app.application.dataset_rag.models import _DatasetState
+    from app.infrastructure.rag import RetrievedChunk
+
+    service = _service(tmp_path)
+
+    def worksheet(tenant, label):
+        return RetrievedChunk(
+            text=f"archived {label}",
+            score=0,
+            char_start=12,
+            metadata={
+                "tenant_id": tenant,
+                "document_id": label,
+                "source": "sheet.xlsx",
+                "sheet_name": label,
+                "acl": {"allow_actors": ["alice"]},
+            },
+        )
+
+    with service._repository.lock:
+        service._repository.datasets["kb"] = _DatasetState(
+            "kb", chunks=[worksheet("t1", "workbook"), worksheet("t2", "private-sheet")]
+        )
+        service._repository._persist_locked()
+    assert service.ingest_document(
+        dataset_id="kb", source="recent.txt", text="new document", access_context=_ctx()
+    )["success"]
+    exported = service.export_dataset("kb", access_context=_ctx())
+    assert exported["document_count"] == 1 and exported["chunk_count"] == 2
+    legacy = next(chunk for chunk in exported["chunks"] if chunk.get("standalone"))
+    assert legacy["metadata"]["sheet_name"] == "workbook"
+    restored = service.import_dataset("kb", exported, overwrite=True, access_context=_ctx())
+    assert restored["success"] and restored["document_count"] == 1
+    fresh = _service(tmp_path)
+    reopened = fresh.export_dataset("kb", access_context=_ctx())
+    persisted = next(chunk for chunk in reopened["chunks"] if chunk.get("standalone"))
+    assert (persisted["text"], persisted["metadata"]["acl"], persisted["char_start"]) == (
+        "archived workbook",
+        {"allow_actors": ["alice"]},
+        12,
+    )
+    foreign = fresh.export_dataset("kb", access_context=_ctx("t2"))
+    assert [chunk["text"] for chunk in foreign["chunks"]] == ["archived private-sheet"]
+    tampered = deepcopy(exported)
+    next(chunk for chunk in tampered["chunks"] if chunk.get("standalone"))["metadata"][
+        "document_id"
+    ] = "private-sheet"
+    before = (tmp_path / "datasets.json").read_bytes()
+    assert (
+        fresh.import_dataset("kb", tampered, overwrite=True, access_context=_ctx())["error_code"]
+        == "dataset_document_conflict"
+    )
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    mixed = fresh.export_dataset("kb")
+    assert not fresh.import_dataset("copy", mixed, access_context=_ctx())["success"]
+
+
+def test_historical_unlinked_chunk_requires_tenant_and_preserves_its_acl(tmp_path) -> None:
+    service = _service(tmp_path)
+    row = {
+        "text": "legacy manual",
+        "metadata": {"tenant_id": "t1", "source": "manual.txt", "acl": {"allow_actors": ["alice"]}},
+    }
+    archive = {"documents": [], "chunks": [row]}
+    assert service.import_dataset("copy", archive, access_context=_ctx())["success"]
+    saved = _service(tmp_path).export_dataset("copy", access_context=_ctx())
+    assert saved["document_count"] == 0 and saved["chunk_count"] == 1
+    assert (
+        saved["chunks"][0]["standalone"]
+        and saved["chunks"][0]["metadata"]["source"] == "manual.txt"
+    )
+    assert "document_id" not in saved["chunks"][0]["metadata"]
+    del row["metadata"]["tenant_id"]
+    original = (tmp_path / "datasets.json").read_bytes()
+    assert not service.import_dataset("copy", archive, overwrite=True, access_context=_ctx())[
+        "success"
+    ]
+    assert (tmp_path / "datasets.json").read_bytes() == original

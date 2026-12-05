@@ -13,9 +13,9 @@ import pytest
 from fastapi import Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from app.application.dataset_rag_app_service import DatasetRagApplicationService
 from app.fastapi_routes import knowledge_v1 as api
-from app.infrastructure.rag.hybrid_retriever import HybridRetriever, RetrievedChunk
-from app.infrastructure.rag.semantic_chunker import SemanticChunker
+from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
@@ -210,42 +210,35 @@ async def test_upload_dataset_segment_cannot_escape_knowledge_directory(upload_s
     )
 
 
-@pytest.mark.parametrize("returned_tenant", ["tenant-b", None])
-def test_index_rejects_unscoped_or_foreign_results_even_when_text_matches(
-    monkeypatch: pytest.MonkeyPatch, returned_tenant: str | None
-) -> None:
+@pytest.mark.parametrize("returned_tenant", ["other-tenant", None])
+def test_query_rejects_unscoped_or_foreign_results_even_when_text_matches(
+    tmp_path, monkeypatch, trusted_actor, returned_tenant
+):
+    actor = trusted_actor(permissions=["dataset.write", "dataset.read"])
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    monkeypatch.setattr(api, "_dataset_service", lambda: service)
+    receipt = api.ingest(api.IngestRequest(text="shared text", source="own source"), actor.request)
+    assert receipt.success
+    index_hit = service._repository.datasets["persy-knowledge"].chunks[0]
     retriever = Mock()
     retriever.retrieve.return_value = [
         RetrievedChunk(
-            text="shared text",
+            text=index_hit.text,
+            char_start=index_hit.char_start,
+            char_end=index_hit.char_end,
             score=1.0,
             source="private source",
-            metadata={"tenant_id": returned_tenant},
+            metadata={**index_hit.metadata, "tenant_id": returned_tenant},
         )
     ]
-    monkeypatch.setattr(api, "get_default_embedder", lambda: None)
-    monkeypatch.setattr(api, "SemanticChunker", SemanticChunker)
-    monkeypatch.setattr(api, "HybridRetriever", lambda **_kwargs: retriever)
-    monkeypatch.setattr(api, "RetrievedChunk", RetrievedChunk)
-    index = api._KnowledgeIndex()
-    index.ingest("shared text", "own source", "fixed", 500, 50, tenant_id="tenant-a")
-    assert index.query("shared", 5, tenant_id="tenant-a") == []
-
-
-def test_real_index_rebuilds_for_each_tenant_without_losing_identical_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(api, "get_default_embedder", lambda: None)
-    monkeypatch.setattr(api, "SemanticChunker", SemanticChunker)
-    monkeypatch.setattr(api, "HybridRetriever", HybridRetriever)
-    monkeypatch.setattr(api, "RetrievedChunk", RetrievedChunk)
-    index = api._KnowledgeIndex()
-    for tenant in ("tenant-a", "tenant-b"):
-        index.ingest("shared text", tenant, "fixed", 500, 50, tenant_id=tenant)
-    for tenant in ("tenant-a", "tenant-b", "tenant-a"):
-        chunks = index.query("shared", 5, tenant_id=tenant)
-        assert len(chunks) == 1
-        assert chunks[0].metadata and chunks[0].metadata["tenant_id"] == tenant
+    monkeypatch.setattr(service._retrieval, "_retriever_factory", lambda **_: retriever)
+    response = api.query(api.QueryRequest(query="shared"), actor.request)
+    assert response.success and response.chunks == []
+    retriever.retrieve.assert_called_once()
 
 
 @pytest.mark.asyncio

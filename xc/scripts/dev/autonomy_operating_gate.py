@@ -205,18 +205,29 @@ def _real_model(value: dict, *, full: bool) -> None:
         raise ValueError("no successful real-model task")
 
 
+def _business_id(value: object) -> str:
+    # Existing ERP receipts can use integer record keys as well as external string IDs.
+    if type(value) is int and value > 0:
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    raise ValueError("business evidence requires a nonempty identifier")
+
+
 def _business(value: dict) -> None:
     cases = _rows(value, "scenarios")
-    if len({x.get("scenario_id") for x in cases}) < 3:
-        raise ValueError("requires 3 unique cross-department scenarios")
+    scenario_ids = {_business_id(case.get("scenario_id")) for case in cases}
+    if len(scenario_ids) < 3:
+        raise ValueError("requires 3 distinct cross-department scenarios")
     for case in cases:
-        if not (
-            case.get("status") == "PASS"
-            and len(set(case.get("employees", []))) >= 2
-            and len(set(case.get("systems", []))) >= 2
-            and case.get("approval_id")
-            and case.get("customer_acceptance_id")
-            and _digests(case, "independent_readback_sha256", "reconciled_ledger_sha256")
+        for field in ("employees", "systems"):
+            members = case.get(field)
+            if not isinstance(members, list) or len({_business_id(item) for item in members}) < 2:
+                raise ValueError(f"business scenario requires at least 2 distinct {field}")
+        for field in ("approval_id", "customer_acceptance_id"):
+            _business_id(case.get(field))
+        if case.get("status") != "PASS" or not _digests(
+            case, "independent_readback_sha256", "reconciled_ledger_sha256"
         ):
             raise ValueError("business scenario not independently closed")
 
