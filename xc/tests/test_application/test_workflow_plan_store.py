@@ -65,6 +65,21 @@ def _engine_with_recording(recorder: list[str], fail_on: str | None = None):
 
 
 class TestPlanSerialization:
+    def test_issued_snapshot_preserves_nested_approval_and_routing_data(self):
+        original = _plan()
+        original.metadata["review"] = {"approved_nodes": ["n1"]}
+        original.nodes[0].branches[0].condition["threshold"] = {"values": [2]}
+        original.nodes[0].params["selection"] = {"ids": [7]}
+        snapshot = plan_to_dict(original)
+
+        original.metadata["review"]["approved_nodes"].append("n2")
+        original.nodes[0].branches[0].condition["threshold"]["values"].append(4)
+        original.nodes[0].params["selection"]["ids"].append(8)
+        restored = plan_from_dict(snapshot)
+        assert restored.metadata["review"]["approved_nodes"] == ["n1"]
+        assert restored.nodes[0].branches[0].condition["threshold"]["values"] == [2]
+        assert restored.nodes[0].params["selection"]["ids"] == [7]
+
     def test_roundtrip_preserves_conditional_edges(self):
         original = _plan()
         restored = plan_from_dict(plan_to_dict(original))

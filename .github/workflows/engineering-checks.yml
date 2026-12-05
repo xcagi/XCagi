@@ -201,6 +201,9 @@ jobs:
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
           tests/test_application/test_subtask_contract_admission.py
+          tests/test_application/test_plan_live_preflight.py
+          tests/test_application/test_workflow_plan_store.py
+          tests/test_application/test_plan_revision_storage.py
           tests/test_application/test_continuity_canonical.py
           tests/test_application/test_core_execution_reliability.py
           tests/test_application/test_cross_module_recovery_faults.py
