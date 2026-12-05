@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/dev"))
-from product_lines_status import _capability_builder, release_inventory_errors
+from product_lines_status import release_inventory_errors
 
 
 def catalog():
@@ -37,7 +37,7 @@ def delivery():
     }
 
 
-def test_preserved_history_and_projection_are_one_catalog():
+def test_preserved_history_is_one_catalog():
     data = catalog()
     assert not release_inventory_errors(data)
     versions = [row["version"] for row in data["release_history"]]
@@ -46,17 +46,7 @@ def test_preserved_history_and_projection_are_one_catalog():
     fourth = next(row for row in data["release_history"] if row["version"] == "1.0.0.4")
     assert fourth["publication_state"] == "unknown"
     assert fourth["provenance"]["path"] == "xc/CHANGELOG.md"
-    source = json.loads(
-        (ROOT.parent / "成都修茈科技有限公司/data/release-history.json").read_text()
-    )
-    builder = _capability_builder()
-    assert source["release_history"] == builder.public_projection(data["release_history"], set())
-    assert [row["version"] for row in source["release_history"]] == versions
     assert "太阳鸟" in json.dumps(data["release_history"], ensure_ascii=False)
-    assert not any(
-        marker in json.dumps(source, ensure_ascii=False).casefold()
-        for marker in builder._PUBLIC_PRIVATE_MARKERS
-    )
 
 
 @pytest.mark.parametrize(

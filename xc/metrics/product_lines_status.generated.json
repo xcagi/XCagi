@@ -1,6 +1,6 @@
 {
   "schema": "xcagi.product_lines_status/v1",
-  "generated_at": "2026-11-30 09:54 UTC",
+  "generated_at": "2026-12-05 06:43 UTC",
   "generator": "xc/scripts/dev/product_lines_status.py",
   "config": "xc/config/product_lines.yaml",
   "policy": "本文件为生成物：版本/发布/能力/覆盖率的数字全部取自各自权威源，禁止手改；三线「成熟度」只呈现能力目录自有的证据分级计数与 Release Gate 结论，不合成任何自造评分。",
@@ -325,13 +325,6 @@
       }
     }
   },
-  "platform_levels": {
-    "Windows 桌面": "签约级",
-    "macOS 桌面": "签约级",
-    "Web / 后端": "签约级",
-    "Android": "实验骨架·非签约级",
-    "HarmonyOS": "候选·非签约级"
-  },
   "coverage": {
     "source": "xc/metrics/coverage-dual-summary.json",
     "committed_head": {
@@ -378,113 +371,6 @@
       "frontend_statements_delta": 1.21
     }
   },
-  "capability_totals": {
-    "total": 157,
-    "by_status": {
-      "verified": 104,
-      "partial": 15,
-      "implemented": 3,
-      "planned": 35
-    },
-    "cancelled_count": 0,
-    "domains": 10,
-    "modules": 28,
-    "verified_total": 104,
-    "last_verified_at": "2026-09-30",
-    "platform_counts": {
-      "windows": 98,
-      "macos": 99,
-      "web": 128,
-      "android": 8,
-      "ios": 1
-    },
-    "platform_coverage": {
-      "windows": {
-        "applicable": 98,
-        "verified": 97,
-        "partial": 0,
-        "pending": 1,
-        "last_verified_at": "2026-09-29"
-      },
-      "macos": {
-        "applicable": 99,
-        "verified": 82,
-        "partial": 13,
-        "pending": 4,
-        "last_verified_at": "2026-09-30"
-      },
-      "web": {
-        "applicable": 128,
-        "verified": 127,
-        "partial": 0,
-        "pending": 1,
-        "last_verified_at": "2026-09-29"
-      },
-      "android": {
-        "applicable": 8,
-        "verified": 0,
-        "partial": 0,
-        "pending": 8,
-        "last_verified_at": null
-      },
-      "ios": {
-        "applicable": 1,
-        "verified": 0,
-        "partial": 0,
-        "pending": 1,
-        "last_verified_at": null
-      }
-    },
-    "completion": 74
-  },
-  "capability_warnings": [
-    "[base-account-security] 实现路径不存在: xc/app/application/account_security.py",
-    "[base-device-bind] 实现路径不存在: xc/app/services/mobile_relay_pairing.py",
-    "[base-update-mgmt] 实现路径不存在: xc/app/application/enterprise_deploy_pull.py",
-    "[base-update-mgmt] 实现路径不存在: xc/app/application/admin_deploy_push.py",
-    "[ai-chat-core] 实现路径不存在: xc/app/domain/services/conversation/chat_tool_intent.py",
-    "[ai-intent] 实现路径不存在: xc/app/domain/services/conversation/chat_tool_intent.py",
-    "[ai-model-access] 实现路径不存在: xc/app/services/conversation/llm_adapter.py",
-    "[ai-multimodal] 实现路径不存在: xc/app/services/conversation",
-    "[ai-run-monitor] 实现路径不存在: xc/app/services/task_context_service.py",
-    "[ai-csv] 实现路径不存在: xc/app/services/report_export.py",
-    "[ai-pdf] 实现路径不存在: xc/app/services/document_templates_service.py",
-    "[ai-ppt] 实现路径不存在: xc/app/services/document_templates_service.py",
-    "[ai-word] 实现路径不存在: xc/app/services/document_templates_service.py",
-    "[ai-ocr-doc] 实现路径不存在: xc/app/services/ocr_service.py",
-    "[ai-ocr-doc] 实现路径不存在: xc/app/services/paddle_ocr_runner.py",
-    "[ai-vector-rag] 实现路径不存在: xc/app/services/tools_workflow_memory_rag.py",
-    "[erp-master-data] 实现路径不存在: xc/app/services/products_service.py",
-    "[erp-master-data] 实现路径不存在: xc/app/services/business_db_customer_mutations.py",
-    "[erp-purchase-inbound] 实现路径不存在: xc/app/services/purchase_service.py",
-    "[erp-inventory-warehouse] 实现路径不存在: xc/app/services/inventory_warehouses.py",
-    "[erp-inventory-warehouse] 实现路径不存在: xc/app/services/inventory_movements.py",
-    "[erp-replenishment] 实现路径不存在: xc/app/services/replenishment_service.py",
-    "[erp-uom] 实现路径不存在: xc/app/services/uom_service.py",
-    "[erp-ar-ap] 实现路径不存在: xc/app/services/accounting_services.py",
-    "[erp-report] 实现路径不存在: xc/app/services/report_service.py",
-    "[erp-invoice] 实现路径不存在: xc/app/services/tax_invoice_provider.py",
-    "[erp-reconcile] 实现路径不存在: xc/app/services/fhd_payment_reconciliation.py",
-    "[erp-contract] 实现路径不存在: xc/app/services/contract_lifecycle.py",
-    "[erp-ocr] 实现路径不存在: xc/app/services/ocr_service.py",
-    "[erp-etl] 实现路径不存在: xc/app/fastapi_routes/elt_targets.py",
-    "[ch-notify] 实现路径不存在: xc/app/services/mobile_push.py",
-    "[ch-task-center] 实现路径不存在: xc/app/application/approval_notifications.py",
-    "[ch-mobile-pair] 实现路径不存在: xc/app/services/mobile_relay_pairing.py",
-    "[mods-pack-io] 实现路径不存在: xc/app/services/mod_zip_normalize.py",
-    "[mods-store-sync] 实现路径不存在: xc/app/services/modstore_library_sync.py",
-    "[mods-store-sync] 实现路径不存在: xc/app/services/catalog_visibility.py",
-    "[ind-workspace] 实现路径不存在: xc/app/application/attendance_reference_data.py",
-    "[pay-refund] 实现路径不存在: xc/app/services/reconciliation_scheduler.py",
-    "[pay-author-revenue] 实现路径不存在: xc/app/services/catalog_client.py",
-    "[ops-work-order] 实现路径不存在: xc/app/services/work_order_acceptance.py",
-    "[ops-work-order] 实现路径不存在: xc/app/services/work_order_ssot.py",
-    "[ops-customer-value] 实现路径不存在: xc/app/application/founder_autonomy_primary_gates.py",
-    "[sec-audit] 实现路径不存在: xc/app/application/audit_log_reader.py",
-    "[sec-ai-trace] 实现路径不存在: xc/app/services/ai_action_audit_service.py",
-    "[sec-model-gate] 实现路径不存在: xc/app/services/conversation/llm_adapter.py"
-  ],
-  "capability_domains_unassigned": [],
   "lines": [
     {
       "id": "desktop-erp",
@@ -502,23 +388,6 @@
         ".github/workflows/fhd-release-desktop.yml",
         ".github/workflows/fhd-release-desktop-mac-ota.yml"
       ],
-      "capability": {
-        "domains": [
-          "base",
-          "ai",
-          "erp",
-          "desktop",
-          "sec",
-          "ops"
-        ],
-        "total": 102,
-        "by_status": {
-          "verified": 70,
-          "partial": 5,
-          "planned": 27
-        },
-        "verified": 70
-      },
       "releases": {
         "macos": {
           "source": "xc/docs/MACOS_RELEASE_SSOT.md",
@@ -584,26 +453,12 @@
       ],
       "paths_ok": true,
       "entry": "成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md",
-      "entry_ok": true,
+      "entry_ok": false,
       "workflows": [
         ".github/workflows/modstore-ci-backend-python.yml",
         ".github/workflows/market-ci.yml",
         ".github/workflows/corp-marketing-site.yml"
       ],
-      "capability": {
-        "domains": [
-          "mods",
-          "pay",
-          "industry"
-        ],
-        "total": 38,
-        "by_status": {
-          "verified": 31,
-          "planned": 5,
-          "partial": 2
-        },
-        "verified": 31
-      },
       "releases": {
         "web": {
           "source": "成都修茈科技有限公司/release/VERSION"
@@ -625,19 +480,6 @@
         ".github/workflows/fhd-ci-mobile-flutter.yml",
         ".github/workflows/fhd-release-android.yml"
       ],
-      "capability": {
-        "domains": [
-          "channel"
-        ],
-        "total": 17,
-        "by_status": {
-          "partial": 8,
-          "verified": 3,
-          "planned": 3,
-          "implemented": 3
-        },
-        "verified": 3
-      },
       "releases": {
         "android": {
           "source": "xc/config/download_release.json"
@@ -651,17 +493,11 @@
       "level": "info",
       "source": "download_release.release_ready=false",
       "detail": "1.0.0.7 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据"
-    },
-    {
-      "id": "declared-mirror",
-      "level": "info",
-      "source": "成都修茈科技有限公司/xc/config/release_train.json",
-      "detail": "已声明镜像且版本身份字段与 canonical 一致（epoch, product_version, current）；MODstore 独立运行时的运行时 SSOT 路径，由日更对齐脚本从 canonical 覆写； 保留是有意决定，day_index / last_bump_at 为各自运行时状态，不参与身份比对"
     }
   ],
   "drift_summary": {
     "error": 0,
-    "info": 2
+    "info": 1
   },
   "script_hardcode_census": {
     "files": 0,

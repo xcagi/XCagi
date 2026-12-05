@@ -19,13 +19,11 @@ version: 1
 generated:
   json: xc/metrics/product_lines_status.generated.json
   doc: xc/docs/PRODUCT_LINES_STATUS.md
-  history: 成都修茈科技有限公司/data/release-history.json
 
 sources:
   version: xc/VERSION.md
   release_train: xc/config/release_train.json
   download_release: xc/config/download_release.json
-  capability_catalog: 成都修茈科技有限公司/data/capabilities/catalog.json
   coverage: xc/metrics/coverage-dual-summary.json
   desktop_platform_parity: xc/docs/desktop_platform_parity_ssot.md
 
@@ -104,29 +102,7 @@ version_scan:
     - xc/docs/PROJECT_STATE.md
     - xc/docs/DELIVERABLE_PRODUCT.md
     - xc/docs/SSOT_INDEX.md
-    - docs/workmap.md
     - README.md
-
-# 发布火车 SSOT 的已知镜像（**长期保留**，非待办事项）。
-# canonical 是仓内唯一 SSOT；mirror 是 MODstore 独立运行时（公网 CVM）的
-# 本地 SSOT 路径 —— `modstore_server/release_train_part01.py::ssot_path()` 在
-# 独立部署时的解析目标，由 `xc/scripts/dev/align_server_daily_automation.sh`
-# 在每次日更对齐时从 canonical 覆写（远端 `${MODSTORE_ROOT}/../xc/config/release_train.json`，
-# 并把 `MODSTORE_RELEASE_TRAIN_JSON` 指向它）。
-# 删除 mirror 会让独立运行的 MODstore 找不到 SSOT 而回落到
-# `default_state()`（1.0.0.0 陈旧默认），因此**决定保留**，不是「另开 PR 的遗留」。
-# 门禁是二值的：identity_fields 全部与 canonical 一致 ⇒ 通过（留一条 info 记录核对结果）；
-# 任一项分叉 ⇒ error 阻断；出现未声明的同名副本 ⇒ error 阻断。
-mirrors:
-  - canonical: xc/config/release_train.json
-    mirror: 成都修茈科技有限公司/xc/config/release_train.json
-    identity_fields:
-      - epoch
-      - product_version
-      - current
-    reason: >-
-      MODstore 独立运行时的运行时 SSOT 路径，由日更对齐脚本从 canonical 覆写；
-      保留是有意决定，day_index / last_bump_at 为各自运行时状态，不参与身份比对
 
 # 打包/发布脚本写死版本默认值即漂移：应为动态读取（`xc/scripts/deploy/lib/version.sh`
 # 或读 VERSION.md）。bash 与 PowerShell 两侧均已整改完毕，默认级别即 error：

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import importlib.util
 import json
 import re
 import sys
@@ -46,8 +45,6 @@ from verify_version_anchors import canonical_version, toolchain_version
 from xcagi_common.release_catalog import release_inventory_errors
 
 CONFIG_PATH = FHD_ROOT / "config" / "product_lines.yaml"
-CAPABILITY_BUILDER = REPO_ROOT / "成都修茈科技有限公司" / "scripts" / "build_capability_center.py"
-
 GATE_STATUSES = {"GREEN", "YELLOW", "RED", "UNKNOWN", "NOT RUN", "NOTRUN"}
 _GATE_ROW = re.compile(r"^\|\s*(G\d+)\s*\|([^|]*)\|([^|]*)\|")
 _TS_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
@@ -73,14 +70,6 @@ def _product_version_literals(line: str) -> list[str]:
 
 def _load_json(rel: str) -> dict:
     return json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
-
-
-def _capability_builder():
-    """载入 capability-center 生成器，复用其证据校验与表格解析。"""
-    spec = importlib.util.spec_from_file_location("xcmax_capability_center", CAPABILITY_BUILDER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def load_config() -> dict:
@@ -383,25 +372,8 @@ def build_status() -> dict:
     download = _load_json(cfg["sources"]["download_release"])
     coverage = _load_json(cfg["sources"]["coverage"])
 
-    builder = _capability_builder()
-    cap_data, cap_warnings, domains_full = builder.build()
-    cap_by_domain = {d["id"]: d for d in domains_full}
-
-    assigned: set[str] = set()
     lines = []
     for line in cfg["lines"]:
-        feature_status: dict[str, int] = {}
-        total = 0
-        for domain_id in line["capability_domains"]:
-            assigned.add(domain_id)
-            domain = cap_by_domain.get(domain_id)
-            if domain is None:
-                continue
-            for module in domain["modules"]:
-                for feature in module["features"]:
-                    total += 1
-                    feature_status[feature["status"]] = feature_status.get(feature["status"], 0) + 1
-
         releases = {}
         for platform, doc in (line.get("releases") or {}).items():
             releases[platform] = (
@@ -419,17 +391,10 @@ def build_status() -> dict:
                 "entry": line.get("entry"),
                 "entry_ok": bool(line.get("entry")) and (REPO_ROOT / line["entry"]).exists(),
                 "workflows": line.get("workflows", []),
-                "capability": {
-                    "domains": line["capability_domains"],
-                    "total": total,
-                    "by_status": feature_status,
-                    "verified": feature_status.get("verified", 0),
-                },
                 "releases": releases,
             }
         )
 
-    unassigned = sorted(set(cap_by_domain) - assigned)
     drift, census = detect_drift(cfg, version, train, download)
 
     return {
@@ -467,7 +432,6 @@ def build_status() -> dict:
                 "channels": download.get("channels", {}),
             },
         },
-        "platform_levels": builder.load_platform_levels(),
         "coverage": {
             "source": cfg["sources"]["coverage"],
             "committed_head": coverage.get("committed_head", {}),
@@ -475,9 +439,6 @@ def build_status() -> dict:
             "provenance": recorded_provenance(coverage.get("committed_head", {})),
             "recorded_quality_gate": coverage.get("quality_gate", {}),
         },
-        "capability_totals": cap_data["stats"],
-        "capability_warnings": cap_warnings,
-        "capability_domains_unassigned": unassigned,
         "lines": lines,
         "drift": drift,
         "drift_summary": {
@@ -497,9 +458,6 @@ def render_doc(status: dict) -> str:
     coverage = status["coverage"]
     head = coverage["committed_head"]
     floors = coverage["ratchet_floors"]
-    stats = status["capability_totals"]
-    by_status = stats["by_status"]
-
     out: list[str] = []
     out.append("# 三产品线统一控制面（自动生成）")
     out.append("")
@@ -555,21 +513,16 @@ def render_doc(status: dict) -> str:
     else:
         out.append("未发现漂移。")
     out.append("")
-    out.append("## 3. 三线成熟度（只列能力目录自有的证据分级计数 + Release Gate 结论）")
+    out.append("## 3. 各产品线发布门禁")
     out.append("")
-    out.append("> 本节不合成任何自造评分。能力计数来自能力目录 `No Evidence, No Claim` 校验后的状态；")
+    out.append("> 官网能力证据由官网工程校验。")
     out.append("> Gate 结论来自平台发布 SSOT 的当前版本小节；未在该小节复测的门禁记「本轮未复测」，不推断。")
     out.append("")
     out.append("### 3.1 三线总览")
     out.append("")
-    out.append("| 产品线 | 优先级 | 定位 | 能力（已验证/总数） | 状态分布 | 平台门禁 | 入口可达 |")
-    out.append("|--------|--------|------|---------------------|----------|----------|----------|")
+    out.append("| 产品线 | 优先级 | 定位 | 平台门禁 | 入口可达 |")
+    out.append("|--------|--------|------|----------|----------|")
     for line in status["lines"]:
-        cap = line["capability"]
-        distribution = " / ".join(
-            f"{key} {cap['by_status'].get(key, 0)}"
-            for key in ("verified", "partial", "implemented", "planned")
-        )
         gate_cells = []
         for platform, gate in line["releases"].items():
             if "summary" in gate:
@@ -579,7 +532,6 @@ def render_doc(status: dict) -> str:
                 )
         out.append(
             f"| **{line['name']}** | {line['priority']} | {line['role']} | "
-            f"{cap['verified']}/{cap['total']} | {distribution} | "
             f"{'；'.join(gate_cells) or '—'} | {'是' if line['entry_ok'] else '**否**'} |"
         )
     out.append("")
@@ -590,7 +542,6 @@ def render_doc(status: dict) -> str:
         out.append("")
         out.append(f"- 代码路径：{'、'.join(f'`{p}`' for p in line['paths'])}（存在：{'是' if line['paths_ok'] else '否'}）")
         out.append(f"- 日常入口：`{line['entry']}`（存在：{'是' if line['entry_ok'] else '否'}）")
-        out.append(f"- 能力域：{'、'.join(f'`{d}`' for d in line['capability']['domains'])}")
         out.append(f"- CI 主 workflow：{'、'.join(f'`{w}`' for w in line['workflows']) or '—'}")
         for platform, gate in line["releases"].items():
             if "gates" not in gate:
@@ -600,33 +551,6 @@ def render_doc(status: dict) -> str:
                 + "、".join(f"{gid} {st}" for gid, st in sorted(gate["gates"].items()))
             )
         out.append("")
-    if status["capability_domains_unassigned"]:
-        out.append(
-            "> ⚠ 未划归任何产品线的能力域："
-            + "、".join(f"`{d}`" for d in status["capability_domains_unassigned"])
-        )
-        out.append("")
-    out.append("## 4. 能力目录汇总（`capability-center` 域）")
-    out.append("")
-    out.append(f"共 {stats['total']} 项能力 / {stats['modules']} 模块 / {stats['domains']} 域；"
-               f"已验证 {by_status['verified']}、部分验证 {by_status['partial']}、"
-               f"已实现待验证 {by_status['implemented']}、规划中 {by_status['planned']}。")
-    out.append("")
-    out.append("| 平台 | 覆盖能力数 |")
-    out.append("|------|-----------|")
-    for platform, count in sorted(stats.get("platform_counts", {}).items()):
-        out.append(f"| {platform} | {count} |")
-    out.append("")
-    out.append("## 5. 各端交付等级（对外口径，读自 `xc/VERSION.md`）")
-    out.append("")
-    if status["platform_levels"]:
-        out.append("| 端 | 等级 |")
-        out.append("|----|------|")
-        for name, level in status["platform_levels"].items():
-            out.append(f"| {name} | {level} |")
-    else:
-        out.append("VERSION.md 未提供「各端交付等级」表。")
-    out.append("")
     out.append("## 6. 覆盖率历史证据（`coverage` 域，唯一数字源）")
     out.append("")
     out.append(
@@ -657,11 +581,8 @@ def render_json(status: dict) -> str:
 # ---------------------------------------------------------------------- main
 
 def generated_views(cfg: dict, status: dict) -> dict[str, str]:
-    history = {"_generated": "DO NOT EDIT: product_lines_status.py from xc/config/download_release.json",
-               "schema": "xcagi.release_history.public/v1", "release_history": _capability_builder().public_projection(status["release"]["history"], set())}
     return {cfg["generated"]["json"]: render_json(status),
-            cfg["generated"]["doc"]: render_doc(status),
-            cfg["generated"]["history"]: render_json(history)}
+            cfg["generated"]["doc"]: render_doc(status)}
 
 
 def generate() -> int:
@@ -713,7 +634,6 @@ def check() -> int:
         "产品线控制面校验通过："
         f"product={status['version']['product']}，"
         f"{len(status['lines'])} 条主线，"
-        f"能力 {status['capability_totals']['total']} 项，"
         f"阻断级漂移 0 项。"
     )
     return 0
