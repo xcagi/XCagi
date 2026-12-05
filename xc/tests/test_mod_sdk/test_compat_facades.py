@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -136,3 +137,46 @@ class TestPlannerCompat:
         req = _http_request()
         with patch("app.domain.ai.tier.resolve_ai_tier", return_value="p1"):
             assert planner_compat.resolve_ai_tier_for_request(req) == "p1"
+
+
+class TestCanonicalServiceExports:
+    def test_legacy_getters_share_bootstrap_authority(self, monkeypatch):
+        from app import bootstrap, services
+        from app.application.facades import excel_facade
+        from app.application.product_import_app_service import ProductImportApplicationService
+        from app.di.registry import ServiceContainer
+
+        container = ServiceContainer()
+        container._materials_service = object()
+        container._products_service = object()
+        container._extract_log_service = object()
+        container._product_import_service = object()
+        monkeypatch.setattr(bootstrap, "get_service_registry", lambda: container)
+
+        for name in (
+            "get_ai_product_parser",
+            "get_materials_service",
+            "get_products_service",
+            "get_extract_log_service",
+            "get_product_import_service",
+        ):
+            assert getattr(services, name) is getattr(bootstrap, name)
+        assert excel_facade.get_product_import_service is bootstrap.get_product_import_service
+        assert excel_facade.get_product_import_service() is container._product_import_service
+        assert ProductImportApplicationService()._product_import_service is (
+            container._product_import_service
+        )
+        assert excel_facade.get_ai_product_parser is bootstrap.get_ai_product_parser
+        assert isinstance(excel_facade.get_ai_product_parser(), services.AIProductParser)
+
+    @pytest.mark.parametrize("name", ["excel", "session", "template", "tts"])
+    def test_domain_facades_do_not_import_legacy_service_aggregator(self, name):
+        path = Path(__file__).resolve().parents[2] / "app" / "application" / "facades"
+        tree = ast.parse((path / f"{name}_facade.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert not (node.module or "").startswith("app.services")
+                if node.module == "app":
+                    assert all(alias.name != "services" for alias in node.names)
+            elif isinstance(node, ast.Import):
+                assert all(not alias.name.startswith("app.services") for alias in node.names)
