@@ -1,0 +1,72 @@
+name: Pinned replenishment regression and SQL readback
+on:
+  push:
+    branches: [verification/inventory-readback-b8d14e1b]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      TARGET_REVISION: b8d14e1bb14f876272bf18d526245d446f0bda88
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b8d14e1bb14f876272bf18d526245d446f0bda88
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify exact main source and run original inventory cases
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          mkdir -p "$RUNNER_TEMP/inventory-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/inventory-readback/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_replenishment_service.py --basetemp="$RUNNER_TEMP/inventory-db" --junitxml="$RUNNER_TEMP/inventory-readback/inventory.xml"
+      - name: Check every JUnit case and read back SQLite in a new process
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os, xml.etree.ElementTree as ET
+          root = Path(os.environ['RUNNER_TEMP']) / 'inventory-readback'
+          suite, = ET.parse(root / 'inventory.xml').findall('./testsuite')
+          assert suite.get('tests') == '17' and all(suite.get(k) == '0' for k in ('errors','failures','skipped'))
+          assert len(suite.findall('testcase')) == 17
+          print('VERIFIED_JUNIT', (root / 'inventory.xml').read_text())
+          PY
+          python - "$RUNNER_TEMP/inventory-db/test_registered_suggestion_rea0/trusted-actors.sqlite" "$TARGET_REVISION" "$RUNNER_TEMP/inventory-readback/sql-readback.json" <<'PY'
+          """Independently read persisted products, quantity, and orders after the registered-tool test."""
+          import argparse
+          import json
+          import sqlite3
+          from pathlib import Path
+          
+          p=argparse.ArgumentParser();p.add_argument('database',type=Path);p.add_argument('revision');p.add_argument('output',type=Path);a=p.parse_args()
+          with sqlite3.connect(a.database.resolve().as_uri()+'?mode=ro',uri=True) as db:
+              db.row_factory=sqlite3.Row
+              inventory=[dict(r) for r in db.execute('''SELECT p.tenant_id, p.model_number, p.is_active, p.min_stock, p.max_stock,
+                 count(l.id) AS ledger_rows, coalesce(sum(l.available_quantity),0) AS available
+               FROM products AS p LEFT JOIN inventory_ledger AS l ON p.id=l.product_id AND p.tenant_id=l.tenant_id
+               WHERE p.model_number IN ('EMPTY','FULL') GROUP BY p.id ORDER BY p.model_number''')]
+              count=db.execute('SELECT count(*) FROM purchase_orders').fetchone()[0]
+              journal=db.execute('PRAGMA journal_mode').fetchone()[0]
+          assert len(inventory)==2 and inventory[0]['tenant_id']==inventory[1]['tenant_id']
+          assert [(r['model_number'],r['is_active'],r['ledger_rows'],r['available'],r['min_stock'],r['max_stock']) for r in inventory]==[('EMPTY',1,0,0,2,5),('FULL',1,1,10,2,5)]
+          assert count==0 and journal=='wal'
+          suggested=[{'product':r['model_number'],'qty':r['max_stock'] - r['available']} for r in inventory if r['is_active'] and r['available']<r['min_stock']]
+          assert suggested==[{'product':'EMPTY','qty':5}]
+          result={'commit':a.revision,'access':'sqlite read-only','journal':journal,'products':inventory,'independent_recalculation':suggested,'purchase_orders':count}
+          a.output.write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\n')
+          PY
+          python -c 'import json, os; from pathlib import Path; p=Path(os.environ["RUNNER_TEMP"])/"inventory-readback"/"sql-readback.json"; print("VERIFIED_SQL",json.dumps(json.loads(p.read_text()),separators=(",",":")))'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: inventory-original-b8d14e1b
+          path: ${{ runner.temp }}/inventory-readback
+          if-no-files-found: error
+          retention-days: 14
