@@ -219,8 +219,17 @@ def _load_products_list_impl_pg(
         )
 
 
+class ProductExportLimitExceeded(ValueError):
+    """The scoped catalog cannot fit in one price-list export."""
+
+
 def _load_products_all_for_export(keyword: str | None, unit: str | None) -> list[dict]:
-    rows, _, hint = _load_products_list_impl_pg(1, _EXPORT_MAX_ROWS, keyword, unit)
+    # The count may time out or change before the data query. Use the same scoped read.
+    rows, _, hint = _load_products_list_impl_pg(1, _EXPORT_MAX_ROWS + 1, keyword, unit)
     if hint:
         raise ValueError(hint)
+    if len(rows) > _EXPORT_MAX_ROWS:
+        raise ProductExportLimitExceeded(
+            f"价格表超过 {_EXPORT_MAX_ROWS} 行，请缩小筛选范围后导出。"
+        )
     return rows
