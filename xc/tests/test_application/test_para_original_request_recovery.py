@@ -183,7 +183,7 @@ def test_read_only_recovery_never_dispatches_remaining_devices(
 @pytest.mark.parametrize("field", ["client_request_id", "payload_sha256", "task_id", "device_id"])
 def test_mismatched_original_receipt_stays_unknown(tmp_path, monkeypatch, field, approved, core):
     create, requests, created, state = server(tmp_path, monkeypatch)
-    context = {"request_id": "bad-receipt", "mode": "code"}
+    context = {"request_id": f"bad-receipt-{field}", "mode": "code"}
     first = approved(create(), context)
     state["available"] = True
     state["mutate"] = lambda value: value[
@@ -228,7 +228,7 @@ def test_old_server_is_blocked_before_dispatch_and_can_resume_after_upgrade(
     tmp_path, monkeypatch, version, approved
 ):
     create, requests = _service(tmp_path, monkeypatch, _ack, recovery_version=version)
-    context = {"request_id": "requires-server-contract", "mode": "code"}
+    context = {"request_id": f"requires-{type(version).__name__}-{version}", "mode": "code"}
 
     def upgrade_in_approved_attempt(result, bound):
         assert result["dispatch"]["status"] == "dispatch_error"
@@ -258,7 +258,7 @@ def test_first_post_must_return_bound_original_receipt(
         return httpx.Response(200, json=value)
 
     create, requests = _service(tmp_path, monkeypatch, submit)
-    context = {"request_id": "bad-initial-ack", "mode": "code"}
+    context = {"request_id": f"bad-initial-ack-{field}", "mode": "code"}
     original = approved(create(), context)
     observed = create().read_dispatch_receipt(
         user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
