@@ -26,6 +26,7 @@ from app.application.agent_orchestrator.task_execution_models import (
     _deadline,
     _same_execution_run,
     approval_deadline_elapsed,
+    approval_request_time,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
@@ -540,8 +541,10 @@ class InMemoryTaskExecutionRepository:
             if row.state not in APPROVAL_STATES:
                 continue
             body = self._book.get("agent", row.tenant_id, row.run_id)
-            started = str(body.get("approval_requested_at") or row.updated_at or "")
-            if not approval_deadline_elapsed(started, current, self._approval_timeout_seconds):
+            started = approval_request_time(body, row.updated_at)
+            if not approval_deadline_elapsed(
+                started, current, self._approval_timeout_seconds, expiry_scan=run_id is None
+            ):
                 continue
             elapsed = True
             run = self._run_repository.get(row.run_id) if self._run_repository is not None else None
