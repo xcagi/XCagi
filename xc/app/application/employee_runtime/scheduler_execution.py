@@ -71,7 +71,7 @@ def _execute_job_task(
         SQLAlchemyTaskExecutionRepository,
     )
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-    from app.application.employee_runtime.scheduler_canonical import submit_occurrence
+    from app.application.employee_runtime.scheduler_canonical import read_occurrence, submit_occurrence
 
     context = dict(runtime_context or {})
     if source == "manual" and (
@@ -113,6 +113,17 @@ def _execute_job_task(
             raise UnifiedTaskConflictError("定时任务需要统一的 SQL 任务与执行队列")
         if (scheduled_for := job.next_run_at) is None:
             raise UnifiedTaskConflictError("定时任务缺少冻结的计划时间")
+        # A prior manual admission or a peer scheduler may already have created
+        # this slot with different input. Automatic reconciliation reads it, not
+        # a new request with changed parameters.
+        if source == "cron":
+            original = read_occurrence(job, context, repository)
+            if original and _slot_admitted({"result": original}, scheduled_for):
+                return (
+                    bool(original["success"]),
+                    original,
+                    "" if original["success"] else "请读取或处理原定时任务",
+                )
         result = submit_occurrence(
             job,
             task=task or job.task,
@@ -251,6 +262,7 @@ def run_employee_cron_job(
                 "error_code": "employee_cron_disabled",
                 "error": "定时员工已停用，不允许自动派发",
             }
+        original_due = configured.next_run_at
         job = copy.deepcopy(configured)
         if job.next_run_at is None:
             job.next_run_at = _facade()._next_daily_run(
@@ -258,11 +270,14 @@ def run_employee_cron_job(
             )
     if source == "cron" and runtime_context is None:
         repository = get_agent_run_repository()
-        contexts = (
-            registered_contexts(job, repository)
-            if isinstance(repository, SQLAlchemyAgentRunRepository)
-            else []
-        )
+        if not isinstance(repository, SQLAlchemyAgentRunRepository):
+            with _facade()._lock:
+                current = _facade()._jobs.get(jid)
+                if current is not None and current.next_run_at == original_due:
+                    current.next_retry_at = datetime.now(UTC) + timedelta(seconds=60)
+            return {"success": False, "registered_scopes": 0, "admission_complete": False,
+                    "error": "定时任务权威 SQL 仓库暂不可用"}
+        contexts = registered_contexts(job, repository)
         results = []
         interrupted = False
         for context in contexts:
@@ -271,7 +286,7 @@ def run_employee_cron_job(
                 if (
                     current is None
                     or not current.enabled
-                    or current.next_run_at != configured.next_run_at
+                    or current.next_run_at != original_due
                     or current.task != job.task
                     or (
                         threading.current_thread() is _facade()._thread
@@ -298,7 +313,7 @@ def run_employee_cron_job(
             if (
                 current is not None
                 and current.enabled
-                and current.next_run_at == configured.next_run_at
+                and current.next_run_at == original_due
                 and current.task == job.task
             ):
                 now = datetime.now(ZoneInfo(job.timezone or "UTC"))
