@@ -72,6 +72,9 @@ def stop_sync_outbox_scheduler(timeout: float = 5.0) -> None:
             return
         _stop_event.set()
         _thread.join(timeout=timeout)
+        if _thread.is_alive():
+            logger.warning("scheduler shutdown timed out; retaining worker ownership")
+            return
         _stop_event = None
         _thread = None
         logger.info("xcmax sync outbox scheduler stopped")
