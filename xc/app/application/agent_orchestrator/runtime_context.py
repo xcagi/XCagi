@@ -15,6 +15,7 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "active_skills",
         "tenant_id",
         "execution_autonomy_level",
+        "_employee_trigger_policy",
         "user_id",
         "actor_id",
         "local_user_id",
@@ -85,6 +86,7 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "actor_id",
         "tenant_id",
         "business_action_id",
+        "_employee_trigger_policy",
         "task_id",
     ):
         if key not in updates:
