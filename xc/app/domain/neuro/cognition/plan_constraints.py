@@ -9,14 +9,21 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.process_lock import exclusive_file_lock
 
 logger = logging.getLogger(__name__)
+
+_WEIGHT_FIELDS = ("w_latency", "w_risk", "w_cost", "w_success")
 
 
 @dataclass
@@ -45,6 +52,22 @@ class SoftConstraints:
         }
     )
 
+    def apply_proposal(self, proposal: dict[str, Any]) -> None:
+        if not proposal or proposal.keys() - {*_WEIGHT_FIELDS, "sla_ms"}:
+            raise ValueError("unsupported_soft_constraints_proposal")
+        for key in _WEIGHT_FIELDS:
+            if key in proposal:
+                setattr(self, key, _proposal_number(proposal[key]))
+        if "sla_ms" in proposal:
+            slas = proposal["sla_ms"]
+            if not isinstance(slas, dict) or not slas or slas.keys() - self.sla_ms.keys():
+                raise ValueError("invalid_soft_constraints_sla")
+            for name, value in slas.items():
+                duration = _proposal_number(value)
+                if duration <= 0:
+                    raise ValueError("invalid_soft_constraints_sla")
+                self.sla_ms[name] = duration
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "sla_ms": dict(self.sla_ms),
@@ -57,30 +80,60 @@ class SoftConstraints:
         }
 
 
+def _proposal_number(value: Any) -> float:
+    if type(value) not in (int, float):
+        raise ValueError("invalid_soft_constraints_number")
+    try:
+        converted = float(value)
+    except OverflowError as exc:
+        raise ValueError("invalid_soft_constraints_number") from exc
+    if not math.isfinite(converted) or converted < 0:
+        raise ValueError("invalid_soft_constraints_number")
+    return converted
+
+
 def default_constraints() -> SoftConstraints:
     return SoftConstraints()
 
 
-def _constraints_path() -> Path:
+def _constraints_path(*, for_write: bool = False) -> Path:
     override = (os.environ.get("XCAGI_SOFT_CONSTRAINTS_PATH") or "").strip()
     if override:
         return Path(override)
     from app.neuro_bus.routing.policy_paths import resolve_policy_file
 
-    return resolve_policy_file("soft_constraints.json")
+    return resolve_policy_file("soft_constraints.json", for_write=for_write)
 
 
-def load_soft_constraints(path: Path | None = None) -> SoftConstraints:
+def _retains_config(original: Any, normalized: Any) -> bool:
+    """An update must not silently discard an existing field or replace a malformed value."""
+    if isinstance(original, dict):
+        return isinstance(normalized, dict) and all(
+            key in normalized and _retains_config(value, normalized[key])
+            for key, value in original.items()
+        )
+    if isinstance(original, bool) or isinstance(normalized, bool):
+        return original is normalized
+    if isinstance(original, float) and not math.isfinite(original):
+        return False
+    return original == normalized
+
+
+def load_soft_constraints(path: Path | None = None, *, strict: bool = False) -> SoftConstraints:
     p = path or _constraints_path()
     base = default_constraints()
-    if not p.is_file():
-        return base
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return base
     except RECOVERABLE_ERRORS:
+        if strict:
+            raise
         logger.debug("load_soft_constraints failed", exc_info=True)
         return base
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("invalid_soft_constraints")
         return base
     if "plan_selection" in raw:
         from app.domain.task_lifecycle.plan_selection import SelectionPolicy
@@ -95,7 +148,7 @@ def load_soft_constraints(path: Path | None = None) -> SoftConstraints:
                 base.sla_ms[str(k)] = float(v)
             except (TypeError, ValueError):
                 continue
-    for key in ("w_latency", "w_risk", "w_cost", "w_success"):
+    for key in _WEIGHT_FIELDS:
         if key in raw:
             try:
                 setattr(base, key, float(raw[key]))
@@ -111,16 +164,42 @@ def load_soft_constraints(path: Path | None = None) -> SoftConstraints:
                     base.priors[str(layer)][str(pk)] = float(pv)
                 except (TypeError, ValueError):
                     continue
+    if strict and not _retains_config(raw, base.to_dict()):
+        raise ValueError("unrecognized_soft_constraints")
     return base
 
 
+@contextmanager
+def soft_constraints_update(path: Path | None = None) -> Iterator[Path]:
+    p = path or _constraints_path(for_write=True)
+    with exclusive_file_lock(p.with_name(p.name + ".lock"), blocking=True):
+        yield p
+
+
 def save_soft_constraints(constraints: SoftConstraints, path: Path | None = None) -> Path:
-    p = path or _constraints_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        json.dumps(constraints.to_dict(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    with soft_constraints_update(path) as p:
+        return _replace_soft_constraints(constraints, p)
+
+
+def _replace_soft_constraints(constraints: SoftConstraints, p: Path) -> Path:
+    payload = (
+        json.dumps(constraints.to_dict(), ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     )
+    fd, name = tempfile.mkstemp(prefix=".soft-constraints-", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, p)
+        if hasattr(os, "O_DIRECTORY"):
+            directory = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        Path(name).unlink(missing_ok=True)
     return p
 
 

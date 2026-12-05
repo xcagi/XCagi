@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -19,10 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.process_lock import exclusive_file_lock
 
 logger = logging.getLogger(__name__)
-
-_lock = threading.Lock()
 
 # 可反思 / 可自动晋升对象
 REFLECT_WHITELIST = frozenset(
@@ -61,6 +59,7 @@ class ReflectionPatch:
     evidence: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
+    policy_write_state: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +71,7 @@ class ReflectionPatch:
             "evidence": dict(self.evidence),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "policy_write_state": self.policy_write_state,
             "whitelisted": self.target in REFLECT_WHITELIST,
             "denied": self.target in REFLECT_DENYLIST,
         }
@@ -85,12 +85,10 @@ def _ledger_path() -> Path:
     override = (os.environ.get("XCAGI_REFLECTION_LEDGER") or "").strip()
     if override:
         return Path(override)
-    return (
-        Path(__file__).resolve().parents[4]
-        / "resources"
-        / "routing_policies"
-        / "reflection_ledger.jsonl"
-    )
+    from app.neuro_bus.routing.policy_paths import writable_policies_dir
+
+    # Unlike a policy seed, personal execution history must never fall back to an app bundle.
+    return writable_policies_dir() / "reflection_ledger.jsonl"
 
 
 def is_reflectable(target: str) -> bool:
@@ -156,8 +154,30 @@ class SelfReflectionEngine:
         to_stage = str(to_stage or "").strip()
         if to_stage not in _STAGE_ORDER:
             return None
+        ledger = _ledger_path()
+        with exclusive_file_lock(ledger.with_name(ledger.name + ".lock"), blocking=True):
+            return self._advance_locked(patch_id, to_stage, evidence)
+
+    def _advance_locked(
+        self, patch_id: str, to_stage: str, evidence: dict[str, Any] | None
+    ) -> ReflectionPatch | None:
         existing = self.get_patch(patch_id)
         if existing is None:
+            return None
+        if existing.policy_write_state == "pending":
+            # Two files cannot commit together. An interrupted application must be
+            # reconciled independently; a later policy may already be in effect.
+            return None
+        if existing.stage == to_stage:
+            if (
+                existing.target == "soft_constraints"
+                and to_stage == "promoted"
+                and existing.policy_write_state != "applied"
+            ):
+                # Older ledgers recorded promotion before persistence completed.
+                return None
+            return existing
+        if existing.stage in ("promoted", "rejected"):
             return None
         if existing.target in REFLECT_DENYLIST or not is_reflectable(existing.target):
             existing.stage = "rejected"
@@ -166,21 +186,19 @@ class SelfReflectionEngine:
             self._append(existing)
             return existing
 
-        # 禁止跳级晋升（rejected 除外）
         if to_stage != "rejected":
-            cur_idx = _STAGE_ORDER.index(existing.stage) if existing.stage in _STAGE_ORDER else 0
-            new_idx = _STAGE_ORDER.index(to_stage)
-            if new_idx > cur_idx + 1:
+            if existing.stage not in _STAGE_ORDER:
+                return None
+            if _STAGE_ORDER.index(to_stage) != _STAGE_ORDER.index(existing.stage) + 1:
                 return None
 
+        if to_stage == "promoted":
+            self._apply_promotion(existing)
         existing.stage = to_stage
         existing.updated_at = _utc_now()
         if evidence:
             existing.evidence = {**existing.evidence, **evidence}
         self._append(existing)
-
-        if to_stage == "promoted":
-            self._apply_promotion(existing)
         return existing
 
     def reflect_on_routing_mistake(
@@ -230,6 +248,7 @@ class SelfReflectionEngine:
                         evidence=dict(rec.get("evidence") or {}),
                         created_at=str(rec.get("created_at") or ""),
                         updated_at=str(rec.get("updated_at") or ""),
+                        policy_write_state=str(rec.get("policy_write_state") or ""),
                     )
         except RECOVERABLE_ERRORS:
             logger.debug("get_patch failed", exc_info=True)
@@ -238,37 +257,34 @@ class SelfReflectionEngine:
 
     def _append(self, patch: ReflectionPatch) -> None:
         path = _ledger_path()
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            rec = patch.to_dict()
-            rec["ts_unix"] = time.time()
-            with _lock:
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except RECOVERABLE_ERRORS:
-            logger.debug("reflection ledger append failed", exc_info=True)
+        rec = patch.to_dict()
+        rec["ts_unix"] = time.time()
+        with exclusive_file_lock(path.with_name(path.name + ".lock"), blocking=True):
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
 
     def _apply_promotion(self, patch: ReflectionPatch) -> None:
         """晋升时仅改白名单配置；架构变更不自动 merge。"""
         if patch.target == "soft_constraints":
-            try:
-                from app.domain.neuro.cognition.plan_constraints import (
-                    load_soft_constraints,
-                    save_soft_constraints,
-                )
+            from app.domain.neuro.cognition.plan_constraints import (
+                load_soft_constraints,
+                save_soft_constraints,
+                soft_constraints_update,
+            )
 
-                c = load_soft_constraints()
-                prop = patch.proposal or {}
-                for key in ("w_latency", "w_risk", "w_cost", "w_success"):
-                    if key in prop:
-                        setattr(c, key, float(prop[key]))
-                if isinstance(prop.get("sla_ms"), dict):
-                    for k, v in prop["sla_ms"].items():
-                        c.sla_ms[str(k)] = float(v)
-                save_soft_constraints(c)
-                logger.info("promoted soft_constraints patch %s", patch.patch_id)
-            except RECOVERABLE_ERRORS:
-                logger.debug("soft_constraints promotion failed", exc_info=True)
+            with soft_constraints_update() as destination:
+                # A writable policy supersedes its bundled seed, including when malformed.
+                source = destination if os.path.lexists(destination) else None
+                c = load_soft_constraints(path=source, strict=True)
+                c.apply_proposal(patch.proposal)
+                # Journal the uncertain interval before changing the separate policy file.
+                patch.policy_write_state = "pending"
+                self._append(patch)
+                save_soft_constraints(c, path=destination)
+                patch.policy_write_state = "applied"
+            logger.info("promoted soft_constraints patch %s", patch.patch_id)
             return
         # 其他白名单目标：只记账，由运维/CI 消费 proposal
         logger.info(

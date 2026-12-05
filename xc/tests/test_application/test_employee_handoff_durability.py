@@ -208,6 +208,78 @@ def test_parent_child_and_receipt_survive_repository_and_claim_memory_reentry(ha
     assert len(fresh.list_task_runs(user_id="11", task_id=task.task_id)) == 2
 
 
+def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env, monkeypatch):
+    from app.application.agent_orchestrator.verification_multitask import (
+        Unavailable,
+        _original_handoff,
+    )
+    from app.application.employee_runtime.task_continuity import load_employee_task_ledger
+    from app.application.tools.workflow import execute_workflow_tool
+
+    env = handoff_env
+    task_id = env.context["task_id"]
+    env.body.pop("idempotency_key")
+    env.body["target"] = " employee-b "
+
+    def dispatch(body):
+        return json.loads(
+            execute_workflow_tool(
+                "handoff_commit", body, str(env.workspace), runtime_context=env.context
+            )
+        )
+
+    first = dispatch(env.body)
+    assert first["success"], first
+    drop_process_idempotency_memory()
+    _card(env.workspace, "employee-b", available=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("offline receipt lookup must neither claim work nor execute another child")
+
+    monkeypatch.setattr(
+        "app.application.employee_runtime.handoff_commit.begin_idempotent_replay", forbidden
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.AgentOrchestrator.start_employee_handoff",
+        forbidden,
+    )
+    assert dispatch(env.body) == first
+    task = load_employee_task_ledger(env.workspace)["tasks"][task_id]
+    verified_child, checks = _original_handoff(
+        task, env.body, {**first, "ok": True}, env.context, env.workspace
+    )
+    assert verified_child == first["child_run_id"] and checks
+    for changed in (
+        {"idempotency_key": "new-offline-work"},
+        {"delegated_params": {"entity": "customers", "keyword": "different"}},
+    ):
+        denied = dispatch({**env.body, **changed})
+        assert not denied["success"] and not denied.get("child_run_id")
+    _card(env.workspace, "employee-b", available=False, tenant_id="22")
+    assert dispatch(env.body)["error_code"] == "handoff_cross_tenant"
+
+    from app.db import HostSessionLocal
+    from app.db.models.permission import Role
+    from app.db.models.user import User
+
+    _card(env.workspace, "employee-b", available=False)
+    with HostSessionLocal() as db, db.begin():
+        role = db.query(Role).filter_by(name="admin").one()
+        product_grant = next(grant for grant in role.permissions if grant.code == "product.view")
+        role.permissions.remove(product_grant)
+    product_read = {**env.body, "delegated_params": {"entity": "products"}}
+    assert dispatch(product_read)["error_code"] == "tool_permission_denied"
+    with pytest.raises(Unavailable, match="result_read_permission_unavailable"):
+        _original_handoff(task, product_read, {**first, "ok": True}, env.context, env.workspace)
+    with HostSessionLocal() as db, db.begin():
+        db.get(User, 11).is_active = False
+    denied = dispatch(env.body)
+    assert denied["error_code"] == "tool_identity_required" and "result" not in denied
+    assert {
+        run.run_id for run in env.repository().list_task_runs(user_id="11", task_id=task_id)
+    } == {first["parent_run_id"], first["child_run_id"]}
+
+
 @pytest.mark.parametrize(
     "change",
     [
