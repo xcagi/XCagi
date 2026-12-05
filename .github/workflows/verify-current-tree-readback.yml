@@ -1,0 +1,57 @@
+name: Pinned current-tree-readback regression
+on:
+  push:
+    branches: [verification/current-tree-readback-a6473668]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a64736684857ed761046cdb1a7cda9571ab97d18
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a64736684857ed761046cdb1a7cda9571ab97d18
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_dev/test_ssot_plugins.py::test_ci_workflows_adapter_run_check tests/test_dev/test_ssot_plugins.py::test_ci_workflow_rejects_missing_entry_trigger_or_jobs tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          uv run --no-sync python scripts/dev/ssot_cli.py gate --product > "$RUNNER_TEMP/receipt/product-gate.log"
+          uv run --no-sync python - <<'PY'
+          import ast,json,os,subprocess,sys,tokenize,warnings
+          from pathlib import Path
+          root=Path.cwd().parent
+          paths=subprocess.check_output(['git','ls-files','-z'],cwd=root).split(b'\0')
+          files=[os.fsdecode(t) for t in paths if t]
+          python_files=[name for name in files if name.endswith('.py')]
+          failures=[]; warn=[]
+          for name in python_files:
+              try:
+                  with tokenize.open(root/name) as stream: source=stream.read()
+                  with warnings.catch_warnings(record=True) as caught:
+                      warnings.simplefilter('always',SyntaxWarning)
+                      ast.parse(source,filename=name)
+                  warn.extend({'path':name,'line':w.lineno,'class':w.category.__name__,'message':str(w.message)} for w in caught if issubclass(w.category,SyntaxWarning))
+              except (SyntaxError, UnicodeError) as err:
+                  failures.append({'path':name,'type':type(err).__name__,'line':getattr(err,'lineno',None),'message':getattr(err,'msg',str(err))})
+          summary={'source':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),'tree_paths':len(files),'python_files':len(python_files),'syntax_warnings':warn,'standalone_syntax_diagnostics':failures,'python':sys.version,'source_documents':[x for x in files if x.rsplit('/',1)[-1]=='AGENTS.md' or x in ('README.md','xc/docs/ARCHITECTURE.md','docs/CI_SSOT.md')]}
+          print('VERIFIED_TREE',json.dumps(summary,ensure_ascii=True))
+          (Path(os.environ['RUNNER_TEMP'])/'receipt'/'tree-scan.json').write_text(json.dumps(summary,indent=2,ensure_ascii=False))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: current-tree-readback-a6473668
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
