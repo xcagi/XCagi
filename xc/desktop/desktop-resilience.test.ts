@@ -183,4 +183,33 @@ describe('桌面进程退出标记', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('does not abort startup or falsely report clean exit when the diagnostic marker cannot be replaced', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-life-failed-'))
+    const lines: string[] = []
+    try {
+      fs.mkdirSync(path.join(dir, 'session-lifecycle.json'))
+      expect(() => recordDesktopProcessStart(dir, line => lines.push(line))).not.toThrow()
+      expect(() => recordDesktopCleanExit(dir, 'before-quit', line => lines.push(line))).not.toThrow()
+      expect(lines.some(line => line.includes('marker failed phase=start'))).toBe(true)
+      expect(lines.some(line => line.includes('marker failed phase=exit'))).toBe(true)
+      expect(lines.some(line => line.includes('reason=before-quit'))).toBe(false)
+      expect(fs.readdirSync(dir)).toEqual(['session-lifecycle.json'])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not let an unavailable diagnostic directory interrupt startup', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-life-file-'))
+    const lines: string[] = []
+    try {
+      const notDirectory = path.join(dir, 'file')
+      fs.writeFileSync(notDirectory, 'occupied')
+      expect(() => recordDesktopProcessStart(notDirectory, line => lines.push(line))).not.toThrow()
+      expect(lines.some(line => line.includes('marker failed phase=start'))).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

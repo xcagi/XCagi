@@ -37,6 +37,27 @@ describe('direct backend probe', () => {
     const url = await serve((_req, res) => { res.writeHead(200); res.write('{') })
     await expect(loopbackHttpGet(url, 30)).rejects.toThrow('timeout')
   })
+  it('rejects an oversized chunked response without waiting for the timeout', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(200)
+      res.write(Buffer.alloc(4 * 1024 * 1024))
+      res.end('x')
+    })
+    await expect(loopbackHttpGet(url, 2_000)).rejects.toThrow('exceeds 4 MiB')
+  })
+  it('accepts a complete JSON body exactly at the limit', async () => {
+    const value = 'x'.repeat(4 * 1024 * 1024 - 2)
+    const url = await serve((_req, res) => { res.end(JSON.stringify(value)) })
+    expect(await (await loopbackHttpGet(url, 2_000)).json()).toBe(value)
+  })
+  it('rejects a truncated response when the socket disconnects', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(200, { 'Content-Length': 100 })
+      res.write('{')
+      setTimeout(() => res.destroy(), 10)
+    })
+    await expect(loopbackHttpGet(url, 2_000)).rejects.toThrow(/aborted|closed|incomplete/)
+  })
   it('retains non-success status and JSON parsing errors', async () => {
     const url = await serve((_req, res) => { res.writeHead(503); res.end('unavailable') })
     const response = await loopbackHttpGet(url, 500)
