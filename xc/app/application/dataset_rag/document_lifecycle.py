@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -35,11 +36,13 @@ from app.application.dataset_rag.models import (
     _stable_document_id,
     _utc_now_iso,
 )
-from app.application.dataset_rag.repository import DatasetRepository
+from app.application.dataset_rag.repository import DatasetRepository, DatasetSnapshotError
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
+
+logger = logging.getLogger(__name__)
 
 _DATASET_DOWNLOAD_ERRORS = RECOVERABLE_ERRORS + (UnsafeDownloadPathError,)
 
@@ -653,6 +656,14 @@ class DocumentLifecycle:
                     source_write_guard()
                 self._repository._persist_locked()
             return document_output(document)
+        except DatasetSnapshotError:
+            logger.exception("dataset snapshot failed during document ingestion")
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "message": "无法确认知识库存储状态",
+                "error_code": "dataset_storage_unavailable",
+            }
         except _DATASET_DOWNLOAD_ERRORS as exc:
             return {
                 "success": False,

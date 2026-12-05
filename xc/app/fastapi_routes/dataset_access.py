@@ -184,29 +184,12 @@ def _session_mod_id(request: Request) -> str:
     return ""
 
 
-def require_legacy_global_knowledge(request: Request) -> None:
-    """The old in-memory index has no tenant boundary; keep it platform-only."""
-    if resolve_product_sku() != "enterprise":
-        return
-    user = get_logged_in_user(request)
-    if not (
-        getattr(user, "role", None) == "admin"
-        and getattr(user, "tier", None) == "admin"
-        and getattr(user, "tenant_id", None) is None
-    ):
-        raise HTTPException(403, "旧知识索引未提供租户隔离")
-    from app.application.facades.session_facade import get_auth_service
-
-    if not get_auth_service().has_permission(user, "dataset.admin"):
-        raise HTTPException(403, "权限不足")
-
-
 def require_tenant_knowledge(request: Request) -> None:
     if resolve_product_sku() != "enterprise":
         return
     user = get_logged_in_user(request)
     if getattr(user, "tenant_id", None) is None:
-        raise HTTPException(403, "旧知识索引未提供租户隔离")
+        raise HTTPException(403, "需要知识库租户身份")
     read = request.method in {"GET", "HEAD"} or request.url.path.rstrip("/").endswith("/query")
     code = DATASET_READ_PERMISSION if read else DATASET_WRITE_PERMISSION
     from app.application.facades.session_facade import get_auth_service

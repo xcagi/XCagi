@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Request
 from fastapi import Query as FastAPIQuery
@@ -169,8 +169,12 @@ class DatasetViewRoutes:
         self.clear_dataset_query_gaps = clear_dataset_query_gaps
 
         @router.get("/datasets/{dataset_id}/export")
-        def export_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
-            return views().export_dataset(dataset_id, request)
+        def export_dataset(
+            dataset_id: str,
+            request: Request,
+            tenant_id: Annotated[str, FastAPIQuery(max_length=160)] = "",
+        ) -> dict[str, Any]:
+            return views().export_dataset(dataset_id, request, tenant_id=tenant_id)
 
         self.export_dataset = export_dataset
 
