@@ -828,7 +828,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
 
   function normalizeServerContentToHtml(raw: unknown): string {
     const text = String(raw || '')
-    if (/<[a-z][\s\S]*>/i.test(text)) return text
+    if (/<[a-z][\\s\\S]*>/i.test(text)) return text
     const div = document.createElement('div')
     div.textContent = text
     return div.innerHTML.replace(/\\n/g, '<br>')
