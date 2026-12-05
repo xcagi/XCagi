@@ -203,10 +203,15 @@ def _handoff_recovery_grant(db: Any, child: AgentRun) -> bool | None:
     if not parent_id.startswith("handoff_parent_"):
         return True
     record = db.get(AgentRunRecord, parent_id)
-    if record is None or not is_handoff_bridge(
-        agent_run_from_dict(_load_payload(record.payload_json))
+    if record is None:
+        return False
+    parent = agent_run_from_dict(_load_payload(record.payload_json))
+    if (
+        parent.run_id != parent_id
+        or not is_handoff_bridge(parent)
+        or not _registered_handoff_child(parent, child)
     ):
-        return True
+        return False
     try:
         with HostSessionLocal() as host:
             actor = _bound_actor(context, session=host)
@@ -783,7 +788,7 @@ def reconcile_stale_running_runs(
                 queue.enqueue_in_session(db, interrupted, requested_by="startup")
                 reconciled += 1
                 continue
-            if _park_checkpoint_readback(
+            if grant and _park_checkpoint_readback(
                 db,
                 repository,
                 interrupted,
