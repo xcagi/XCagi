@@ -69,22 +69,19 @@ def catalog_errors(data: dict) -> list[str]:
             required.add(scenario_id)
             if execution != "real":
                 errors.append(f"{scenario_id}: required scenario is not a real execution")
-            if not item.get("tests"):
+            tests = item.get("tests")
+            if not isinstance(tests, list) or not tests:
                 errors.append(f"{scenario_id}: required scenario has no test")
+            elif any(not isinstance(node, str) or not node.strip() for node in tests):
+                errors.append(f"{scenario_id}: invalid required test")
+            expected = REQUIRED_TESTS.get(scenario_id)
+            if expected and (not isinstance(tests, list) or expected not in tests):
+                errors.append(f"required test removed: {scenario_id} {expected}")
         elif execution == "PASS":
             errors.append(f"{scenario_id}: catalog cannot declare PASS")
     missing = [item for item in MINIMUM_REQUIRED if item not in required]
     if missing:
         errors.append("required scenarios removed: " + ", ".join(missing))
-    wired = {
-        test
-        for item in data.get("contracts") or []
-        if isinstance(item, dict) and item.get("scenario_id") in MINIMUM_REQUIRED
-        for test in item.get("tests") or []
-    }
-    for scenario_id, node_id in REQUIRED_TESTS.items():
-        if node_id not in wired:
-            errors.append(f"required test removed: {scenario_id} {node_id}")
     return errors
 
 
@@ -168,11 +165,14 @@ def required_node_ids(
         if not isinstance(item, dict):
             continue
         scenario_id = str(item.get("scenario_id") or "")
-        if scenario_id not in nodes:
+        if not scenario_id or (
+            scenario_id not in nodes and item.get("required_for_merge") is not True
+        ):
             continue
+        scenario_nodes = nodes.setdefault(scenario_id, [])
         for node_id in item.get("tests") or []:
-            if isinstance(node_id, str) and node_id not in nodes[scenario_id]:
-                nodes[scenario_id].append(node_id)
+            if isinstance(node_id, str) and node_id not in scenario_nodes:
+                scenario_nodes.append(node_id)
     return nodes
 
 
@@ -255,6 +255,9 @@ def validate(
         if not isinstance(item, dict) or not item.get("scenario_id"):
             errors.append("scenario entry is damaged")
             continue
+        if item["scenario_id"] in by_id:
+            errors.append(f"{item['scenario_id']}: duplicate scenario result")
+            continue
         by_id[item["scenario_id"]] = item
     for scenario_id in required_ids:
         item = by_id.get(scenario_id)
@@ -283,8 +286,14 @@ def validate(
 
 
 def evidence_from_junit(
-    paths: list[Path], *, source_sha: str, run_id: str, run_attempt: str
+    paths: list[Path],
+    *,
+    source_sha: str,
+    run_id: str,
+    run_attempt: str,
+    required_nodes: dict[str, list[str]] | None = None,
 ) -> dict:
+    nodes = required_node_ids() if required_nodes is None else required_nodes
     return {
         "source_sha": source_sha,
         "test_sha": source_sha,
@@ -299,12 +308,21 @@ def evidence_from_junit(
         "doubles": ["fixed approval plan"],
         "scenarios": [
             scenario_from_attempts(scenario_id, attempts_for_nodes(paths, node_ids))
-            for scenario_id, node_ids in required_node_ids().items()
+            for scenario_id, node_ids in nodes.items()
         ],
     }
 
 
-def not_applicable_evidence(*, source_sha: str, run_id: str, run_attempt: str, reason: str) -> dict:
+def not_applicable_evidence(
+    *,
+    source_sha: str,
+    run_id: str,
+    run_attempt: str,
+    reason: str,
+    required_ids: tuple[str, ...] | None = None,
+) -> dict:
+    if required_ids is None:
+        required_ids = tuple(required_node_ids())
     return {
         "source_sha": source_sha,
         "test_sha": source_sha,
@@ -324,7 +342,7 @@ def not_applicable_evidence(*, source_sha: str, run_id: str, run_attempt: str, r
                 "reason": reason,
                 "attempts": [],
             }
-            for scenario_id in MINIMUM_REQUIRED
+            for scenario_id in required_ids
         ],
     }
 
@@ -344,18 +362,18 @@ def ci_gate(
 ) -> dict:
     if not _sha40(source_sha):
         raise ValueError("source sha must be 40 lowercase hex characters")
+    catalog = load_catalog()
+    if problems := catalog_errors(catalog):
+        raise ValueError("; ".join(problems))
+    required_nodes = required_node_ids(catalog)
+    required_ids = tuple(required_nodes)
     if backend == "skipped":
         evidence = not_applicable_evidence(
             source_sha=source_sha,
             run_id=run_id,
             run_attempt=run_attempt,
             reason="change classifier found no backend-relevant paths; the scenario was not started",
-        )
-        errors = validate(
-            evidence,
-            expected_sha=source_sha,
-            required_ids=MINIMUM_REQUIRED,
-            allow_not_applicable=True,
+            required_ids=required_ids,
         )
     else:
         reports = sorted(shards.glob("**/full.xml"))
@@ -366,13 +384,14 @@ def ci_gate(
             source_sha=source_sha,
             run_id=run_id,
             run_attempt=run_attempt,
+            required_nodes=required_nodes,
         )
-        errors = validate(
-            evidence,
-            expected_sha=source_sha,
-            required_ids=MINIMUM_REQUIRED,
-            allow_not_applicable=False,
-        )
+    errors = validate(
+        evidence,
+        expected_sha=source_sha,
+        required_ids=required_ids,
+        allow_not_applicable=backend == "skipped",
+    )
     if evidence_out is not None:
         evidence_out.write_text(json.dumps(evidence, ensure_ascii=False), encoding="utf-8")
     if errors:
@@ -404,16 +423,12 @@ def main(argv: list[str] | None = None) -> int:
             if errors:
                 print("\n".join(errors), file=sys.stderr)
                 return 1
+            required_nodes = required_node_ids(data)
             if args.command == "test-nodes":
-                nodes = {
-                    node
-                    for item in data["contracts"]
-                    if item["required_for_merge"]
-                    for node in item["tests"]
-                }
+                nodes = {node for group in required_nodes.values() for node in group}
                 print("\n".join(sorted(nodes)))
                 return 0
-            print(f"business contracts ok: required={','.join(MINIMUM_REQUIRED)}")
+            print(f"business contracts ok: required={','.join(required_nodes)}")
             return 0
         if args.command == "floor":
             errors = floor_errors(json.loads(args.floor.read_text(encoding="utf-8")))

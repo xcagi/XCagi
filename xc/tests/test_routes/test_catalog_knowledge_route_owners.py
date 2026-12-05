@@ -317,9 +317,9 @@ def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
     monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
     monkeypatch.setattr(dataset_access, "get_logged_in_user", unauthenticated)
     views = Mock(side_effect=AssertionError("service called before authentication"))
-    index = Mock()
+    service = Mock()
     monkeypatch.setattr(knowledge_v1, "_views", views)
-    monkeypatch.setattr(knowledge_v1, "_index", index)
+    monkeypatch.setattr(knowledge_v1, "_dataset_service", service)
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     assert (
@@ -335,7 +335,7 @@ def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
             response = client.get("/api/knowledge/v1" + path)
     assert response.status_code == 401 and response.json() == {"detail": "session required"}
     views.assert_not_called()
-    assert index.mock_calls == []
+    service.assert_not_called()
 
 
 @pytest.mark.parametrize(

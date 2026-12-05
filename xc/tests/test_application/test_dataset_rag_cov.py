@@ -7,8 +7,6 @@ diff_versions, rollback_document_version, start_rebuild_index,
 cancel_rebuild_job, get_rebuild_job, status, query, answer, and helpers.
 """
 
-import json
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -26,7 +24,6 @@ from app.application.dataset_rag_app_service import (
     _dict_to_retrieved_chunk,
     _document_from_dict,
     _embedding_metadata,
-    _ensure_dataset_permission,
     _ensure_tenant_allowed,
     _filter_chunks,
     _has_dataset_permission,
@@ -416,7 +413,6 @@ class TestCancelRebuildJob:
         _ingest(svc, "ds")
         # Manually put a job in running state
         with svc._lock:
-            from app.application.dataset_rag_app_service import _DatasetState, _utc_now_iso
 
             state = svc._datasets["ds"]
             job = DatasetRebuildJob(job_id="running_job", dataset_id="ds", status="running")
@@ -1049,19 +1045,26 @@ class TestPersistenceRoundTrip:
         r = svc2.status("ds")
         assert r["document_count"] >= 1
 
-    def test_corrupt_storage_file_resets(self, tmp_path):
+    def test_replace_same_size_and_timestamp_invalidates_cached_generation(self, tmp_path):
+        import os
+
         storage = tmp_path / "store.json"
-        storage.write_text("not valid json !!!", encoding="utf-8")
         svc = DatasetRagApplicationService(
-            embedder=None,
-            allowed_roots=[tmp_path],
+            embedder=_make_embedder(),
             storage_path=storage,
             rebuild_workers_enabled=False,
             vector_index_backend_name="none",
         )
-        # should not raise; starts with empty datasets
-        r = svc.status()
-        assert r["success"] is True
+        _ingest(svc, "ds", "persist content here")
+        committed = storage.stat()
+        replacement = tmp_path / "new.json"
+        before = storage.read_bytes()
+        after = before.replace(b'"ds"', b'"kb"')
+        assert before != after
+        replacement.write_bytes(after)
+        os.utime(replacement, ns=(committed.st_atime_ns, committed.st_mtime_ns))
+        replacement.replace(storage)
+        assert set(svc.status()["datasets"]) == {"kb"}
 
 
 # ---------------------------------------------------------------------------
