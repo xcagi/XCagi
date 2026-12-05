@@ -117,3 +117,5 @@ jobs:
           path: ${{ runner.temp }}/receipt
           if-no-files-found: error
           retention-days: 30
+
+# Checkpoint after groups six and seven completed.
