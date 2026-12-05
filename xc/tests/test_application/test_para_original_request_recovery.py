@@ -10,7 +10,41 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.application.super_employee import canonical
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.test_application.test_super_employee_canonical import core as core
+from tests.test_application.test_super_employee_canonical_para import approve_queued
 from tests.test_application.test_super_employee_dispatch_recovery import _ack, _service
+
+
+@pytest.fixture
+def approved(core, monkeypatch):
+    """Reach the native transport through the original real SQL approval and worker."""
+
+    def submit(service, options, *, on_native_return=None):
+        message = "修复登录问题"
+        context = {**core.context, **options, "force_cli_direct": False}
+        monkeypatch.setattr(canonical, "external_service", lambda tool: service)
+        initial = service.invoke(user_id=core.actor.user_id, message=message, context=context)
+        assert initial["execution_state"] == "waiting_approval"
+        assert (
+            service._messages.read_dispatch_request(core.actor.user_id, options["request_id"])
+            is None
+        )
+        if on_native_return is not None:
+            native = service._invoke_native
+
+            def observe_attempt(**bound):
+                result = native(**bound)
+                # Fault injection stays in this running worker's original call.
+                return on_native_return(result, bound)
+
+            monkeypatch.setattr(service, "_invoke_native", observe_attempt)
+        run = approve_queued(core, initial)
+        assert len(run.tool_calls) == run.steps[0].attempt_count == 1
+        return run.tool_calls[0].output["external_receipt"]
+
+    return submit
 
 
 def receipt(body, index):
@@ -62,71 +96,82 @@ def server(tmp_path, monkeypatch, *, devices=1, lost_index=1):
     return create, requests, created, state
 
 
-def test_fresh_service_recovers_first_ack_from_original_key_without_post(tmp_path, monkeypatch):
+def test_fresh_service_recovers_first_ack_from_original_key_without_post(
+    tmp_path, monkeypatch, approved, core
+):
     create, requests, created, state = server(tmp_path, monkeypatch)
     context = {"request_id": "lost-first-ack", "mode": "code"}
-    result = create().invoke(user_id=7, message="修复登录问题", context=context)
+    result = approved(create(), context)
     assert result["dispatch"]["status"] == "dispatch_unknown"
     state["available"] = True
     # Reading history is the existing polling consumer, including after restart.
-    messages = create().list_messages(user_id=7)
+    messages = create().list_messages(user_id=core.actor.user_id)
     row = next(item for item in messages if item["role"] == "system")
     assert row["task_id"] == "task-original" and row["status"] == "running"
     recovered = create().read_dispatch_receipt(
-        user_id=7, request_id=context["request_id"], task_id=""
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
     )
     assert recovered["dispatch"]["task_id"] == "task-original"
     assert len(created) == requests.count(("POST", "para.test", "/api/tasks")) == 1
     assert not any(host == "hook.test" for _, host, _ in requests)
 
 
-def test_second_ack_readback_keeps_both_original_subtasks(tmp_path, monkeypatch):
+def test_second_ack_readback_keeps_both_original_subtasks(tmp_path, monkeypatch, approved, core):
     create, requests, created, state = server(tmp_path, monkeypatch, devices=2, lost_index=2)
     context = {"request_id": "lost-second-ack", "mode": "code", "para_tier": 2}
-    first = create().invoke(user_id=7, message="修复登录问题", context=context)
+    first = approved(create(), context)
     assert len(first["dispatch"]["devices"]) == 1
     state["available"] = True
-    replay = create().invoke(user_id=7, message="修复登录问题", context=context)
+    replay = create().read_dispatch_receipt(
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+    )
     assert replay["dispatch"]["accepted"] is True
     assert [item["subtask_id"] for item in replay["dispatch"]["devices"]] == ["sub-1", "sub-2"]
     assert len(created) == requests.count(("POST", "para.test", "/api/tasks")) == 2
 
 
-def test_read_only_recovery_never_dispatches_remaining_devices(tmp_path, monkeypatch):
+def test_read_only_recovery_never_dispatches_remaining_devices(
+    tmp_path, monkeypatch, approved, core
+):
     create, requests, created, state = server(tmp_path, monkeypatch, devices=2)
     context = {"request_id": "partly-sent", "mode": "code", "para_tier": 2}
-    first = create().invoke(user_id=7, message="修复登录问题", context=context)
-    outbox = Path(first["dispatch"]["outbox_path"])
-    original = json.loads(outbox.read_text(encoding="utf-8"))
-    pending = original.pop("dispatch_receipt")
-    assert pending["status"] == "dispatch_unknown"
-    state["available"] = True
-    before = len(requests)
-    result = create().read_dispatch_receipt(user_id=7, request_id=context["request_id"], task_id="")
-    assert result["dispatch"]["status"] == "dispatch_pending"
-    assert result["dispatch"]["accepted"] is False
-    assert result["dispatch"]["reconciliation_required"] is False
-    assert requests[before:] == [
-        ("GET", "para.test", f"/api/tasks/by-request/{pending['pending_request_id']}"),
-        ("GET", "para.test", "/api/tasks/task-original"),
-    ]
-    saved = json.loads(outbox.read_text(encoding="utf-8"))
-    reconciled = saved.pop("dispatch_receipt")
-    assert saved == original
-    assert reconciled["status"] == "dispatch_pending"
-    assert reconciled["accepted"] is False
-    assert reconciled["reconciliation_required"] is False
-    assert reconciled["task_id"] == "task-original"
-    assert [(row["device_id"], row["subtask_id"]) for row in reconciled["devices"]] == [
-        ("device-0", "sub-1")
-    ]
-    assert "pending_request_id" not in reconciled
-    assert reconciled["plan"] == pending["plan"]
-    assert reconciled["plan_sha256"] == pending["plan_sha256"]
-    assert len(created) == 1
-    # An authorized continuation sends only the previously unsent frozen plan.
-    monkeypatch.setenv("MODSTORE_PARA_BASE_BRANCH", "different-after-restart")
-    resumed = create().invoke(user_id=7, message="修复登录问题", context=context)
+
+    def restart_within_approved_attempt(first, bound):
+        outbox = Path(first["dispatch"]["outbox_path"])
+        original = json.loads(outbox.read_text(encoding="utf-8"))
+        pending = original.pop("dispatch_receipt")
+        assert pending["status"] == "dispatch_unknown"
+        state["available"] = True
+        before = len(requests)
+        result = create().read_dispatch_receipt(
+            user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+        )
+        assert result["dispatch"]["status"] == "dispatch_pending"
+        assert result["dispatch"]["accepted"] is False
+        assert result["dispatch"]["reconciliation_required"] is False
+        assert requests[before:] == [
+            ("GET", "para.test", f"/api/tasks/by-request/{pending['pending_request_id']}"),
+            ("GET", "para.test", "/api/tasks/task-original"),
+        ]
+        saved = json.loads(outbox.read_text(encoding="utf-8"))
+        reconciled = saved.pop("dispatch_receipt")
+        assert saved == original
+        assert reconciled["status"] == "dispatch_pending"
+        assert reconciled["accepted"] is False
+        assert reconciled["reconciliation_required"] is False
+        assert reconciled["task_id"] == "task-original"
+        assert [(row["device_id"], row["subtask_id"]) for row in reconciled["devices"]] == [
+            ("device-0", "sub-1")
+        ]
+        assert "pending_request_id" not in reconciled
+        assert reconciled["plan"] == pending["plan"]
+        assert reconciled["plan_sha256"] == pending["plan_sha256"]
+        assert len(created) == 1
+        # An authorized continuation sends only the previously unsent frozen plan.
+        monkeypatch.setenv("MODSTORE_PARA_BASE_BRANCH", "different-after-restart")
+        return create()._invoke_native(**bound)
+
+    resumed = approved(create(), context, on_native_return=restart_within_approved_attempt)
     assert resumed["dispatch"]["accepted"] is True
     bodies = [entry[0] for entry in created.values()]
     assert [body["device_id"] for body in bodies] == ["device-0", "device-1"]
@@ -136,58 +181,75 @@ def test_read_only_recovery_never_dispatches_remaining_devices(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("field", ["client_request_id", "payload_sha256", "task_id", "device_id"])
-def test_mismatched_original_receipt_stays_unknown(tmp_path, monkeypatch, field):
+def test_mismatched_original_receipt_stays_unknown(tmp_path, monkeypatch, field, approved, core):
     create, requests, created, state = server(tmp_path, monkeypatch)
-    context = {"request_id": "bad-receipt", "mode": "code"}
-    create().invoke(user_id=7, message="修复登录问题", context=context)
+    context = {"request_id": f"bad-receipt-{field}", "mode": "code"}
+    first = approved(create(), context)
     state["available"] = True
     state["mutate"] = lambda value: value[
         "request" if field in {"client_request_id", "payload_sha256"} else "subtask"
     ].update({field: "unrelated"})
-    result = create().invoke(user_id=7, message="修复登录问题", context=context)
+    result = create().read_dispatch_receipt(
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+    )
     assert result["dispatch"]["status"] == "dispatch_unknown"
     assert not result["dispatch"]["accepted"]
     assert len(created) == requests.count(("POST", "para.test", "/api/tasks")) == 1
-    original = Path(result["dispatch"]["outbox_path"]).read_bytes()
+    original = Path(first["dispatch"]["outbox_path"]).read_bytes()
     observed = create().read_dispatch_receipt(
-        user_id=7, request_id=context["request_id"], task_id=""
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
     )
     assert observed["dispatch"]["status"] == "dispatch_unknown"
     assert observed["dispatch"]["reconciliation_required"] is True
-    assert Path(result["dispatch"]["outbox_path"]).read_bytes() == original
+    assert Path(first["dispatch"]["outbox_path"]).read_bytes() == original
     assert len(created) == requests.count(("POST", "para.test", "/api/tasks")) == 1
 
 
-def test_another_local_user_cannot_reconcile_original_request(tmp_path, monkeypatch):
+def test_another_local_user_cannot_reconcile_original_request(
+    tmp_path, monkeypatch, approved, core
+):
     create, requests, _, state = server(tmp_path, monkeypatch)
-    create().invoke(
-        user_id=7, message="修复登录问题", context={"request_id": "owner-bound", "mode": "code"}
-    )
+    initial = approved(create(), {"request_id": "owner-bound", "mode": "code"})
+    assert initial["dispatch"]["status"] == "dispatch_unknown"
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 1
     state["available"] = True
     before = len(requests)
-    assert create().read_dispatch_receipt(user_id=8, request_id="owner-bound", task_id="") is None
+    assert (
+        create().read_dispatch_receipt(
+            user_id=core.actor.user_id + 1, request_id="owner-bound", task_id=""
+        )
+        is None
+    )
     assert len(requests) == before
 
 
 @pytest.mark.parametrize("version", [None, 0, 2, True, "1"])
 def test_old_server_is_blocked_before_dispatch_and_can_resume_after_upgrade(
-    tmp_path, monkeypatch, version
+    tmp_path, monkeypatch, version, approved
 ):
     create, requests = _service(tmp_path, monkeypatch, _ack, recovery_version=version)
-    context = {"request_id": "requires-server-contract", "mode": "code"}
-    result = create().invoke(user_id=7, message="修复登录问题", context=context)
-    assert result["dispatch"]["status"] == "dispatch_error"
-    assert result["dispatch"]["queued"] is False
-    assert result["dispatch"]["reason"] == "para_original_request_recovery_unavailable"
-    assert not any(method == "POST" for method, _, _ in requests)
-    upgraded, upgraded_requests = _service(tmp_path, monkeypatch, _ack)
-    resumed = upgraded().invoke(user_id=7, message="修复登录问题", context=context)
-    assert resumed["dispatch"]["accepted"] is True
-    assert upgraded_requests.count(("POST", "para.test", "/api/tasks")) == 1
+    context = {"request_id": f"requires-{type(version).__name__}-{version}", "mode": "code"}
+
+    def upgrade_in_approved_attempt(result, bound):
+        assert result["dispatch"]["status"] == "dispatch_error"
+        assert result["dispatch"]["queued"] is False
+        assert result["dispatch"]["reason"] == "para_original_request_recovery_unavailable"
+        assert not any(method == "POST" for method, _, _ in requests)
+        upgraded, upgraded_requests = _service(tmp_path, monkeypatch, _ack)
+        resumed = upgraded()._invoke_native(**bound)
+        assert resumed["dispatch"]["accepted"] is True
+        assert upgraded_requests.count(("POST", "para.test", "/api/tasks")) == 1
+        return resumed
+
+    assert approved(create(), context, on_native_return=upgrade_in_approved_attempt)["dispatch"][
+        "accepted"
+    ]
 
 
 @pytest.mark.parametrize("field", ["client_request_id", "payload_sha256", "task_id", "device_id"])
-def test_first_post_must_return_bound_original_receipt(tmp_path, monkeypatch, field):
+def test_first_post_must_return_bound_original_receipt(
+    tmp_path, monkeypatch, field, approved, core
+):
     def submit(request):
         value = _ack(request).json()
         value["request" if field in {"client_request_id", "payload_sha256"} else "subtask"][
@@ -196,15 +258,20 @@ def test_first_post_must_return_bound_original_receipt(tmp_path, monkeypatch, fi
         return httpx.Response(200, json=value)
 
     create, requests = _service(tmp_path, monkeypatch, submit)
-    context = {"request_id": "bad-initial-ack", "mode": "code"}
-    for _ in range(2):
-        result = create().invoke(user_id=7, message="修复登录问题", context=context)
+    context = {"request_id": f"bad-initial-ack-{field}", "mode": "code"}
+    original = approved(create(), context)
+    observed = create().read_dispatch_receipt(
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+    )
+    for result in (original, observed):
         assert result["dispatch"]["status"] == "dispatch_unknown"
         assert not result["dispatch"]["accepted"]
     assert requests.count(("POST", "para.test", "/api/tasks")) == 1
 
 
-def test_restart_after_last_device_ack_only_finalizes_original_receipt(tmp_path, monkeypatch):
+def test_restart_after_last_device_ack_only_finalizes_original_receipt(
+    tmp_path, monkeypatch, approved, core
+):
     create, requests = _service(tmp_path, monkeypatch, _ack)
     first = create()
     persist = first._dispatching._persist_receipt
@@ -217,8 +284,10 @@ def test_restart_after_last_device_ack_only_finalizes_original_receipt(tmp_path,
     monkeypatch.setattr(first._dispatching, "_persist_receipt", stop_before_accepted)
     context = {"request_id": "last-ack-saved", "mode": "code"}
     with pytest.raises(SystemExit):
-        first.invoke(user_id=7, message="修复登录问题", context=context)
-    resumed = create().invoke(user_id=7, message="修复登录问题", context=context)
+        approved(first, context)
+    resumed = create().read_dispatch_receipt(
+        user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+    )
     assert resumed["dispatch"]["accepted"] is True
     assert resumed["dispatch"]["devices"][0]["subtask_id"] == "sub-1"
     assert requests.count(("POST", "para.test", "/api/tasks")) == 1
