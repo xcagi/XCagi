@@ -587,7 +587,7 @@ def test_canonical_cron_terminal_read_unlocks_without_starting_next_occurrence(c
     same = case.invoke()["result"]
     assert same["run_id"] == first["run_id"]
     scheduler._jobs["daily-orchestrator"].next_run_at += timedelta(days=1)
-    following = case.invoke()["result"]
+    following = case.invoke(source="cron")["result"]
     assert following["run_id"] != first["run_id"]
     assert following["task_id"] == first["task_id"]
     with case.actor.factory() as db:
@@ -742,7 +742,7 @@ def test_cron_terminal_label_cannot_hide_unresolved_original_evidence(canonical_
             body["effects"] = ["unconfirmed-original-effect"]
             book.put("agent", str(case.actor.tenant_id), first["run_id"], body)
     scheduler._jobs["daily-orchestrator"].next_run_at += timedelta(days=1)
-    replay = case.invoke()["result"]
+    replay = case.invoke(source="cron")["result"]
     assert replay["run_id"] == first["run_id"] and replay["deduplicated"] is True
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 1
@@ -865,3 +865,29 @@ def test_unregistered_cron_is_visible(canonical_cron):
     assert listed["registration_required"] is True
     result = scheduler.run_employee_cron_job("daily-orchestrator", source="cron")
     assert result["error_code"] == "employee_cron_registration_required"
+
+
+def test_explicit_cron_registration_without_run_and_revocation(canonical_cron):
+    from datetime import timedelta
+    from app.db.models.agent import AgentRunRecord
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    registered = scheduler.set_employee_cron_registration(
+        job.job_id, enabled=True, runtime_context=case.actor.context,
+    )
+    assert registered["success"], registered
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["registration_enabled"] is True and not listed["registration_required"]
+    job.next_run_at += timedelta(days=1)
+    tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert tick["registered_scopes"] == 1 and tick["admitted"], tick
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
+    assert scheduler.set_employee_cron_registration(
+        job.job_id, enabled=False, runtime_context=case.actor.context,
+    )["success"]
+    tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert tick["registered_scopes"] == 0

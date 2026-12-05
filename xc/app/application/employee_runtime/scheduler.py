@@ -252,7 +252,9 @@ def get_employee_cron_jobs(
         return [job.to_dict() for job in jobs]
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.employee_runtime.scheduler_canonical import occurrence_stats, read_occurrence
+    from app.application.employee_runtime.scheduler_canonical import (
+        occurrence_stats, read_occurrence, registration_enabled,
+    )
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
     repository = get_agent_run_repository()
@@ -261,6 +263,7 @@ def get_employee_cron_jobs(
     result = []
     for job in jobs:
         original = read_occurrence(job, runtime_context, repository)
+        registered = registration_enabled(job, runtime_context, repository)
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
             job.runs_total = stats["runs_total"]
@@ -282,10 +285,33 @@ def get_employee_cron_jobs(
                 job.next_run_at = None
         result.append({
             **job.to_dict(),
-            "registration_required": original is None and job.enabled,
+            "registration_required": registered is not True and original is None and job.enabled,
+            "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
         })
     return result
+
+
+def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any]) -> dict[str, Any]:
+    """Explicitly enroll or revoke an owner's daily schedule without running it."""
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler_canonical import set_registration
+
+    with _lock:
+        _ensure_jobs_locked()
+        job = _jobs.get(job_id)
+        if job is None:
+            return {"success": False, "error_code": "unknown_employee_cron_job"}
+        repository = get_agent_run_repository()
+    if not isinstance(repository, SQLAlchemyAgentRunRepository):
+        return {"success": False, "error_code": "employee_cron_storage_required"}
+    try:
+        set_registration(job, runtime_context, enabled=enabled, repository=repository)
+    except UnifiedTaskConflictError as exc:
+        return {"success": False, "error_code": "employee_cron_scope_conflict", "message": str(exc)}
+    return {"success": True, "job_id": job_id, "registration_enabled": enabled}
 
 
 def get_employee_scheduler_status() -> dict[str, Any]:

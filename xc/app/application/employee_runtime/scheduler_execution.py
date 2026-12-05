@@ -151,6 +151,7 @@ def _execute_job_task(
             scheduled_for=scheduled_for,
             repository=repository,
             queue=queue,
+            automatic=source == "cron",
         )
         return (
             bool(result["success"]),
