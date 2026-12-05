@@ -1,6 +1,7 @@
 import { app, crashReporter, dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
   downloadUpdate,
   isForceUpgradeRequired,
@@ -112,6 +113,23 @@ function readSessionLifetime(userData: string): Partial<SessionLifetime> | null 
   }
 }
 
+// Diagnostic state is not a business/rollback receipt. Its failure must not abort startup or shutdown.
+function writeSessionLifetime(userData: string, next: SessionLifetime, writeLog: WriteLog): boolean {
+  const target = sessionLifetimePath(userData)
+  const temporary = `${target}.${randomUUID()}.tmp`
+  try {
+    fs.mkdirSync(userData, { recursive: true })
+    fs.writeFileSync(temporary, JSON.stringify(next), { flag: 'wx' })
+    fs.renameSync(temporary, target)
+    return true
+  } catch (error) {
+    writeLog(`[shutdown] marker failed phase=${next.clean ? 'exit' : 'start'}: ${error instanceof Error ? error.message : String(error)}\n`)
+    return false
+  } finally {
+    try { fs.unlinkSync(temporary) } catch { /* file already renamed or not created */ }
+  }
+}
+
 /** 启动时如果上次没有干净退出标记，把异常退出写进桌面日志。SIGKILL 只能在下次启动发现。 */
 export function recordDesktopProcessStart(userData: string, writeLog: WriteLog): void {
   const previous = readSessionLifetime(userData)
@@ -125,8 +143,7 @@ export function recordDesktopProcessStart(userData: string, writeLog: WriteLog):
     startedAt: new Date().toISOString(),
     clean: false,
   }
-  fs.mkdirSync(userData, { recursive: true })
-  fs.writeFileSync(sessionLifetimePath(userData), JSON.stringify(next))
+  writeSessionLifetime(userData, next, writeLog)
 }
 
 /** 正常退出或已捕获的信号。已有更具体原因时，before-quit 不再覆盖。 */
@@ -142,9 +159,7 @@ export function recordDesktopCleanExit(userData: string, reason: string, writeLo
     clean: true,
     reason,
   }
-  fs.mkdirSync(userData, { recursive: true })
-  fs.writeFileSync(sessionLifetimePath(userData), JSON.stringify(next))
-  writeLog(`[shutdown] reason=${reason}\n`)
+  if (writeSessionLifetime(userData, next, writeLog)) writeLog(`[shutdown] reason=${reason}\n`)
 }
 
 export function initializeLocalCrashReporting(options: CrashReportingOptions): void {

@@ -91,6 +91,19 @@ def record_installed_delivery(
         )
 
 
+async def wait_to_record_installed_delivery(**grant: Any) -> str:
+    """Let an ongoing receipt refresh finish before persisting the installation grant."""
+    try:
+        async with asyncio.timeout(60):
+            while True:
+                try:
+                    return await asyncio.to_thread(record_installed_delivery, **grant)
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+    except TimeoutError as exc:
+        raise HTTPException(503, "Delivery receipts are busy", headers={"Retry-After": "1"}) from exc
+
+
 def _record_delivery_grant(
     *,
     directory: Path,

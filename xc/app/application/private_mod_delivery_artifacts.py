@@ -185,19 +185,6 @@ async def install_custom_delivery_artifact(
                 or not probe.get("case_id")
             ):
                 raise ValueError("员工交付必须使用账号专属、带业务探针的签名 RuntimeMod")
-        from app.application.mod_delivery_receipt_outbox import record_installed_delivery
-
-        def persist_grant() -> str:
-            return record_installed_delivery(
-                owner=owner_scope,
-                ticket_id=ticket_id,
-                artifact_kind=kind,
-                artifact_id=artifact_id,
-                version=installed_version,
-                package_sha256=package_sha256,
-                receipt_token=receipt_token,
-            )
-
         from app.infrastructure.mods.mod_manager import get_mod_manager
         from app.infrastructure.mods.package import ModPackage
 
@@ -211,7 +198,17 @@ async def install_custom_delivery_artifact(
             raise RuntimeError("定制产物版本与下载凭证不匹配")
         # Persist the grant before mutation; the sender separately verifies
         # the actual installation, including recovery after process death.
-        receipt_id = persist_grant()
+        from app.application.mod_delivery_receipt_outbox import wait_to_record_installed_delivery
+
+        receipt_id = await wait_to_record_installed_delivery(
+            owner=owner_scope,
+            ticket_id=ticket_id,
+            artifact_kind=kind,
+            artifact_id=artifact_id,
+            version=installed_version,
+            package_sha256=package_sha256,
+            receipt_token=receipt_token,
+        )
         ok, message, metadata = get_mod_manager().install_mod_package(
             str(tmp_path), verify_signature=True, activate=True, owner_scope=owner_scope
         )
@@ -366,9 +363,9 @@ async def update_private_mod_from_library(
         if require_account_scope and manifest.get("scope") != "account":
             raise ValueError("自动私有交付只能安装声明账号作用域的签名包")
 
-        from app.application.mod_delivery_receipt_outbox import record_installed_delivery
+        from app.application.mod_delivery_receipt_outbox import wait_to_record_installed_delivery
 
-        receipt_id = record_installed_delivery(
+        receipt_id = await wait_to_record_installed_delivery(
             owner=owner_scope,
             ticket_id=ticket_id,
             artifact_kind="module",

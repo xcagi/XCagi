@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -529,3 +530,39 @@ async def test_legacy_global_employee_grant_does_not_claim_installation(pending,
     assert saved["last_error"] == "private_employee_runtime_mod_required"
     assert saved["payload"] == row["payload"]
     assert saved["installed_reported"] is False
+
+
+@pytest.mark.asyncio
+async def test_install_waits_for_receipt_refresh_lock(pending, monkeypatch):
+    from app.infrastructure.mods.state_lock import state_lock
+
+    _, root = pending
+    directory = next(root.glob("mod-delivery-receipts/*"))
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    record = outbox.record_installed_delivery
+
+    def observed_record(**grant):
+        try:
+            return record(**grant)
+        except BlockingIOError:
+            loop.call_soon_threadsafe(attempted.set)
+            raise
+
+    monkeypatch.setattr(outbox, "record_installed_delivery", observed_record)
+    with state_lock(directory):
+        install = asyncio.create_task(
+            outbox.wait_to_record_installed_delivery(
+                owner="tenant:1",
+                ticket_id=10,
+                artifact_kind="module",
+                artifact_id="new-mod",
+                version="1.0",
+                package_sha256="d" * 64,
+                receipt_token="new-grant-token",
+            )
+        )
+        await asyncio.wait_for(attempted.wait(), timeout=5)
+        assert not install.done()
+    identity = await asyncio.wait_for(install, timeout=5)
+    assert json.loads((directory / (identity + ".json")).read_text())["ticket_id"] == 10
