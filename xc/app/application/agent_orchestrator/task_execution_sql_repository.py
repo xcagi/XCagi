@@ -19,6 +19,7 @@ from app.application.agent_orchestrator.task_execution_models import (
     _deadline,
     _same_execution_run,
     approval_deadline_elapsed,
+    approval_request_time,
 )
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.adapters import (
@@ -72,8 +73,10 @@ def expire_sql_approvals(
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     for record in rows:
         body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
-        started = str(body.get("approval_requested_at") or record.updated_at or "")
-        if not approval_deadline_elapsed(started, current, timeout_seconds):
+        started = approval_request_time(body, record.updated_at)
+        if not approval_deadline_elapsed(
+            started, current, timeout_seconds, expiry_scan=candidate is None
+        ):
             continue
         elapsed = True
         # Xiaox parents park on delegated receipts, clarification or a
@@ -487,28 +490,26 @@ class SQLAlchemyTaskExecutionRepository:
                         ).get("effects")
                         or []
                     )
-                    if effects:
-                        import json
-
+                    if effects and has_runs:
                         from app.application.agent_orchestrator.elt_checkpoint_recovery import (
                             checkpoint_step,
                         )
                         from app.application.agent_orchestrator.resume_transaction import (
                             unresolved_effects,
                         )
-                        from app.application.agent_orchestrator.run_models import (
-                            agent_run_from_dict,
+                        from app.application.agent_orchestrator.run_record_mapping import (
+                            _record_to_run,
                         )
-                        from app.db.models.agent import AgentRunRecord
 
                         saved = db.get(AgentRunRecord, candidate.run_id)
-                        if saved is not None:
-                            run = agent_run_from_dict(json.loads(saved.payload_json))
-                            effects = unresolved_effects(
-                                db,
-                                run,
-                                clear_confirmed=True,
-                            )
+                        run = _record_to_run(saved) if saved is not None else None
+                        if (
+                            run is not None
+                            and _same_execution_run(run, candidate)
+                            and saved.user_id == run.user_id
+                            and saved.status == run.status
+                        ):
+                            effects = unresolved_effects(db, run, clear_confirmed=True)
                             approved = checkpoint_step(run)
                             if approved is not None and set(effects) <= {approved.step_id}:
                                 # Let only the exact native router reconcile. The
@@ -931,7 +932,7 @@ class SQLAlchemyTaskExecutionRepository:
         # existing pause or block, while refusing an overdue approval.
         if record.state in {"paused", "blocked"}:
             body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
-            started = str(body.get("approval_requested_at") or record.updated_at or "")
+            started = approval_request_time(body, record.updated_at)
             return approval_deadline_elapsed(started, current, self._approval_timeout_seconds)
         return False
 

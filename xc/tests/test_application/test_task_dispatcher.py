@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -1389,6 +1390,73 @@ def test_used_legacy_child_without_intervals_cannot_refill_or_double_charge_pare
     assert again.metadata["active_budget"]["legacy_reserved_seconds"] == 23.0
     assert runtime_time_remaining(again.run, again.metadata, verification=True) == 6.0
     assert [call.to_dict() for call in reopened.get(child.run_id).tool_calls] == calls
+
+
+@pytest.mark.parametrize("concurrent_action", ["start", "stop"])
+def test_dispatcher_serializes_coordinator_startup(monkeypatch, concurrent_action):
+    dispatcher = AgentTaskDispatcher(
+        run_repository=InMemoryAgentRunRepository(),
+        execution_repository=InMemoryTaskExecutionRepository(),
+    )
+    entered, release, attempting = (threading.Event() for _ in range(3))
+    launches = []
+    original_start = threading.Thread.start
+
+    def delayed_start(thread):
+        if thread.name == f"{dispatcher.instance_id}-coordinator":
+            launches.append(thread)
+            if len(launches) == 1:
+                entered.set()
+                assert release.wait(5)
+        original_start(thread)
+
+    def invoke_concurrently():
+        attempting.set()
+        getattr(dispatcher, concurrent_action)()
+
+    monkeypatch.setattr(threading.Thread, "start", delayed_start)
+    monkeypatch.setattr(dispatcher, "_dispatch_available", lambda: None)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            first = callers.submit(dispatcher.start)
+            assert entered.wait(3)
+            second = callers.submit(invoke_concurrently)
+            try:
+                assert attempting.wait(3)
+                with pytest.raises(TimeoutError):
+                    second.result(timeout=0.1)
+            finally:
+                release.set()
+            first.result(timeout=3)
+            second.result(timeout=3)
+        assert len(launches) == 1
+        assert dispatcher.snapshot()["running"] is (concurrent_action == "start")
+    finally:
+        release.set()
+        dispatcher.stop()
+    assert all(not thread.is_alive() for thread in launches)
+
+
+def test_dispatcher_retries_start_after_thread_creation_fails(monkeypatch):
+    dispatcher = AgentTaskDispatcher(
+        run_repository=InMemoryAgentRunRepository(),
+        execution_repository=InMemoryTaskExecutionRepository(),
+    )
+
+    def fail_start(thread):
+        raise RuntimeError("thread capacity exhausted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_start)
+        with pytest.raises(RuntimeError, match="thread capacity exhausted"):
+            dispatcher.start()
+    dispatcher.stop()
+    monkeypatch.setattr(dispatcher, "_dispatch_available", lambda: None)
+    try:
+        dispatcher.start()
+        assert dispatcher.snapshot()["running"]
+    finally:
+        dispatcher.stop()
 
 
 def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch):

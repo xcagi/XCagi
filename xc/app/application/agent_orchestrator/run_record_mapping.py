@@ -12,7 +12,6 @@ from app.application.agent_orchestrator.task_models import (
     agent_task_from_dict,
     task_control_from_dict,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +60,12 @@ def _command_record_to_model(record) -> TaskControlCommand:
 
 
 def _record_to_run(record) -> AgentRun | None:
+    payload = record.payload_json
+    identity = record.run_id
     try:
-        data = json.loads(record.payload_json or "{}")
-        if isinstance(data, dict):
+        data = json.loads(payload)
+        if identity and isinstance(data, dict) and data.get("run_id") == identity:
             return agent_run_from_dict(data)
-    except RECOVERABLE_ERRORS as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         logger.warning("agent run payload invalid: %s", exc)
     return None

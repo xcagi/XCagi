@@ -20,14 +20,12 @@
 后端使用 Python 3.11.5+，以 [pyproject.toml](../pyproject.toml) 为准。前端 Node.js 范围由 [frontend/package.json](../frontend/package.json) 的 `engines` 定义；当前支持 `^22.22.2 || ^24.15.0 || >=26.0.0`。同时开发前端与桌面壳时，需满足两者的依赖要求。
 
 ```bash
-git clone https://github.com/42433422/XCMAX.git
-cd XCMAX/FHD
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -c ops/deploy/requirements-server-api.lock.txt -r requirements-server-api.txt -e ".[server-api]"
+git clone https://github.com/xcagi/XCagi.git
+cd XCagi/xc
+uv sync --locked --python 3.12 --extra server-api --extra dev
 ```
 
-Windows 可使用 `py -3.11 -m venv .venv` 创建环境，并在 PowerShell 中运行 `.venv\Scripts\Activate.ps1`。
+上述命令使用 Git 和 uv；在 Windows 的 PowerShell 中也从同一仓库进入 `XCagi/xc`。后续用 `uv run --no-sync` 调用刚安装的项目环境。
 
 此安装入口包含固定版本的 Agent SDK/CLI。实际模型任务还需要有效的模型配置与真实运行资格，见 [固定本地 Agent 执行器](../README.md#固定本地-agent-执行器)。
 
@@ -49,7 +47,7 @@ cd ..
 在 `xc/` 下运行，将占位路径替换为**本次测试独用的绝对路径**：
 
 ```bash
-python XCAGI/run.py --desktop --headless --host 127.0.0.1 --port 17500 --data-dir "<独立测试数据目录绝对路径>"
+uv run --no-sync python XCAGI/run.py --desktop --headless --host 127.0.0.1 --port 17500 --data-dir "<独立测试数据目录绝对路径>"
 ```
 
 桌面模式在指定目录使用本地 SQLite，并在启动时完成迁移。浏览器打开 `http://127.0.0.1:17500/`，检查 `http://127.0.0.1:17500/api/desktop/status` 中的 `storageMode` 为 `local_sqlite`，然后按上面的首次使用流程登录。此方式启动后端和网页，不会创建 Electron 窗口。
