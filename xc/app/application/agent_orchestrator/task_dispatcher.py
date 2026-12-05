@@ -226,7 +226,10 @@ class AgentTaskDispatcher:
             "max_workers": self._max_workers,
             "active_count": len(active),
             "active": active,
-            "running": bool(self._coordinator and self._coordinator.is_alive()),
+            "running": bool(
+                self._coordinator and self._coordinator.is_alive() and not self._stop.is_set()
+            ),
+            "draining": self._stop.is_set() and bool(active),
             "recovery_observers": recovery,
             "recovery_readbacks": len(self._recovery_reads),
             "feedback": {
@@ -238,9 +241,13 @@ class AgentTaskDispatcher:
         }
 
     def _run_loop(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop.is_set() or self._active_count():
             try:
-                self._dispatch_available()
+                if self._stop.is_set():
+                    # Keep admitted workers alive until their execution completes.
+                    self._prune_and_heartbeat()
+                else:
+                    self._dispatch_available()
             except RECOVERABLE_ERRORS:
                 # Database startup, migration, or a transient outage must not
                 # escape the daemon thread as an unhandled exception.
@@ -718,17 +725,15 @@ class AgentTaskDispatcher:
                 continue
             if now - item.last_heartbeat < self._heartbeat_seconds:
                 continue
-            renewed = self._execution_repo.heartbeat(
+            self._execution_repo.heartbeat(
                 run_id,
                 item.owner_id,
                 execution_count=item.execution.execution_count,
                 lease_seconds=self._lease_seconds,
             )
-            if renewed:
-                with self._active_lock:
-                    current = self._active.get(run_id)
-                    if current is item:
-                        current.last_heartbeat = now
+            with self._active_lock:
+                if self._active.get(run_id) is item:
+                    item.last_heartbeat = now
 
     def _execute_claim(self, execution: AgentTaskExecution, owner_id: str) -> None:
         from contextlib import nullcontext
