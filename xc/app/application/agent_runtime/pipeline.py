@@ -4,19 +4,18 @@
 - ``recall_knowledge_context``：Xiaox 原目标准备阶段的授权知识库召回
 - ``meter_llm_call`` / ``completion_usage``：保留的单次认知调用、
   其它此前绕过计费的 LLM 调用点（计费不受开关限制，始终生效）
-- ``remember_run_outcome``：agent_orchestrator 终态（completed/failed）回写记忆
+- ``record_run_outcome``：原会话回执与受治理的 MemoryV2 终态候选分别记录
 
 约定：
-- 记忆/RAG hooks 由 ``XCAGI_AGENT_RUNTIME_HOOKS`` 灰度门控（默认关，显式 on 开启）；
-- 记忆读写是尽力而为的旁路——任何后端不可用都降级为空结果并记 debug 日志，
-  绝不让主链路因旁路失败而中断（与 ``employee_runtime.memory`` 同一约定）。
+- 编排器由 ``XCAGI_AGENT_RUNTIME_HOOKS`` 启用终态回写，采集还需满足任务与全局设置。
+- 会话、待审候选和已确认记忆分别返回处理状态。回写失败不改变原业务结果。
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import uuid
+import re
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -26,7 +25,6 @@ logger = logging.getLogger(__name__)
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 _SHORT_TERM_MAX_CHARS = 4000
-_LONG_TERM_MAX_CHARS = 600
 
 
 def agent_runtime_hooks_enabled() -> bool:
@@ -38,6 +36,13 @@ def agent_runtime_hooks_enabled() -> bool:
     """
     raw = str(os.environ.get("XCAGI_AGENT_RUNTIME_HOOKS", "")).strip().lower()
     return raw in _ON_VALUES
+
+
+def memory_capture_enabled(context: dict[str, Any]) -> bool:
+    return context.get("memory_capture_enabled") is not False and (
+        (os.environ.get("XCAGI_MEMORY_CAPTURE") or "1").strip().lower()
+        not in {"0", "false", "off", "no"}
+    )
 
 
 def recall_knowledge_context(
@@ -163,6 +168,195 @@ def meter_llm_call(
         return None
 
 
+def _terminal_candidate(
+    owner: str, metadata: dict[str, Any], feedback_id: str, tool_calls: tuple[tuple[str, str], ...]
+) -> dict[str, Any]:
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+    from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
+
+    key = f"agent_run:{feedback_id}"
+    authority = get_user_memory_service()
+    # As in enterprise outcome observation, replay must respect the original
+    # review even if the host tool registry or the owner's corrected key changes.
+    with authority._store.transaction():
+        for record in authority.list_memories(owner):
+            revisions = [row.get("previous") or {} for row in record.get("history") or []]
+            originals = [row for row in revisions if row.get("key") == key]
+            if record.get("key") != key and not originals:
+                continue
+            if record.get("source") != "workflow_observation":
+                return {"success": False, "error_code": "memory_source_conflict"}
+            if record.get("status") == "deleted" or any(
+                row.get("fingerprint") != record.get("fingerprint") for row in originals
+            ):
+                return {"success": True, "created": False}
+            return {"success": True, "created": False, "candidate": record}
+
+        catalogue = build_tool_specs_v2() if tool_calls else {}
+        actions = [
+            f"{tool_id}.{action}"
+            for tool_id, action in dict.fromkeys(tool_calls)
+            if (tool_id, action) in catalogue
+        ]
+        status = metadata.get("status")
+        verification = metadata.get("verification_status")
+        evidence_sha256 = str(metadata.get("evidence_sha256") or "")
+        # Model output, task text, ERP fields and errors belong to their original
+        # authority. Only the host action names and receipt references are recallable.
+        return authority.propose_memory_candidate(
+            owner,
+            "episodic",
+            key,
+            {
+                "actions": actions,
+                "status": status if status in AGENT_TERMINAL_STATES else "unknown",
+                "verification_status": verification
+                if verification
+                in {
+                    "verified",
+                    "failed",
+                    "inconclusive",
+                    "pending",
+                    "not_required",
+                }
+                else "not_verified",
+            },
+            source="workflow_observation",
+            evidence=[
+                {
+                    "source": "run_ledger",
+                    "feedback_id": feedback_id,
+                    "run_sha256": canonical_hash(metadata["run_id"]),
+                    "task_sha256": canonical_hash(
+                        [
+                            metadata.get("root_run_id"),
+                            metadata.get("task_id"),
+                            metadata.get("turn_id"),
+                        ]
+                    ),
+                    **(
+                        {"evidence_sha256": evidence_sha256}
+                        if re.fullmatch(r"[0-9a-f]{64}", evidence_sha256)
+                        else {}
+                    ),
+                }
+            ],
+        )
+
+
+def record_run_outcome(
+    *,
+    user_id: str,
+    task: str,
+    summary: str,
+    success: bool,
+    session_id: str,
+    metadata: dict[str, Any],
+    context: dict[str, Any],
+    tool_calls: tuple[tuple[str, str], ...] = (),
+) -> dict[str, Any]:
+    """Record the transcript and submit an observed candidate for MemoryV2 review."""
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_task_context import scoped_conversation_user_id
+    from app.application.ai_chat.conversation_history import (
+        _storage_safe,
+        authorized_memory_context,
+    )
+
+    receipt: dict[str, Any] = {
+        "memory_status": "skipped",
+        "remembered": False,
+        "conversation_status": "skipped",
+    }
+    if not memory_capture_enabled(context):
+        return {**receipt, "reason": "memory_capture_disabled"}
+    run_id = str(metadata.get("run_id") or "")
+    feedback_id = str(metadata.get("feedback_id") or "")
+    if not run_id or not feedback_id or not (task or summary):
+        return {**receipt, "reason": "terminal_receipt_missing"}
+    if not re.fullmatch(r"[0-9a-f]{64}", feedback_id):
+        feedback_id = canonical_hash(feedback_id)
+    conversation_id = context.get("conversation_id") or context.get("session_id")
+    context = {**context, "conversation_id": conversation_id or run_id}
+    conversation_owner = scoped_conversation_user_id(user_id, context)
+    if (
+        user_id not in {str(context.get("user_id") or ""), conversation_owner}
+        or (session_id and session_id != conversation_id)
+        or (context.get("session_id") and context["session_id"] != session_id)
+    ):
+        return {**receipt, "reason": "memory_owner_unavailable"}
+    try:
+        authorized = authorized_memory_context(conversation_owner, context, write=True)
+    except RECOVERABLE_ERRORS:
+        return {**receipt, "memory_status": "unavailable", "reason": "memory_authority_unavailable"}
+    if authorized is None:
+        return {**receipt, "reason": "memory_owner_unavailable"}
+
+    if session_id:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.domain.shared_services.conversation_service import (
+            ConversationRevisionError,
+            ConversationService,
+        )
+
+        try:
+            serialized = json_dumps_safe(_storage_safe({"kind": "agent_run", **metadata}))
+            messages = [
+                {
+                    "role": role,
+                    "content": _storage_safe(str(content))[:_SHORT_TERM_MAX_CHARS],
+                    "metadata": serialized,
+                    "idempotency_key": f"agent-feedback:{feedback_id}:{suffix}",
+                }
+                for role, content, suffix in (
+                    ("user", task, "task"),
+                    ("assistant", summary, "result"),
+                )
+                if content
+            ]
+            ConversationService().save_turn(
+                session_id=session_id, user_id=str(context["user_id"]), messages=messages
+            )
+            receipt["conversation_status"] = "written"
+        except (PermissionError, ConversationRevisionError):
+            return {
+                **receipt,
+                "conversation_status": "denied",
+                "reason": "conversation_binding_denied",
+            }
+        except (SQLAlchemyError, *RECOVERABLE_ERRORS):
+            receipt["conversation_status"] = "unavailable"
+            logger.debug("Terminal conversation receipt unavailable", exc_info=True)
+
+    try:
+        if authorized_memory_context(conversation_owner, context, write=True) != authorized:
+            return {**receipt, "reason": "memory_owner_unavailable"}
+        result = _terminal_candidate(authorized[0], metadata, feedback_id, tool_calls)
+        if not result.get("success"):
+            return {
+                **receipt,
+                "memory_status": "unavailable",
+                "reason": result.get("error_code") or "memory_write_unconfirmed",
+            }
+        record = result.get("candidate") or {}
+        if not record and result.get("created") is False:
+            return {**receipt, "memory_status": "withdrawn"}
+        status = record.get("status")
+        if status in {"pending", "active", "rejected"} and record.get("memory_id"):
+            return {
+                **receipt,
+                "memory_status": status,
+                "memory_id": record["memory_id"],
+                "remembered": status == "active",
+            }
+    except RECOVERABLE_ERRORS:
+        logger.debug("Terminal memory candidate unavailable", exc_info=True)
+    return {**receipt, "memory_status": "unavailable", "reason": "memory_write_unconfirmed"}
+
+
 def remember_run_outcome(
     *,
     user_id: str,
@@ -171,124 +365,22 @@ def remember_run_outcome(
     success: bool = True,
     session_id: str = "",
     metadata: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> bool:
-    """run 终态记忆回写：短期会话 SQL + 长期用户向量（与 planner 召回同命名空间）。
-
-    长期内容形如 ``[agent_run] status=...; task=...; outcome=...``，命名空间为
-    ``user_id``（planner 的 ``UserMemoryRag.query(user_id=...)`` 可召回）。
-    全部 best-effort：任一后端失败只降级，返回整体是否至少写入一条。
-    """
-    task_text = str(task or "").strip()
-    summary_text = str(summary or "").strip()
-    if not task_text and not summary_text:
-        return False
-    wrote = False
-    meta = json_dumps_safe({"kind": "agent_run", **(metadata or {})})
-    sid = str(session_id or "").strip()
-    if sid:
-        wrote = (
-            _remember_short_term(
-                session_id=sid,
-                user_id=str(user_id or ""),
-                task=task_text,
-                summary=summary_text,
-                metadata_json=meta,
-                feedback_id=str((metadata or {}).get("feedback_id") or ""),
-            )
-            or wrote
-        )
-    wrote = (
-        _remember_long_term(
-            user_id=str(user_id or ""),
-            task=task_text,
-            summary=summary_text,
-            success=success,
-            extra_metadata=dict(metadata or {}),
-        )
-        or wrote
+    """Compatibility API returning whether either authorized write was acknowledged."""
+    receipt = record_run_outcome(
+        user_id=user_id,
+        task=task,
+        summary=summary,
+        success=success,
+        session_id=session_id,
+        metadata=metadata or {},
+        context=context or {},
     )
-    return wrote
-
-
-def _remember_short_term(
-    *,
-    session_id: str,
-    user_id: str,
-    task: str,
-    summary: str,
-    metadata_json: str,
-    feedback_id: str = "",
-) -> bool:
-    try:
-        from app.domain.shared_services.conversation_service import ConversationService
-
-        svc = ConversationService()
-        if task:
-            svc.save_message(
-                session_id,
-                user_id,
-                "user",
-                task[:_SHORT_TERM_MAX_CHARS],
-                metadata=metadata_json,
-                idempotency_key=f"agent-feedback:{feedback_id}:task" if feedback_id else "",
-            )
-        if summary:
-            svc.save_message(
-                session_id,
-                user_id,
-                "assistant",
-                summary[:_SHORT_TERM_MAX_CHARS],
-                metadata=metadata_json,
-                idempotency_key=f"agent-feedback:{feedback_id}:result" if feedback_id else "",
-            )
-        return True
-    except RECOVERABLE_ERRORS:
-        logger.debug("short-term remember skipped", exc_info=True)
-        return False
-
-
-def _remember_long_term(
-    *,
-    user_id: str,
-    task: str,
-    summary: str,
-    success: bool,
-    extra_metadata: dict[str, Any],
-) -> bool:
-    if not str(user_id or "").strip():
-        return False
-    content = (
-        f"[agent_run] status={extra_metadata.get('status') or ('completed' if success else 'failed')}; "
-        f"task={task[:200]}; outcome={summary[:_LONG_TERM_MAX_CHARS]}"
-    )
-    try:
-        from app.application.user_memory_vector_app_service import (
-            UserMemoryVectorChunk,
-            get_user_memory_vector_ingest_app_service,
-        )
-
-        chunk = UserMemoryVectorChunk(
-            chunk_id=("agent-feedback:" + str(extra_metadata["feedback_id"]))
-            if extra_metadata.get("feedback_id")
-            else uuid.uuid4().hex,
-            content=content,
-            metadata={
-                "source": "agent_runtime",
-                "success": bool(success),
-                **{
-                    k: v
-                    for k, v in extra_metadata.items()
-                    if isinstance(v, (str, int, float, bool))
-                },
-            },
-        )
-        res = get_user_memory_vector_ingest_app_service().ingest_chunks(
-            str(user_id).strip(), [chunk]
-        )
-        return bool(isinstance(res, dict) and res.get("success"))
-    except RECOVERABLE_ERRORS:
-        logger.debug("long-term remember skipped", exc_info=True)
-        return False
+    return receipt["conversation_status"] == "written" or receipt["memory_status"] in {
+        "pending",
+        "active",
+    }
 
 
 def json_dumps_safe(payload: dict[str, Any]) -> str:
@@ -304,7 +396,9 @@ __all__ = [
     "agent_runtime_hooks_enabled",
     "completion_usage",
     "json_dumps_safe",
+    "memory_capture_enabled",
     "meter_llm_call",
     "recall_knowledge_context",
+    "record_run_outcome",
     "remember_run_outcome",
 ]

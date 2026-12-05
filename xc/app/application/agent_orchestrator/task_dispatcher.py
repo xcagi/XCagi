@@ -151,6 +151,7 @@ class AgentTaskDispatcher:
         self._feedback_completed_at = 0.0
         self._recovery_learning_cursor: dict[str, str] = {}
         self._billing_refund_cursor: dict[str, str] = {}
+        self._terminal_memory_cursor: dict[str, str] = {}
 
     @property
     def instance_id(self) -> str:
@@ -402,6 +403,12 @@ class AgentTaskDispatcher:
                 "app.application.agent_orchestrator.run_usage",
                 "reconcile_pending_tool_refunds",
                 self._billing_refund_cursor,
+            ),
+            (
+                "terminal_memory",
+                "app.application.agent_orchestrator.run_knowledge",
+                "reconcile_unavailable_terminal_memory",
+                self._terminal_memory_cursor,
             ),
             (
                 "outcome",

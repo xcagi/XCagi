@@ -165,6 +165,7 @@ _RECOVERY_KINDS = frozenset(
         "continuation",
         "delivery",
         "feedback",
+        "terminal_memory",
         "telemetry",
     }
 )
