@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 def test_clear_missing_local_mod_also_clears_runtime_integrity_issue() -> None:
     from app.infrastructure.mods import missing_local_state
@@ -206,3 +208,41 @@ def test_repair_skips_without_alembic_version_table(tmp_path) -> None:
 
     cli.assert_not_called()
     backup.assert_not_called()
+
+
+def test_revision_repair_backup_failure_blocks_upgrade_and_preserves_database(tmp_path) -> None:
+    import sqlite3
+
+    from app.desktop_runtime import migrate
+
+    data_dir = tmp_path / "xcagi-root"
+    db_dir = data_dir / "data"
+    db_dir.mkdir(parents=True)
+    db = db_dir / "xcagi.db"
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute("create table alembic_version (version_num varchar(32) not null)")
+        conn.execute("insert into alembic_version values ('2026_08_24_erp_hr_attendance')")
+        conn.execute("create table business_data (id integer primary key)")
+        conn.execute("insert into business_data values (42)")
+
+    with (
+        patch.object(migrate, "configure_desktop_environment"),
+        patch.object(
+            migrate,
+            "_known_alembic_revisions",
+            return_value={"2026_08_20_repair_products_uom", "2026_08_31_enterprise_cs_ai"},
+        ),
+        patch.object(migrate, "_integrity_check_ok", return_value=False) as integrity,
+        patch.object(migrate, "_run_alembic_cli") as cli,
+    ):
+        with pytest.raises(RuntimeError, match="revision repair backup failed"):
+            migrate.run_alembic_upgrade(data_dir)
+
+    integrity.assert_called_once()
+    cli.assert_not_called()
+    with sqlite3.connect(str(db)) as conn:
+        assert conn.execute("select version_num from alembic_version").fetchone() == (
+            "2026_08_24_erp_hr_attendance",
+        )
+        assert conn.execute("select id from business_data").fetchall() == [(42,)]
+    assert not list((data_dir / "backups").glob("xcagi-pre-revfix-*.db"))
