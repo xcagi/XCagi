@@ -72,16 +72,80 @@ def record_installed_delivery(
 
     client = desktop_installation_id()
     identity = _digest([owner, ticket_id, artifact_kind, artifact_id, package_sha256, client])
-    path = _directory(owner) / (identity + ".json")
+    from app.infrastructure.mods.state_lock import state_lock
+
+    directory = _directory(owner)
+    with state_lock(directory):
+        return _record_delivery_grant(
+            directory=directory,
+            identity=identity,
+            owner=owner,
+            ticket_id=ticket_id,
+            artifact_kind=artifact_kind,
+            artifact_id=artifact_id,
+            version=version,
+            package_sha256=package_sha256,
+            receipt_token=receipt_token,
+            client=client,
+            host_sha=build_identity()["git_sha"],
+        )
+
+
+async def wait_to_record_installed_delivery(**grant: Any) -> str:
+    """Let an ongoing receipt refresh finish before persisting the installation grant."""
+    try:
+        async with asyncio.timeout(60):
+            while True:
+                try:
+                    return await asyncio.to_thread(record_installed_delivery, **grant)
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+    except TimeoutError as exc:
+        raise HTTPException(503, "Delivery receipts are busy", headers={"Retry-After": "1"}) from exc
+
+
+def _record_delivery_grant(
+    *,
+    directory: Path,
+    identity: str,
+    owner: str,
+    ticket_id: int,
+    artifact_kind: str,
+    artifact_id: str,
+    version: str,
+    package_sha256: str,
+    receipt_token: str,
+    client: str,
+    host_sha: str,
+) -> str:
+    path = directory / (identity + ".json")
     if path.exists():
-        return identity
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            previous.get("owner") != owner
+            or previous.get("ticket_id") != ticket_id
+            or not isinstance(previous.get("payload"), dict)
+        ):
+            raise ValueError("Delivery receipt identity mismatch")
+        if (
+            previous["payload"].get("receipt_token") == receipt_token
+            or not (previous.get("failure_reported") or previous.get("runtime_reported"))
+        ):
+            return identity
+        # An explicit new server grant may belong to a new production generation,
+        # even when the artifact bytes have not changed. Preserve the old terminal
+        # evidence and use a fresh stable receipt ID for the new grant.
+        identity = _digest([identity, receipt_token])
+        path = directory / (identity + ".json")
+        if path.exists():
+            return identity
     payload = {
         "artifact_kind": artifact_kind,
         "artifact_id": artifact_id,
         "installed_version": version,
         "package_sha256": package_sha256,
         "host": "XCAGI Desktop",
-        "host_sha": build_identity()["git_sha"],
+        "host_sha": host_sha,
         "client_instance_id": client,
         "receipt_token": receipt_token,
         "stage": "installed",
@@ -233,20 +297,27 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
             continue
         if row.get("owner") != owner or row.get("runtime_reported") or row.get("failure_reported"):
             continue
+        if row["payload"].get("artifact_kind") != "module":
+            # Legacy global employee installs never had owner-scoped installed
+            # proof. Preserve their historical receipt without claiming success.
+            if row.get("last_error") != "private_employee_runtime_mod_required":
+                row["last_error"] = "private_employee_runtime_mod_required"
+                _save(path, row)
+            summary["pending"] += 1
+            continue
         endpoint = f"/api/customer-service/custom-deliveries/{ticket_id}/installed"
         try:
             if not row.get("installed_reported"):
                 payload = row["payload"]
-                if payload["artifact_kind"] == "module":
-                    installed = read_verified_install(payload["artifact_id"])
-                    if (
-                        not installed
-                        or installed.get("owner_scope") != owner
-                        or installed.get("package_sha256") != payload["package_sha256"]
-                        or installed.get("package_version") != payload["installed_version"]
-                    ):
-                        summary["pending"] += 1
-                        continue
+                installed = read_verified_install(payload["artifact_id"])
+                if (
+                    not installed
+                    or installed.get("owner_scope") != owner
+                    or installed.get("package_sha256") != payload["package_sha256"]
+                    or installed.get("package_version") != payload["installed_version"]
+                ):
+                    summary["pending"] += 1
+                    continue
                 response = await custom_delivery_remote_json(
                     market_token,
                     endpoint,

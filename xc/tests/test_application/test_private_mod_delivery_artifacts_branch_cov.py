@@ -345,6 +345,19 @@ def delivery(tmp_path, monkeypatch):
                 scope="global",
                 employee={"id": "fixture-employee"},
             )
+        if kind == "employee_module":
+            manifest.update(
+                artifact="mod",
+                scope="account",
+                source_employee={"pack_id": mid, "employee_id": "fixture-employee", "version": version},
+                private_employee_runtime={
+                    "sdk_version": 1,
+                    "employee_id": "fixture-employee",
+                    "run_module": "employees/worker",
+                    "probe_module": "probe",
+                },
+                delivery_verification={"handler": "verify_delivery", "case_id": "employee-fixture"},
+            )
         (source / "manifest.json").write_text(json.dumps(manifest))
         (source / "logic.py").write_text(content)
         path = ModPackage(str(source)).create_package(
@@ -469,7 +482,7 @@ class TestInstallCustomDeliveryArtifact:
 
     @pytest.mark.parametrize("kind", ["module", "employee"])
     async def test_signed_success_persists_installed_not_verified(self, delivery, kind):
-        raw = delivery.package(kind=kind)
+        raw = delivery.package(kind="employee_module" if kind == "employee" else kind)
         delivery.client.get.return_value = delivery.response(raw)
         result = await _install(7, kind)
         assert result["success"] is True
@@ -485,57 +498,57 @@ class TestInstallCustomDeliveryArtifact:
         assert row["runtime_reported"] is False
         assert row["payload"]["receipt_id"] == result["receipt_id"] + ":installed"
         delivery.client.request.assert_not_awaited()
-        if kind == "module":
-            from app.infrastructure.mods.install_receipts import read_verified_install
+        from app.infrastructure.mods.install_receipts import read_verified_install
 
-            receipt = read_verified_install("fixture-mod", mods_root=delivery.manager.mods_root)
-            assert receipt["owner_scope"] == "tenant:1"
-            assert receipt["signature_verified"] is True
-            assert receipt["package_sha256"] == result["package_sha256"]
-            archive = (
-                delivery.root
-                / "mods/.install-receipts/fixture-mod"
-                / (result["package_sha256"] + ".zip")
-            )
-            assert archive.read_bytes() == raw
-            with zipfile.ZipFile(archive) as stored:
-                assert "META-INF/signature.json" in stored.namelist()
-            assert delivery.install.call_args.kwargs == {
-                "verify_signature": True,
-                "activate": True,
-                "owner_scope": "tenant:1",
-            }
-        else:
-            receipt = json.loads(
-                (
-                    delivery.root / "mods/_employees/fixture-mod/.xcagi-install-receipt.json"
-                ).read_text()
-            )
-            assert receipt["signature_verified"] is True
-            assert delivery.employee_install.call_args.kwargs["verify_signature"] is True
+        receipt = read_verified_install("fixture-mod", mods_root=delivery.manager.mods_root)
+        assert result["artifact_kind"] == row["payload"]["artifact_kind"] == "module"
+        assert receipt["owner_scope"] == "tenant:1"
+        assert receipt["signature_verified"] is True
+        assert receipt["package_sha256"] == result["package_sha256"]
+        archive = (
+            delivery.root / "mods/.install-receipts/fixture-mod"
+            / (result["package_sha256"] + ".zip")
+        )
+        assert archive.read_bytes() == raw
+        with zipfile.ZipFile(archive) as stored:
+            assert "META-INF/signature.json" in stored.namelist()
+        assert delivery.install.call_args.kwargs == {
+            "verify_signature": True,
+            "activate": True,
+            "owner_scope": "tenant:1",
+        }
+        delivery.employee_install.assert_not_called()
+        assert "/artifacts/module/download" in delivery.client.get.call_args.args[0]
+
 
     async def test_employee_wrong_artifact_kind(self, delivery):
         delivery.client.get.return_value = delivery.response(delivery.package())
-        with pytest.raises(ValueError, match="期望 AI 员工包"):
+        with pytest.raises(ValueError, match="账号专属"):
             await _install(7, "employee")
         delivery.employee_install.assert_not_called()
+        delivery.install.assert_not_called()
+        assert delivery.outbox_rows() == []
+
+    @pytest.mark.parametrize("kind", ["module", "employee"])
+    async def test_raw_global_employee_never_installed_as_private_delivery(self, delivery, kind):
+        delivery.client.get.return_value = delivery.response(delivery.package(kind="employee"))
+        with pytest.raises(ValueError, match="全局员工包"):
+            await _install(7, kind)
+        delivery.employee_install.assert_not_called()
+        delivery.install.assert_not_called()
+        assert delivery.outbox_rows() == []
 
     @pytest.mark.parametrize("kind", ["module", "employee"])
     async def test_install_failure_keeps_module_grant_pending_without_claiming_installed(
         self, delivery, kind
     ):
-        delivery.client.get.return_value = delivery.response(delivery.package(kind=kind))
-        if kind == "module":
-            delivery.install.return_value = (False, "install boom", None)
-        else:
-            delivery.employee_install.return_value = (False, "install boom")
+        raw = delivery.package(kind="employee_module" if kind == "employee" else kind)
+        delivery.client.get.return_value = delivery.response(raw)
+        delivery.install.return_value = (False, "install boom", None)
         with pytest.raises(RuntimeError, match="install boom"):
             await _install(7, kind)
-        rows = delivery.outbox_rows()
-        if kind == "module":
-            _assert_pending(rows)
-        else:
-            assert rows == []
+        _assert_pending(delivery.outbox_rows())
+        delivery.employee_install.assert_not_called()
 
     @pytest.mark.parametrize("signed", [False, True])
     async def test_unsigned_or_wrong_key_never_installs(self, delivery, monkeypatch, signed):

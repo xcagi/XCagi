@@ -115,6 +115,8 @@ def _identity(run: AgentRun) -> str:
     identity = {"owner": run.user_id, **{k: context.get(k) for k in _IDENTITY_FIELDS}}
     if "_credential_authorization" in context:
         identity["_credential_authorization"] = context["_credential_authorization"]
+    if "_employee_event_binding" in context:
+        identity["_employee_event_binding"] = context["_employee_event_binding"]
     return canonical_digest(identity)
 
 
@@ -465,6 +467,13 @@ class XiaoxBindingStore:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
 
     def _validate_run_control(self, run: AgentRun) -> None:
+        if "_employee_event_binding" in (run.metadata.get("runtime_context") or {}):
+            from app.application.employee_runtime.triggers import recheck_employee_event_admission
+
+            if not recheck_employee_event_admission(run):
+                raise XiaoxBindingError(
+                    "employee_event_admission_revoked", "原员工事件自治授权已失效"
+                )
         if (
             run.metadata.get("non_retryable")
             or (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
@@ -558,12 +567,18 @@ class XiaoxBindingStore:
             count = metadata.get("tool_invocation_count", len(metadata.get("calls") or {}))
             if type(count) is not int or count < 0:
                 raise XiaoxBindingError("invalid_budget", "原任务工具调用计数无效")
+            from app.domain.employee.trigger_binding import event_repair_limits
+
+            _, patch_steps, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+            maximum = (
+                min(_MAX_TOOL_INVOCATIONS, patch_steps) if patch_steps else _MAX_TOOL_INVOCATIONS
+            )
             reason = (metadata.get("tool_call_limit") or {}).get("reason")
             if name == "task_plan_read" and (
-                count >= _MAX_TOOL_INVOCATIONS or reason in _TOOL_STOP_MESSAGES
+                count >= maximum or reason in _TOOL_STOP_MESSAGES
             ):
                 return  # Inspect the durable boundary without spending another execution turn.
-            if count >= _MAX_TOOL_INVOCATIONS:
+            if count >= maximum:
                 denied = "tool_call_budget_exhausted"
             elif reason in _TOOL_STOP_MESSAGES and name not in {
                 "task_evidence",

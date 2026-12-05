@@ -3172,3 +3172,102 @@ class TestDefaultStoragePathBoundary:
         result = _default_storage_path()
         assert "dataset_rag" in str(result)
         assert "datasets.json" in str(result)
+
+
+@pytest.mark.parametrize("failure", ["empty", "timeout", "runtime", "nonfinite"])
+def test_rebuild_failure_preserves_committed_vectors(tmp_path, failure):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    with svc._lock:
+        before = [dict(c.metadata) for c in svc._datasets["ds1"].chunks]
+
+    def bad_embedding(_):
+        if failure == "timeout":
+            raise TimeoutError("model unavailable")
+        if failure == "runtime":
+            raise RuntimeError("adapter fault")
+        if failure == "nonfinite":
+            return [float("nan")]
+        return []
+
+    svc._vector.embedder = bad_embedding
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"
+    with svc._lock:
+        assert [dict(c.metadata) for c in svc._datasets["ds1"].chunks] == before
+
+
+def test_foreground_rebuild_obeys_existing_capacity(tmp_path):
+    svc = _make_svc(tmp_path, workers=False)
+    svc._max_concurrent_rebuild_jobs = 1
+    assert _ingest(svc)["success"]
+    first = svc.start_rebuild_index(dataset_id="ds1", background=True)
+    with svc._lock:
+        assert svc._claim_next_rebuild_jobs_locked()
+        svc._persist_locked()
+    second = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert second["success"] is False
+    assert second["job"]["status"] == "queued"
+    assert svc.get_rebuild_job("ds1", first["job"]["job_id"])["job"]["status"] == "running"
+    assert second["job"]["attempt_count"] == 0
+
+
+def test_rebuild_worker_start_failure_releases_capacity(tmp_path, monkeypatch):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    svc._rebuild_workers_enabled = True
+
+    def refuse_start(_):
+        raise RuntimeError("thread limit")
+
+    monkeypatch.setattr(
+        "app.application.dataset_rag.rebuild_coordinator.threading.Thread.start", refuse_start
+    )
+    result = svc.start_rebuild_index(dataset_id="ds1", background=True)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"
+    assert svc.status("ds1")["rebuild_queue"]["running"] == 0
+
+
+def test_rebuild_vector_backend_failure_never_reports_completed(tmp_path, monkeypatch):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    backend = MagicMock()
+    backend.replace_dataset.side_effect = OSError("vector store unavailable")
+    backend.status.return_value = {"index_exists": False, "chunk_count": 0}
+    monkeypatch.setattr(svc._vector, "backend", backend)
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "scope", [{"tenant_id": "selected"}, {"metadata_filter": {"group": "selected"}}],
+    ids=["tenant", "metadata"],
+)
+def test_sqlite_scoped_rebuild_counts_rows_without_embeddings(tmp_path, scope):
+    def embed(text):
+        return [] if text == "unembedded" else [1.0, 0.0]
+
+    svc = _make_svc(tmp_path, embedder=embed, backend_name="sqlite")
+    for tenant, text in [("selected", "embedded"), ("other", "unembedded")]:
+        assert svc.ingest_document(
+            dataset_id="ds1",
+            tenant_id=tenant,
+            metadata={"group": tenant},
+            source=tenant,
+            text=text,
+            chunk_strategy="fixed",
+        )["success"]
+
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False, **scope)
+
+    assert result["success"]
+    assert result["job"]["status"] == "completed"
+    assert result["job"]["chunk_count"] == 1
+    state = svc._datasets["ds1"]
+    assert state.index["vector_backend_synced_chunks"] == 2
+    assert svc._vector.backend.status("ds1")["chunk_count"] == 2
+    outside = next(chunk for chunk in state.chunks if chunk.text == "unembedded")
+    assert not outside.metadata.get("_embedding")

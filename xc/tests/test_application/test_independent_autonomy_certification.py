@@ -145,6 +145,10 @@ def test_actual_installed_stamps_and_original_deployment_receipt(tmp_path, monke
     assert build_identity.verified_autonomy_deployment_binding() == {
         **BINDING, "deployment_receipt_sha256": hashlib.sha256(receipt).hexdigest(),
     }
+    (tmp_path / ".deploy-identity-pending").touch()
+    with pytest.raises(ValueError, match="transaction pending"):
+        build_identity.verified_autonomy_deployment_binding()
+    (tmp_path / ".deploy-identity-pending").unlink()
     (tmp_path / ".deploy-git-sha").write_text("f" * 40)
     with pytest.raises(ValueError, match="source differs"):
         build_identity.verified_autonomy_deployment_binding()

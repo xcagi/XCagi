@@ -1,5 +1,6 @@
 """Nonblocking process locks for shared Mod installation and receipt state."""
 
+import errno
 import os
 import stat
 import sys
@@ -54,7 +55,12 @@ def state_lock(directory: Path, *, join_caller: bool = False) -> Iterator[None]:
         if sys.platform == "win32":
             import msvcrt
 
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if exc.errno == errno.EACCES:
+                    raise BlockingIOError(errno.EAGAIN, "Mod state lock is busy") from exc
+                raise
         else:
             import fcntl
 
