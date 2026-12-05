@@ -874,9 +874,8 @@ class TestSyncChanges:
     def test_changes_db_error(self, client: TestClient) -> None:
         with patch("app.db.xcmax_sync.SyncDb", side_effect=ImportError("no db")):
             resp = client.get("/api/xcmax/sync/changes")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["count"] == 0
+        assert resp.status_code == 503
+        assert resp.json() == {"success": False, "message": "同步变更暂时无法读取"}
 
 
 class TestSyncReceive:
