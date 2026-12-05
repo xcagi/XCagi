@@ -265,10 +265,19 @@ jobs:
           name: workbook-recalculation-${{ github.sha }}
           path: ${{ runner.temp }}/workbook-recalculation.xml
           if-no-files-found: error
+      - name: Verify delivered office files against their source rows
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_erp_agent_document_tools.py::test_table_employee_delivers_quoted_cells_intact
+          tests/test_mods/test_excel_employee_chain.py::test_table_writer_rejects_malformed_text_before_replacing_output
+          tests/test_routes/test_product_compat_boundaries.py::test_word_export_delivers_all_matching_rows_or_rejects
       - name: Verify proactive delivery and scheduler reliability
         run: >-
           uv run --no-sync pytest -q
           tests/test_application/test_scheduler_cov.py
+          tests/application/test_employee_runtime_scheduler.py::test_fall_back_restart_reuses_daily_sql_run
+          tests/application/test_employee_runtime_scheduler.py::test_daily_schedule_recovers_across_spring_gap
+          tests/application/test_employee_runtime_scheduler.py::test_fall_back_admission_recheck_uses_elapsed_seconds
           tests/test_application/test_proactive_service.py
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
