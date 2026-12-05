@@ -81,16 +81,15 @@ def _redis_keys(scoped: str, prefix: str) -> tuple[str, str, str]:
     return f"{base}:stream", f"{base}:status", f"{base}:lease"
 
 
-def _prune_locked() -> None:
-    if len(_touched) < 200:
-        return
-    cutoff = time.time() - REPLAY_TTL_SECONDS
-    for scoped, seen in list(_touched.items()):
-        if seen >= cutoff or scoped in _running or scoped in _leases:
+def _prune_locked(scoped: str | None = None) -> None:
+    cutoff = time.monotonic() - REPLAY_TTL_SECONDS
+    for key in list(_touched) if scoped is None else (scoped,):
+        seen = _touched.get(key)
+        if seen is None or seen > cutoff or key in _running or key in _leases:
             continue
-        _events.pop(scoped, None)
-        _status.pop(scoped, None)
-        _touched.pop(scoped, None)
+        _events.pop(key, None)
+        _status.pop(key, None)
+        _touched.pop(key, None)
 
 
 def append(
@@ -107,13 +106,13 @@ def append(
         )
         return entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
     with _lock:
-        _prune_locked()
+        _prune_locked(scoped if scoped in _touched else None)
         bucket = _events.setdefault(scoped, [])
         seq = int(bucket[-1]["seq"]) + 1 if bucket else 1
         bucket.append({"seq": seq, "payload": payload})
         if len(bucket) > REPLAY_MAX_EVENTS:
             del bucket[: len(bucket) - REPLAY_MAX_EVENTS]
-        _touched[scoped] = time.time()
+        _touched[scoped] = time.monotonic()
         return str(seq)
 
 
@@ -181,12 +180,12 @@ def events_after(
         raise ReplayBackendUnavailable("无效的回放游标")
     after_int = 0 if from_start else int(cursor)
     with _lock:
+        _prune_locked(scoped)
         bucket = _events.get(scoped) or []
         if after_int and not any(int(row["seq"]) == after_int for row in bucket):
             raise ReplayBackendUnavailable("原事件游标已失效，请核对原任务回执")
         if from_start and bucket and int(bucket[0]["seq"]) != 1:
             raise ReplayBackendUnavailable("回放历史不完整，请核对原任务回执")
-        _touched[scoped] = time.time()
         return [dict(row) for row in bucket if int(row["seq"]) > after_int][:limit]
 
 
@@ -202,6 +201,7 @@ def has_replay(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
         except RECOVERABLE_ERRORS:
             raise ReplayBackendUnavailable("回放状态读取失败") from None
     with _lock:
+        _prune_locked(scoped)
         return bool(_events.get(scoped) or scoped in _status or scoped in _running)
 
 
@@ -243,15 +243,15 @@ def claim_runner(turn_id: str, *, owner: str = "", tenant: str = "") -> bool:
             raise ReplayBackendUnavailable("生产权租约不可用") from None
         with _lock:
             _leases[scoped] = lease
-            _touched[scoped] = time.time()
         return True
     with _lock:
+        _prune_locked()
         if scoped in _running:
             return False
         _running.add(scoped)
         _events.pop(scoped, None)
         _status.pop(scoped, None)
-        _touched[scoped] = time.time()
+        _touched.pop(scoped, None)
     return True
 
 
@@ -327,7 +327,7 @@ def mark_finished(
         else:
             with _lock:
                 _status[scoped] = status
-                _touched[scoped] = time.time()
+                _touched[scoped] = time.monotonic()
     finally:
         release_runner(turn_id, owner=owner, tenant=tenant, runner=runner)
 
@@ -348,6 +348,7 @@ def finish_status(turn_id: str, *, owner: str = "", tenant: str = "") -> str | N
             value = value.decode()
         return str(value) if value else None
     with _lock:
+        _prune_locked(scoped)
         return _status.get(scoped)
 
 
