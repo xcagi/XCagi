@@ -92,8 +92,6 @@ def observe(service, *, run, step, call, original, receipt, stored):
 
 
 def observation_signature(call, report):
-    from app.infrastructure.auth.agent_mod_scope import _actor_proof
-
     if (
         (call.tool_id, call.action) != ("super_employee", "execute")
         or report.get("code") != "external_para_original_ack_verified"
@@ -101,6 +99,8 @@ def observation_signature(call, report):
         or report.get("accepted") is not True
     ):
         return None
+    from app.infrastructure.auth.agent_mod_scope import _actor_proof
+
     return _actor_proof(
         {
             "purpose": "xcagi.para.original-ack-observation.v1",
@@ -143,18 +143,21 @@ def can_settle(run, previous):
         return False
     before, after = previous.steps[0], run.steps[0]
     previous_call, updated_call = previous.tool_calls[0], run.tool_calls[0]
+    if (
+        (before.tool_id, before.action) != ("super_employee", "execute")
+        or previous.status != "blocked"
+        or before.status != "failed"
+        or after.status != "completed"
+    ):
+        return False
     previous_meta = {k: v for k, v in previous_call.metadata.items() if k != "verification"}
     updated_meta = {k: v for k, v in updated_call.metadata.items() if k != "verification"}
     fence = previous.metadata.get("recovery") or {}
     return bool(
-        previous.status == run.status == "blocked"
-        and before.status == "failed"
-        and after.status == "completed"
+        run.status == previous.status
         and replace(after, status="failed") == before
         and replace(previous_call, metadata=previous_meta)
         == replace(updated_call, metadata=updated_meta)
-        and previous_call.call_id == updated_call.call_id
-        and previous_call.output == updated_call.output
         and previous_call.status == updated_call.status == "failed"
         and previous.metadata.get("non_retryable") is True
         and fence.get("state") == "manual_reconciliation_required"

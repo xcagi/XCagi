@@ -1489,7 +1489,7 @@ class SQLAlchemyAgentRunRepository:
                             _TASK_ID_PATH,
                             _TENANT_PATH,
                             _MOD_PATH,
-                        ),
+                        )
                     )
                     .filter(AgentRunRecord.user_id == user_id)
                     .all()

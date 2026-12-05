@@ -696,7 +696,15 @@ def _eligible(run, now: float) -> bool:
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
         and (run.metadata.get("verification") or {}).get("protocol") == PROTOCOL
-        and state.get("status") not in _DONE
+        and (
+            state.get("status") not in _DONE
+            or (
+                state.get("status") == "not_recoverable"
+                and state.get("reason_code") == "verification_receipt_not_observable"
+                and not state.get("para_ack_checked")
+                and (run.metadata.get("runtime_context") or {}).get("source") == "super_employee"
+            )
+        )
         and float(state.get("next_attempt_at") or 0) <= now
         and float(state.get("lease_until") or 0) <= now
     )
@@ -767,7 +775,16 @@ def _candidates(repository, now: float, limit: int):
                     ),
                 ),
                 field("metadata", "verification", "protocol") == PROTOCOL,
-                func.coalesce(field("metadata", _KEY, "status"), "").notin_(_DONE),
+                or_(
+                    func.coalesce(field("metadata", _KEY, "status"), "").notin_(_DONE),
+                    and_(
+                        field("metadata", _KEY, "status") == "not_recoverable",
+                        field("metadata", _KEY, "reason_code")
+                        == "verification_receipt_not_observable",
+                        field("metadata", _KEY, "para_ack_checked").is_(None),
+                        field("metadata", "runtime_context", "source") == "super_employee",
+                    ),
+                ),
                 func.coalesce(field("metadata", _KEY, "next_attempt_at"), 0) <= now,
                 func.coalesce(field("metadata", _KEY, "lease_until"), 0) <= now,
             )
@@ -893,6 +910,11 @@ def recover_stopped_verification(
         previous = copy.deepcopy(current)
         current.metadata[_KEY] = {
             **result,
+            **(
+                {"para_ack_checked": True}
+                if (run.metadata.get("runtime_context") or {}).get("source") == "super_employee"
+                else {}
+            ),
             "attempt": attempt,
             "lease_until": 0,
             "next_attempt_at": (

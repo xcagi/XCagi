@@ -277,7 +277,6 @@ def verified_execution_frontier(run: AgentRun) -> bool:
         _accepted_report_valid,
         pending_execution_receipt,
     )
-
     from app.application.super_employee.para_recovery import verified_original
 
     latest = {call.step_id: call for call in run.tool_calls}
