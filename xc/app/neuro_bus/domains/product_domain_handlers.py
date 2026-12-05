@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from app.neuro_bus.bus import get_neuro_bus
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.events.product_events import (
     ProductCacheInvalidatedEvent,
     ProductCreatedEvent,
@@ -24,8 +25,8 @@ logger = logging.getLogger(__name__)
 class ProductDomainHandlers:
     """Product 领域事件处理器集合"""
 
-    def __init__(self):
-        self._bus = None
+    def __init__(self, bus=None):
+        self._bus = bus
 
     @property
     def bus(self):
@@ -307,14 +308,14 @@ def get_product_domain_handlers() -> ProductDomainHandlers:
 
 def register_product_domain_handlers(bus):
     """注册所有 Product 领域事件处理器到 NeuroBus"""
-    handlers = get_product_domain_handlers()
+    handlers = ProductDomainHandlers(bus)
 
     # 注册所有事件处理器
-    bus.subscribe("product.created", handlers.handle_product_created)
-    bus.subscribe("product.updated", handlers.handle_product_updated)
-    bus.subscribe("product.deleted", handlers.handle_product_deleted)
-    bus.subscribe("product.imported", handlers.handle_product_imported)
-    bus.subscribe("product.price_changed", handlers.handle_price_changed)
-    bus.subscribe("product.cache_invalidated", handlers.handle_cache_invalidated)
+    subscribe_domain_consumer(bus, "product.created", handlers.handle_product_created)
+    subscribe_domain_consumer(bus, "product.updated", handlers.handle_product_updated)
+    subscribe_domain_consumer(bus, "product.deleted", handlers.handle_product_deleted)
+    subscribe_domain_consumer(bus, "product.imported", handlers.handle_product_imported)
+    subscribe_domain_consumer(bus, "product.price_changed", handlers.handle_price_changed)
+    subscribe_domain_consumer(bus, "product.cache_invalidated", handlers.handle_cache_invalidated)
 
     logger.info("[ProductDomain] 所有事件处理器已注册")

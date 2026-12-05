@@ -120,7 +120,6 @@ class IntentContext:
             user_id: 用户ID
             pending: 待确认意图
         """
-        self._pending_store[user_id] = pending
         logger.info(
             "[INTENT_CONTEXT] Set pending: user=%s, intent=%s, missing=%s, turn_count=%s",
             user_id,
@@ -128,7 +127,7 @@ class IntentContext:
             pending.missing_slots,
             pending.turn_count,
         )
-        self._notify_update(user_id, pending, "created")
+        self._store_pending(user_id, pending, "created")
 
     def get_pending(self, user_id: str) -> PendingIntent | None:
         """
@@ -189,8 +188,7 @@ class IntentContext:
             return None
 
         updated = pending.merge_slots(new_slots)
-        self.set_pending(user_id, updated)
-        self._notify_update(user_id, updated, "updated")
+        self._store_pending(user_id, updated, "updated")
         return updated
 
     def should_adopt_new_intent(
@@ -269,8 +267,9 @@ class IntentContext:
         """获取当前 pending 数量"""
         return len(self._pending_store)
 
-    def _notify_update(self, user_id: str, pending: PendingIntent, event: str) -> None:
-        """通知 pending 状态变化"""
+    def _store_pending(self, user_id: str, pending: PendingIntent, event: str) -> None:
+        """Store the transition and send its corresponding notification."""
+        self._pending_store[user_id] = pending
         try:
             notifier = self._get_notifier()
             if notifier:

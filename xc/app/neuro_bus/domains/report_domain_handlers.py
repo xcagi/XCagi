@@ -21,6 +21,7 @@ import logging
 from typing import Any
 
 from app.neuro_bus.bus import get_neuro_bus
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.domains.report_domain import (
     REPORT_MONTHLY_SUMMARY_FAILED,
     REPORT_MONTHLY_SUMMARY_GENERATED,
@@ -42,6 +43,7 @@ def _publish_event(
     event_type: str,
     payload: dict[str, Any],
     *,
+    bus=None,
     source: str = "ReportServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -50,7 +52,8 @@ def _publish_event(
     from app.neuro_bus.bus import get_neuro_bus
 
     try:
-        bus = get_neuro_bus()
+        if bus is None:
+            bus = get_neuro_bus()
         event = NeuroEvent(
             event_type=event_type,
             payload=payload,
@@ -79,7 +82,7 @@ def _resolve_generator():
 # ---------------------------------------------------------------------------
 # Handler: report.monthly_summary_requested → generate_monthly_finance_summary
 # ---------------------------------------------------------------------------
-async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
+async def handle_monthly_summary_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
     """消费 ``report.monthly_summary_requested``：生成月度财务汇总。
 
     流程：
@@ -119,7 +122,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
                 "error": f"import failed: {exc}",
                 "stage": "import",
             },
-            source="ReportServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -142,7 +145,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
                 "error": str(exc),
                 "stage": "generate",
             },
-            source="ReportServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -164,7 +167,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
                 "error": error_msg,
                 "stage": "business",
             },
-            source="ReportServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -184,7 +187,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
             "period": result.get("period", {}),
             "generated_at": result.get("generated_at"),
         },
-        source="ReportServiceDomain",
+        bus=bus,
     )
 
     logger.info(
@@ -211,16 +214,18 @@ async def handle_monthly_summary_requested(event: NeuroEvent) -> dict[str, Any]:
 class ReportServiceDomainHandlers:
     """Report 领域事件处理器（向后兼容类）"""
 
-    def __init__(self):
-        self.bus = get_neuro_bus()
+    def __init__(self, bus=None):
+        self.bus = get_neuro_bus() if bus is None else bus
 
     def register(self):
         """注册所有事件处理器"""
-        self.bus.subscribe("report.monthly_summary_requested", handle_monthly_summary_requested)
-        logger.info(
-            "[ReportServiceDomain] 已注册 %d 个事件处理器",
-            len(self.bus._handlers.get("report.monthly_summary_requested", [])),
+        subscribe_domain_consumer(
+            self.bus,
+            "report.monthly_summary_requested",
+            handle_monthly_summary_requested,
+            bind_bus=True,
         )
+        logger.info("[ReportServiceDomain] 已注册事件处理器")
 
 
 _handlers: ReportServiceDomainHandlers | None = None
@@ -236,6 +241,6 @@ def get_report_handlers() -> ReportServiceDomainHandlers:
 
 def register_report_domain_handlers(bus):
     """注册所有 Report 领域事件处理器到 NeuroBus"""
-    handlers = get_report_handlers()
+    handlers = ReportServiceDomainHandlers(bus)
     handlers.register()
     logger.info("[ReportDomain] 所有事件处理器已注册")
