@@ -14,6 +14,7 @@ TOOLCHAIN_VERSION = "toolchain"
 
 # (相对路径, 捕获版本号的正则, VERSION.md 中对应的版本口径)
 ANCHORS: list[tuple[str, str, str]] = [
+    ("VERSION.md", r'(?m)^\| \*\*工具链兼容版本\*\* \| `([\d.]+)`', TOOLCHAIN_VERSION),
     ("Dockerfile", r'(?m)^LABEL version="([\d.]+)"', PRODUCT_VERSION),
     ("pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
     ("XCAGI/pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
@@ -41,14 +42,21 @@ ANCHORS: list[tuple[str, str, str]] = [
         r"(?m)^FLUTTER_BUILD_NAME=([\d.]+)",
         TOOLCHAIN_VERSION,
     ),
-    ("desktop/resources/build-info.json", r'"version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    # build-info.json is an immutable build receipt, not a source version anchor.
+    # Packaging regenerates the identity from the actual checkout; never relabel an old receipt.
     (
         "mobile-flutter-poc/lib/src/api/mobile_api.dart",
         r"versionName\s*=\s*'([\d.]+)'",
         PRODUCT_VERSION,
     ),
-    ("config/download_release.json", r'"marketing_version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
-    ("config/release_train.json", r'"product_version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^  "marketing_version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/release_train.json", r'(?m)^  "product_version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/release_train.json", r'(?m)^  "current"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^  "version_lock"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^  "download_version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^      "win": "XCAGI-Enterprise-Setup-([\d.]+)-x64\.exe"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^      "mac_arm64": "XCAGI-Enterprise-([\d.]+)-mac-arm64\.dmg"', PRODUCT_VERSION),
+    ("config/download_release.json", r'(?m)^      "mac_x64": "XCAGI-Enterprise-([\d.]+)-mac-x64\.dmg"', PRODUCT_VERSION),
     ("assets/contracts/openapi.json", r'"info"[\s\S]*?"version"\s*:\s*"([\d.]+)"', PRODUCT_VERSION),
     ("setup.iss", r'#define\s+MyAppVersion\s+"([\d.]+)"', PRODUCT_VERSION),
     ("tools/XcagiDownloader/Models/AppSettings.cs", r'return\s+"([\d.]+)";', PRODUCT_VERSION),
@@ -83,16 +91,11 @@ def canonical_version() -> str:
 
 
 def toolchain_version() -> str:
-    """从 VERSION.md 动态读取工具链兼容版本（三段）。"""
-    version_md = REPO_ROOT / "VERSION.md"
-    if not version_md.is_file():
-        raise FileNotFoundError(f"missing {version_md}")
-    for line in version_md.read_text(encoding="utf-8").splitlines():
-        if "**工具链兼容版本**" in line:
-            match = re.search(r"`([\d.]+)`", line)
-            if match:
-                return match.group(1)
-    raise ValueError("could not parse toolchain version from VERSION.md")
+    """Derive the compatibility version; the VERSION.md table row is a projection."""
+    parts = canonical_version().split(".")
+    if len(parts) != 4 or any(not part.isdecimal() for part in parts):
+        raise ValueError("stable product version must have four numeric components")
+    return ".".join(parts[:3])
 
 
 # 兼容旧私有名；新代码请用 canonical_version / toolchain_version
