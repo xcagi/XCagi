@@ -303,3 +303,25 @@ def test_matching_employee_identity_preserves_legacy_and_delegated_result_compat
     result = {"success": True, "employee_id": "employee", "result": {"summary": "done"}}
     result["result"]["outputs"] = [{"employee_id": "delegate", "success": True}]
     assert verify_employee_run_result("employee", result) == (True, "ok")
+
+
+@pytest.mark.parametrize("outputs", ["done", 1, True, False, 0, ["done"], {"child": "done"}])
+@pytest.mark.parametrize("nested", [False, True])
+def test_malformed_outputs_cannot_be_accepted_as_employee_result(outputs, nested):
+    from app.domain.task_lifecycle.results import execution_result_error
+
+    payload = {"summary": "done", "outputs": outputs}
+    result = {"success": True, "result": payload} if nested else {"success": True, **payload}
+    assert execution_result_error(result) == "任务结果无效"
+    assert verify_employee_run_result("employee", result) == (False, "任务结果无效")
+    assert verify_employee_run_result("employee", result, require_non_empty=False)[0] is False
+
+
+@pytest.mark.parametrize("outputs", [None, [], {}, [{"ok": True}], {"child": {"ok": True}}])
+def test_valid_optional_and_structured_outputs_remain_compatible(outputs):
+    result = {"success": True, "result": {"summary": "done", "outputs": outputs}}
+    assert verify_employee_run_result("employee", result) == (True, "ok")
+
+
+def test_scalar_outputs_alone_are_not_nonempty_employee_evidence():
+    assert verify_employee_run_result("employee", {"outputs": "done"})[0] is False

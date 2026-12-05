@@ -180,6 +180,10 @@ def execute_with_retry(
             base_delay=0.5
         )
     """
+    # Match with_sqlite_retry: a non-positive limit disables retry, not execution.
+    if max_attempts < 1:
+        return operation(*args, **kwargs)
+
     delay = base_delay
 
     for attempt in range(1, max_attempts + 1):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 def test_clear_missing_local_mod_also_clears_runtime_integrity_issue() -> None:
     from app.infrastructure.mods import missing_local_state
@@ -206,3 +208,82 @@ def test_repair_skips_without_alembic_version_table(tmp_path) -> None:
 
     cli.assert_not_called()
     backup.assert_not_called()
+
+
+def test_revision_repair_backup_failure_blocks_upgrade_and_preserves_database(tmp_path) -> None:
+    import sqlite3
+
+    from app.desktop_runtime import migrate
+
+    data_dir = tmp_path / "xcagi-root"
+    db_dir = data_dir / "data"
+    db_dir.mkdir(parents=True)
+    db = db_dir / "xcagi.db"
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute("create table alembic_version (version_num varchar(32) not null)")
+        conn.execute("insert into alembic_version values ('2026_08_24_erp_hr_attendance')")
+        conn.execute("create table business_data (id integer primary key)")
+        conn.execute("insert into business_data values (42)")
+
+    with (
+        patch.object(migrate, "configure_desktop_environment"),
+        patch.object(
+            migrate,
+            "_known_alembic_revisions",
+            return_value={"2026_08_20_repair_products_uom", "2026_08_31_enterprise_cs_ai"},
+        ),
+        patch.object(migrate, "_integrity_check_ok", return_value=False) as integrity,
+        patch.object(migrate, "_run_alembic_cli") as cli,
+    ):
+        with pytest.raises(RuntimeError, match="revision repair backup failed"):
+            migrate.run_alembic_upgrade(data_dir)
+
+    integrity.assert_called_once()
+    cli.assert_not_called()
+    with sqlite3.connect(str(db)) as conn:
+        assert conn.execute("select version_num from alembic_version").fetchone() == (
+            "2026_08_24_erp_hr_attendance",
+        )
+        assert conn.execute("select id from business_data").fetchall() == [(42,)]
+    assert not list((data_dir / "backups").glob("xcagi-pre-revfix-*.db"))
+
+
+def test_cli_backup_failure_blocks_upgrade(tmp_path, capsys) -> None:
+    from app.desktop_runtime import migrate
+
+    for extra in ([], ["--upgrade", "heads"]):
+        with (
+            patch.object(migrate, "configure_desktop_environment"),
+            patch.object(migrate, "backup_database", return_value=None) as backup,
+            patch.object(migrate, "run_alembic_upgrade") as upgrade,
+        ):
+            assert migrate.main(["--data-dir", str(tmp_path), "--backup", *extra]) == 1
+        backup.assert_called_once()
+        upgrade.assert_not_called()
+        assert capsys.readouterr().out == ""
+
+
+def test_cli_successful_backup_allows_upgrade(tmp_path, capsys) -> None:
+    import sqlite3
+
+    from app.desktop_runtime import migrate
+
+    dirs = migrate.ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE proof (id INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO proof DEFAULT VALUES")
+    with (
+        patch.object(migrate, "configure_desktop_environment"),
+        patch.object(migrate, "run_alembic_upgrade") as upgrade,
+    ):
+        assert migrate.main(
+            ["--data-dir", str(tmp_path), "--backup", "--version", "1.0.0", "--upgrade", "heads"]
+        ) == 0
+    upgrade.assert_called_once_with(str(tmp_path), "heads")
+    snapshots = list(dirs["backups"].glob("xcagi-1.0.0-*.db"))
+    assert len(snapshots) == 1
+    assert capsys.readouterr().out.strip() == str(snapshots[0])
+    with sqlite3.connect(snapshots[0]) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("SELECT count(*) FROM proof").fetchone() == (1,)

@@ -139,7 +139,8 @@ def _run_once(data_dir: str | os.PathLike[str] | None) -> None:
             today = [result]
             _sync_to_external(result)
         else:
-            logger.warning("scheduled backup failed (see migrate.backup_database logs)")
+            logger.warning("scheduled backup failed; retaining existing recovery points")
+            return
 
     # A failed weekly copy must not be masked by an existing daily snapshot.
     if now.weekday() == 6 and today and not any(

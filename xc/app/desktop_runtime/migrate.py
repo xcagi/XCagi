@@ -423,7 +423,8 @@ def repair_unknown_stamped_revision(
         stamped,
         target,
     )
-    backup_database(data_dir, version="pre-revfix")
+    if backup_database(data_dir, version="pre-revfix") is None:
+        raise RuntimeError("revision repair backup failed; refusing to restamp database")
     _restamp_direct(db, target)
     logger.warning(
         "alembic version restamped %s -> %s; upgrade will replay migrations from there",
@@ -596,8 +597,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_desktop_environment(args.data_dir)
     if args.backup:
         backup = backup_database(args.data_dir, args.version)
-        if backup:
-            print(str(backup))
+        if backup is None:
+            logger.error("requested database backup failed; refusing to continue")
+            return 1
+        print(str(backup))
     if args.upgrade:
         run_alembic_upgrade(args.data_dir, args.upgrade)
     if args.export_config:

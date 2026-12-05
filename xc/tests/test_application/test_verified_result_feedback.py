@@ -73,6 +73,44 @@ def test_verified_feedback_keeps_original_identity_and_deduplicates(monkeypatch,
 
 
 @pytest.mark.parametrize(
+    "hooks,capture,context_disabled,reason",
+    [
+        (None, "1", False, "memory_hooks_disabled"),
+        ("0", "1", False, "memory_hooks_disabled"),
+        ("1", "0", False, "memory_capture_disabled"),
+        ("1", "1", True, "memory_capture_disabled"),
+    ],
+)
+def test_disabled_memory_writeback_is_observable_and_respects_capture(
+    monkeypatch, hooks, capture, context_disabled, reason
+):
+    calls = []
+    monkeypatch.setattr(
+        "app.application.agent_runtime.pipeline.remember_run_outcome",
+        lambda **kwargs: calls.append(kwargs) or True,
+    )
+    if hooks is None:
+        monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
+    else:
+        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", hooks)
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", capture)
+    run = verified_run(monkeypatch)
+    if context_disabled:
+        run.metadata["runtime_context"]["memory_capture_enabled"] = False
+    repository = InMemoryAgentRunRepository()
+    repository.save(run)
+    RunKnowledge(repository).remember_run_outcome_for(run)
+    assert not calls
+    assert run.status == "completed"
+    assert run.events[-1].event_type == "runtime.memory_writeback"
+    receipt = run.events[-1].data
+    assert receipt["remembered"] is False
+    assert receipt["status"] == "completed"
+    assert receipt["reason"] == reason
+    assert receipt["run_id"] == run.run_id
+
+
+@pytest.mark.parametrize(
     "state",
     ["running", "queued", "waiting_user", "waiting_input", "waiting_auth", "blocked", "unknown"],
 )
