@@ -24,6 +24,16 @@ def test_versions_compare_numerically_and_do_not_offer_downgrades_or_prereleases
     ]
 
 
+def test_malformed_version_does_not_hide_valid_updates():
+    local = {"custom": {"version": "1.0.0"}}
+    remote = [
+        {"id": "custom", "version": "9" * 5000 + ".0"},
+        {"id": "custom", "version": "1.1.0"},
+    ]
+    updates = available_updates(local, remote, [])
+    assert [row["new_version"] for row in updates] == ["1.1.0"]
+
+
 def test_private_identity_cannot_be_replaced_by_public_namesake():
     updates = available_updates(
         {"custom": {"version": "1.0.0"}},
@@ -114,6 +124,30 @@ def test_other_owner_local_mod_is_not_offered(api, monkeypatch):
     )
     data = api.get("/api/mod-store/updates").json()["data"]
     assert data["complete"] is True
+    assert data["updates_available"] == []
+
+
+@pytest.mark.parametrize("id_key", ["id", "pkg_id"])
+def test_private_install_blocks_public_namesake_even_if_private_source_offline(
+    api, monkeypatch, id_key
+):
+    monkeypatch.setattr(
+        "app.infrastructure.mods.install_receipts.read_verified_install",
+        lambda mid: {"owner_scope": "tenant:1"},
+    )
+
+    async def public():
+        yield {id_key: " custom ", "version": "2.0.0"}
+
+    async def private(token):
+        raise HTTPException(502, "unavailable")
+
+    monkeypatch.setattr(mod_store_routes, "iter_catalog_packages", public)
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.fetch_private_mod_library", private
+    )
+    data = api.get("/api/mod-store/updates").json()["data"]
+    assert data["complete"] is False
     assert data["updates_available"] == []
 
 
