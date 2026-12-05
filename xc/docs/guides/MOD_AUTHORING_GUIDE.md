@@ -242,7 +242,14 @@ mods/<mod_id>/
 
 客户品牌与账号定制包的映射 SSOT 见 [`config/customer_delivery.json`](../../config/customer_delivery.json)：`industry_mod_id` = 通用行业包，`legacy_mod_id` = 客户定制包。**生产员工私有交付只列 `legacy_mod_id`（∩ entitlement），不得把 `*-industry` 行业包列入该入口**（企业 entitlement 里两者常同时存在，属预期；入口过滤属口径，不是权益错误）。**转返工须填写问题说明并开现有客服变更工单**（`user_cs_change_request` · `bug_fix` · `source=private_mod_rework`），禁止另建工单系统。
 
-**脚手架（Wave 2）**：`bash scripts/dev/scaffold-industry-mod.sh <行业名> <mod-id> [显示名]` — 从 `coating-industry` 模板复制并校验 schema。
+从 `xc/` 目录执行下列命令可生成并打包一个新行业 Mod。脚手架先校验清单结构，成功后才在 `mods/industry/` 创建编辑源。公开发布前还需将行业编号和 Mod 编号登记到 `config/industry_baseline.json` 并通过行业包发布检查。
+
+```bash
+bash scripts/dev/scaffold-industry-mod.sh 批发 wholesale-industry 批发分销
+python scripts/build_mod.py --mod-id wholesale-industry --out dist/mods
+```
+
+签名发布时向打包命令传入 `--sign --private-key <仓库外的私钥文件>`。打包器使用宿主信任的公钥验证成品，再生成对应的正式文件和摘要。
 
 ---
 
@@ -522,7 +529,7 @@ def on_product_imported(*, count, products):
 
 ### 9.3 动态订阅（不用 manifest）
 
-少见但合法。在 `mod_init` 里：
+在 `mod_init` 内同步注册的订阅和清单订阅都随 Mod 卸载而清理。示例：
 
 ```python
 from app.infrastructure.mods.hooks import subscribe  # 这个是主程契约，后续会搬到 app.mod_sdk.hooks
@@ -698,10 +705,7 @@ Workflow Employee 是**前端工作流面板**生成控制卡的元数据。每�
 }
 ```
 
-目前 Mod 间依赖只做**已加载性**与**版本字符串**检查；不做强制的拓扑排序（加载顺序按 `os.listdir` 返回序）。要确保依赖先加载：
-
-- 把必要依赖**打成 Bundle**（§14），发行时一起分发；
-- 或在你的 `mod_init` / 路由处理里对 `ModManager.scan_mods()` 做 defensive check。
+批量加载会先加载清单声明的依赖。所有可加载的包中，主 Mod 优先，同优先级按 ID 排序。缺失、无权益或加载失败的依赖，以及循环依赖，都会阻止依赖方启动，独立包仍可加载。当前宿主会检查其他 Mod 的 ID 是否已加载；上例中 `common-kit-mod` 的具体版本约束尚未执行。
 
 ### 13.3 Python 包依赖
 

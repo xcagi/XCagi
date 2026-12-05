@@ -66,7 +66,14 @@ def authorized_install(request: Request, mod_id: str) -> tuple[dict[str, Any], d
         raise HTTPException(409, "扩展身份不匹配")
     if str(manifest.get("version") or "") != install.get("package_version"):
         raise HTTPException(409, "扩展版本不匹配")
-    installed_owner = install.get("owner_scope")
+    authorize_manifest_scope(request, mod_id, manifest, install.get("owner_scope"), owner)
+    return install, manifest, owner
+
+
+def authorize_manifest_scope(
+    request: Request, mod_id: str, manifest: dict[str, Any], installed_owner: str | None, owner: str
+) -> None:
+    """Check the same local owner and session entitlement for a verified manifest."""
     if installed_owner and installed_owner != owner:
         raise HTTPException(403, "当前账号无权使用此扩展安装")
     if manifest.get("scope") != "global":
@@ -78,7 +85,6 @@ def authorized_install(request: Request, mod_id: str) -> tuple[dict[str, Any], d
             binding.get("mod_ids", set())
         ):
             raise HTTPException(403, "当前账号未开通此定制扩展")
-    return install, manifest, owner
 
 
 def authorized_runtime(request: Request, mod_id: str) -> tuple[dict[str, Any], dict[str, Any], str]:

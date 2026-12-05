@@ -80,3 +80,34 @@ def test_resolves_employee_package_in_original_or_management_root(tmp_path, monk
     explicit = tmp_path / "explicit"
     explicit.mkdir()
     assert builder._resolve_src("worker", explicit) == explicit
+
+
+def test_sign_failure_preserves_existing_release_and_metadata(tmp_path: Path) -> None:
+    source = tmp_path / "sample"
+    source.mkdir()
+    (source / "manifest.json").write_text(
+        json.dumps({"id": "sample", "name": "Sample", "version": "1.0"})
+    )
+    out = tmp_path / "dist"
+    package, _ = builder.build_xcemp(source, out)
+    metadata = package.with_suffix(".meta.json")
+    before = (package.read_bytes(), metadata.read_bytes())
+    (source / "data.txt").write_text("different release")
+    with pytest.raises((OSError, ValueError)):
+        builder.build_xcemp(source, out, sign=True, private_key=tmp_path / "missing.pem")
+    assert (package.read_bytes(), metadata.read_bytes()) == before
+
+
+def test_build_inside_source_excludes_its_own_output(tmp_path: Path) -> None:
+    import zipfile
+
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"id": "sample", "name": "Sample", "version": "1.0"})
+    )
+    out = tmp_path / "build"
+    package, _ = builder.build_xcemp(tmp_path, out)
+    before = package.read_bytes()
+    builder.build_xcemp(tmp_path, out)
+    with zipfile.ZipFile(package) as archive:
+        assert archive.namelist() == ["manifest.json"]
+    assert package.read_bytes() == before

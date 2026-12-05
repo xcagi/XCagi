@@ -84,7 +84,7 @@ def register_hooks(
             if not callable(handler):
                 logger.error("Hook handler not callable for mod %s: %r", mod_id, handler_spec)
                 continue
-            subscribe(event, handler)
+            subscribe(event, handler, mod_id=mod_id)
             logger.info("Mod %s hook registered: %s -> %s", mod_id, event, spec)
         except RECOVERABLE_ERRORS as e:
             logger.error("Failed to register hook %r for mod %s: %s", event, mod_id, e)

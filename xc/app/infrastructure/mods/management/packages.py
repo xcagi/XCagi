@@ -16,7 +16,7 @@ from ..artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK, normal
 from ..manifest import ModMetadata
 from ..package import ModPackageError, ModSignatureError
 from ..registry import ModRegistry
-from .paths import is_package_directory_name, trusted_child_path
+from .paths import is_package_directory_name, trusted_child_path, trusted_relative_file
 from .ports import (
     ExtractPackage,
     InstallPackage,
@@ -244,13 +244,12 @@ class ModPackages:
                             entry_file = os.path.join(backend_path, f"{backend_entry}.py")
                             if not os.path.isfile(entry_file):
                                 errors.append(f"后端入口文件不存在：{backend_entry}.py")
-                    frontend_path = os.path.join(extract_path, "frontend")
-                    if os.path.isdir(frontend_path):
-                        frontend_routes = manifest.get("frontend", {}).get("routes", "")
-                        if frontend_routes:
-                            routes_file = os.path.join(frontend_path, f"{frontend_routes}.js")
-                            if not os.path.isfile(routes_file):
-                                errors.append(f"前端路由文件不存在：{frontend_routes}.js")
+                    frontend_routes = manifest.get("frontend", {}).get("routes", "")
+                    if frontend_routes:
+                        route = frontend_routes.removeprefix("frontend/").removesuffix(".js")
+                        relative = f"frontend/{route}.js"
+                        if not trusted_relative_file(extract_path, relative, trusted_child_path):
+                            errors.append(f"前端路由文件不存在：{relative}")
                 is_valid = len(errors) == 0
                 return (
                     is_valid,

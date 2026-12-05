@@ -359,6 +359,13 @@ def _register_mods_endpoints(router) -> None:
             logger.exception("get_mod_detail failed")
             return JSONResponse({"success": False, "error": _MODS_UNAVAILABLE}, status_code=500)
 
+    @router.post("/{mod_id}/rollback")
+    def rollback_mod_version(mod_id: str, request: Request, from_version: str, to_version: str):
+        """撤销尚未生效的更新，或暂存上一个已验证版本供下次重启使用。"""
+        from app.application.mod_rollback import rollback_mod_for_request
+
+        return rollback_mod_for_request(request, mod_id, from_version, to_version)
+
     @router.delete("/{mod_id}")
     async def uninstall_mod_disk(mod_id: str, request: Request):
         """从本机删除扩展包目录并解除加载（与 ``POST /api/mod-store/uninstall`` 同源逻辑）。"""

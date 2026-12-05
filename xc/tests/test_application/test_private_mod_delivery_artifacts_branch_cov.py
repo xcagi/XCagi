@@ -171,13 +171,13 @@ class TestCustomDeliveryRemoteJson:
             with pytest.raises(ConnectionError):
                 await mod.custom_delivery_remote_json("tok", "/foo")
 
-    async def test_json_decode_error_still_returns_body(self):
+    async def test_json_decode_error_rejects_unconfirmed_result(self):
         resp = _resp(200, body=None)
         resp.json.side_effect = ValueError("bad json")
         client = _async_client(request_resp=resp)
         with _remote_client(client):
-            result = await mod.custom_delivery_remote_json("tok", "/foo")
-        assert result == {}
+            with pytest.raises(mod.DeliveryRemoteError, match="格式无效"):
+                await mod.custom_delivery_remote_json("tok", "/foo")
 
     async def test_http_error_dict_detail(self):
         assert "not found" in str(await _remote_error(404, {"detail": "not found"}))
@@ -621,7 +621,13 @@ class TestInstallCustomDeliveryArtifact:
             sent.append(copy.deepcopy(payload))
             if len(sent) == 1:
                 raise ConnectionError("receipt response lost")
-            return {"record": {"verified": False}}
+            return {
+                "record": {
+                    "receipt_id": payload["receipt_id"],
+                    "stage": payload["stage"],
+                    "verified": False,
+                }
+            }
 
         monkeypatch.setattr(mod, "custom_delivery_remote_json", post)
         request = Request({"type": "http", "headers": []})
@@ -763,6 +769,13 @@ class TestUpdatePrivateModFromLibrary:
         delivery.install.assert_not_called()
         delivery.activation.assert_not_called()
         assert delivery.outbox_rows() == []
+
+    async def test_source_only_export_is_never_downloaded(self, delivery, library):
+        library.rows[0]["installable"] = False
+        with pytest.raises(ValueError):
+            await _update()
+        library.download.assert_not_awaited()
+        delivery.install.assert_not_called()
 
     async def test_remote_not_found(self, delivery, library):
         library.rows.clear()

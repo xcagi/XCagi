@@ -19,6 +19,7 @@ from threading import RLock
 from typing import Any
 
 from app.infrastructure.mods.state_lock import state_lock
+from app.infrastructure.mods.uninstall_state import recover_uninstall
 
 PROCESS_ID = uuid.uuid4().hex
 _LOCK = RLock()
@@ -61,6 +62,25 @@ def _read(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return row if isinstance(row, dict) else None
+
+
+def _publish_tree(source: Path, destination: Path, state: Path, row: dict[str, Any]) -> None:
+    """Keep the previous tree and receipt usable if either rename or receipt write fails."""
+    backup = state / ("previous-" + uuid.uuid4().hex)
+    if destination.exists():
+        os.replace(destination, backup)
+    try:
+        os.replace(source, destination)
+        try:
+            _write(state / "receipt.json", row)
+        except OSError:
+            # Activation needs its staged package back at the receipt's pending path.
+            os.replace(destination, source)
+            raise
+    except OSError:
+        if backup.exists():
+            os.replace(backup, destination)
+        raise
 
 
 def _signed_files(package: Path) -> tuple[dict[str, Any], dict[str, str]] | None:
@@ -111,6 +131,7 @@ def install_extracted(
     mid = str(manifest.get("id") or "")
     state = _state_dir(root, mid)
     with _LOCK, state_lock(state):
+        recover_uninstall(state)
         target = root / mid
         if target.is_symlink():
             raise ValueError("Mod destination must not be a symlink")
@@ -143,18 +164,6 @@ def install_extracted(
         ):
             raise ValueError("Mod version already exists with different package bytes")
         destination = state / ("pending-" + digest) if was_loaded else target
-        with tempfile.TemporaryDirectory(prefix=".mod-install-", dir=root) as staging:
-            staged = Path(staging) / mid
-            shutil.copytree(extracted_root, staged)
-            backup = state / ("previous-" + uuid.uuid4().hex)
-            if destination.exists():
-                os.replace(destination, backup)
-            try:
-                os.replace(staged, destination)
-            except OSError:
-                if backup.exists():
-                    os.replace(backup, destination)
-                raise
         archive = state / (digest + ".zip")
         if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
             fd, temporary = tempfile.mkstemp(prefix=".archive-", dir=state)
@@ -178,7 +187,14 @@ def install_extracted(
             "runtime_process_id": "",
             "runtime_status": "restart_required" if was_loaded else "installed",
         }
-        _write(state / "receipt.json", row)
+        if signed and current and current.get("signature_verified"):
+            active = read_verified_active_install(mid, mods_root=mods_root)
+            if active and active["package_sha256"] != digest:
+                row["previous_active"] = _receipt_snapshot(active)
+        with tempfile.TemporaryDirectory(prefix=".mod-install-", dir=root) as staging:
+            staged = Path(staging) / mid
+            shutil.copytree(extracted_root, staged)
+            _publish_tree(staged, destination, state, row)
         return was_loaded
 
 
@@ -187,6 +203,7 @@ def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
     root = _root(mods_root)
     state = _state_dir(root, mod_id)
     with _LOCK, state_lock(state):
+        recover_uninstall(state)
         row = _read(state / "receipt.json")
         if not row or not row.get("requires_restart"):
             return True
@@ -201,26 +218,49 @@ def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
         ):
             raise ValueError("Pending Mod signature or content changed")
         target = root / mod_id
-        backup = state / ("previous-" + uuid.uuid4().hex)
-        if target.exists():
-            os.replace(target, backup)
-        try:
-            os.replace(pending, target)
-        except OSError:
-            if backup.exists():
-                os.replace(backup, target)
-            raise
         row.update(installed_root=str(target), requires_restart=False, runtime_status="installed")
-        _write(state / "receipt.json", row)
+        _publish_tree(pending, target, state, row)
         return True
 
 
 def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[str, Any] | None:
-    from app.infrastructure.mods.package import ModSignatureError
-
     root = _root(mods_root)
     state = _state_dir(root, mod_id)
-    row = _read(state / "receipt.json")
+    return _verified_tree(root, mod_id, state, _read(state / "receipt.json"))
+
+
+def _receipt_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in {"file_sha256", "previous_active"}}
+
+
+def _previous_active(row: dict[str, Any]) -> dict[str, Any] | None:
+    previous = row.get("previous_active")
+    if (
+        isinstance(previous, dict)
+        and previous.get("owner_scope") == row.get("owner_scope")
+        and previous.get("mod_id") == row.get("mod_id")
+        and previous.get("requires_restart") is False
+        and previous.get("package_sha256") != row.get("package_sha256")
+    ):
+        return previous
+    return None
+
+
+def read_verified_active_install(mod_id: str, *, mods_root: str) -> dict[str, Any] | None:
+    """Verify the live directory independently from a pending signed update."""
+    root = _root(mods_root)
+    state = _state_dir(root, mod_id)
+    row = read_verified_install(mod_id, mods_root=mods_root)
+    if not row or not row.get("requires_restart"):
+        return row
+    return _verified_tree(root, mod_id, state, _previous_active(row))
+
+
+def _verified_archive(
+    state: Path, mod_id: str, row: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, str]] | None:
+    from app.infrastructure.mods.package import ModSignatureError
+
     if not row or not row.get("signature_verified"):
         return None
     digest = str(row.get("package_sha256") or "")
@@ -238,6 +278,22 @@ def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[
             "package_version"
         ):
             return None
+        return manifest, files
+    except (OSError, ValueError, zipfile.BadZipFile, ModSignatureError):
+        return None
+
+
+def _verified_tree(
+    root: Path, mod_id: str, state: Path, row: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if not row or row.get("mod_id") != mod_id:
+        return None
+    signed = _verified_archive(state, mod_id, row)
+    if not signed:
+        return None
+    _, files = signed
+    digest = row["package_sha256"]
+    try:
         expected_root = (
             state / ("pending-" + digest) if row.get("requires_restart") else root / mod_id
         )
@@ -245,7 +301,7 @@ def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[
             return None
         if not _files_match(expected_root, files):
             return None
-    except (OSError, ValueError, zipfile.BadZipFile, ModSignatureError):
+    except (OSError, ValueError):
         return None
     result = dict(row, file_sha256=files)
     if result.get("runtime_process_id") != PROCESS_ID and not result.get("requires_restart"):
@@ -256,6 +312,7 @@ def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[
 def mark_runtime_loaded(mod_id: str, *, mods_root: str, api_registered: bool = False) -> None:
     state = _state_dir(_root(mods_root), mod_id)
     with _LOCK, state_lock(state):
+        recover_uninstall(state)
         row = read_verified_install(mod_id, mods_root=mods_root)
         if not row or row.get("requires_restart"):
             return

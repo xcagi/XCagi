@@ -21,7 +21,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,6 +115,16 @@ def _write_reproducible_file(zf: zipfile.ZipFile, full: Path, rel: str) -> None:
 def build_xcemp(
     src: Path, out_dir: Path, *, sign: bool = False, private_key: Path | None = None
 ) -> tuple[Path, dict]:
+    if out_dir.resolve() == src.resolve():
+        raise SystemExit("输出目录必须与源目录分开")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".build-", dir=out_dir) as work:
+        return _build_staged(src, out_dir, Path(work), sign, private_key)
+
+
+def _build_staged(
+    src: Path, out_dir: Path, work: Path, sign: bool, private_key: Path | None
+) -> tuple[Path, dict]:
     if sign and private_key is None:
         raise SystemExit("--sign requires --private-key; unsigned release packages are forbidden")
     manifest = _load_manifest(src)
@@ -124,15 +136,16 @@ def build_xcemp(
     version = str(manifest.get("version") or "1.0.0")
     artifact = str(manifest.get("artifact") or "mod").strip()
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     safe_version = version.replace("/", "_")
     suffix = ".xcemp" if artifact == "employee_pack" else ".xcmod"
     out_path = out_dir / f"{mod_id}-{safe_version}{suffix}"
 
+    package = work / out_path.name
+    excluded_output = out_dir.resolve()
     written: list[str] = []
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for root, dirs, files in os.walk(src):
-            dirs.sort()
+            dirs[:] = sorted(d for d in dirs if (Path(root) / d).resolve() != excluded_output)
             for name in sorted(files):
                 full = Path(root) / name
                 rel = full.relative_to(src).as_posix()
@@ -150,23 +163,23 @@ def build_xcemp(
             verify_signed_package_bytes,
         )
 
-        with zipfile.ZipFile(out_path) as archive:
+        with zipfile.ZipFile(package) as archive:
             members = [(name, archive.read(name)) for name in archive.namelist()]
         signature = sign_members(members, manifest, private_key)
-        with zipfile.ZipFile(out_path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(package, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             info = zipfile.ZipInfo("META-INF/signature.json", date_time=_ZIP_TIMESTAMP)
             info.create_system = 3
             info.external_attr = (0o100000 | 0o644) << 16
             archive.writestr(info, signature, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
         # An unrelated/private key cannot create an apparently installable public
         # release: verify against exactly the same roots as the installed host.
-        verify_signed_package_bytes(out_path.read_bytes())
+        verify_signed_package_bytes(package.read_bytes())
         written.append("META-INF/signature.json")
 
     # 计算 sha256
     sha = hashlib.sha256()
     size = 0
-    with out_path.open("rb") as f:
+    with package.open("rb") as f:
         while True:
             chunk = f.read(65536)
             if not chunk:
@@ -188,7 +201,25 @@ def build_xcemp(
         "sign": sign,
     }
     meta_path = out_path.with_suffix(".meta.json")
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    staged_meta = work / meta_path.name
+    staged_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from app.infrastructure.mods.state_lock import state_lock
+
+    with state_lock(out_dir):
+        previous_meta = work / "previous-meta.json"
+        if meta_path.exists():
+            shutil.copyfile(meta_path, previous_meta)
+        os.replace(staged_meta, meta_path)
+        try:
+            os.replace(package, out_path)
+        except OSError:
+            if previous_meta.exists():
+                os.replace(previous_meta, meta_path)
+            else:
+                meta_path.unlink()
+            raise
     return out_path, meta
 
 

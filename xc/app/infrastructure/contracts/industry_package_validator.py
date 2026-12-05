@@ -19,7 +19,7 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def validate_industry_manifest(path: Path | str) -> list[str]:
+def validate_industry_manifest(path: Path | str, *, require_baseline: bool = True) -> list[str]:
     """Return human-readable validation errors (empty list = OK)."""
     manifest_path = Path(path)
     errors: list[str] = []
@@ -49,7 +49,7 @@ def validate_industry_manifest(path: Path | str) -> list[str]:
 
     mod_id = str(data.get("id") or "").strip()
     industry_id = str((data.get("industry") or {}).get("id") or "").strip()
-    if mod_id.endswith("-industry") and _BASELINE_PATH.is_file():
+    if require_baseline and mod_id.endswith("-industry") and _BASELINE_PATH.is_file():
         baseline = _load_json(_BASELINE_PATH)
         packages = baseline.get("industry_packages") or {}
         matched_keys = [

@@ -64,7 +64,10 @@ def _mock_remote_http(monkeypatch, handler):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["installed", "running"])
-@pytest.mark.parametrize("response_error", ["http_status", "invalid_body"])
+@pytest.mark.parametrize(
+    "response_error",
+    ["http_status", "invalid_body", "redirect", "html", "no_record", "wrong_id", "wrong_stage"],
+)
 async def test_unknown_remote_response_preserves_receipt_for_same_identity_retry(
     pending, monkeypatch, stage, response_error
 ):
@@ -88,10 +91,40 @@ async def test_unknown_remote_response_preserves_receipt_for_same_identity_retry
             failed = True
             if response_error == "http_status":
                 return httpx.Response(503, json={"detail": "response lost after commit"})
+            if response_error == "redirect":
+                return httpx.Response(302, headers={"location": "/login"})
+            if response_error == "html":
+                return httpx.Response(200, text="<title>Login</title>")
+            if response_error == "no_record":
+                return httpx.Response(200, json={"ok": True})
+            if response_error == "wrong_id":
+                return httpx.Response(
+                    200,
+                    json={"record": {"receipt_id": "other-id", "stage": stage, "verified": True}},
+                )
+            if response_error == "wrong_stage":
+                return httpx.Response(
+                    200,
+                    json={
+                        "record": {
+                            "receipt_id": receipt_id,
+                            "stage": "other-stage",
+                            "verified": True,
+                        }
+                    },
+                )
             return httpx.Response(200, json=[])
         return httpx.Response(
             200,
-            json={"receipt": {"record": {"verified": payload["stage"] == "running"}}},
+            json={
+                "receipt": {
+                    "record": {
+                        "receipt_id": receipt_id,
+                        "stage": payload["stage"],
+                        "verified": payload["stage"] == "running",
+                    }
+                }
+            },
         )
 
     async def runtime(request, row):
@@ -176,7 +209,18 @@ async def test_response_loss_retries_same_install_id_and_body(pending, monkeypat
             if failure is ConnectionError:
                 raise httpx.ReadError("response lost", request=request)
             return httpx.Response(503, json={"detail": "receipt response unavailable"})
-        return httpx.Response(200, json={"receipt": {"record": {"verified": False}}})
+        return httpx.Response(
+            200,
+            json={
+                "receipt": {
+                    "record": {
+                        "receipt_id": sent[-1]["receipt_id"],
+                        "stage": sent[-1]["stage"],
+                        "verified": False,
+                    }
+                }
+            },
+        )
 
     async def no_runtime(request, row):
         return None
@@ -230,7 +274,15 @@ async def test_unverified_server_runtime_stays_pending_until_verified(pending, m
     verified = False
 
     async def post(token, path, *, method, payload):
-        return {"receipt": {"record": {"verified": verified and payload["stage"] == "running"}}}
+        return {
+            "receipt": {
+                "record": {
+                    "receipt_id": payload["receipt_id"],
+                    "stage": payload["stage"],
+                    "verified": verified and payload["stage"] == "running",
+                }
+            }
+        }
 
     async def runtime(request, row):
         return dict(row["payload"], stage="running", receipt_id="stable-runtime-id")
@@ -279,6 +331,8 @@ async def test_business_failure_is_reported_once_to_original_ticket_without_runt
         return {
             "receipt": {
                 "record": {
+                    "receipt_id": payload["receipt_id"],
+                    "stage": payload["stage"],
                     "verified": False,
                     "failure_recorded": payload["stage"] == "verification_failed",
                 }
@@ -341,8 +395,8 @@ async def test_corrupt_row_does_not_stop_other_durable_receipts(pending, monkeyp
     directory = next(root.glob("mod-delivery-receipts/*"))
     (directory / "corrupt.json").write_text("{not-json")
 
-    async def post(*args, **kwargs):
-        return {}
+    async def post(token, path, *, method, payload):
+        return {"record": {"receipt_id": payload["receipt_id"], "stage": payload["stage"]}}
 
     async def no_runtime(*args):
         return None

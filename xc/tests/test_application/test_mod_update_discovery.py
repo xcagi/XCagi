@@ -28,10 +28,20 @@ def test_private_identity_cannot_be_replaced_by_public_namesake():
     updates = available_updates(
         {"custom": {"version": "1.0.0"}},
         [{"id": "custom", "version": "99.0.0"}],
-        [{"id": "custom", "version": "1.1.0"}],
+        [{"id": "custom", "version": "1.1.0", "sha256": "a" * 64}],
     )
     assert updates[0]["new_version"] == "1.1.0"
     assert updates[0]["source"] == "private_mod_sync"
+
+
+@pytest.mark.parametrize(
+    "metadata", [{}, {"sha256": "bad"}, {"installable": False, "sha256": "a" * 64}]
+)
+def test_source_only_private_row_blocks_update_and_public_namesake(metadata):
+    local = {"custom": {"version": "1.0.0"}}
+    public = [{"id": "custom", "version": "9.0.0"}]
+    private = [{"id": "custom", "version": "1.1.0", **metadata}]
+    assert available_updates(local, public, private) == []
 
 
 @pytest.fixture

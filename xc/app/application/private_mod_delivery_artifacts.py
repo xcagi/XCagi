@@ -12,6 +12,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from app.application.mod_update_discovery import private_release_digest
 from app.infrastructure.mods.catalog_client import catalog_download_to, catalog_get_json
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -75,8 +76,8 @@ async def custom_delivery_remote_json(
     try:
         body = response.json()
     except ValueError:
-        body = {}
-    if response.status_code >= 400:
+        body = None
+    if not 200 <= response.status_code < 300:
         detail = ""
         if isinstance(body, dict):
             detail = str(body.get("detail") or body.get("message") or "").strip()
@@ -309,6 +310,9 @@ async def update_private_mod_from_library(
     token = str(market_token or "").strip()
     if not token:
         raise PermissionError("缺少市场登录凭证，无法更新客户私有 Mod")
+    expected_digest = private_release_digest(remote)
+    if not expected_digest:
+        raise ValueError("私有 Mod 尚未发布可安装的签名包或缺少有效摘要")
     tmp = tempfile.NamedTemporaryFile(prefix="xcagi-private-mod-", suffix=".zip", delete=False)
     tmp_path = Path(tmp.name)
     tmp.close()
@@ -320,11 +324,7 @@ async def update_private_mod_from_library(
                 headers={"Authorization": _auth_header(token)},
             )
         )
-        expected_digest = str(remote.get("package_sha256") or remote.get("sha256") or "").strip()
-        if (
-            not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
-            or hashlib.sha256(tmp_path.read_bytes()).hexdigest() != expected_digest
-        ):
+        if hashlib.sha256(tmp_path.read_bytes()).hexdigest() != expected_digest:
             raise ValueError("私有 Mod 包摘要与私有目录不一致")
         receipt_token = download_headers.get("X-Delivery-Receipt-Token", "")
         ticket_id = int(download_headers.get("X-Delivery-Ticket-ID", "0"))

@@ -179,3 +179,69 @@ def test_changed_extraction_is_rejected_before_any_install(signed_mod, tmp_path)
             owner_scope="tenant:1",
         )
     assert (root / "fixture-mod/logic.py").read_text() == "verified"
+
+
+def _fail_publication(monkeypatch, state, failure):
+    replace = receipts.os.replace
+
+    def replace_except_publication(source, destination):
+        path = Path(destination)
+        if path.parent == state and (
+            (failure == "receipt" and path.name == "receipt.json")
+            or (failure == "archive" and path.suffix == ".zip")
+        ):
+            raise OSError("simulated publication failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(receipts.os, "replace", replace_except_publication)
+
+
+@pytest.mark.parametrize("failure", ["receipt", "archive"])
+@pytest.mark.parametrize("previously_installed", [False, True])
+def test_failed_install_publication_preserves_previous_install(
+    signed_mod, monkeypatch, failure, previously_installed
+):
+    root, install = signed_mod
+    state = root / ".install-receipts/fixture-mod"
+    target = root / "fixture-mod"
+    if previously_installed:
+        install("1.0.0", "old")
+    old_receipt = receipts.read_verified_install("fixture-mod", mods_root=str(root))
+    with monkeypatch.context() as faults:
+        _fail_publication(faults, state, failure)
+        with pytest.raises(OSError, match="simulated publication failure"):
+            install("1.1.0", "new")
+
+    assert receipts.read_verified_install("fixture-mod", mods_root=str(root)) == old_receipt
+    if previously_installed:
+        assert (target / "logic.py").read_text() == "old"
+    else:
+        assert not target.exists()
+
+    assert install("1.1.0", "new") is False
+    assert (
+        receipts.read_verified_install("fixture-mod", mods_root=str(root))["package_version"]
+        == "1.1.0"
+    )
+
+
+def test_activation_receipt_failure_restores_pending_package_for_retry(signed_mod, monkeypatch):
+    root, install = signed_mod
+    state = root / ".install-receipts/fixture-mod"
+    install("1.0.0", "old")
+    install("1.1.0", "new", loaded=True)
+    monkeypatch.setattr(receipts, "PROCESS_ID", "restarted-process")
+    pending = receipts.read_verified_install("fixture-mod", mods_root=str(root))
+    with monkeypatch.context() as faults:
+        _fail_publication(faults, state, "receipt")
+        with pytest.raises(OSError, match="simulated publication failure"):
+            receipts.activate_pending_install("fixture-mod", mods_root=str(root))
+
+    assert (root / "fixture-mod/logic.py").read_text() == "old"
+    assert receipts.read_verified_install("fixture-mod", mods_root=str(root)) == pending
+    assert receipts.activate_pending_install("fixture-mod", mods_root=str(root)) is True
+    assert (root / "fixture-mod/logic.py").read_text() == "new"
+    assert (
+        receipts.read_verified_install("fixture-mod", mods_root=str(root))["requires_restart"]
+        is False
+    )
