@@ -420,6 +420,11 @@ def legacy_receipts(db_session):
     return SalesAppService()
 
 
+def _ledger_rows(db_session):
+    tables = (ReceivableAllocation, JournalEntry, JournalEntryLine)
+    return [db_session.execute(select(t.__table__).order_by(t.id)).all() for t in tables]
+
+
 def test_customer_bound_legacy_receipt_remains_refundable(db_session, legacy_receipts):
     with tenant_scope(1):
         first = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
@@ -451,9 +456,8 @@ def test_legacy_receipts_without_customer_evidence_preserve_ledger(
     db_session, legacy_receipts, order_id, receipt_id
 ):
     def snapshot():
-        tables = (ReceivableAllocation, JournalEntry, JournalEntryLine)
         return (
-            [db_session.execute(select(t.__table__).order_by(t.id)).all() for t in tables],
+            _ledger_rows(db_session),
             db_session.execute(
                 select(SalesOrder.__table__).where(
                     SalesOrder.id == order_id
@@ -475,3 +479,29 @@ def test_legacy_receipts_without_customer_evidence_preserve_ledger(
         assert not refund["success"] and refund["code"] == "REFUND_RECEIPT_UNVERIFIED"
         assert refund["retryable"] is False
         assert snapshot() == before
+
+
+def test_legacy_receipt_without_order_refuses_refund_without_writing(db_session, legacy_receipts):
+    with tenant_scope(1):
+        receipt = db_session.get(ReceivableAllocation, 1)
+        receipt.sales_order_id = None
+        receipt.updated_at = datetime(2001, 1, 1)
+        db_session.commit()
+        before = _ledger_rows(db_session)
+
+        sqlite = db_session.connection().connection.driver_connection
+        statements = []
+        sqlite.set_trace_callback(statements.append)
+        try:
+            result = legacy_receipts.refund(receipt.id)
+        finally:
+            sqlite.set_trace_callback(None)
+
+        assert result["success"] is False and result["code"] == "REFUND_RECEIPT_UNVERIFIED"
+        assert result["retryable"] is False
+        writes = [
+            sql for sql in statements
+            if sql.lstrip().upper().startswith(("UPDATE ", "INSERT ", "DELETE ", "REPLACE "))
+        ]
+        assert _ledger_rows(db_session) == before, writes
+        assert not writes
