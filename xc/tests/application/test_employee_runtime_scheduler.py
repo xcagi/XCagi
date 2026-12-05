@@ -1040,7 +1040,9 @@ def test_fall_back_restart_reuses_daily_sql_run(canonical_cron, monkeypatch, res
 
     from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.employee_runtime import (
-        scheduler_canonical, scheduler_discovery, scheduler_execution,
+        scheduler_canonical,
+        scheduler_discovery,
+        scheduler_execution,
     )
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 

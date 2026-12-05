@@ -246,8 +246,8 @@ def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, del
 
     from openpyxl import load_workbook
 
-    header = ["客户", "备注", "金额"]
-    row = ["成都,修茈", '一期\n\n二期 "已确认"\t含税', "0020"]
+    header = ["客户", "备注", "金额", "   "]
+    row = ["成都,修茈", '一期\n\n二期 "已确认"\t含税', "0020", "保留尾空格 "]
     request = StringIO(newline="")
     csv.writer(request, delimiter=delimiter).writerows([header, row])
     tool = "csv-generate-employee" if suffix == "csv" else "excel-generate-employee"
@@ -263,4 +263,4 @@ def test_table_employee_delivers_quoted_cells_intact(document_calls, suffix, del
             result = [list(cells) for cells in workbook.active.values]
         finally:
             workbook.close()
-    assert result == [header, row]
+    assert result == [["客户", "备注", "金额", "列4"], row]

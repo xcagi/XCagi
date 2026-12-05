@@ -106,7 +106,8 @@ def _table_spec(text: str) -> dict[str, Any]:
             except csv.Error as exc:
                 raise ValueError(f"表格文本格式错误：{exc}") from exc
     if len(matrix) >= 2 and len(matrix[0]) > 1:
-        columns = column_keys(matrix[0], max(map(len, matrix)), empty_prefix="列")
+        headers = [cell.strip() for cell in matrix[0]]
+        columns = column_keys(headers, max(map(len, matrix)), empty_prefix="列")
         rows = [dict(zip(columns, row, strict=False)) for row in matrix[1:]]
     else:
         columns = ["内容"]
