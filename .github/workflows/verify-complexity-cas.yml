@@ -1,0 +1,75 @@
+name: Pinned complexity-cas regression
+on:
+  push:
+    branches: [verification/complexity-cas-a6473668]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a64736684857ed761046cdb1a7cda9571ab97d18
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a64736684857ed761046cdb1a7cda9571ab97d18
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_application/test_agent_run_repository_complexity.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          uv run --no-sync python - <<'PY'
+          import json,os,sqlite3,tempfile
+          from pathlib import Path
+          from contextlib import closing
+          from sqlalchemy import create_engine
+          from sqlalchemy.orm import sessionmaker
+          from app.application.agent_orchestrator import AgentRun,SQLAlchemyAgentRunRepository
+          from app.application.agent_runtime.task_complexity import initialize_complexity
+          from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
+          from tests.test_application.test_agent_run_repository_complexity import _complexity_candidate,_resign_complexity
+          with tempfile.TemporaryDirectory() as t:
+              path=Path(t)/'independent.db'
+              e=create_engine('sqlite:///'+str(path))
+              repo=SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=e))
+              run=AgentRun(user_id='reader',message='original business request',status='running')
+              run.metadata.update(runtime_context={'tenant_id':'separate'},ai_cost_budget_units=30,ai_cost_units_total=4,reserved_cost_units=2)
+              frozen=build_goal_contract(run)
+              run.metadata.update(runtime_goal_contract=frozen,runtime_goal_digest=frozen['digest'])
+              initialize_complexity(run); repo.save(run)
+              def dump():
+                  with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                      return list(db.iterdump())
+              original=dump()
+              expected=repo.get(run.run_id)
+              replacement=_complexity_candidate(expected)
+              replacement.message='alternate business request'
+              contract=build_goal_contract(replacement)
+              replacement.metadata.update(runtime_goal_contract=contract,runtime_goal_digest=contract['digest'])
+              replacement.metadata['task_complexity']['goal_digest']=contract['digest']
+              _resign_complexity(replacement)
+              try: repo.save_if_unchanged(replacement,expected)
+              except ValueError as ex:
+                  assert str(ex)=='original goal contract cannot change'
+              else: raise AssertionError('unexpected write')
+              assert original==dump() and repo.get(run.run_id).message=='original business request'
+              e.dispose()
+              report={'physical_database_unchanged':True,'original_business_request_retained':True,'exact_frozen_goal_denial':True}
+              print('VERIFIED_PHYSICAL',json.dumps(report))
+              (Path(os.environ['RUNNER_TEMP'])/'receipt'/'goal-contract.json').write_text(json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: complexity-cas-a6473668
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
