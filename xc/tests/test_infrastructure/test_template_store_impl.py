@@ -229,6 +229,56 @@ class TestResolveTemplateFile:
 
 
 class TestSaveTemplateFile:
+    @pytest.mark.filterwarnings("error:The default datetime adapter is deprecated:DeprecationWarning")
+    def test_tenant_save_updates_the_sqlite_catalog(self, tmp_path, monkeypatch):
+        import sqlite3
+        from contextlib import closing
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.db import session as db_session
+        from app.db.init_db import init_template_tables
+        from app.infrastructure.tenant_scope import tenant_scope
+
+        database = tmp_path / "templates.sqlite"
+        url = f"sqlite:///{database}"
+        monkeypatch.setenv("DATABASE_URL", url)
+        monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
+        init_template_tables(str(database))
+        engine = create_engine(url)
+        monkeypatch.setattr(db_session, "SessionLocal", sessionmaker(bind=engine))
+        try:
+            with closing(sqlite3.connect(database)) as db:
+                db.executemany(
+                    "INSERT INTO templates(template_name, template_type, tenant_id, updated_at) "
+                    "VALUES (?, '发货单', ?, '2001-01-01 00:00:00')",
+                    [("previous", 31), ("neighbor", 32)],
+                )
+                db.commit()
+            source = tmp_path / "source.xlsx"
+            source.write_bytes(b"template bytes")
+            with tenant_scope(31):
+                result = FileSystemTemplateStore(str(tmp_path)).save_template_file(
+                    source.name, "target.xlsx", True
+                )
+            assert result["saved"] is True
+            assert (tmp_path / "target.xlsx").read_bytes() == source.read_bytes()
+            with closing(sqlite3.connect(database)) as db:
+                rows = db.execute(
+                    "SELECT tenant_id, template_name, is_active, updated_at "
+                    "FROM templates ORDER BY id"
+                ).fetchall()
+            assert [row[:3] for row in rows] == [
+                (31, "previous", 0),
+                (32, "neighbor", 1),
+                (31, "发货单模板", 1),
+            ]
+            assert rows[0][3] > "2001-01-01 00:00:00"
+            assert rows[1][3] == "2001-01-01 00:00:00"
+        finally:
+            engine.dispose()
+
     @patch.object(FileSystemTemplateStore, "_db_templates", return_value=[])
     def test_source_not_found(self, mock_db, store):
         result = store.save_template_file("nonexistent.xlsx", "target.xlsx", True)

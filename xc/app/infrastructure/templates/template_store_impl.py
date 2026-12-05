@@ -7,7 +7,7 @@ import shutil
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import text
+from sqlalchemy import DateTime, bindparam, text
 
 from app.db import session as db_session
 from app.domain.template.ports import TemplateStorePort
@@ -439,7 +439,7 @@ class FileSystemTemplateStore(TemplateStorePort):
                         SET is_active = 0, updated_at = :updated_at
                         WHERE template_type = :template_type AND ({tenant_sql})
                         """
-                    ),
+                    ).bindparams(bindparam("updated_at", type_=DateTime())),
                     {
                         "template_type": "发货单",
                         "updated_at": datetime.now(),

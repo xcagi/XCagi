@@ -83,6 +83,7 @@ jobs:
           tests/release_gate/test_wave2_scaffold.py
           tests/test_dev/test_build_mod.py
           tests/test_infrastructure/test_mod_install_receipts.py
+          tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
           tests/test_infrastructure/test_mod_runtime_lifecycle.py
           tests/test_infrastructure/test_mod_bundle_lifecycle.py
           tests/test_deep_mods/test_mod_http_uninstall.py
