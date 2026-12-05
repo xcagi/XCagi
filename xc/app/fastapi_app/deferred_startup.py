@@ -8,8 +8,8 @@ import os
 
 from fastapi import FastAPI
 
-from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from app.runtime_integrity import record_runtime_component
+from app.utils.operational_errors import BOUNDARY_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +21,9 @@ def _desktop_fast_start_enabled() -> bool:
 
 def _ensure_spa_fallback_after_deferred(app: FastAPI) -> None:
     """deferred / Mod 路由若追加在 SPA catch-all 之后，GET /api/* 会被吞成 404。"""
-    try:
-        from app.fastapi_routes.spa_fallback import ensure_spa_fallback_last
+    from app.fastapi_routes.spa_fallback import ensure_spa_fallback_last
 
-        ensure_spa_fallback_last(app)
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("SPA fallback reorder after deferred routes skipped: %s", exc)
+    ensure_spa_fallback_last(app)
 
 
 async def _deferred_route_registration(app: FastAPI) -> None:
@@ -71,21 +68,21 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
     routes_ok = await stage("deferred_routes", lambda: _deferred_route_registration(app))
     mods_ok = await stage("deferred_mods", lambda: _deferred_mod_bootstrap(app))
     # Mod 后台挂载也可能再追加路由；再顶一次 SPA 到末尾。
-    await asyncio.to_thread(_ensure_spa_fallback_after_deferred, app)
-    try:
+    spa_ok = await stage("deferred_spa", lambda: asyncio.to_thread(_ensure_spa_fallback_after_deferred, app))
+
+    async def deliverable():
         from app.mod_sdk.desktop_deliverable import ensure_deliverable_runtime
 
         await ensure_deliverable_runtime(app)
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("Deliverable runtime setup skipped: %s", exc)
 
-    try:
+    async def performance():
         from app.utils.performance.performance_initializer import init_performance_optimization
 
         init_performance_optimization(app)
         mark_startup("performance_optimizer_ready")
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("Performance optimizer init skipped: %s", exc)
+
+    deliverable_ok = await stage("deferred_deliverable", deliverable)
+    await stage("deferred_performance", performance, required=False)
 
     from app.fastapi_app.lifespan import (
         _init_employee_runtime_async,
@@ -98,10 +95,20 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
     employee_ok = await stage("deferred_employee", lambda: _init_employee_runtime_async(app))
     relay_ok = await stage("deferred_relay", lambda: _init_mobile_relay_desktop_async(app), required=False)
     schedulers_ok = await stage("deferred_schedulers", lambda: asyncio.to_thread(_start_desktop_schedulers))
-    if all((routes_ok, mods_ok, neuro_ok, employee_ok, schedulers_ok)):
+    if all((routes_ok, mods_ok, spa_ok, deliverable_ok, neuro_ok, employee_ok, schedulers_ok)):
         mark_startup("deferred_heavy_ready")
     if not relay_ok:
         logger.warning("Deferred mobile relay remains degraded")
+
+
+async def _observe_deferred_startup(app: FastAPI) -> None:
+    try:
+        await _deferred_heavy_startup(app)
+    except BOUNDARY_ERRORS as exc:
+        record_runtime_component(app, "deferred_startup", ok=False, required=True, detail=type(exc).__name__)
+        logger.exception("Deferred startup ended unexpectedly")
+    else:
+        record_runtime_component(app, "deferred_startup", ok=True, required=True)
 
 
 async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
@@ -110,8 +117,9 @@ async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
     existing = getattr(app.state, "deferred_startup_task", None)
     if existing and not existing.done():
         return
+    record_runtime_component(app, "deferred_startup", ok=False, required=False, detail="initializing")
     app.state.deferred_startup_task = asyncio.create_task(
-        _deferred_heavy_startup(app),
+        _observe_deferred_startup(app),
         name="xcagi-deferred-heavy-startup",
     )
 

@@ -187,7 +187,7 @@ def test_desktop_enterprise_can_invoke_but_viewer_and_admin_cannot(cron_http, mo
 def test_cron_registration_is_explicit_and_uses_trusted_scope(cron_http, monkeypatch):
     from app.application.employee_runtime import scheduler
 
-    client, calls, _ = cron_http
+    client, calls, _, _ = cron_http
     register = Mock(return_value={"success": True, "registration_enabled": True})
     monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
     response = client.post("/cron/daily", headers={"x-session": "valid-admin"},

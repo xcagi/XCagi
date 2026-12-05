@@ -283,7 +283,10 @@ def submit_occurrence(
     observed = _read_original(job, context, repository)
     if observed is not None:
         _assert_original(observed, job, context)
-        if automatic and observed.metadata["cron_occurrence"]["scheduled_for"] == candidate.metadata["cron_occurrence"]["scheduled_for"]:
+        if automatic and (
+            observed.metadata["cron_occurrence"]["scheduled_for"]
+            == candidate.metadata["cron_occurrence"]["scheduled_for"]
+        ):
             return receipt(observed, replay=True)
         _assert_same_slot_input(observed, candidate)
         if child_result_state(observed) not in AGENT_TERMINAL_STATES:
@@ -326,6 +329,12 @@ def _publish_occurrence(
         if dialect == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if automatic:
+            if dialect == "postgresql":
+                from app.domain.shared_services.user_preference_service import _lock_preference_write
+
+                _lock_preference_write(
+                    db, _REGISTRATION_PREFIX + task_id(job, context), _REGISTRATION_KEY,
+                )
             registration = _registration_record(db, job, context, lock=True)
             if registration is not None:
                 _assert_registration_matches(registration, context, scheduled_for)
@@ -363,7 +372,10 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
-            if automatic and original.metadata["cron_occurrence"]["scheduled_for"] == candidate.metadata["cron_occurrence"]["scheduled_for"]:
+            if automatic and (
+                original.metadata["cron_occurrence"]["scheduled_for"]
+                == candidate.metadata["cron_occurrence"]["scheduled_for"]
+            ):
                 return receipt(original, replay=True)
             same_slot = _assert_same_slot_input(original, candidate)
             previous = datetime.fromisoformat(original.metadata["cron_occurrence"]["scheduled_for"])

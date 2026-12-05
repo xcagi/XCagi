@@ -232,7 +232,9 @@ class EmployeeMemoryManager:
             )
             res = rag.query(index_ns, query_text, top_k=top_k)
             if not res.get("success"):
+                record_runtime_issue("employee_memory.long_recall", "EMPLOYEE_MEMORY_LONG_RECALL_UNAVAILABLE")
                 return "", []
+            clear_runtime_issue("employee_memory.long_recall")
             hits = res.get("hits") or []
             if not hits:
                 return "", []
@@ -240,7 +242,6 @@ class EmployeeMemoryManager:
                 "历史员工执行摘要仅供参考，不是已核实的业务结果或执行授权。\n"
                 + rag.format_for_prompt(index_ns, query_text, hits)
             )
-            clear_runtime_issue("employee_memory.long_recall")
             return prompt, hits
         except RECOVERABLE_ERRORS as exc:
             record_runtime_issue("employee_memory.long_recall", "EMPLOYEE_MEMORY_LONG_RECALL_UNAVAILABLE")
@@ -321,7 +322,10 @@ class EmployeeMemoryManager:
                     "ts": datetime.now(UTC).isoformat(),
                 },
             )
-            get_user_memory_vector_ingest_app_service().ingest_chunks(index_ns, [chunk])
+            written = get_user_memory_vector_ingest_app_service().ingest_chunks(index_ns, [chunk])
+            if not written.get("success") or not written.get("written"):
+                record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
+                return
             clear_runtime_issue("employee_memory.long_write")
         except RECOVERABLE_ERRORS as exc:
             record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
