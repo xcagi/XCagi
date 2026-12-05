@@ -11,7 +11,7 @@ from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.agent_orchestrator.tool_permission import drop_process_idempotency_memory
 from app.db.models.purchase_unit import PurchaseUnit
 from app.infrastructure.tenant_scope import tenant_scope
-from scripts.dev.verify_handoff_smoke import verify_receipts
+from scripts.dev.verify_handoff_smoke import ROUNDS_PER_SHARD, verify_receipts
 
 from .test_employee_handoff_durability import _commit
 from .test_employee_handoff_durability import customers_db as customers_db
@@ -82,6 +82,9 @@ def test_registered_read_campaign(handoff_env, monkeypatch):
             receipt = {
                 "source_sha": sha,
                 "round": start + offset,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                "shard": int(os.environ["SHARD"]),
                 "task_id": task_id,
                 "parent_id": parent.run_id,
                 "child_id": child.run_id,
@@ -97,35 +100,41 @@ def test_registered_read_campaign(handoff_env, monkeypatch):
             output.flush()
 
 
+def _sample_receipt(i, attempt, sha):
+    return {
+        "source_sha": sha,
+        "round": i,
+        "run_id": 91,
+        "run_attempt": attempt,
+        "shard": i // ROUNDS_PER_SHARD,
+        "task_id": f"task-{i}",
+        "parent_id": f"parent-{i}",
+        "child_id": f"child-{i}",
+        "call_id": f"call-{i}",
+        "step_id": f"step-{i}",
+        "tool": "business_db.read",
+        "execution_count": 1,
+        "customer_id": 42,
+        "customer_name": CUSTOMER,
+        "replay_equal": True,
+    }
+
+
 @pytest.mark.parametrize(
     "damage", ["missing", "duplicate_id", "wrong_sha", "replayed", "wrong_customer"]
 )
 def test_summary_rejects_incomplete_or_mismatched_receipts(tmp_path, damage):
     sha = "a" * 40
-    rows = [
-        {
-            "source_sha": sha,
-            "round": i,
-            "task_id": f"task-{i}",
-            "parent_id": f"parent-{i}",
-            "child_id": f"child-{i}",
-            "call_id": f"call-{i}",
-            "step_id": f"step-{i}",
-            "tool": "business_db.read",
-            "execution_count": 1,
-            "customer_id": 42,
-            "customer_name": CUSTOMER,
-            "replay_equal": True,
-        }
-        for i in range(2)
-    ]
-    path = tmp_path / "batch.jsonl"
+    rows = [_sample_receipt(i, 1, sha) for i in range(2)]
+    artifact = tmp_path / f"handoff-{sha}-91-1-0"
+    artifact.mkdir()
+    path = artifact / "batch.jsonl"
 
     def write():
         path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     write()
-    assert verify_receipts(tmp_path, sha, rounds=2) == 2
+    assert verify_receipts(tmp_path, sha, 91, 1, rounds=2) == 2
     if damage == "missing":
         rows.pop()
     elif damage == "duplicate_id":
@@ -138,4 +147,60 @@ def test_summary_rejects_incomplete_or_mismatched_receipts(tmp_path, damage):
         rows[1]["customer_name"] = "different customer"
     write()
     with pytest.raises(ValueError):
-        verify_receipts(tmp_path, sha, rounds=2)
+        verify_receipts(tmp_path, sha, 91, 1, rounds=2)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        None,
+        "partial_new_shard",
+        "missing_shard",
+        "foreign_archive",
+        "wrong_run",
+        "wrong_attempt",
+        "wrong_shard",
+        "future_attempt",
+    ],
+)
+def test_partial_rerun_uses_latest_complete_shards_from_one_workflow(tmp_path, damage):
+    sha = "b" * 40
+    raw = tmp_path / "download"
+    raw.mkdir()
+    rounds = ROUNDS_PER_SHARD + 2
+
+    def batch(attempt, shard, rows):
+        archive = raw / f"handoff-{sha}-91-{attempt}-{shard}"
+        archive.mkdir()
+        (archive / "batch.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    batch(1, 0, [_sample_receipt(i, 1, sha) for i in range(ROUNDS_PER_SHARD)])
+    batch(1, 1, [_sample_receipt(i, 1, sha) for i in range(ROUNDS_PER_SHARD, rounds)])
+    retried = [_sample_receipt(i, 2, sha) for i in range(ROUNDS_PER_SHARD, rounds)]
+    if damage == "partial_new_shard":
+        retried.pop()  # The older complete shard must not fill this gap.
+    elif damage == "wrong_run":
+        retried[0]["run_id"] += 1
+    elif damage == "wrong_attempt":
+        retried[0]["run_attempt"] = 1
+    elif damage == "wrong_shard":
+        retried[0]["shard"] = 0
+    batch(3 if damage == "future_attempt" else 2, 1, retried)
+    retained = raw / f"handoff-{sha}-91-1-0"
+    if damage == "missing_shard":
+        retained.rename(tmp_path / "outside-download")
+    elif damage == "foreign_archive":
+        retained.rename(raw / f"handoff-{sha}-99-1-0")
+    output = tmp_path / "verified.jsonl"
+    if damage:
+        with pytest.raises(ValueError):
+            verify_receipts(raw, sha, 91, 2, rounds=rounds, output=output)
+        assert not output.exists()
+    else:
+        for attempt in (2, 3):  # A reconcile-only rerun produces no new shard archives.
+            verified = tmp_path / f"verified-{attempt}.jsonl"
+            assert verify_receipts(raw, sha, 91, attempt, rounds=rounds, output=verified) == rounds
+            rows = [json.loads(line) for line in verified.read_text(encoding="utf-8").splitlines()]
+            assert rows == [_sample_receipt(i, 1, sha) for i in range(ROUNDS_PER_SHARD)] + retried
