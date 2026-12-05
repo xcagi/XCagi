@@ -161,6 +161,7 @@ jobs:
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
+            tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
             tests/application/test_employee_result_verifier.py \
             tests/application/test_employee_runtime_metrics.py \
             tests/test_infrastructure/test_excel_query_pipeline.py
@@ -175,6 +176,7 @@ jobs:
           prefix = "test_pending_debit_refund_reconciliation_preserves_original_key"
           names = {case.attrib["name"] for case in suite.findall("testcase")}
           for backend in ("sqlite", "postgres"):
+              assert f"test_handoff_recovery_fences_a_parent_cancelled_after_its_read[{backend}]" in names
               for uncertain_effect in (False, True):
                   assert f"{prefix}[{backend}-{uncertain_effect}]" in names
           PY
