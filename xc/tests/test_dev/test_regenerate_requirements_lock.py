@@ -9,6 +9,13 @@ import pytest
 from scripts.dev import regenerate_requirements_lock as tool
 
 
+def test_regeneration_targets_the_lock_used_for_deployment():
+    from scripts.dev import check_requirements_lock
+
+    assert tool.LOCK == check_requirements_lock.LOCK
+    assert tool.LOCK.is_file()
+
+
 @pytest.fixture
 def lock_files(tmp_path, monkeypatch):
     requirements = tmp_path / "requirements-server-api.txt"

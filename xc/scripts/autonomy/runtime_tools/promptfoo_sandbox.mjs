@@ -37,7 +37,8 @@ export function replayPolicy(spec) {
     process.execPath, new URL('https://replay.invalid'), false, spec.runtime.path);
   const repository = resolve(dirname(entry), '../../../..');
   const sourcePackages = [
-    ...['retort_engine', 'xcagi_common'].map(name => join(repository, 'packages', name, name)),
+    join(repository, 'packages/retort_engine/retort_engine'),
+    join(repository, 'xc/packages/xcagi_common/xcagi_common'),
     ...['core', 'checkpoint', 'prebuilt'].map(name =>
       join(repository, 'xc/packages', 'xcagi_langgraph_' + name, 'langgraph')),
     join(repository, 'xc/packages/xcagi_langgraph_sdk/langgraph_sdk'),

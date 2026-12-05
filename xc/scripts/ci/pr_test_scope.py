@@ -762,7 +762,7 @@ def main() -> None:
                 ),
                 "shared": data is None
                 or any(
-                    name.startswith(("packages/xcagi_common/", "xc/mods/_employees/"))
+                    name.startswith(("xc/packages/xcagi_common/", "xc/mods/_employees/"))
                     for name in data["paths"]
                 ),
             }

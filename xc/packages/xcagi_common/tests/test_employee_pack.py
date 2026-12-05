@@ -14,12 +14,9 @@ import pytest
 
 from xcagi_common.employee_pack import build_employee_pack, render_builder_script
 
-REPOSITORY = Path(__file__).resolve().parents[3]
-COMMON_PACKAGE = REPOSITORY / "packages" / "xcagi_common"
-MODSTORE = REPOSITORY / "成都修茈科技有限公司" / "MODstore_deploy"
-BUILDERS = sorted((REPOSITORY / "FHD" / "mods" / "_employees").glob("*/build_xcemp.py"))
-BUILDERS += sorted((MODSTORE / "library").glob("*/build_xcemp.py"))
-BUILDERS += sorted((MODSTORE / "examples").glob("*/build_xcemp.py"))
+COMMON_PACKAGE = Path(__file__).resolve().parents[1]
+PRODUCT = COMMON_PACKAGE.parents[1]
+BUILDERS = sorted((PRODUCT / "mods" / "_employees").glob("*/build_xcemp.py"))
 
 
 def _make_pack(root: Path, pack_id: str = "sample-employee") -> None:
@@ -112,7 +109,11 @@ def test_generated_builder_runs_from_an_unrelated_directory(tmp_path):
         assert "sample-employee/backend/blueprints.py" in archive.namelist()
 
 
-@pytest.mark.parametrize("builder", BUILDERS, ids=lambda path: path.parent.name)
+def test_product_employee_builders_are_collected():
+    assert BUILDERS, "no product employee pack builders found"
+
+
+@pytest.mark.parametrize("builder", BUILDERS, ids=[path.parent.name for path in BUILDERS])
 def test_all_existing_builders_keep_their_archive_contents(tmp_path, builder):
     root = tmp_path / builder.parent.name
     shutil.copytree(

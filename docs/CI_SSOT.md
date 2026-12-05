@@ -1,7 +1,9 @@
 # XCagi CI SSOT
 
-XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.github/workflows/` 保存迁入的工作流源，GitHub 不会从该目录调度。现行入口为 [XCagi engineering checks](../.github/workflows/engineering-checks.yml)，调用现有版本、产品线与文档校验。[Changelog gate](../.github/workflows/fhd-changelog-gate.yml) 与本地 `push_preflight.py` 共用产品路径范围及校验实现。
+XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.github/workflows/` 保存迁入的工作流源，GitHub 不会从该目录调度。现行入口为 [XCagi engineering checks](../.github/workflows/engineering-checks.yml)，使用本仓版本、产品线、依赖与工作流校验，运行 SQLite 迁移与模型比对、员工打包和运行时契约测试。[Changelog gate](../.github/workflows/fhd-changelog-gate.yml) 与本地 `push_preflight.py` 共用产品路径范围及校验实现。
 
 [原仓 CI SSOT](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/CI_SSOT.md#共享工程状态与-pr-生命周期) 用于追溯迁入规则，原仓部署和共享台账仍归 XCMAX 管理。
 
 XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。
+
+员工编制从 `xc/config/duty_roster.json` 与员工清单生成桌面、移动及宿主目录投影。账号检查默认可对照宿主、商店和官网，在本仓通过 `--host-only` 核对宿主授权、注册跳转与价格契约。官网与商店的跨仓验收需要其实际工程。

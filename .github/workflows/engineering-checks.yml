@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'PyYAML==6.0.3'
-      - run: python scripts/dev/ssot_cli.py check version product-lines
+      - run: python scripts/dev/ssot_cli.py check version product-lines ci-workflows deps registry-crosscheck employee-roster account-system
       - run: python scripts/dev/docs_ssot_lint.py --strict
   runtime-contracts:
     runs-on: ubuntu-latest
@@ -41,10 +41,17 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify SQLite migrations against the host models
+        run: uv run --no-sync python scripts/dev/ssot_cli.py check db-schema
+      - name: Verify product employee archives
+        env:
+          PYTHONPATH: packages/xcagi_common
+        run: uv run --no-sync pytest -q packages/xcagi_common/tests
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
           tests/test_dev/test_push_preflight.py
+          tests/test_dev/test_regenerate_requirements_lock.py
           tests/test_dev/test_release_inventory_contract.py
           tests/test_application/test_run_trace_quality.py
           tests/test_application/test_loop_observation.py

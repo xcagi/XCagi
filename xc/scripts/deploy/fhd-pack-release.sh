@@ -145,12 +145,15 @@ RSYNC_EXCLUDES=(
   --exclude 'routing_policies/.online_update_state.json'
 )
 
-for item in app XCAGI alembic alembic.ini config mods mods_admin xcagi_common resources requirements-base.txt requirements.txt pyproject.toml; do
+for item in app XCAGI alembic alembic.ini config mods mods_admin resources requirements-base.txt requirements.txt pyproject.toml; do
   src="$FHD_ROOT/$item"
   if [[ -e "$src" ]]; then
     rsync -a "${RSYNC_EXCLUDES[@]}" "$src" "$STAGING/"
   fi
 done
+
+# Keep the deployed import path used by existing consumers.
+rsync -a "${RSYNC_EXCLUDES[@]}" "$FHD_ROOT/packages/xcagi_common/xcagi_common" "$STAGING/"
 
 # The server runs the same audited LangGraph sources as CI and the frozen
 # desktop backend.  Do not rely on a PyPI install or an operator's site-packages

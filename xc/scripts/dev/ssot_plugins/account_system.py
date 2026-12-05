@@ -232,14 +232,6 @@ def _check_budgets(errors: list[str]) -> None:
         or campaign.get("benefits") != []
     ):
         errors.append("首发权益尚无正式履约证据，必须保持禁用、空日期及空权益")
-    for mirror in COMMERCE_TERMS_MIRRORS:
-        text = _read_text(mirror, errors)
-        try:
-            if text and json.loads(text) != terms:
-                errors.append(f"{_display_path(mirror)} 与 commercial_terms 不一致，请运行 sync")
-        except json.JSONDecodeError:
-            errors.append(f"{_display_path(mirror)} JSON 无效")
-
     budget_pattern = re.compile("|".join(re.escape(b) for b in EXPECTED_BUDGETS))
     admin_split_dir = ADMIN_VIEW.parent / "admin-entitlements"
     for path in BUDGET_FRONT_FILES:
@@ -265,6 +257,17 @@ def _check_budgets(errors: list[str]) -> None:
     login_actions_text = _read_text(LOGIN_ACTIONS, errors)
     if "marketRegisterUrl" not in login_actions_text:
         errors.append(f"{_display_path(LOGIN_ACTIONS)} 缺少市场注册入口")
+
+
+def _check_market_and_site(errors: list[str]) -> None:
+    terms = _load_json(SAAS_PLANS, errors).get("commercial_terms")
+    for mirror in COMMERCE_TERMS_MIRRORS:
+        text = _read_text(mirror, errors)
+        try:
+            if text and json.loads(text) != terms:
+                errors.append(f"{_display_path(mirror)} 与 commercial_terms 不一致，请运行 sync")
+        except json.JSONDecodeError:
+            errors.append(f"{_display_path(mirror)} JSON 无效")
 
     license_view_text = _read_text(ACCOUNT_LICENSE_VIEW, errors)
     for snippet in (
@@ -374,12 +377,14 @@ def _check_industries(errors: list[str]) -> None:
             errors.append(f"industry_baseline.industries 缺少 {industry_id}")
 
 
-def check_drift() -> int:
+def check_drift(*, host_only: bool = False) -> int:
     errors: list[str] = []
     _check_registry(errors)
     _check_doc(errors)
     _check_budgets(errors)
     _check_industries(errors)
+    if not host_only:
+        _check_market_and_site(errors)
 
     if errors:
         print(f"account-system: {len(errors)} 处漂移", flush=True)
@@ -388,13 +393,16 @@ def check_drift() -> int:
         if len(errors) > 50:
             print(f"  ... 还有 {len(errors) - 50} 条", flush=True)
         return 1
-    print("account-system: OK（产品端/账号/行业/Persona SSOT 一致）", flush=True)
+    scope = "宿主" if host_only else "宿主、商店及官网"
+    print(f"account-system: OK（{scope}账号契约）", flush=True)
     return 0
 
 
-def run(action: str, domain: dict[str, Any], *, dry_run: bool = True) -> int:
+def run(
+    action: str, domain: dict[str, Any], *, dry_run: bool = True, host_only: bool = False
+) -> int:
     if action == "check":
-        return check_drift()
+        return check_drift(host_only=host_only)
     if action == "sync":
         terms = json.loads(SAAS_PLANS.read_text(encoding="utf-8"))["commercial_terms"]
         if not isinstance(terms, dict):
@@ -416,4 +424,6 @@ def run(action: str, domain: dict[str, Any], *, dry_run: bool = True) -> int:
 
 if __name__ == "__main__":
     action = sys.argv[1] if len(sys.argv) > 1 else "check"
-    raise SystemExit(run(action, {}, dry_run="--apply" not in sys.argv))
+    raise SystemExit(
+        run(action, {}, dry_run="--apply" not in sys.argv, host_only="--host-only" in sys.argv)
+    )

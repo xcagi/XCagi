@@ -24,7 +24,7 @@ fi
 
 cd "\$FHD_SRC"
 if [ ! -d xcagi_common ]; then
-  for CAND in ../packages/xcagi_common/xcagi_common /opt/XCMAX/packages/xcagi_common/xcagi_common; do
+  for CAND in packages/xcagi_common/xcagi_common ../packages/xcagi_common/xcagi_common /opt/XCMAX/packages/xcagi_common/xcagi_common; do
     [ -d "\$CAND" ] && cp -r "\$CAND" xcagi_common && break
   done
 fi

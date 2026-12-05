@@ -27,13 +27,26 @@ def test_mods_adapter_run_check():
 
 
 def test_ci_workflows_adapter_run_check():
-    """ci_workflows 适配器 check 只读检查 header，返回 0 或 1。"""
+    """现行根级 CI 工作流须通过校验。"""
     from scripts.dev.ssot_plugins.ci_workflows import run
     from scripts.dev.ssot_plugins.plugin_base import find_domain, load_registry
 
     d = find_domain(load_registry(), "ci-workflows")
     code = run("check", d, dry_run=True)
-    assert code in (0, 1)
+    assert code == 0
+
+
+@pytest.mark.parametrize("content", [None, "jobs: {}", "on: [push]"])
+def test_ci_workflow_rejects_missing_entry_trigger_or_jobs(tmp_path, monkeypatch, content):
+    from scripts.dev.ssot_plugins import ci_workflows
+
+    monkeypatch.setattr(ci_workflows, "WORKFLOWS", tmp_path)
+    (tmp_path / "engineering-checks.yml").write_text(
+        "on: [push]\njobs: {ci: {runs-on: ubuntu-latest}}"
+    )
+    if content is not None:
+        (tmp_path / "fhd-changelog-gate.yml").write_text(content)
+    assert ci_workflows.check_drift() == 1
 
 
 def test_coverage_adapter_run_check():
@@ -64,6 +77,14 @@ def test_docs_ssot_adapter_run_check():
     d = find_domain(load_registry(), "docs-ssot")
     code = run("check", d, dry_run=True)
     assert code in (0, 1)
+
+
+def test_host_account_contract_uses_product_files(tmp_path, monkeypatch):
+    from scripts.dev.ssot_plugins import account_system
+
+    assert account_system.check_drift(host_only=True) == 0
+    monkeypatch.setattr(account_system, "LOGIN_ACTIONS", tmp_path / "missing.vue")
+    assert account_system.check_drift(host_only=True) == 1
 
 
 def test_account_system_uses_registration_handoff_and_license_catalog():

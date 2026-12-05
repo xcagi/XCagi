@@ -33,6 +33,31 @@ def test_kellai_is_a_bundled_product_module_visible_in_the_market():
     assert metadata.backend_entry == ""
 
 
+def test_staged_kellai_contains_the_physical_route_and_view(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from scripts.dev.mods_ssot import find_source_dir, list_mod_ids
+
+    root = Path(__file__).resolve().parents[1]
+    assert list_mod_ids(root / "mods").count("kellai") == 1
+    # Stage in an isolated copy. The script recreates its build output.
+    for path in ("scripts/package", "config/host_profiles", "mods"):
+        shutil.copytree(root / path, tmp_path / path)
+    subprocess.run(
+        ["bash", str(tmp_path / "scripts/package/stage-bundled-mods.sh"), "enterprise"],
+        check=True,
+    )
+    source = find_source_dir("kellai")
+    assert source is not None
+    staged = tmp_path / "build/staged-mods-enterprise/kellai/frontend"
+    for path in ("routes.js", "views/KellaiView.vue"):
+        assert (staged / path).read_bytes() == (source / "frontend" / path).read_bytes()
+    assert "/mod/kellai/workspace" in (staged / "routes.js").read_text(encoding="utf-8")
+    assert 'aria-label="客来来"' in (staged / "views/KellaiView.vue").read_text(encoding="utf-8")
+
+
 def test_personal_blocks_erp(monkeypatch):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     assert is_mod_blocked_for_sku(ERP_DOMAIN_BRIDGE_MOD_ID)
