@@ -1,0 +1,45 @@
+name: Pinned original Office and employee receipt suites
+on:
+  push:
+    branches: [verification/office-reader-suites-1e1a3a6c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: 1e1a3a6cfd5e6ba555d4ddd4594f88e2996e22da
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1e1a3a6cfd5e6ba555d4ddd4594f88e2996e22da
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run complete Office reader, publication and workbook employee modules
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/office-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/office-readback/tested-commit.txt"
+          status=0
+          for module in test_office_reader_fact_handoff test_pr3126_office_receipts test_erp_agent_document_tools test_xiaox_employee_workbook_tools
+          do
+            uv run --no-sync pytest -q "tests/test_application/$module.py" --junitxml="$RUNNER_TEMP/office-readback/$module.xml" || status=1
+          done
+          exit "$status"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: office-original-1e1a3a6c
+          path: ${{ runner.temp }}/office-readback
+          if-no-files-found: error
+          retention-days: 14
