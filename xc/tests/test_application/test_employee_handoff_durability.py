@@ -290,6 +290,9 @@ def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env,
         (False, "unbound"),
         (False, "unsettled_effect"),
         (True, "host_unavailable"),
+        (True, "revoke_during_outage"),
+        (True, "cancel_during_outage"),
+        (True, "advance_during_outage"),
     ],
 )
 def test_startup_recovers_original_read_under_registered_bridge(
@@ -378,20 +381,90 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 value["metadata"]["child_results"] = {}
                 row.payload_json = json.dumps(value)
         now = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
-        if control == "host_unavailable":
+        if control in {
+            "host_unavailable",
+            "revoke_during_outage",
+            "cancel_during_outage",
+            "advance_during_outage",
+        }:
+            import threading
+            import time
+
             from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-            def no_connection():
+            from app.application.agent_orchestrator import task_dispatcher
+            from app.application.agent_orchestrator.run_models import AgentRun
+            from app.application.agent_orchestrator.task_execution_sql_repository import (
+                SQLAlchemyTaskExecutionRepository,
+            )
+
+            queue = SQLAlchemyTaskExecutionRepository(session_factory=repo._session_factory)
+            dispatcher = task_dispatcher.AgentTaskDispatcher(
+                execution_repository=queue, run_repository=repo, poll_seconds=0.02
+            )
+            monkeypatch.setattr(task_dispatcher, "get_agent_task_dispatcher", lambda: dispatcher)
+            monkeypatch.setattr(task_dispatcher, "_HANDOFF_RETRY_SECONDS", 0.05, raising=False)
+            monkeypatch.setattr(startup, "utc_now_iso", lambda: now)
+            monkeypatch.setattr(queue, "claim", lambda *a, **kw: None)
+            monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+            observe = dispatcher._recover_outcome
+
+            def observe_handoff(kind, module, function, cursor, observer, stopped):
+                if kind == "handoff":
+                    return observe(kind, module, function, cursor, observer, stopped)
+                observer.finished_at = time.monotonic()
+
+            monkeypatch.setattr(dispatcher, "_recover_outcome", observe_handoff)
+            online, retried = threading.Event(), threading.Event()
+            calls = []
+
+            def host_session():
+                if online.is_set():
+                    return HostSessionLocal()
+                calls.append(threading.get_ident())
+                if len(set(calls)) > 1:
+                    retried.set()
                 raise PoolTimeout("host database pool unavailable")
 
-            with monkeypatch.context() as unavailable:
-                unavailable.setattr("app.db.HostSessionLocal", no_connection)
-                assert startup.reconcile_stale_running_runs(now=now) == 0
-            assert repo.get(parent_id).to_dict() == parent.to_dict()
-            assert repo.get(child_id).to_dict() == child.to_dict()
-            with repo.transaction(read_only=True) as db:
-                assert db.query(AgentTaskExecutionRecord).count() == 0
-        startup.reconcile_stale_running_runs(now=now)
+            monkeypatch.setattr("app.db.HostSessionLocal", host_session)
+            try:
+                assert task_dispatcher.start_agent_task_dispatcher() is dispatcher
+                assert retried.wait(3), "original deferred child was never revisited after startup"
+                assert repo.get(parent_id).to_dict() == parent.to_dict()
+                assert repo.get(child_id).to_dict() == child.to_dict()
+                with repo.transaction(read_only=True) as db:
+                    assert db.query(AgentTaskExecutionRecord).count() == 0
+                # The live retry may touch only the original deferred snapshot.
+                other = AgentRun(user_id="other", status="running", message="live synchronous work")
+                repo.save(other)
+                if control == "revoke_during_outage":
+                    with HostSessionLocal() as db, db.begin():
+                        db.get(User, 11).is_active = False
+                if control == "cancel_during_outage":
+                    repo.request_task_control(parent_id, "cancel", requested_by=parent.user_id)
+                if control == "advance_during_outage":
+                    changed = repo.get(child_id)
+                    changed.metadata["new_evidence"] = "original worker resumed"
+                    repo.save(changed)
+                online.set()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    with dispatcher._active_lock:
+                        if not dispatcher._deferred_handoffs:
+                            break
+                    time.sleep(0.02)
+                else:
+                    pytest.fail("original deferred row did not settle after host restoration")
+                assert repo.get(other.run_id).status == "running"
+                if control == "advance_during_outage":
+                    assert repo.get(child_id).to_dict() == changed.to_dict()
+                    with repo.transaction(read_only=True) as db:
+                        assert db.query(AgentTaskExecutionRecord).count() == 0
+                    return
+            finally:
+                dispatcher.stop()
+        else:
+            startup.reconcile_stale_running_runs(now=now)
         assert order == ([child_id, parent_id] if reverse else [parent_id, child_id])
         assert {
             r.run_id
@@ -413,7 +486,8 @@ def test_startup_recovers_original_read_under_registered_bridge(
         assert recovered.status == "queued" and recovered.steps[0].status == "pending"
         assert len(recovered.tool_calls) == 1 and recovered.tool_calls[0].status == "failed"
         assert not recovered.steps[0].output
-        assert startup.reconcile_stale_running_runs(now=now) == 0
+        if control != "host_unavailable":
+            assert startup.reconcile_stale_running_runs(now=now) == 0
     finally:
         engine.dispose()
 

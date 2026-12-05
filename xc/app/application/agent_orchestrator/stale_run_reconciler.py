@@ -21,13 +21,16 @@ import json
 import logging
 import os
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_repository import AgentRunRepository
 
 logger = logging.getLogger(__name__)
 
@@ -598,10 +601,31 @@ def validate_checkpoint_recovery(
         raise ValueError("启动检查点恢复只能排队原计划，不能改写身份、审批或回执")
 
 
+def _handoff_retry_witness(record: Any, execution: Any) -> str:
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+
+    lease = (
+        None
+        if execution is None
+        else (
+            execution.state,
+            execution.execution_count,
+            execution.lease_owner,
+            execution.lease_expires_at,
+            execution.updated_at,
+        )
+    )
+    return canonical_hash((record.status, record.updated_at, record.payload_json, lease))
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
     now: str | None = None,
+    repository: AgentRunRepository | None = None,
+    deferred_handoffs: dict[str, str] | None = None,
+    retry_handoff: tuple[str, str] | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> int:
     """恢复可证明安全的原计划余步，其余中断任务保护停机；返回收敛条数。"""
     from app.application.agent_orchestrator.resume_transaction import unresolved_effects
@@ -618,7 +642,7 @@ def reconcile_stale_running_runs(
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
     from app.infrastructure.xiaox.queued_runtime import recover_abandoned_goal_verification
 
-    repository = get_agent_run_repository()
+    repository = repository if repository is not None else get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return 0
     queue = SQLAlchemyTaskExecutionRepository(session_factory=repository._session_factory)
@@ -643,7 +667,9 @@ def reconcile_stale_running_runs(
                 AgentRunRecord.updated_at <= _stale_cutoff(current, stale_after_seconds)
             )
         direct_ids = []
-        for record in direct_query.all():
+        # A live retry only owns the exact handoff snapshot captured at startup.
+        direct_records = direct_query.all() if retry_handoff is None else ()
+        for record in direct_records:
             if db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
             metadata = _load_payload(record.payload_json).get("metadata") or {}
@@ -678,19 +704,30 @@ def reconcile_stale_running_runs(
         filters: list[ColumnElement[bool]] = [AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES)]
         if not desktop:
             filters.append(AgentRunRecord.updated_at <= _stale_cutoff(current, stale_after_seconds))
+        if retry_handoff is not None:
+            filters.append(AgentRunRecord.run_id == retry_handoff[0])
         records = db.query(AgentRunRecord).filter(*filters).all()
         for record in records:
+            if stopped is not None and stopped():
+                break
             execution = db.get(AgentTaskExecutionRecord, record.run_id)
+            if (
+                retry_handoff is not None
+                and _handoff_retry_witness(record, execution) != retry_handoff[1]
+            ):
+                continue
             if _parked_xiaox_parent(_load_payload(record.payload_json), execution):
                 # The coordinator has exited intentionally; receipt reconciliation
                 # owns the next transition, independently of this process restart.
                 continue
             if (
-                not desktop
+                (not desktop or retry_handoff is not None)
                 and execution is not None
                 and execution.state in {"running", "claimed"}
                 and str(execution.lease_expires_at or "") > current
             ):
+                if retry_handoff is not None and deferred_handoffs is not None:
+                    deferred_handoffs[record.run_id] = retry_handoff[1]
                 # 服务端租约仍有效：交由既有重认领机制处理，启动对账不越权改写。
                 continue
             payload = _load_payload(record.payload_json)
@@ -729,7 +766,10 @@ def reconcile_stale_running_runs(
                     AgentTaskExecutionRecord.execution_count == execution.execution_count,
                     AgentTaskExecutionRecord.lease_owner == execution.lease_owner,
                 )
-                if not desktop and execution.state in {"running", "claimed"}:
+                if (not desktop or retry_handoff is not None) and execution.state in {
+                    "running",
+                    "claimed",
+                }:
                     fence = fence.filter(AgentTaskExecutionRecord.lease_expires_at <= current)
                 if (
                     fence.update(
@@ -766,7 +806,11 @@ def reconcile_stale_running_runs(
             )
             grant = _handoff_recovery_grant(db, interrupted) if proof is not None else True
             if grant is None:
+                if deferred_handoffs is not None:
+                    deferred_handoffs[record.run_id] = _handoff_retry_witness(record, execution)
                 continue
+            if stopped is not None and stopped():
+                break
             if proof is not None and grant:
                 unresolved_effects(db, interrupted, clear_confirmed=True)
                 prepare_safe_continuation(
