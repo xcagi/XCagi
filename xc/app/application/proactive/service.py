@@ -110,6 +110,7 @@ class ProactiveService:
         tenant_id: str,
         senders: list[Sender] | None = None,
         clock: Callable[[], float] = time.time,
+        channel_ids: list[str] | None = None,
     ) -> None:
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise ValueError("主动提醒需要明确租户")
@@ -117,6 +118,14 @@ class ProactiveService:
             tenant_id.strip().encode()
         ).hexdigest()
         self._senders = list(senders) if senders is not None else []
+        names = [getattr(sender, "__name__", "channel") for sender in self._senders]
+        self._channel_ids = list(channel_ids) if channel_ids is not None else names
+        if (
+            len(self._channel_ids) != len(self._senders)
+            or any(not isinstance(key, str) or not key.strip() for key in self._channel_ids)
+            or len(set(self._channel_ids)) != len(self._channel_ids)
+        ):
+            raise ValueError("主动提醒渠道需要唯一、稳定的 channel_ids")
         self._clock = clock
 
     def publish(self, event: ProactiveEvent) -> dict[str, Any]:
@@ -159,9 +168,11 @@ class ProactiveService:
                 delivered: list[str] = []
                 skipped: list[str] = []
                 errors: list[str] = []
-                for index, sender in enumerate(self._senders):
+                for identifier, sender in zip(self._channel_ids, self._senders, strict=True):
                     name = getattr(sender, "__name__", "channel")
-                    channel = f"{index}:{name}"
+                    channel = "v2:" + hashlib.sha256(identifier.encode()).hexdigest()
+                    if identifier == name:
+                        self._adopt_legacy_receipts(db, event.event_id, name, channel)
                     previous = self._delivery_status(db, event.event_id, channel)
                     if sender is in_app_sender and event.user_ids and previous is None:
                         # New events record each recipient separately. Historical
@@ -204,6 +215,40 @@ class ProactiveService:
                     "skipped": skipped,
                     "errors": errors,
                 }
+
+    @staticmethod
+    def _adopt_legacy_receipts(
+        db: sqlite3.Connection, event_id: str, name: str, channel: str
+    ) -> None:
+        """Preserve old indexed aggregate and per-recipient receipts after reordering.
+
+        Ambiguous historical deliveries are held for reconciliation, not replayed.
+        """
+        legacy: dict[str, list[str]] = {}
+        for old, status in db.execute(
+            "SELECT channel, status FROM deliveries WHERE event_id=?", (event_id,)
+        ):
+            index, _, suffix = str(old).partition(":")
+            if not index.isdigit():
+                continue
+            if suffix == name:
+                target = channel
+            elif suffix.startswith(name + ":") and suffix[len(name) + 1 :].isdigit():
+                target = channel + suffix[len(name) :]
+            else:
+                continue
+            legacy.setdefault(target, []).append(str(status))
+        for target, states in legacy.items():
+            if len(states) == 1:
+                state = states[0]
+            elif "delivered" in states or "inflight" in states:
+                state = "inflight"
+            else:
+                state = "failed"
+            db.execute(
+                "INSERT OR IGNORE INTO deliveries VALUES (?, ?, ?)", (event_id, target, state)
+            )
+        db.commit()
 
     @staticmethod
     def _delivery_status(

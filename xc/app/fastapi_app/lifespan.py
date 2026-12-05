@@ -592,7 +592,19 @@ async def _init_employee_runtime_async(app: FastAPI):
             scheduler_status.get("running"),
         )
     except RECOVERABLE_ERRORS as e:
+        from app.runtime_integrity import record_runtime_component
+
+        record_runtime_component(
+            app, "employee_runtime", ok=False, required=True,
+            detail=f"employee runtime initialization failed: {type(e).__name__}",
+        )
         logger.warning("⚠️ 员工运行时初始化失败: %s", e)
+    else:
+        from app.runtime_integrity import record_runtime_component
+
+        record_runtime_component(
+            app, "employee_runtime", ok=True, required=True
+        )
 
 
 async def _init_mobile_relay_desktop_async(app: FastAPI):

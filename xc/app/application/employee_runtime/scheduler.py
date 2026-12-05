@@ -61,6 +61,12 @@ def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
     return candidate
 
 
+def _latest_daily_run(now: datetime, hour: int, minute: int) -> datetime:
+    """Bound restart catch-up to the latest elapsed daily slot, not every missed day."""
+    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return candidate - timedelta(days=1) if candidate > now else candidate
+
+
 def _is_non_retryable_configuration_error(error: str) -> bool:
     text = str(error or "").casefold()
     if not text:
@@ -101,6 +107,9 @@ class EmployeeCronJob:
     # 来源标记（env / manifest）
     source: str = "env"
     depends_on: list[str] = field(default_factory=list)
+    # Collaboration dependencies are not necessarily scheduled jobs.
+    schedule_depends_on: list[str] = field(default_factory=list)
+    admission_retry_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
@@ -147,6 +156,7 @@ class EmployeeCronJob:
             "pending_execution": dict(self.pending_execution),
             "source": self.source,
             "depends_on": list(self.depends_on),
+            "schedule_depends_on": list(self.schedule_depends_on),
         }
 
 
@@ -215,6 +225,7 @@ def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
         job.hour, job.minute, job.timezone
     ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
+        job.admission_retry_at = previous.admission_retry_at
 
 
 def _ensure_jobs_locked() -> None:
@@ -289,7 +300,10 @@ def _job_next_due(job: EmployeeCronJob) -> datetime | None:
         candidates.append(job.next_retry_at)
     if job.next_run_at is not None:
         candidates.append(job.next_run_at)
-    return min(candidates) if candidates else None
+    due = min(candidates) if candidates else None
+    if due is not None and job.admission_retry_at is not None:
+        return max(due, job.admission_retry_at)
+    return due
 
 
 def _seconds_until_next_due() -> float:
@@ -379,6 +393,17 @@ def start_employee_scheduler() -> dict[str, Any]:
         if not any(job.enabled for job in _jobs.values()):
             _started = False
             return get_employee_scheduler_status()
+        # The SQL series/occurrence fence deduplicates already admitted slots.
+        # Recover only the most recent missed slot; never replay an unbounded backlog.
+        for job in _jobs.values():
+            if not job.enabled:
+                continue
+            try:
+                tz = ZoneInfo(job.timezone or "UTC")
+            except ZoneInfoNotFoundError:
+                tz = ZoneInfo("UTC")
+            job.next_run_at = _latest_daily_run(datetime.now(tz), job.hour, job.minute)
+            job.admission_retry_at = None
         _last_error = ""
         _stop_event.clear()
         _thread = threading.Thread(

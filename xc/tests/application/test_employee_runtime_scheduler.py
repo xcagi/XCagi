@@ -833,3 +833,29 @@ def test_cron_different_due_dates_cannot_race_past_pending_predecessor(canonical
     assert any(result and result["execution_state"] == "waiting_approval" for result in results)
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 2
+
+
+def test_restart_catchup_is_bounded_to_latest_elapsed_slot():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Shanghai")
+    now = datetime(2026, 12, 6, 4, 0, tzinfo=tz)
+    assert scheduler._latest_daily_run(now, 3, 0) == now.replace(hour=3)
+    assert scheduler._latest_daily_run(now, 5, 0) == now.replace(day=5, hour=5)
+    assert scheduler._next_daily_run(now, 3, 0) == now.replace(day=7, hour=3)
+
+
+def test_manifest_collaboration_is_not_a_cron_dependency():
+    from zoneinfo import ZoneInfo
+
+    manifest = {
+        "depends_on": ["collaboration-only"],
+        "employee_config_v2": {
+            "metadata": {"schedule": {"enabled": True, "hour": 0, "depends_on": ["upstream"]}}
+        },
+    }
+    job = scheduler._job_from_manifest("worker", manifest, ZoneInfo("UTC"))
+    assert job.hour == 0
+    assert job.depends_on == ["collaboration-only"]
+    assert job.schedule_depends_on == ["upstream"]

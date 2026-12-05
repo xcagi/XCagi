@@ -74,6 +74,30 @@ def runtime_integrity_snapshot(app: FastAPI | None = None) -> dict[str, Any]:
     components: dict[str, dict[str, Any]] = {}
     if app is not None:
         components.update(dict(getattr(app.state, "runtime_components", {}) or {}))
+        if getattr(app.state, "deferred_routes_pending", False):
+            components["deferred_routes"] = {
+                "ok": False, "required": True, "detail": "business routes not ready",
+            }
+        if getattr(app.state, "mods_background_load_error", None):
+            components["mods_background"] = {
+                "ok": False, "required": True, "detail": "background Mod loading failed",
+            }
+        dispatcher = getattr(app.state, "agent_task_dispatcher", None)
+        if dispatcher is not None:
+            running = bool(dispatcher.snapshot().get("running"))
+            components["agent_task_dispatcher"] = {
+                "ok": running, "required": True,
+                "detail": "" if running else "agent dispatcher stopped",
+            }
+        scheduler = getattr(app.state, "employee_scheduler", None)
+        if isinstance(scheduler, dict) and scheduler.get("enabled") and not scheduler.get("skipped"):
+            from app.application.employee_runtime.scheduler import get_employee_scheduler_status
+
+            running = bool(get_employee_scheduler_status().get("running"))
+            components["employee_scheduler"] = {
+                "ok": running, "required": True,
+                "detail": "" if running else "employee scheduler stopped",
+            }
     components.update(_active_process_issues())
 
     failures = [

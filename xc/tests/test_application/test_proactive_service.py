@@ -192,3 +192,35 @@ def test_partial_in_app_delivery_retries_only_offline_recipient(tmp_path, monkey
     assert resumed["delivered"] == ["in_app_sender"]
     first.send_text.assert_awaited_once()
     second.send_text.assert_awaited_once()
+
+
+def test_reordered_channels_keep_original_delivery_identity(tmp_path):
+    delivered_a, delivered_b = [], []
+
+    def first(message):
+        delivered_a.append(message.event_id)
+
+    def second(message):
+        delivered_b.append(message.event_id)
+
+    original = ProactiveService(tmp_path, tenant_id="a", senders=[first, second]).publish(event())
+    replay = ProactiveService(tmp_path, tenant_id="a", senders=[second, first]).publish(event())
+    assert original["event_id"] == replay["event_id"]
+    assert delivered_a == delivered_b == [original["event_id"]]
+
+
+def test_legacy_indexed_channel_receipt_survives_reordering(tmp_path):
+    service = ProactiveService(tmp_path, tenant_id="a")
+    first = service.publish(event())
+    with sqlite3.connect(service._root / "outbox.sqlite3") as db:
+        db.execute(
+            "INSERT INTO deliveries VALUES (?, ?, ?)", (first["event_id"], "9:append", "delivered")
+        )
+    seen = []
+    retry = ProactiveService(tmp_path, tenant_id="a", senders=[seen.append]).publish(event())
+    assert retry["delivered"] == ["append"] and not seen
+
+
+def test_duplicate_channel_names_require_stable_explicit_ids(tmp_path):
+    with pytest.raises(ValueError, match="channel_ids"):
+        ProactiveService(tmp_path, tenant_id="a", senders=[lambda _: True, lambda _: True])

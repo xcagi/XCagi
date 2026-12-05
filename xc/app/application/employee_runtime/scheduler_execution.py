@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -78,13 +78,26 @@ def _execute_job_task(
         context = _manual_session_context(session_id, user_id, context)
     if source != "manual":
         from app.application.tenant_workspace_prefs import workspace_life_identity
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         try:
-            # Clock triggers are not autonomy; never borrow identity from input_data.
-            identity = workspace_life_identity(user_id)
-            if identity is None or identity["tenant_id"] is None:
-                raise ValueError("scheduled_enterprise_actor_missing")
-        except RECOVERABLE_ERRORS as exc:
+            # Management-plane accounts intentionally have no enterprise LifeIdentity.
+            # Preserve the sealed session and ordinary tool gates for both planes.
+            from app.infrastructure.auth.agent_mod_scope import _bound_actor
+            from app.mod_sdk.product_plane import is_enterprise_client_plane
+
+            actor = _bound_actor(context)
+            management = (
+                not is_enterprise_client_plane()
+                and getattr(actor, "role", None) in {"admin", "superadmin"}
+            )
+            if not management:
+                identity = workspace_life_identity(user_id)
+                if identity is None or str(identity.get("tenant_id") or "") != str(
+                    context.get("tenant_id") or ""
+                ):
+                    raise ValueError("scheduled_enterprise_actor_missing")
+        except ((AgentModAuthorizationError,) + RECOVERABLE_ERRORS) as exc:
             error = f"定时任务的原账号无法核验，任务尚未开始：{exc}"
             return _admission_refusal(
                 error,
@@ -111,6 +124,13 @@ def _execute_job_task(
             raise UnifiedTaskConflictError("定时任务需要统一的 SQL 任务与执行队列")
         if (scheduled_for := job.next_run_at) is None:
             raise UnifiedTaskConflictError("定时任务缺少冻结的计划时间")
+        if source == "cron" and job.schedule_depends_on:
+            if not _scheduled_dependencies_ready(job, context, repository, scheduled_for):
+                return _admission_refusal(
+                    "定时前置任务未完成，等待同账号的权威回执",
+                    error_code="employee_cron_dependency_pending",
+                    execution={"outcome": "not_executed", "committed": False},
+                )
         result = submit_occurrence(
             job,
             task=task or job.task,
@@ -136,6 +156,29 @@ def _execute_job_task(
         logger.exception("employee cron admission unavailable")
         error = "定时任务状态暂不可核对，请读取原任务，勿重新派发"
         return _admission_refusal(error, execution_state="unknown", reconciliation_required=True)
+
+
+def _scheduled_dependencies_ready(
+    job: EmployeeCronJob, context: dict[str, Any], repository: Any, scheduled_for: datetime
+) -> bool:
+    """Read-only, tenant-scoped check; never start or replay a predecessor."""
+    import copy
+
+    from app.application.employee_runtime.scheduler_canonical import read_occurrence
+
+    with _facade()._lock:
+        predecessors = [copy.deepcopy(_facade()._jobs.get(key)) for key in job.schedule_depends_on]
+    for predecessor in predecessors:
+        if predecessor is None or not predecessor.enabled or predecessor.job_id == job.job_id:
+            return False
+        receipt = read_occurrence(predecessor, context, repository)
+        if not receipt or not receipt.get("success") or not receipt.get("scheduled_for"):
+            return False
+        previous = datetime.fromisoformat(receipt["scheduled_for"])
+        tz = scheduled_for.tzinfo or UTC
+        if previous > scheduled_for or previous.astimezone(tz).date() != scheduled_for.date():
+            return False
+    return True
 
 
 def _apply_job_outcome(
@@ -209,6 +252,7 @@ def run_employee_cron_job(
     session_id: str | None = None,
     source: str = "manual",
     runtime_context: dict[str, Any] | None = None,
+    _scheduled_for: datetime | None = None,
 ) -> dict[str, Any]:
     """Submit one configured occurrence under the original SQL task identity.
 
@@ -234,6 +278,8 @@ def run_employee_cron_job(
                 "error": "定时员工已停用，不允许自动派发",
             }
         job = copy.deepcopy(configured)
+        if source == "cron" and _scheduled_for is not None:
+            job.next_run_at = _scheduled_for
         if job.next_run_at is None:
             job.next_run_at = _facade()._next_daily_run(
                 datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
@@ -245,6 +291,14 @@ def run_employee_cron_job(
             if isinstance(repository, SQLAlchemyAgentRunRepository)
             else []
         )
+        # Freeze one slot for every registered scope even if a concurrent
+        # refresh/tick changes the process-local schedule.
+        frozen = job.next_run_at
+        assert frozen is not None
+        now = datetime.now(frozen.tzinfo or UTC)
+        latest = _facade()._latest_daily_run(now, job.hour, job.minute)
+        if latest > frozen:
+            frozen = latest
         results = [
             run_employee_cron_job(
                 jid,
@@ -252,17 +306,38 @@ def run_employee_cron_job(
                 user_id=int(context["user_id"]),
                 runtime_context=context,
                 workspace_root=context.get("workspace_root"),
+                _scheduled_for=frozen,
             )
             for context in contexts
         ]
+        deferred = any(
+            (row.get("result") or {}).get("error_code") == "employee_cron_dependency_pending"
+            for row in results
+        )
+        # If the previous occurrence is still pending, do not discard the next
+        # slot. The canonical publisher remains the only authority to advance.
+        for row in results:
+            result = row.get("result") or {}
+            previous = result.get("scheduled_for")
+            if previous and execution_result_pending_state(result):
+                deferred = deferred or datetime.fromisoformat(previous) < frozen
         with _facade()._lock:
-            configured.next_run_at = _facade()._next_daily_run(
-                datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
-            )
+            if _facade()._jobs.get(jid) is configured and configured.next_run_at == job.next_run_at:
+                if deferred:
+                    configured.next_run_at = frozen
+                    configured.admission_retry_at = datetime.now(UTC) + timedelta(seconds=30)
+                else:
+                    configured.next_run_at = _facade()._next_daily_run(
+                        datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
+                    )
+                    configured.admission_retry_at = None
         return {
             "success": bool(results) and all(row["success"] for row in results),
             "job": configured.to_dict(),
             "registered_scopes": len(results),
+            "error_code": "employee_cron_dependency_or_predecessor_pending" if deferred else (
+                "employee_cron_registration_required" if not contexts else ""
+            ),
         }
     started = datetime.now(UTC)
     ok, result, error = _facade()._execute_job_task(
