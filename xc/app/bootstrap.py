@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from app.application.shipment_app_service import ShipmentApplicationService
     from app.application.template_app_service import TemplateApplicationService
     from app.application.unit_products_import_app_service import UnitProductsImportService
+    from app.domain.shared_services.ai_product_parser import AIProductParser
     from app.domain.shared_services.extract_log_service import ExtractLogService
     from app.domain.shared_services.materials_service import MaterialsService
     from app.domain.shared_services.product_import_service import ProductImportService
@@ -78,6 +79,13 @@ def get_customer_app_service() -> CustomerApplicationService:
 
 def get_extract_log_service() -> ExtractLogService:
     return get_service_registry().extract_log_service
+
+
+def get_ai_product_parser() -> AIProductParser:
+    """Construct the existing stateless product parser without loading unrelated services."""
+    from app.domain.shared_services.ai_product_parser import AIProductParser
+
+    return AIProductParser()
 
 
 def get_product_import_service() -> ProductImportService:
