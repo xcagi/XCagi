@@ -452,3 +452,55 @@ async def test_revoked_probe_entitlement_stays_pending_and_does_not_trigger_rewo
     monkeypatch.setattr(outbox, "_runtime_payload", denied)
     assert (await outbox.retry_delivery_receipts(request, "token"))["pending"] == 1
     assert sent == ["installed"]
+
+
+@pytest.mark.asyncio
+async def test_fresh_download_after_reported_failure_has_new_immutable_receipts(pending, monkeypatch):
+    request, root = pending
+    old_path = next(root.glob("mod-delivery-receipts/*/*.json"))
+    old = json.loads(old_path.read_text())
+    old["installed_reported"] = True
+    old["failure_reported"] = True
+    old["runtime_payload"] = {"stage": "verification_failed", "receipt_id": "original-failure"}
+    outbox._save(old_path, old)
+    before = old_path.read_bytes()
+    grant = dict(
+        owner="tenant:1",
+        ticket_id=9,
+        artifact_kind="module",
+        artifact_id="fixture-mod",
+        version="1.1.0",
+        package_sha256="b" * 64,
+        receipt_token="new-server-delivery-grant",
+    )
+    new_id = outbox.record_installed_delivery(**grant)
+    assert new_id != old["payload"]["receipt_id"].removesuffix(":installed")
+    assert outbox.record_installed_delivery(**grant) == new_id
+    assert old_path.read_bytes() == before
+    sent = []
+
+    async def post(token, path, *, method, payload):
+        sent.append(payload.copy())
+        return {
+            "record": {
+                "receipt_id": payload["receipt_id"],
+                "stage": payload["stage"],
+                "verified": payload["stage"] == "running",
+            }
+        }
+
+    async def runtime(request, row):
+        return dict(row["payload"], stage="running", receipt_id=new_id + ":running")
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", post
+    )
+    monkeypatch.setattr(outbox, "_runtime_payload", runtime)
+    assert await outbox.retry_delivery_receipts(request, "token") == {
+        "installed_reported": 1,
+        "runtime_reported": 1,
+        "pending": 0,
+    }
+    assert [row["stage"] for row in sent] == ["installed", "running"]
+    assert all(row["receipt_token"] == grant["receipt_token"] for row in sent)
+    assert old_path.read_bytes() == before
