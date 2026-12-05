@@ -360,6 +360,7 @@ def test_file_change_evidence_survives_bus_outage_and_duplicate_signals(tmp_path
             )
     finally:
         for name, handler in (
+            ("before_commit", sources._record_inventory_sources),
             ("after_flush", sources._capture),
             ("after_flush_postexec", sources._finalize_file_observations),
             ("after_commit", sources._committed),

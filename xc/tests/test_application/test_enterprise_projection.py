@@ -361,6 +361,7 @@ def observer(monkeypatch):
     source_events.install_source_observer()
     yield calls
     for name, handler in (
+        ("before_commit", source_events._record_inventory_sources),
         ("after_flush", source_events._capture),
         ("after_flush_postexec", source_events._finalize_file_observations),
         ("after_commit", source_events._committed),
@@ -564,6 +565,7 @@ async def test_committed_orm_change_reaches_running_neurobus_and_refreshes(world
     finally:
         await bus.stop()
         for name, handler in (
+            ("before_commit", source_events._record_inventory_sources),
             ("after_flush", source_events._capture),
             ("after_flush_postexec", source_events._finalize_file_observations),
             ("after_commit", source_events._committed),

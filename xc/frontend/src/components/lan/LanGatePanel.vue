@@ -14,7 +14,7 @@
     <div class="card">
       <div v-if="variant === 'page'" class="brand">
         <i class="fa fa-shield-alt"></i>
-        <h1>FHD · 局域网授权</h1>
+        <h1>XCAGI · 局域网授权</h1>
       </div>
       <div v-else class="brand brand-compact">
         <i class="fa fa-shield-alt"></i>

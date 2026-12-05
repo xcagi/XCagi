@@ -117,6 +117,8 @@ def build_xcemp(
 ) -> tuple[Path, dict]:
     if out_dir.resolve() == src.resolve():
         raise SystemExit("输出目录必须与源目录分开")
+    if sign and private_key is None:
+        raise SystemExit("--sign requires --private-key; unsigned release packages are forbidden")
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".build-", dir=out_dir) as work:
         return _build_staged(src, out_dir, Path(work), sign, private_key)
@@ -125,8 +127,6 @@ def build_xcemp(
 def _build_staged(
     src: Path, out_dir: Path, work: Path, sign: bool, private_key: Path | None
 ) -> tuple[Path, dict]:
-    if sign and private_key is None:
-        raise SystemExit("--sign requires --private-key; unsigned release packages are forbidden")
     manifest = _load_manifest(src)
     errs = _validate_manifest(manifest)
     if errs:

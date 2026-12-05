@@ -12,4 +12,6 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 
 使用独立部署检验三方账号契约时，可通过工程已有的 `XCMAX_REPO` 指向网站父工程，通过 `MODSTORE_DEPLOY_ROOT` 指向商店部署目录，再执行 `python scripts/dev/ssot_plugins/account_system.py check`。这两处路径只定位外部资料，宿主校验仍读取当前 XCagi 检出。
 
+Web 全量回归中的全景运维仪表盘由独立发布目录提供。测试沿用宿主的 `XCMAX_MONOREPO_ROOT`，目录须包含原始 `XCAGI-Full-Pipeline.html` 与 `docs/xcagi-dashboard/app.js`。验收需记录该工件的版本和两项 DOM 场景的运行回执。缺少工件时这两项测试报错；产品仓员工编制断言独立运行。
+
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。

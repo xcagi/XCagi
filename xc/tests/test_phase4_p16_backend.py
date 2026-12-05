@@ -231,7 +231,7 @@ def test_push_outbox_sends_item() -> None:
     ]
     with (
         patch("app.db.xcmax_sync.SyncDb", return_value=fake_db),
-        patch("urllib.request.urlopen", return_value=_FakeResp(b"ok")),
+        patch("urllib.request.urlopen", return_value=_FakeResp(b'{"success":true,"received":1}')),
     ):
         out = svc.push_outbox(remote_host="h", remote_port=1)
     assert out["sent"] == 1
