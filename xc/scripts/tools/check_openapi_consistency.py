@@ -141,7 +141,7 @@ def collect_runtime_routes(app) -> list[RuntimeRoute]:
     except ImportError:  # pragma: no cover - FastAPI 必然提供
         from starlette.routing import APIRoute  # type: ignore[no-redef]
 
-    from app.legacy.routes.openapi_route_compat import iter_effective_routes
+    from app.http.route_inventory import iter_effective_routes
     from app.utils.openapi_path import normalize_path_template
 
     out: list[RuntimeRoute] = []

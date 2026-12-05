@@ -83,7 +83,7 @@ def test_template_create_update_and_recovery_read_only_original_transaction(
         no_hydration,
     )
     monkeypatch.setattr(
-        "app.legacy.routes.document_templates_compat.run_archive_template_update", no_hydration
+        "app.application.document_template_operations.run_archive_template_update", no_hydration
     )
     event.listen(engine, "before_cursor_execute", observed)
     try:

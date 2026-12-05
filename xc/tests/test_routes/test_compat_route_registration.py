@@ -17,7 +17,7 @@ from app.fastapi_routes.domains.customer import customer_routes
 from app.fastapi_routes.domains.product import product_routes
 from app.infrastructure.auth import business_scope_gate
 from app.legacy.routes import legacy_compat
-from app.legacy.routes.openapi_route_compat import iter_effective_routes
+from app.http.route_inventory import iter_effective_routes
 from app.legacy.routes.product import compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 

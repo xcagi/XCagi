@@ -490,16 +490,31 @@ def answer_agent_clarification(
         )
     try:
         with run_operation_lock(run_id):
-            orchestrator = AgentOrchestrator()
+            runs = get_agent_run_repository()
+            orchestrator = AgentOrchestrator(repository=runs)
             _, error = _owned_run(orchestrator, run_id, principal)
             if error is not None:
                 return error
+            queue = get_task_execution_repository()
+            durable = isinstance(runs, SQLAlchemyAgentRunRepository)
+            if durable != isinstance(queue, SQLAlchemyTaskExecutionRepository):
+                return JSONResponse(
+                    {"success": False, "message": "任务与执行队列存储不匹配"}, status_code=503
+                )
             run = orchestrator.stage_clarification_answer(
-                run_id, step_id=step_id, parameters=parameters, requested_by=principal.user_id
+                run_id,
+                step_id=step_id,
+                parameters=parameters,
+                requested_by=principal.user_id,
+                queue=queue if durable else None,
             )
-        if run is None:
-            return JSONResponse({"success": False, "message": "agent run 不存在"}, status_code=404)
-        _enqueue_run(run, requested_by=principal.user_id)
+            if run is None:
+                return JSONResponse(
+                    {"success": False, "message": "任务状态已变化，请刷新原任务"}, status_code=409
+                )
+            if not durable:
+                queue.enqueue(run, requested_by=principal.user_id)
+        notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
     except ClarificationAnswerError as exc:
         return JSONResponse({"success": False, "message": str(exc)}, status_code=400)

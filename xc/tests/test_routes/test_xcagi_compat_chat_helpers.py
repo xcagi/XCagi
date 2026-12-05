@@ -52,8 +52,8 @@ def _sse_payloads(chunks):
 def test_vector_words_reach_model_selection_without_eager_tool_execution(
     entry, with_file, message, monkeypatch
 ):
-    from app.application import planner_compat_service as compat
-    from app.application.planner_compat.protocols import ChatTurn
+    from app.application.ai_chat.compat import entry as compat
+    from app.application.ai_chat.compat.protocols import ChatTurn
     from app.fastapi_routes.domains.conversation import helpers
 
     surface = {"admission": compat, "compat_sse": ch, "conversation_sse": helpers}[entry]

@@ -26,13 +26,15 @@ def ensure_templates_tenant_column() -> None:
         logger.warning("补齐 templates.tenant_id 失败: %s", exc)
 
 
-def templates_tenant_where_sql(*, table_alias: str = "") -> tuple[str, dict[str, Any]]:
+def templates_tenant_where_sql(
+    *, table_alias: str = "", allow_legacy_null: bool = True
+) -> tuple[str, dict[str, Any]]:
     """返回 ``(sql_fragment, bind)``；无租户时 fail-closed ``1=0``。"""
     prefix = f"{table_alias}." if table_alias else ""
     tid = current_tenant_id()
     if tid is None:
         return "1 = 0", {}
-    if tenant_legacy_null_visible():
+    if allow_legacy_null and tenant_legacy_null_visible():
         return (
             f"({prefix}tenant_id = :tenant_id OR {prefix}tenant_id IS NULL)",
             {"tenant_id": int(tid)},

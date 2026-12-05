@@ -202,7 +202,7 @@ class ModHttpRoutes:
             if hasattr(module, "register_fastapi_routes"):
                 register_fastapi_fn = module.register_fastapi_routes
                 if callable(register_fastapi_fn):
-                    from app.legacy.routes.openapi_route_compat import (
+                    from app.http.route_inventory import (
                         iter_effective_routes,
                         remove_superseded_host_aliases,
                     )

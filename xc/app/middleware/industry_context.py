@@ -3,7 +3,7 @@
 设计目标：
 - 每请求读取认证用户的 industry_id，注入 ``request.state.industry_id``
 - 未认证用户默认 ``"通用"``
-- admin 用户（tier == "admin"）注入 ``"管理端"``（与 planner_compat_service 派生逻辑一致）
+- admin 用户（tier == "admin"）注入 ``"管理端"``（与 ai_chat.compat.entry 派生逻辑一致）
 - 永不阻断请求：任何异常都回退到 ``"通用"``
 
 同时把当前请求设置到 ContextVar，供无 Request 参数的旧代码路径

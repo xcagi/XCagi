@@ -109,7 +109,7 @@ def ingest_office_bytes_to_template_library(
     field_override: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """解析办公文件字节并写入模版库 ``templates`` 表。"""
-    from app.legacy.routes.document_templates_compat import (
+    from app.application.document_template_operations import (
         run_archive_template_analyze,
         run_archive_template_create,
     )

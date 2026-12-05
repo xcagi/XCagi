@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from starlette.requests import Request
 
-from app.application.planner_compat.admission import ChatAdmission
-from app.application.planner_compat.application import CompatChatApplication, FastPaths
-from app.application.planner_compat.protocols import ChatBackends, ChatResponses, ChatTrace
-from app.application.planner_compat.runtime import ChatTurnExecutor, await_with_timeout
-from app.application.planner_compat.streaming import CompatStream
+from app.application.ai_chat.compat.admission import ChatAdmission
+from app.application.ai_chat.compat.application import CompatChatApplication, FastPaths
+from app.application.ai_chat.compat.protocols import ChatBackends, ChatResponses, ChatTrace
+from app.application.ai_chat.compat.runtime import ChatTurnExecutor, await_with_timeout
+from app.application.ai_chat.compat.streaming import CompatStream
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -288,10 +288,10 @@ def test_no_unreviewed_direct_legacy_business_or_offline_dispatch_callers():
 
     root = Path(__file__).resolve().parents[2] / "app"
     allowed = {
-        "try_handle_business_chat_action": {"application/planner_compat_service.py"},
+        "try_handle_business_chat_action": {"application/ai_chat/compat/entry.py"},
         "offline_turn": {
-            "application/planner_compat/application.py",
-            "application/planner_compat/streaming.py",
+            "application/ai_chat/compat/application.py",
+            "application/ai_chat/compat/streaming.py",
         },
     }
     callers = {name: set() for name in allowed}

@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.application import chat_stream_replay
-from app.application.planner_compat_service import (
+from app.application.ai_chat.compat.entry import (
     _prepare_compat_chat_body,
     compat_chat_stream_async,
     execute_compat_chat,

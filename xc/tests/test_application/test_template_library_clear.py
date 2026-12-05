@@ -64,7 +64,7 @@ def test_clear_hides_builtin_templates_instead_of_failing(trusted_actor):
     with (
         patch("app.application.get_template_app_service", return_value=service),
         patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+            "app.application.document_template_operations.run_archive_template_delete",
             side_effect=fake_delete,
         ),
         patch.object(template_preferences, "hide_templates", return_value=0) as legacy_hide,

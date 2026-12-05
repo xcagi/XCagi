@@ -130,15 +130,15 @@ def _registered_router_document_template(
 ) -> dict:
     payload = dict(params or {})
     if action == "create":
-        from app.legacy.routes.document_templates_compat import run_archive_template_create
+        from app.application.document_template_operations import run_archive_template_create
 
         data, status_code = run_archive_template_create(payload)
     elif action == "update":
-        from app.legacy.routes.document_templates_compat import run_archive_template_update
+        from app.application.document_template_operations import run_archive_template_update
 
         data, status_code = run_archive_template_update(payload)
     elif action == "delete":
-        from app.legacy.routes.document_templates_compat import run_archive_template_delete
+        from app.application.document_template_operations import run_archive_template_delete
 
         data, status_code = run_archive_template_delete(payload)
     elif action == "clear":

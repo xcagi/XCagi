@@ -9,7 +9,7 @@ from dataclasses import replace
 from fastapi.routing import APIRoute, _IncludedRouter
 from starlette.routing import Host, Mount, Route, WebSocketRoute
 
-from app.legacy.routes.openapi_route_compat import EffectiveRoute, _route_view
+from app.http.route_inventory import EffectiveRoute, _route_view
 
 
 def _included_metadata(branch, *, prefix):

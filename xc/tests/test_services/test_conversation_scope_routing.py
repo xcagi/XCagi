@@ -92,7 +92,7 @@ async def test_json_chat_routes_bind_request_credentials_lazily(monkeypatch, suf
 
     from starlette.requests import Request
 
-    from app.application import planner_compat_service as service
+    from app.application.ai_chat.compat import entry as service
     from app.infrastructure.llm.client import get_llm_client, resolve_mode
 
     request, client = Request({"type": "http", "headers": []}), object()

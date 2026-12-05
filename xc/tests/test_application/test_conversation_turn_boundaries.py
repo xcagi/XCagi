@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.application import planner_compat_service as compat
+from app.application.ai_chat.compat import entry as compat
 from app.application.ai_chat import dialogue_memory as memory
 from app.application.ai_chat.conversation_history import persist_chat_turn, retry_stored_chat_turn
 from app.application.task_conversation_store import task_conversation_store as store

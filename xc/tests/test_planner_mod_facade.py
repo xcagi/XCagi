@@ -51,7 +51,7 @@ def test_list_planner_tools_registry(trusted_actor):
 
 
 def test_planner_compat_service_importable():
-    from app.application.planner_compat_service import (
+    from app.application.ai_chat.compat.entry import (
         execute_compat_chat,
         execute_compat_chat_batch,
     )

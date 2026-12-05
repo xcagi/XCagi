@@ -49,7 +49,7 @@ def clear_document_templates(runtime_context: dict) -> tuple[dict, int]:
     from app.application import get_template_app_service
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
     from app.infrastructure.tenant_scope import owned_tenant_id, owned_tenant_scope
-    from app.legacy.routes.document_templates_compat import run_archive_template_delete
+    from app.application.document_template_operations import run_archive_template_delete
 
     tenant_id = _positive_runtime_id(runtime_context.get("tenant_id"))
     owner_id = _positive_runtime_id(runtime_context.get("user_id"))

@@ -8,7 +8,7 @@ import pytest
 from fastapi import Request
 
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
-from app.application.planner_compat_service import execute_compat_chat, execute_compat_chat_batch
+from app.application.ai_chat.compat.entry import execute_compat_chat, execute_compat_chat_batch
 from app.fastapi_routes import xcagi_compat_chat_helpers as stream_helpers
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
     XcagiCompatChatBatchBody,
@@ -87,7 +87,7 @@ def durable_compat_history(tmp_path, monkeypatch, trusted_actor):
 async def test_compat_history_rejects_body_owner_without_authenticated_actor(
     durable_compat_history, monkeypatch
 ):
-    from app.application import planner_compat_service as compat
+    from app.application.ai_chat.compat import entry as compat
 
     conversation, _, _ = durable_compat_history
     monkeypatch.setattr(
@@ -111,7 +111,7 @@ async def test_compat_history_rejects_body_owner_without_authenticated_actor(
 
 @pytest.mark.asyncio
 async def test_observer_timeout_does_not_settle_worker_turn(monkeypatch):
-    from app.application import planner_compat_service as compat
+    from app.application.ai_chat.compat import entry as compat
 
     payload = {"success": False, "requires_reconciliation": True, "observation_timeout": True}
     monkeypatch.setattr(compat, "_execute_compat_chat_impl", AsyncMock(return_value=payload))
@@ -129,7 +129,7 @@ async def test_observer_timeout_does_not_settle_worker_turn(monkeypatch):
 async def test_anonymous_mainline_cannot_persist_under_body_owner(
     durable_compat_history, monkeypatch
 ):
-    from app.application import planner_compat_service as compat
+    from app.application.ai_chat.compat import entry as compat
 
     conversation, service, _ = durable_compat_history
     reply = {"success": True, "response": "anonymous reply"}

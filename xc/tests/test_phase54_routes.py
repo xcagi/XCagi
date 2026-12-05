@@ -1027,7 +1027,7 @@ def test_ai_compat_health_root_and_api(ai_client: TestClient) -> None:
     assert health["git_sha"] == health["build"]["git_sha"]
     assert health["release_id"] == health["build"]["release_id"]
     assert "no-store" in canonical.headers["cache-control"]
-    from app.legacy.routes.openapi_route_compat import iter_effective_routes
+    from app.http.route_inventory import iter_effective_routes
 
     paths = [r.path for r in iter_effective_routes(ai_client.app.routes)]
     assert paths.count("/api/health") == 1

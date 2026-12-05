@@ -2198,7 +2198,7 @@ def test_task_control_command_survives_process_local_control_reset() -> None:
     assert persisted.status == "paused"
 
 
-def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
+def _start_clarification_run():
     from app.application.workflow.clarification_node import build_clarify_node
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
@@ -2224,7 +2224,11 @@ def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
             ),
         ],
     )
-    run = AgentOrchestrator().start_run_from_plan(user_id="u1", message="新增产品", plan=plan)
+    return AgentOrchestrator().start_run_from_plan(user_id="u1", message="新增产品", plan=plan)
+
+
+def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
+    run = _start_clarification_run()
     step_id = run.steps[0].step_id
     url = f"/api/agent/runs/{run.run_id}/clarification"
     original = get_agent_run_repository().get(run.run_id).to_dict()
@@ -2252,6 +2256,49 @@ def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
     assert resumed.status == "waiting_user"
     repeated = _client().post(url, json={"step_id": step_id, "parameters": {"unit_name": "客户乙"}})
     assert repeated.status_code == 400
+
+
+def test_sql_clarification_answer_rolls_back_with_queue_and_retries_on_original_run(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'clarification.db'}")
+    factory = sessionmaker(bind=engine)
+    runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    set_agent_run_repository_for_tests(runs)
+    set_task_execution_repository_for_tests(queue)
+    try:
+        run = _start_clarification_run()
+        original = runs.get(run.run_id).to_dict()
+        url = f"/api/agent/runs/{run.run_id}/clarification"
+        answer = {"step_id": run.steps[0].step_id, "parameters": {"unit_name": "客户甲"}}
+        client = _client()
+        enqueue = queue.enqueue_in_session
+
+        def interrupt_after_write(db, candidate, **kwargs):
+            enqueue(db, candidate, **kwargs)
+            db.flush()
+            raise OSError("queue write interrupted")
+
+        with patch.object(queue, "enqueue_in_session", interrupt_after_write):
+            assert client.post(url, json=answer).status_code == 500
+        assert runs.get(run.run_id).to_dict() == original
+        assert queue.get(run.run_id) is None
+
+        assert client.post(url, json=answer).status_code == 202
+        assert runs.get(run.run_id).steps[1].params == {"unit_name": "客户甲"}
+        claim = queue.claim("clarification-worker", lease_seconds=30)
+        assert claim is not None and claim.run_id == run.run_id and claim.execution_count == 1
+        assert client.post(url, json=answer).status_code == 400
+        assert queue.claim("duplicate-worker", lease_seconds=30) is None
+    finally:
+        engine.dispose()
 
 
 def test_exported_spreadsheet_download_checks_owner_and_file_content(

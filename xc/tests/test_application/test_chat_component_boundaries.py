@@ -180,7 +180,7 @@ async def test_sync_error_receipt_preserves_status_and_safe_history_for_any_deta
 
     from fastapi import HTTPException
 
-    from app.application import planner_compat_service as compat
+    from app.application.ai_chat.compat import entry as compat
 
     body = SimpleNamespace(message="触发错误回执测试", context={}, mode="online")
     route = {"provider": "xiaomi", "model": "flash", "route_state": "failed"}

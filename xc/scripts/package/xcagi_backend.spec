@@ -204,7 +204,7 @@ hiddenimports.extend(
         "app.application.market_llm.protocols",
         "app.application.mobile_extensions.protocols",
         "app.application.mod_store.protocols",
-        "app.application.planner_compat.protocols",
+        "app.application.ai_chat.compat.protocols",
         "app.application.shipment_elt.protocols",
         "app.application.super_employee.protocols",
         "app.application.user_memory.protocols",

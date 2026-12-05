@@ -16,9 +16,9 @@ from fastapi import Request
 from app.application.agent_orchestrator.chat_trace import (
     attach_chat_trace_run,
 )
-from app.application.planner_compat.admission import ChatAdmission
-from app.application.planner_compat.application import CompatChatApplication, FastPaths
-from app.application.planner_compat.persona import (
+from app.application.ai_chat.compat.admission import ChatAdmission
+from app.application.ai_chat.compat.application import CompatChatApplication, FastPaths
+from app.application.ai_chat.compat.persona import (
     BINARY_CONTEXT_KEYS,
     ConversationService,
     IndustryResolver,
@@ -26,13 +26,13 @@ from app.application.planner_compat.persona import (
     request_session_candidates,
     summarize_context_for_log,
 )
-from app.application.planner_compat.persona import (
+from app.application.ai_chat.compat.persona import (
     recent_history as _recent_history,
 )
-from app.application.planner_compat.persona import (
+from app.application.ai_chat.compat.persona import (
     resolve_chat_user_id as _resolve_chat_user_id,
 )
-from app.application.planner_compat.protocols import (
+from app.application.ai_chat.compat.protocols import (
     ChatBackends,
     ChatBody,
     ChatResponses,
@@ -40,12 +40,12 @@ from app.application.planner_compat.protocols import (
     Context,
     Payload,
 )
-from app.application.planner_compat.runtime import ChatTurnExecutor, execute_mainline
-from app.application.planner_compat.runtime import await_with_timeout as _await_with_timeout
-from app.application.planner_compat.runtime import (
+from app.application.ai_chat.compat.runtime import ChatTurnExecutor, execute_mainline
+from app.application.ai_chat.compat.runtime import await_with_timeout as _await_with_timeout
+from app.application.ai_chat.compat.runtime import (
     merge_kitten_attachments as _merge_kitten_attachments,
 )
-from app.application.planner_compat.streaming import CompatStream
+from app.application.ai_chat.compat.streaming import CompatStream
 from app.domain.ai.tier import (
     assert_p2_elevated_claim_or_raise,
     resolve_ai_tier,

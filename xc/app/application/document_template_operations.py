@@ -1,20 +1,4 @@
-"""
-调用 ``app.domain.shared_services.document_templates_service`` 中的模板 API 实现（纯 Python，
-不依赖 werkzeug）。
-
-Phase 2C: 本模块由历史模板兼容层更名而来,
-``archive_templates_legacy`` 同步更名为 ``document_templates_service``,
-文件内行为不变,仅名字脱离 "archive_" 前缀。
-
-历史：本文件原先为过渡期提供「FastAPI 层 ↔ werkzeug 风格响应」的拆包器，
-并用 werkzeug ``FileStorage`` 把 bytes 喂给 legacy 分析器。werkzeug 剥离后：
-
-- 响应拆包走 **鸭子类型**（只要对象有 ``get_json()`` 就行），不再 ``isinstance``
-  werkzeug 的 Response。``app.http.json_response`` 返回的 Starlette Response
-  子类保留了该方法。
-- ``FileStorage`` 替换为同目录的 ``_UploadLikeFile`` 轻量类，只实现
-  ``filename`` / ``save(path)`` 两个模板分析器用到的点。
-"""
+"""Document-template operations shared by HTTP, Agent tools and office ingest."""
 
 from __future__ import annotations
 
@@ -26,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from app.application.facades.template_facade import document_templates_service as _tpl
+from app.domain.shared_services import document_templates as _tpl
 from app.application.template_mutation_receipt import record_template_mutation
 from app.infrastructure.templates.template_discovery import template_path_key
 from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_id
@@ -95,6 +79,42 @@ def run_archive_template_create(payload: dict | None) -> tuple[dict, int]:
 
 def run_archive_template_update(payload: dict | None) -> tuple[dict, int]:
     return _unpack_response(_tpl.update_template_with_payload(payload or {}))
+
+
+def deactivate_template_row(template_id: int, *, allow_unassigned: bool, log_usage: bool) -> bool:
+    """Deactivate one visible row and stage its audit records in the same transaction."""
+    from sqlalchemy import DateTime, bindparam, text
+
+    from app.db.session import get_db
+    from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
+
+    tenant_sql, tenant_bind = templates_tenant_where_sql(allow_legacy_null=allow_unassigned)
+    statement = text(
+        "UPDATE templates SET is_active = 0, updated_at = :updated_at "
+        f"WHERE id = :id AND ({tenant_sql}) RETURNING id"
+    ).bindparams(bindparam("updated_at", type_=DateTime()))
+    with get_db() as db:
+        row = db.execute(
+            statement,
+            {
+                "id": template_id,
+                **tenant_bind,
+                "updated_at": datetime.now(),
+            },
+        ).fetchone()
+        if row is None:
+            return False
+        if log_usage:
+            db.execute(
+                text(
+                    "INSERT INTO template_usage_log (template_id, action, result) "
+                    "VALUES (:id, 'delete', :message)"
+                ),
+                {"id": template_id, "message": "删除模板"},
+            )
+        record_template_mutation(db, template_id, "delete")
+        db.commit()
+    return True
 
 
 def run_archive_template_delete(
@@ -273,39 +293,16 @@ def run_archive_template_delete(
     elif template_id.isdigit():
         db_id = int(template_id)
     if db_id is not None:
-        from sqlalchemy import DateTime, bindparam, text
-
         from app.db.init_db import init_template_tables
-        from app.db.session import get_db
-        from app.infrastructure.templates.tenant_scope import (
-            ensure_templates_tenant_column,
-        )
+        from app.infrastructure.templates.tenant_scope import ensure_templates_tenant_column
 
         try:
             init_template_tables()
             ensure_templates_tenant_column()
         except RECOVERABLE_ERRORS:
             pass
-        tenant_sql, tenant_bind = "tenant_id = :tenant_id", {"tenant_id": int(tenant_id)}
-        with get_db() as db:
-            row = db.execute(
-                text(f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql})"),
-                {"id": db_id, **tenant_bind},
-            ).fetchone()
-            if not row:
-                return {"success": False, "message": "模板不存在"}, 404
-            # Recoverable removal: hide the owned row for this tenant without
-            # destroying asset bytes, so existing references stay valid and the
-            # scanner keeps the matching fs alias hidden while the row is inactive.
-            db.execute(
-                text(
-                    f"UPDATE templates SET is_active = 0, updated_at = :updated_at "
-                    f"WHERE id = :id AND ({tenant_sql})"
-                ).bindparams(bindparam("updated_at", type_=DateTime())),
-                {"id": db_id, "updated_at": datetime.now(), **tenant_bind},
-            )
-            record_template_mutation(db, db_id, "delete")
-            db.commit()
+        if not deactivate_template_row(db_id, allow_unassigned=False, log_usage=False):
+            return {"success": False, "message": "模板不存在"}, 404
         return {
             "success": True,
             "message": "模板删除成功",
@@ -328,25 +325,3 @@ def run_archive_template_analyze(
         content_type="application/octet-stream",
     )
     return _unpack_response(_tpl.analyze_template_with_upload(fs, template_name, template_scope))
-
-
-def run_archive_template_upload(
-    *,
-    file_body: bytes,
-    filename: str,
-    template_name: str = "",
-    template_scope: str = "",
-    source: str = "office_upload",
-) -> tuple[dict, int]:
-    """解析办公文件并自动写入模版库（analyze → create）。"""
-    from app.application.office_template_ingest_app_service import (
-        ingest_office_bytes_to_template_library,
-    )
-
-    return ingest_office_bytes_to_template_library(
-        file_body=file_body,
-        filename=filename,
-        template_name=template_name,
-        template_scope=template_scope,
-        source=source,
-    )

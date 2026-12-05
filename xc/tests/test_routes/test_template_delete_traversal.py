@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.infrastructure.templates.template_store_impl import FileSystemTemplateStore
 from app.infrastructure.tenant_scope import tenant_scope
-from app.legacy.routes import document_templates_compat as compat
+from app.application import document_template_operations as compat
 
 
 @pytest.fixture
@@ -461,3 +461,50 @@ def test_symlink_file_or_parent_is_rejected(files, kind):
     assert FileSystemTemplateStore(str(base)).resolve_template_file("fs:sample.xlsx") is None
     assert (folder / outside.name).is_file()
     assert outside.read_bytes() == b"synthetic template"
+
+
+@pytest.mark.parametrize("entrypoint", ["archive", "excel", "skill"])
+def test_database_delete_preserves_caller_scope_and_audit(files, monkeypatch, entrypoint):
+    from app.application.excel_template_http_app_service import delete_template as excel_delete
+    from app.infrastructure.skills.template_manager import delete_template as skill_delete
+
+    base, _runtime, engine = files
+    with engine.begin() as db:
+        db.execute(
+            text("CREATE TABLE template_usage_log (template_id INTEGER, action TEXT, result TEXT)")
+        )
+        db.execute(
+            text(
+                "INSERT INTO templates (id, tenant_id, is_active) VALUES (1,11,1),(2,22,1),(3,NULL,1)"
+            )
+        )
+    monkeypatch.setenv("XCAGI_TENANT_ALLOW_LEGACY_NULL_VISIBLE", "1")
+
+    if entrypoint == "archive":
+        _delete(base, "db:1", expected=200)
+        _delete(base, "db:2", expected=404)
+        _delete(base, "db:3", expected=404)
+    elif entrypoint == "excel":
+        assert [excel_delete(i).status_code for i in (1, 2, 3)] == [200, 404, 200]
+    else:
+        assert [skill_delete(i)["success"] for i in (1, 2, 3)] == [True, False, True]
+
+    with engine.connect() as db:
+        active = list(db.scalars(text("SELECT is_active FROM templates ORDER BY id")))
+        usage = db.execute(
+            text("SELECT template_id, action FROM template_usage_log ORDER BY template_id")
+        ).all()
+    assert active == [0, 1, int(entrypoint == "archive")]
+    assert usage == ([] if entrypoint == "archive" else [(1, "delete"), (3, "delete")])
+
+
+def test_failed_delete_audit_rolls_back_row(files):
+    from app.application.excel_template_http_app_service import delete_template
+
+    _base, _runtime, engine = files
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO templates (id, tenant_id, is_active) VALUES (1,11,1)"))
+    # The fixture lacks a usage-log table. Its failed insert must roll back the UPDATE.
+    assert delete_template(1).status_code == 500
+    with engine.connect() as db:
+        assert db.scalar(text("SELECT is_active FROM templates WHERE id = 1")) == 1
