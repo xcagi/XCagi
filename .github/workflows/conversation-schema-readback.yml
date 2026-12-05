@@ -1,0 +1,88 @@
+name: Inspect conversation storage shapes without any user rows
+on:
+  push:
+    branches: [verification/conversation-schema-d257525b]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TARGET_REVISION: d257525b0c8d5a7fa3b0864139425ab04e4ed5a9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d257525b0c8d5a7fa3b0864139425ab04e4ed5a9
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Reflect physical empty schemas and the declared runtime scope
+        working-directory: xc
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPASSWORD: local_ci_only
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json
+          import os
+          from dataclasses import fields
+          from pathlib import Path
+          
+          from sqlalchemy import create_engine, inspect
+          from app.application.agent_orchestrator.run_models import RunContextScope
+          from app.db import models
+          from app.db.db_base import Base
+          
+          physical = Path(os.environ["RUNNER_TEMP"]) / "schema-readback"
+          physical.mkdir(exist_ok=True)
+          state = {}
+          for dialect, url in (
+              ("sqlite", "sqlite:///:memory:"),
+              ("postgresql", "postgresql+psycopg://xcagi_ci@127.0.0.1:" + os.environ["PGPORT"] + "/xcagi_agent_test"),
+          ):
+              engine = create_engine(url)
+              Base.metadata.create_all(engine)
+              db = inspect(engine)
+              info = {}
+              for name in ("ai_conversation_sessions", "ai_conversations"):
+                  info[name] = {
+                      "columns": [c["name"] for c in db.get_columns(name)],
+                      "unique": [c["column_names"] for c in db.get_unique_constraints(name)],
+                      "foreign_keys": [{"from": c["constrained_columns"], "to_table": c["referred_table"], "to": c["referred_columns"]} for c in db.get_foreign_keys(name)],
+                  }
+              info["run_context_scope"] = [f.name for f in fields(RunContextScope)]
+              assert info["run_context_scope"] == ["tenant_id", "mod_id", "session_id", "revision"]
+              assert ["session_id"] in info["ai_conversation_sessions"]["unique"]
+              assert all("mod_id" not in info[t]["columns"] for t in ("ai_conversation_sessions", "ai_conversations"))
+              state[dialect] = info
+              engine.dispose()
+          (physical / "tested-commit.txt").write_text(os.environ["TARGET_REVISION"]+"\n")
+          (physical / "schema.json").write_text(json.dumps(state,sort_keys=True,indent=2)+"\n")
+          print("conversation-schema",json.dumps(state,sort_keys=True))
+          PY
+      - name: Save independently reflected schema
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: conversation-empty-schemas-d257525b
+          path: ${{ runner.temp }}/schema-readback
+          if-no-files-found: error
+          retention-days: 14
