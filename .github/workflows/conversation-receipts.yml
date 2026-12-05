@@ -1,0 +1,40 @@
+name: Pinned conversation API contracts and receipts
+on:
+  push:
+    branches: [verification/conversation-candidate-1b8b2fdc]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: 1b8b2fdcae53c94391ee371ea8ce463b94c27413
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1b8b2fdcae53c94391ee371ea8ce463b94c27413
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run original conversation transport and billing contracts
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/conversation-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/conversation-readback/tested-commit.txt"
+          uv run --no-sync pytest -q 'tests/test_services/test_conversation_api.py' --junitxml="$RUNNER_TEMP/conversation-readback/conversation.xml"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: conversation-original-1b8b2fdc
+          path: ${{ runner.temp }}/conversation-readback
+          if-no-files-found: error
+          retention-days: 14
