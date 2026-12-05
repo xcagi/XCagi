@@ -14,7 +14,8 @@ _PRIVATE_KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 _AWS_KEY = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _SK_KEY = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
 _JSON_SECRET = re.compile(
-    r'("(?:password|passwd|pwd|api[_-]?key|access[_-]?key|secret|token|refresh_token|access_token|database_url|connection_string|client_secret)"\s*:\s*")[^"]*"',
+    r'("(?:password|passwd|pwd|api[_-]?key|access[_-]?key|secret|token|refresh_token|access_token|database_url|connection_string|client_secret)"\s*:\s*")'
+    r'(?:[^"\\\r\n]|\\.)*"',
     re.IGNORECASE,
 )
 _API_KEY = re.compile(
@@ -55,7 +56,7 @@ def redact_log_text(text: str) -> str:
     out = _JWT.sub("<redacted-jwt>", out)
     out = _AWS_KEY.sub("<redacted>", out)
     out = _SK_KEY.sub("<redacted>", out)
-    out = _JSON_SECRET.sub(r"\1<redacted>\"", out)
+    out = _JSON_SECRET.sub(r'\1<redacted>"', out)
     out = _API_KEY.sub(r"\1<redacted>", out)
     out = _COOKIE.sub(r"\1<redacted>", out)
     out = _EMAIL.sub("<redacted-email>", out)
