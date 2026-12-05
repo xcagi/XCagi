@@ -4,11 +4,11 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-05 06:43 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-05 09:52 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
-> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 能力 / 三线成熟度）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
+> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
-本文件为生成物：版本/发布/能力/覆盖率的数字全部取自各自权威源，禁止手改；三线「成熟度」只呈现能力目录自有的证据分级计数与 Release Gate 结论，不合成任何自造评分。
+本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。
 
 ## 1. 版本口径（唯一出口：`xc/VERSION.md`）
 
@@ -59,7 +59,7 @@
 
 #### 统一商店与平台服务（`ai-store` · P1 · 商业化线）
 
-- 代码路径：`成都修茈科技有限公司/`（存在：是）
+- 代码路径：`成都修茈科技有限公司/`（存在：否）
 - 日常入口：`成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md`（存在：否）
 - CI 主 workflow：`.github/workflows/modstore-ci-backend-python.yml`、`.github/workflows/market-ci.yml`、`.github/workflows/corp-marketing-site.yml`
 

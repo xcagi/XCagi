@@ -1,9 +1,9 @@
 {
   "schema": "xcagi.product_lines_status/v1",
-  "generated_at": "2026-12-05 06:43 UTC",
+  "generated_at": "2026-12-05 09:52 UTC",
   "generator": "xc/scripts/dev/product_lines_status.py",
   "config": "xc/config/product_lines.yaml",
-  "policy": "本文件为生成物：版本/发布/能力/覆盖率的数字全部取自各自权威源，禁止手改；三线「成熟度」只呈现能力目录自有的证据分级计数与 Release Gate 结论，不合成任何自造评分。",
+  "policy": "本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。",
   "version": {
     "product": "1.0.0.7",
     "toolchain": "1.0.0",
@@ -451,7 +451,7 @@
       "paths": [
         "成都修茈科技有限公司/"
       ],
-      "paths_ok": true,
+      "paths_ok": false,
       "entry": "成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md",
       "entry_ok": false,
       "workflows": [

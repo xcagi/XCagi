@@ -372,6 +372,8 @@ def build_status() -> dict:
     download = _load_json(cfg["sources"]["download_release"])
     coverage = _load_json(cfg["sources"]["coverage"])
 
+    tracked = set(_tracked_files())
+    tracked_dirs = {parent.as_posix() for name in tracked for parent in Path(name).parents}
     lines = []
     for line in cfg["lines"]:
         releases = {}
@@ -387,9 +389,9 @@ def build_status() -> dict:
                 "priority": line["priority"],
                 "role": line["role"],
                 "paths": line["paths"],
-                "paths_ok": all((REPO_ROOT / p).exists() for p in line["paths"]),
+                "paths_ok": all(p.rstrip("/") in tracked or p.rstrip("/") in tracked_dirs for p in line["paths"]),
                 "entry": line.get("entry"),
-                "entry_ok": bool(line.get("entry")) and (REPO_ROOT / line["entry"]).exists(),
+                "entry_ok": line.get("entry") in tracked,
                 "workflows": line.get("workflows", []),
                 "releases": releases,
             }
@@ -403,8 +405,8 @@ def build_status() -> dict:
         "generator": "xc/scripts/dev/product_lines_status.py",
         "config": CONFIG_PATH.relative_to(REPO_ROOT).as_posix(),
         "policy": (
-            "本文件为生成物：版本/发布/能力/覆盖率的数字全部取自各自权威源，"
-            "禁止手改；三线「成熟度」只呈现能力目录自有的证据分级计数与 Release Gate 结论，"
+            "本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，"
+            "禁止手改；三线状态呈现各端 Release Gate 结论，"
             "不合成任何自造评分。"
         ),
         "version": version,
@@ -468,7 +470,7 @@ def render_doc(status: dict) -> str:
     out.append(f"> 生成时间：{status['generated_at']} ｜ 生成器：`{status['generator']}`")
     out.append("")
     out.append(
-        "> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 能力 / 三线成熟度）的**单一事实来源**，"
+        "> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，"
         "全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。"
     )
     out.append("")
