@@ -1417,6 +1417,7 @@
 - fix(jianuo): analyze/preview failover past platform-default 404; map config 404 to `model_configuration_error`; release/reclaim candidate claims (#3/#4/#5 retest)
 
 # XCAGI 版本更新日志（用户更新记录 SSOT）
+- 自治等级接入独立验收器签发的短期签名回执，并与当前部署源码、制品、原始部署回执核对；缺可信生产公钥或部署凭据仍阻断，不改变原人工任务、会员权益及审批。
 
 ## Unreleased
 - 数据对接分析不再因模型在结果外附带一句说明而显示「模型处理未完成」；文档范围、合并单元格和覆盖校验保持原有严格标准。
