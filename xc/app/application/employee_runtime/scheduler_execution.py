@@ -95,6 +95,7 @@ def _execute_job_task(
     from app.application.employee_runtime.scheduler_canonical import read_occurrence, submit_occurrence
 
     context = dict(runtime_context or {})
+    registration_generation = str(context.pop("_cron_registration_generation", "") or "")
     if source == "manual" and (
         str(context.get("user_id") or "") != str(user_id)
         or not context.get("tenant_id")
@@ -103,7 +104,7 @@ def _execute_job_task(
         context = _manual_session_context(session_id, user_id, context)
     if source != "manual":
         from app.application.tenant_workspace_prefs import workspace_life_identity
-        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+        from app.infrastructure.auth.agent_mod_scope import _bound_actor, validate_actor_context
         from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
 
         reason = "life_actor_unavailable"
@@ -118,7 +119,10 @@ def _execute_job_task(
             if validate_actor_context(context) is not None:
                 raise ValueError("scheduled_actor_reauthorization_required")
             # Management employees use their original actor scope, not enterprise Life identity.
-            if not automatic_employee_runtime_enabled():
+            management = automatic_employee_runtime_enabled() and getattr(
+                _bound_actor(context), "role", None
+            ) in {"admin", "superadmin"}
+            if not management:
                 reason = "life_actor_unavailable"
                 identity = workspace_life_identity(user_id)
                 if identity is None or str(identity["tenant_id"]) != str(context.get("tenant_id")):
@@ -162,6 +166,14 @@ def _execute_job_task(
                     original,
                     "" if original["success"] else "请读取或处理原定时任务",
                 )
+            if getattr(job, "schedule_depends_on", ()) and not _dependencies_ready(
+                _scheduled_dependencies(job), context, repository, scheduled_for
+            ):
+                return _admission_refusal(
+                    "定时前置任务未完成，等待同账号的权威回执",
+                    error_code="employee_cron_dependency_pending",
+                    execution={"outcome": "not_executed", "committed": False},
+                )
         result = submit_occurrence(
             job,
             task=task or job.task,
@@ -171,6 +183,7 @@ def _execute_job_task(
             repository=repository,
             queue=queue,
             automatic=source == "cron",
+            registration_generation=registration_generation,
         )
         return (
             bool(result["success"]),
@@ -275,19 +288,28 @@ def _covers_slot(receipt: dict[str, Any] | None, slot: datetime) -> bool:
     )
 
 
+def _scheduled_dependencies(job: EmployeeCronJob) -> list[EmployeeCronJob | None]:
+    from copy import deepcopy
+
+    with _facade()._lock:
+        return [
+            deepcopy(_facade()._jobs.get(key)) if key != job.job_id else None
+            for key in getattr(job, "schedule_depends_on", ())
+        ]
+
+
 def _dependencies_ready(dependencies, context, repository, slot) -> bool:
     from app.application.employee_runtime.scheduler_canonical import read_occurrence
 
     for dependency in dependencies:
-        # Non-cron manifest dependencies remain installation dependencies.
-        if not dependency.enabled:
+        if dependency is None or not dependency.enabled:
             return False
         required = _latest_due_slot(dependency, slot)
         receipt = read_occurrence(dependency, context, repository)
         if not _covers_slot(receipt, required) or receipt.get("success") is not True:
             return False
         saved = datetime.fromisoformat(receipt["scheduled_for"])
-        if saved > datetime.now(UTC):
+        if saved > min(slot, datetime.now(UTC)):
             return False
     return True
 
@@ -337,6 +359,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
                 unaccounted += len(contexts) - index
                 break
         try:
+            generation = context.pop("_cron_registration_generation", "")
             context = renew_registered_context(context)
             original = read_occurrence(job, context, repository)
             if _covers_slot(original, slot):
@@ -353,7 +376,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
                     workspace_root=context.get("workspace_root"),
                     session_id=None,
                     source="cron",
-                    runtime_context=context,
+                    runtime_context={**context, "_cron_registration_generation": generation},
                 )
             receipts.append(receipt)
             if not _covers_slot(receipt, slot):
@@ -441,11 +464,7 @@ def run_employee_cron_job(
             }
         original_due = configured.next_run_at
         job = copy.deepcopy(configured)
-        dependencies = [
-            copy.deepcopy(_facade()._jobs[key])
-            for key in job.depends_on
-            if key in _facade()._jobs
-        ]
+        dependencies = _scheduled_dependencies(job)
         if job.next_run_at is None:
             job.next_run_at = _facade()._initial_daily_run(
                 datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
