@@ -36,6 +36,10 @@ def _truthy(raw: Any, *, default: bool) -> bool:
     return val in {"1", "true", "yes", "y", "on", "enabled"}
 
 
+def _auto_cron_enabled() -> bool:
+    return _truthy(os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True)
+
+
 def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
     try:
         value = int(str(os.environ.get(name, default)).strip())
@@ -106,7 +110,8 @@ class EmployeeCronJob:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
         last_run = self.last_run_at.isoformat() if self.last_run_at else None
         next_retry = self.next_retry_at.isoformat() if self.next_retry_at else None
-        if not self.enabled:
+        enabled = self.enabled and _auto_cron_enabled()
+        if not enabled:
             state = "disabled"
         elif self.running:
             state = "running"
@@ -129,7 +134,7 @@ class EmployeeCronJob:
             "hour": self.hour,
             "minute": self.minute,
             "timezone": self.timezone,
-            "enabled": self.enabled,
+            "enabled": enabled,
             "running": self.running,
             "state": state,
             "next_run_at": next_run,
@@ -280,7 +285,7 @@ def get_employee_scheduler_status() -> dict[str, Any]:
     with _lock:
         _ensure_jobs_locked()
         return {
-            "enabled": any(job.enabled for job in _jobs.values()),
+            "enabled": _auto_cron_enabled() and any(job.enabled for job in _jobs.values()),
             "running": bool(_started and _thread and _thread.is_alive() and not _stop_event.is_set()),
             "stopping": bool(_thread and _thread.is_alive() and _stop_event.is_set()),
             "last_error": _last_error,
@@ -303,6 +308,9 @@ def _job_next_due(job: EmployeeCronJob) -> datetime | None:
 
 def _seconds_until_next_due() -> float:
     with _lock:
+        # A disabled scheduler retains its configured slots but stays idle.
+        if not _auto_cron_enabled():
+            return 60.0
         _ensure_jobs_locked()
         due_times: list[datetime] = []
         for job in _jobs.values():
@@ -319,6 +327,8 @@ def _seconds_until_next_due() -> float:
 
 def _due_job_ids() -> list[str]:
     with _lock:
+        if not _auto_cron_enabled():
+            return []
         _ensure_jobs_locked()
         now_by_tz: dict[str, datetime] = {}
         due: list[str] = []
@@ -389,7 +399,7 @@ def start_employee_scheduler() -> dict[str, Any]:
             # A timed-out stop cannot be turned into a successful start.
             _started = not _stop_event.is_set()
             return get_employee_scheduler_status()
-        if not any(job.enabled for job in _jobs.values()):
+        if not _auto_cron_enabled() or not any(job.enabled for job in _jobs.values()):
             _started = False
             return get_employee_scheduler_status()
         for job in _jobs.values():
