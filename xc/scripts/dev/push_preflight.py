@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
-"""修复代理 push / 开 PR 前的便宜自检：CHANGELOG Unreleased、能力中心漂移、净删除。
-
-只复用 CI 已有门禁的同一口径（changelog-gate 路径表、build_capability_center --check、
-check_net_deletion），约 10 秒出结论，避免推完才在 CI 红。先 commit 再在 xc/ 下运行::
-
-    python scripts/dev/push_preflight.py          # 只检查
-    python scripts/dev/push_preflight.py --fix    # 能力中心漂移时就地重生成（之后须 commit）
-
-退出码：0=可以 push；1=有项未过（按提示处理后重跑）；2=用法或环境错误。
-净增时按仓库惯例显式 --update --force --reason 并随 PR 提交；本脚本不替你抬基线，
-只拦截没写新原因的静默抬升。
-"""
+"""复用根级 CI 的路径范围，检查更新日志和净删除基线。"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,11 +19,6 @@ GATE_WORKFLOW = (
 )  # CI 实际运行的根仓副本
 CHANGELOG = "xc/CHANGELOG.md"
 BASELINE = "xc/metrics/line_baseline.json"
-CAPABILITY_BUILDER = REPO_ROOT / "成都修茈科技有限公司" / "scripts" / "build_capability_center.py"
-CAPABILITY_OUTPUTS = (
-    "成都修茈科技有限公司/capabilities",
-    "成都修茈科技有限公司/data/capabilities.json",
-)
 
 
 def _git(*args: str) -> str:
@@ -93,23 +78,6 @@ def check_changelog(base: str, branch: str) -> tuple[bool, str]:
     )
 
 
-def check_capability_center(fix: bool) -> tuple[bool, str]:
-    def run(*extra: str) -> subprocess.CompletedProcess[str]:
-        cmd = [sys.executable, str(CAPABILITY_BUILDER), *extra]
-        return subprocess.run(cmd, cwd=str(FHD_ROOT), capture_output=True, text=True)
-
-    first = run("--check")
-    if first.returncode == 0:
-        return True, "能力中心页面与目录一致"
-    detail = (first.stdout + first.stderr).strip().splitlines()[-1:] or ["无输出"]
-    if not fix:
-        return False, f"能力中心漂移（{detail[0]}）：加 --fix 重生成后 commit 这些页面"
-    if run().returncode != 0 or run("--check").returncode != 0:
-        return False, "能力中心重生成后仍不一致：多为证据缺失，须人工处理，勿手改页面"
-    touched = _git("status", "--porcelain", "--", *CAPABILITY_OUTPUTS).rstrip()
-    return False, "已重生成能力中心页面，commit 后重跑本自检：\n" + (touched or "（无文件变化）")
-
-
 def check_net_deletion(base: str) -> tuple[bool, str]:
     proc = subprocess.run(
         [sys.executable, str(FHD_ROOT / "scripts" / "dev" / "check_net_deletion.py"), "--json"],
@@ -150,13 +118,12 @@ def check_net_deletion(base: str) -> tuple[bool, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", default="origin/main", help="对比基线（默认 origin/main）")
-    parser.add_argument("--fix", action="store_true", help="能力中心漂移时就地重生成")
+    parser.add_argument("--fix", action="store_true", help="兼容既有调用，官网由独立工程校验")
     args = parser.parse_args(argv)
     base = _git("merge-base", "HEAD", args.base).strip()
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    branch = os.environ.get("GITHUB_HEAD_REF") or _git("rev-parse", "--abbrev-ref", "HEAD").strip()
     results = [
         ("changelog", *check_changelog(base, branch)),
-        ("capability-center", *check_capability_center(args.fix)),
         ("net-deletion", *check_net_deletion(base)),
     ]
     for name, ok, msg in results:

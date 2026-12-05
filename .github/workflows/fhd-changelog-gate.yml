@@ -1,0 +1,44 @@
+name: Changelog gate
+
+# 产品代码 PR 必须在 xc/CHANGELOG.md 的 Unreleased 节新增变更说明。
+
+on:
+  pull_request:
+    branches: [main, master, develop]
+    paths:
+      - "xc/app/**"
+      - "xc/config/**"
+      - "xc/frontend/src/**"
+      - "xc/desktop/**"
+      - "xc/desktop_runtime/**"
+      - "xc/mobile-flutter-poc/**"
+      - "xc/XCAGI/**"
+      - "xc/ops/docker/**"
+      - "xc/scripts/package/**"
+      - "xc/VERSION.md"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    name: Changelog updated
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check changelog and line budget
+        working-directory: xc
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/dev/push_preflight.py --base "$BASE_SHA"
