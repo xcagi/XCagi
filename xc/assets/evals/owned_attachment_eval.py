@@ -472,8 +472,13 @@ def run_owned_attachment_task(task):
         customers = Mock()
         customers.match_purchase_unit.return_value = None
         customers.create.return_value = {"success": True}
-        stack.enter_context(patch("app.bootstrap.get_products_service", return_value=products))
-        stack.enter_context(patch("app.bootstrap.get_customer_app_service", return_value=customers))
+        from app.di.registry import get_service_registry
+
+        # Keep the exported factory functions intact. A consumer first imported
+        # during this eval must resolve the real service again after teardown.
+        registry = get_service_registry()
+        stack.enter_context(patch.object(registry, "_products_service", products))
+        stack.enter_context(patch.object(registry, "_customer_application_service", customers))
         if task.get("mock_office_document"):
             from docx import Document
 
