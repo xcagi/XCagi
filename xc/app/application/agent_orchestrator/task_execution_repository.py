@@ -107,16 +107,15 @@ class InMemoryTaskExecutionRepository:
                 and not safe_continuation_error(run)
                 and not self._book.get("agent", row.tenant_id, row.run_id).get("effects")
             )
-            if row.state not in LEASED_STATES and not execution_requeue_allowed(
+            if row.state in LEASED_STATES or not execution_requeue_allowed(
                 row.state, retryable=retryable
             ):
                 return copy.deepcopy(row)
-            if row.state not in LEASED_STATES:
-                row.state = "queued"
-                row.lease_owner = ""
-                row.lease_expires_at = ""
-                row.heartbeat_at = ""
-                row.finished_at = ""
+            row.state = "queued"
+            row.lease_owner = ""
+            row.lease_expires_at = ""
+            row.heartbeat_at = ""
+            row.finished_at = ""
             row.priority = int(priority)
             row.available_at = now
             row.requested_by = str(requested_by or "")

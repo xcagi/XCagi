@@ -40,7 +40,7 @@ _CODE_KINDS = {
     "authorization": {"tool_auth_failure", "tool_permission_denied", "mod_authorization_invalid"},
     "approval": {"compensation_approval_required", "tool_approval_required"},
     "invalid_input": {"tool_bad_request", "tool_result_not_object", "invalid_tool_timeout"},
-    "not_found": {"tool_not_found"},
+    "not_found": {"tool_not_found", "unknown_tool", "unknown_action"},
     "rate_limited": {
         "tool_rate_limited",
         "tool_concurrency_limited",
@@ -180,7 +180,9 @@ def recovery_decision(result: dict[str, Any]) -> dict[str, Any]:
         str(result.get("failure_kind") or "unclassified"),
     )
     if execution_result_outcome_unknown(result, include_execution=True) or any(
-        "unknown" in str(row.get("error_code") or "").lower() for row in rows
+        "unknown" in (code := str(row.get("error_code") or "").lower())
+        and code not in {"unknown_tool", "unknown_action"}
+        for row in rows
     ):
         return _fields(kind, "reconcile", "unknown")
     outcome = str(result.get("outcome") or "failed")

@@ -174,6 +174,7 @@ def test_late_worker_cleanup_keeps_replacement_heartbeat(tmp_path, monkeypatch):
         assert second.execution.execution_count == first.execution.execution_count + 1
         assert dispatcher._active_count() == 2
         assert dispatcher.snapshot()["active_count"] == 2
+        assert dispatcher._retired[(run.run_id, first.owner_id, first.execution.execution_count)] is first
         release[0].set()
         first.thread.join(5)
         assert not first.thread.is_alive()

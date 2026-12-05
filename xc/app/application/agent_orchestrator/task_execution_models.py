@@ -31,21 +31,24 @@ def dispatched_run_state(run: AgentRun) -> tuple[str, str]:
     """Project the persisted run receipt when its worker yields execution."""
     from app.application.agent_orchestrator.result_verification import verified_step_output
     from app.domain.task_lifecycle.adapters import LegacyTransitionError, canonicalize
-    from app.domain.task_lifecycle.results import execution_result_pending_state
+    from app.domain.task_lifecycle.results import (
+        execution_result_outcome_unknown,
+        execution_result_pending_state,
+    )
 
     recovery = run.metadata.get("recovery")
-    pending = execution_result_pending_state(
-        {
-            "final_output": run.final_output,
-            "outputs": [verified_step_output(run, step) for step in run.steps if step.output],
-        }
-    )
+    receipt = {
+        "final_output": run.final_output,
+        "outputs": [verified_step_output(run, step) for step in run.steps if step.output],
+    }
+    pending = execution_result_pending_state(receipt)
     if (
         isinstance(recovery, dict) and recovery.get("state") == "manual_reconciliation_required"
-    ) or pending == "unknown":
+    ) or execution_result_outcome_unknown(receipt, include_execution=True):
         return "unknown", "needs_verification"
     if pending in {"waiting_input", "waiting_auth", "waiting_approval", "paused", "blocked"}:
-        return pending, ""
+        # A prior approval/input wait cannot resurrect a cancelled or rejected run.
+        return (run.status if run.status in {"cancelled", "rejected"} else pending), ""
     if pending:
         return "unknown", "worker_incomplete_state"
     if run.status == "waiting_user":
@@ -69,11 +72,15 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
     A stopped worker is not evidence of failure, approval, or completion.
     Preserve known waits and fence unresolved outcomes against automatic replay.
     """
+    from app.domain.task_lifecycle.results import execution_result_outcome_unknown
+
     state = str(result.get("execution_state") or "").strip()
+    if state in {"unknown", "partial"} or execution_result_outcome_unknown(
+        result, include_execution=True
+    ):
+        return "unknown", "needs_verification"
     if state in {"cancelled", "rejected"}:
         return state, ""
-    if result.get("reconciliation_required") is True or state in {"unknown", "partial"}:
-        return "unknown", "needs_verification"
     if state == "completed":
         if result.get("ok") is True:
             return "succeeded", ""
