@@ -28,7 +28,7 @@ def is_e2ee_envelope(value: Any, *, require_epk: bool = True, strict: bool = Fal
         return False
     if strict and set(value) - {"v", "alg", "epk", "nonce", "ct", "ref", "user_id"}:
         return False
-    if int(value.get("v") or 0) != 1:
+    if type(value.get("v")) is not int or value["v"] != 1:
         return False
     alg = str(value.get("alg") or ENVELOPE_ALG)
     if alg != ENVELOPE_ALG:
