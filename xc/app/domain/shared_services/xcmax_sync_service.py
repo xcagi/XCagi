@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import http.cookiejar
 import importlib
+import ipaddress
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -40,7 +42,37 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _DEFAULT_URLOPEN = urllib.request.urlopen
-_DIRECT_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class _FixedPeerRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Let urllib return the original HTTP error to the outbox/cursor owner.
+        return None
+
+
+_DIRECT_HTTP_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _FixedPeerRedirect()
+)
+
+
+def _peer_base_url(remote_host: str | None, remote_port: int | None) -> str:
+    host = (remote_host or os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147")).strip()
+    port = int(os.environ.get("XCMAX_REMOTE_PORT", "9999") if remote_port is None else remote_port)
+    if not 1 <= port <= 65535 or "%" in host:
+        raise ValueError("invalid sync peer address")
+    if host.startswith("[") and host.endswith("]"):
+        address = ipaddress.IPv6Address(host[1:-1])
+    else:
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            host = host.encode("idna").decode("ascii")
+            if not re.fullmatch(r"[a-zA-Z0-9._-]+", host):
+                raise ValueError("invalid sync peer hostname") from None
+            return f"https://{host}:{port}"
+    scheme = "http" if address.is_loopback else "https"
+    authority = f"[{address}]" if address.version == 6 else str(address)
+    return f"{scheme}://{authority}:{port}"
 
 
 def _direct_cookie_opener() -> tuple[urllib.request.OpenerDirector, http.cookiejar.CookieJar]:
@@ -48,6 +80,7 @@ def _direct_cookie_opener() -> tuple[urllib.request.OpenerDirector, http.cookiej
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(jar),
+        _FixedPeerRedirect(),
     )
     return opener, jar
 
@@ -150,9 +183,7 @@ def push_outbox(
     """读取 pending outbox 条目，逐条 POST 到远端 /api/xcmax/sync/receive。"""
     from app.db.xcmax_sync import SyncDb
 
-    host = remote_host or os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147")
-    port = int(remote_port or os.environ.get("XCMAX_REMOTE_PORT", "9999"))
-    base_url = f"http://{host}:{port}"
+    base_url = _peer_base_url(remote_host, remote_port)
 
     db = SyncDb()
     pending = db.get_pending_outbox(limit=200)
@@ -222,14 +253,13 @@ def pull_from_remote(
     """从远端拉取增量变更写入 inbox。"""
     from app.db.xcmax_sync import SyncDb
 
-    host = remote_host or os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147")
-    port = int(remote_port or os.environ.get("XCMAX_REMOTE_PORT", "9999"))
+    base_url = _peer_base_url(remote_host, remote_port)
 
     db = SyncDb()
     status = db.get_status()
     cursor = since_cursor if since_cursor is not None else (status.get("remote_cursor") or 0)
 
-    url = f"http://{host}:{port}/api/xcmax/sync/changes?since_cursor={cursor}&limit=200"
+    url = f"{base_url}/api/xcmax/sync/changes?since_cursor={cursor}&limit=200"
     try:
         token = (os.environ.get("XCMAX_SYNC_SHARED_SECRET") or "").strip()
         headers = {"X-XCMAX-Sync-Token": token} if token else {}

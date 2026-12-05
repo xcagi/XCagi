@@ -12,6 +12,7 @@ import pytest
 
 from app.domain.shared_services.xcmax_sync_service import (
     _ENTITY_APPLIERS,
+    _peer_base_url,
     apply_inbox,
     pull_from_remote,
     push_outbox,
@@ -222,13 +223,17 @@ class TestPushOutbox:
             {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"},
         ]
         mock_resp = MagicMock()
+        mock_resp.read.return_value = b'{"success":true,"received":1}'
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
         opener = _mock_http_opener(mock_resp)
         with _shared_scope_push_0(opener, mock_db):
-            push_outbox(remote_host="127.0.0.1", remote_port=8080)
+            result = push_outbox(remote_host="sync.example", remote_port=9443)
 
+        assert result["sent"] == 1
+        mock_db.mark_outbox_sent.assert_called_once_with(1)
         req = opener.open.call_args.args[0]
+        assert req.full_url == "https://sync.example:9443/api/xcmax/sync/receive"
         assert req.get_header("X-xcmax-sync-token") == "node-secret"
 
     def test_push_marks_failed_on_http_5xx_error(self):
@@ -731,3 +736,23 @@ def test_outbox_retry_does_not_starve_unrelated_entity_or_overtake_same_entity(t
         row["entity_id"] == "0" and row["operation"] == "update"
         for row in db.get_pending_outbox(limit=500)
     )
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("sync.example", "https://sync.example:9443"),
+        ("192.0.2.4", "https://192.0.2.4:9443"),
+        ("2001:db8::10", "https://[2001:db8::10]:9443"),
+        ("127.0.0.1", "http://127.0.0.1:9443"),
+        ("[::1]", "http://[::1]:9443"),
+    ],
+)
+def test_sync_peer_transport(host, expected):
+    assert _peer_base_url(host, 9443) == expected
+
+
+@pytest.mark.parametrize("host", ["user@peer.example", "peer.example/path", "host:9999"])
+def test_sync_peer_rejects_embedded_url_components(host):
+    with pytest.raises(ValueError):
+        _peer_base_url(host, 9443)

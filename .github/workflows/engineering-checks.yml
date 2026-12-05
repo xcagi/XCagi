@@ -367,6 +367,8 @@ jobs:
           tests/test_dev/test_ssot_plugins.py::test_ci_workflow_rejects_missing_entry_trigger_or_jobs
           tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files
           tests/test_services/test_xcmax_sync_dal_boundary.py
+          tests/test_services/test_xcmax_sync_service.py
+          tests/test_phase4_p16_backend.py::test_push_outbox_sends_item
           tests/test_im_sync.py
           tests/test_routes/test_mobile_sync_ai_changes.py
           tests/test_routes/test_mobile_component_boundaries.py
