@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 # Release engineering must pin the independent auditor's public key in the
 # trusted product build. Neither Mod keys nor a runtime env override are valid.
 # No production audit public key has been provisioned in this repository yet.
 TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM: tuple[bytes, ...] = ()
-SCHEMA = "xcagi.independent-autonomy/v1"
+SCHEMA = "xcagi.independent-autonomy/v2"
+STATUS_SCHEMA = "xcagi.independent-autonomy-status/v1"
+MAX_STATUS_VALIDITY = timedelta(minutes=5)
+SCOPE_FIELDS = ("tenant_id", "life_id")
 MAX_VALIDITY = timedelta(days=30)
 MAX_RECEIPT_BYTES = 16_384
 BINDING_FIELDS = (
@@ -24,7 +29,7 @@ BINDING_FIELDS = (
 HASH_FIELDS = (*BINDING_FIELDS[1:], "manifest_sha256")
 PAYLOAD_FIELDS = frozenset(
     (
-        "schema", *BINDING_FIELDS, "manifest_sha256", "auditor_source_sha",
+        "schema", *BINDING_FIELDS, *SCOPE_FIELDS, "manifest_sha256", "auditor_source_sha",
         "ci_run_id", "ci_run_attempt", "level", "issued_at", "expires_at",
     )
 )
@@ -49,8 +54,21 @@ def _time(value: Any) -> datetime:
     return stamp.astimezone(UTC)
 
 
+def validate_scope(value: Any) -> dict[str, Any]:
+    """Use the exact host tenant and canonical persistent UUID4, not session hints."""
+    if not isinstance(value, dict):
+        raise ValueError("missing independent certificate scope")
+    tenant, life = value.get("tenant_id"), value.get("life_id")
+    if type(tenant) is not int or tenant <= 0 or not isinstance(life, str):
+        raise ValueError("invalid independent certificate scope")
+    identifier = UUID(life)
+    if identifier.version != 4 or str(identifier) != life:
+        raise ValueError("invalid independent certificate life_id")
+    return {"tenant_id": tenant, "life_id": life}
+
+
 def validate_payload(
-    payload: Any, *, binding: dict[str, str], now: datetime
+    payload: Any, *, binding: dict[str, Any], now: datetime
 ) -> int:
     if not isinstance(payload, dict) or set(payload) != PAYLOAD_FIELDS:
         raise ValueError("invalid independent certificate schema")
@@ -62,6 +80,8 @@ def validate_payload(
         raise ValueError("auditor must be independent of the candidate")
     if not all(_hex(payload[key], 64) for key in HASH_FIELDS):
         raise ValueError("invalid evidence digest")
+    if validate_scope(payload) != validate_scope(binding):
+        raise ValueError("certificate differs from the current tenant or life")
     if any(payload[key] != binding.get(key) for key in BINDING_FIELDS):
         raise ValueError("certificate differs from the current deployment")
     if any(type(payload[key]) is not int or payload[key] <= 0 for key in ("ci_run_id", "ci_run_attempt")):
@@ -75,26 +95,65 @@ def validate_payload(
     return level
 
 
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate independent receipt field")
+        result[key] = value
+    return result
+
+
+def _signed_envelope(raw: bytes) -> tuple[dict, bytes]:
+    if not raw or len(raw) > MAX_RECEIPT_BYTES:
+        raise ValueError("missing or oversized independent receipt")
+    envelope = json.loads(raw, object_pairs_hook=_unique_pairs)
+    if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
+        raise ValueError("invalid independent receipt envelope")
+    payload = envelope["payload"]
+    if not isinstance(payload, dict):
+        raise ValueError("invalid independent receipt payload")
+    signature = base64.b64decode(envelope["signature"], validate=True)
+    if len(signature) != 64:
+        raise ValueError("invalid independent receipt signature")
+    return payload, signature
+
+
+def _validate_status(status: dict, raw: bytes, certificate: dict, now: datetime) -> None:
+    if set(status) != {"schema", "certificate_sha256", "status", "issued_at", "expires_at"}:
+        raise ValueError("invalid independent revocation status")
+    if (
+        status["schema"] != STATUS_SCHEMA
+        or status["certificate_sha256"] != hashlib.sha256(raw).hexdigest()
+        or status["status"] != "good"
+    ):
+        raise ValueError("certificate revoked or revocation status unavailable")
+    issued, expires = _time(status["issued_at"]), _time(status["expires_at"])
+    if not (
+        _time(certificate["issued_at"]) <= issued <= now < expires
+        <= _time(certificate["expires_at"])
+        and expires - issued <= MAX_STATUS_VALIDITY
+    ):
+        raise ValueError("independent revocation status is not current")
+
+
 def verify_certificate(
-    raw: bytes, *, binding: dict[str, str], public_keys: tuple[bytes, ...], now: datetime
+    raw: bytes, *, binding: dict[str, Any], public_keys: tuple[bytes, ...], now: datetime,
+    revocation_raw: bytes | None = None,
 ) -> int | None:
-    """Verify a receipt against independently provisioned keys and live installation facts."""
-    if not public_keys or not raw or len(raw) > MAX_RECEIPT_BYTES:
+    """Require a scoped certificate and fresh affirmative status signed by its auditor."""
+    if not public_keys or not revocation_raw:
         return None
     from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
     try:
-        envelope = json.loads(raw)
-        if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
-            return None
-        payload = envelope["payload"]
+        payload, signature = _signed_envelope(raw)
         level = validate_payload(payload, binding=binding, now=now)
-        signature = base64.b64decode(envelope["signature"], validate=True)
-        if len(signature) != 64:
-            return None
-        message = canonical_payload(payload)
+        status, status_signature = _signed_envelope(revocation_raw)
+        _validate_status(status, raw, payload, now)
+        message, status_message = canonical_payload(payload), canonical_payload(status)
     except (ValueError, TypeError, KeyError, OverflowError, UnicodeError, binascii.Error, RecursionError):
         return None
     for pem in public_keys:
@@ -102,6 +161,7 @@ def verify_certificate(
             key = load_pem_public_key(pem)
             if isinstance(key, Ed25519PublicKey):
                 key.verify(signature, message)
+                key.verify(status_signature, status_message)
                 return level
         except (InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError):
             continue
