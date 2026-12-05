@@ -86,6 +86,7 @@ def observe(service, *, run, step, call, original, receipt, stored):
         "verified",
         "external_para_original_ack_verified",
         **proof,
+        devices=recovered["devices"],
         original_request_sha256=canonical_hash(receipt["pending_request_id"]),
         original_payload_sha256=receipt["pending_payload_sha256"],
     )
@@ -128,6 +129,28 @@ def verified_original(run, step, call):
         and hmac.compare_digest(signature, expected)
         and _accepted_report_valid(run, step, call)
     )
+
+
+def completed_projection(run):
+    """Expose the proven external identity while retaining the original tool output."""
+    if len(run.steps) != 1 or len(run.tool_calls) != 1:
+        return None
+    step, call = run.steps[0], run.tool_calls[0]
+    if not verified_original(run, step, call):
+        return None
+    evidence = call.metadata["verification"]["checks"][0]["evidence"]
+    return {
+        "request_id": step.params["request_id"],
+        "dispatcher": "para_api",
+        "task_id": evidence["task_id"],
+        "status": "completed",
+        "task_status": "completed",
+        "accepted": True,
+        "queued": False,
+        "reconciliation_required": False,
+        "devices": evidence["devices"],
+        "plan_sha256": evidence["plan_sha256"],
+    }
 
 
 def can_settle(run, previous):

@@ -257,7 +257,12 @@ def submit(
     result.setdefault("dispatch", {"request_id": request_id, "accepted": False, "status": state})
     if state == "completed" and result["dispatch"].get("status") != "completed":
         result["execution_receipt"] = copy.deepcopy(output)
-        result["dispatch"] = {**result["dispatch"], "status": "completed"}
+        from app.application.super_employee.para_recovery import completed_projection
+
+        result["dispatch"] = completed_projection(run) or {
+            **result["dispatch"],
+            "status": "completed",
+        }
         result["assistant_message"] = {
             "body": "原外部工具执行回执已核验完成。",
             "status": "completed",

@@ -240,6 +240,14 @@ def test_original_worker_receipt_requires_matching_final_ack(
     assert finished.status == "completed"
     assert finished.tool_calls[0].status == "failed" and finished.tool_calls[0].output == frozen
     assert len(finished.tool_calls) == finished.steps[0].attempt_count == 1
+    public = service().invoke(
+        user_id=core.actor.user_id, message="Calculate the file digest", context=context
+    )
+    assert public["success"] and public["run_id"] == finished.run_id
+    assert public["dispatch"]["task_id"] == "task-original"
+    assert public["dispatch"]["accepted"] and not public["dispatch"]["reconciliation_required"]
+    assert len(public["dispatch"]["devices"]) == devices
+    assert public["execution_receipt"] == frozen
     expected_digest = hashlib.sha256(source.read_bytes()).hexdigest()
     assert len(posts) == len(list(receipts.iterdir())) == devices
     assert all(
