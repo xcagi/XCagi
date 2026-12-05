@@ -1,0 +1,89 @@
+name: Pinned template-sqlite-physical regression
+on:
+  push:
+    branches: [verification/template-sqlite-physical-16d9369c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 16d9369c1b829cf030747712590a2000377355a8
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 16d9369c1b829cf030747712590a2000377355a8
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          uv run --no-sync python - <<'PY' | tee "$RUNNER_TEMP/receipt/physical.log"
+          EXPECT_ORIGINAL = True
+          import json
+          import os
+          import sqlite3
+          import tempfile
+          import warnings
+          from contextlib import closing
+          from pathlib import Path
+          from openpyxl import Workbook, load_workbook
+          
+          with tempfile.TemporaryDirectory() as directory:
+              root = Path(directory)
+              database = root / "templates.sqlite"
+              os.environ["DATABASE_URL"] = "sqlite:///" + str(database)
+              os.environ["XCAGI_DESKTOP_MODE"] = "0"
+              from app.db import get_runtime_engine
+              from app.db.init_db import init_template_tables_for_engine
+              from app.infrastructure.tenant_scope import tenant_scope
+              from app.infrastructure.templates.template_store_impl import FileSystemTemplateStore
+              engine = get_runtime_engine()
+              assert Path(engine.url.database).resolve() == database
+              init_template_tables_for_engine(engine)
+              with closing(sqlite3.connect(database)) as raw:
+                  for tenant, name in [(31, "old"), (32, "neighbor")]:
+                      raw.execute("INSERT INTO templates(template_name,template_type,tenant_id,is_active,updated_at) VALUES(?, '发货单', ?, 1, '2001-01-01 00:00:00')", (name,tenant))
+                  raw.commit()
+              wb = Workbook()
+              wb.active["A1"] = "发货原件"
+              wb.save(root / "source.xlsx")
+              wb.close()
+              error = ""
+              receipt = {}
+              with tenant_scope(31), warnings.catch_warnings():
+                  warnings.filterwarnings("error", message="The default datetime adapter is deprecated.*", category=DeprecationWarning)
+                  try:
+                      receipt = FileSystemTemplateStore(str(root)).save_template_file("source.xlsx", "target.xlsx", True)
+                  except DeprecationWarning as exc:
+                      error = str(exc)
+              with closing(sqlite3.connect(database)) as raw:
+                  rows = raw.execute("SELECT tenant_id, template_name, is_active, updated_at FROM templates ORDER BY id").fetchall()
+              saved_wb = load_workbook(root / "target.xlsx", read_only=True)
+              cell = saved_wb.active["A1"].value
+              saved_wb.close()
+              print("PHYSICAL_TEMPLATE", json.dumps(dict(error=error,rows=rows,receipt=receipt.get("saved"),cell=cell),ensure_ascii=False))
+              assert cell == "发货原件"
+              if EXPECT_ORIGINAL:
+                  assert "datetime adapter" in error and not receipt
+                  assert len(rows) == 2 and rows[0][2:] == (1,"2001-01-01 00:00:00") and rows[1][2:] == (1,"2001-01-01 00:00:00")
+              else:
+                  assert not error and receipt.get("saved") is True
+                  assert len(rows) == 3 and rows[0][:3] == (31,"old",0) and rows[0][3] != "2001-01-01 00:00:00"
+                  assert rows[1] == (32,"neighbor",1,"2001-01-01 00:00:00") and rows[2][:3] == (31,"发货单模板",1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: template-sqlite-physical-16d9369c
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
