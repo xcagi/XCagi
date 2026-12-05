@@ -1,0 +1,24 @@
+appId: com.xiuci.xcagi.mobile.enterprise
+name: Desktop task approval and mobile restart
+---
+# Selectors are regular expressions. Only accept literal fixture IDs.
+- assertTrue: ${typeof TASK_ID === 'string' && /^[A-Za-z0-9_-]+$/.test(TASK_ID)}
+- assertTrue: ${typeof RUN_ID === 'string' && /^[A-Za-z0-9_-]+$/.test(RUN_ID)}
+- assertTrue: ${typeof STEP_ID === 'string' && /^[A-Za-z0-9_-]+$/.test(STEP_ID)}
+- launchApp
+- runFlow: helpers/open-original-task.yaml
+- assertVisible:
+    id: 'xc_status_${TASK_ID}:${RUN_ID}:waiting_user'
+- tapOn: "审批并执行"
+- tapOn:
+    id: 'xc_approval_${RUN_ID}:${STEP_ID}'
+- extendedWaitUntil:
+    visible:
+      id: 'xc_status_${TASK_ID}:${RUN_ID}:completed'
+    timeout: 120000
+- stopApp
+- launchApp
+- runFlow: helpers/open-original-task.yaml
+- assertVisible:
+    id: 'xc_status_${TASK_ID}:${RUN_ID}:completed'
+- assertNotVisible: "审批并执行"

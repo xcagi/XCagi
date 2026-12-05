@@ -78,3 +78,26 @@ before/after snapshots. **Until evidence exists, mark each scenario WAITING_DEVI
 Passing mocked tests alone is **not** production certification; require green
 CI at the final PR head, desktop/native device artifacts, and server-side
 reconciliation logs before declaring end-to-end PASS.
+
+## Compiled mobile candidate smoke test
+
+On a desktop connected to the test tenant, create a disposable one-step task
+that waits for approval and has a known harmless result. Record its server
+`task_id`, `active_run_id` and pending `step_id` from the desktop before
+starting. Use fixture IDs containing only letters, numbers, underscores or
+hyphens. Install the matching mobile build and sign in to that account.
+Run Maestro against the selected Android or iOS device from the product tree:
+
+```sh
+cd xc/mobile-flutter-poc
+maestro --device "$DEVICE_ID" test \
+  -e TASK_ID="$TASK_ID" -e RUN_ID="$RUN_ID" -e STEP_ID="$STEP_ID" \
+  .maestro/cross-device-approval.yaml
+```
+
+The flow confirms that specific pending step through the app, waits for the
+same run to complete, restarts the app with its existing session, and reads the
+same completed run again. Each invocation needs a fresh pending task. For the
+cross-device acceptance record, refresh the desktop and attach its original
+execution receipt and business readback alongside the Maestro output, device
+ID, build SHA and package hash.

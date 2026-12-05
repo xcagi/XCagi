@@ -355,3 +355,57 @@ def test_previous_consumer_pending_survives_new_consumer_progress(redis_client, 
     assert [raw_id.decode() for raw_id, _ in claimed] == [old_id]
     assert not old.ack(old_id)
     assert newer.ack(old_id)
+
+
+@pytest.mark.asyncio
+async def test_reader_reconnects_and_recovers_original_pending_event(redis_client, monkeypatch):
+    # Keep the pending event ineligible until the observed reader is blocked.
+    monkeypatch.setattr(streams, "CLAIM_IDLE_MS", 60000)
+    predecessor = streams.RedisStreamsBridge(None, redis_client, consumer_id="predecessor")
+    order, following = [
+        NeuroEvent("order.created", {"order_id": n}).with_timeout(30000) for n in (41, 42)
+    ]
+    pending_id = predecessor.publish(order.to_dict())
+    assert [m["_msg_id"] for m in predecessor.consume(count=1, block_ms=50)] == [pending_id]
+    received = []
+
+    async def handle(event):
+        received.append((event.metadata.event_id, event.payload["order_id"]))
+
+    # A dedicated connection lets Redis drop only this worker, even on shared CI.
+    with redis_client.client() as worker:
+        worker_id = str(worker.client_id())
+        bus, bridge = _bus(worker)
+        bus.subscribe("order.created", handle)
+
+        def reader_blocked():
+            return any(
+                row["id"] == worker_id and row["cmd"] == "xreadgroup" and "b" in row["flags"]
+                for row in redis_client.client_list()
+            )
+
+        try:
+            await bus.start()
+            await _until(reader_blocked)
+            # Make the original entry reclaimable and sever the reader atomically.
+            with redis_client.pipeline() as fault:
+                fault.xclaim(
+                    streams.STREAM_KEY,
+                    streams.CONSUMER_GROUP,
+                    "predecessor",
+                    0,
+                    [pending_id],
+                    idle=streams.CLAIM_IDLE_MS,
+                    justid=True,
+                )
+                fault.client_kill_filter(_id=worker_id)
+                assert fault.execute() == [[pending_id.encode()], 1]
+
+            await _until(lambda: received and _pending(redis_client) == 0)
+            assert predecessor.publish(following.to_dict())
+            await _until(lambda: len(received) == 2 and _pending(redis_client) == 0)
+            assert received == [(order.metadata.event_id, 41), (following.metadata.event_id, 42)]
+            assert bridge.get_stats()["ready"]
+            assert redis_client.xlen(streams.DLQ_KEY) == 0
+        finally:
+            await bus.stop()

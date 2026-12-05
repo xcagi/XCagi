@@ -22,12 +22,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from app.desktop_automation import windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 _SPACE_FIELDS = ("width", "height", "input_width", "input_height", "coordinate_space")
 _FIELDS = {
     "click": {"action", "x", "y", "button", "clicks"},
+    "invoke_button": {"action", "automation_id"},
     "move": {"action", "x", "y", "duration"},
     "drag": {"action", "x", "y", "to_x", "to_y", "button", "duration"},
     "type": {"action", "text"},
@@ -241,9 +243,19 @@ class PyAutoGuiComputer:
             "data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
         }, image
 
-    def observe(self) -> dict[str, Any]:
+    def observe(self, *, include_controls: bool = False) -> dict[str, Any]:
         try:
-            return self._capture(self._load())[0]
+            gui = self._load()
+            observation, _ = self._capture(gui)
+            if include_controls:
+                controls = windows_controls.inspect_window_controls()
+                if controls is None:
+                    return _failed("controls_unavailable", "无法读取前台窗口的 Windows 原生控件")
+                latest, _ = self._capture(gui)
+                if any(latest[k] != observation[k] for k in (*_SPACE_FIELDS, "sha256")):
+                    return _failed("stale_observation", "读取控件时屏幕发生变化，请重新观察")
+                observation["native_controls"] = controls
+            return observation
         except _DesktopError as exc:
             return _failed(exc.code, str(exc))
         except BOUNDARY_ERRORS:
@@ -270,6 +282,16 @@ class PyAutoGuiComputer:
             action = step["action"]
             if set(step) - _FIELDS[action]:
                 raise _DesktopError("invalid_input", "桌面动作包含未知参数")
+            if action == "invoke_button":
+                button_id = step.get("automation_id")
+                if (
+                    len(steps) != 1
+                    or not isinstance(button_id, str)
+                    or not 1 <= len(button_id) <= 256
+                    or any(ord(c) < 32 or ord(c) == 127 for c in button_id)
+                    or expected.get("button_ids", []).count(button_id) != 1
+                ):
+                    raise _DesktopError("invalid_control", "需要本次完整观察中唯一的已启用按钮")
             if action in {"click", "move", "drag", "scroll"}:
                 _number(step.get("x"), 0, expected["input_width"] - 1)
                 _number(step.get("y"), 0, expected["input_height"] - 1)
@@ -450,6 +472,26 @@ class PyAutoGuiComputer:
                         status="outcome_unknown" if completed else "stale_observation",
                         completed=completed,
                     )
+                if step["action"] == "invoke_button":
+
+                    def before_invoke() -> bool:
+                        nonlocal started
+                        if cancelled():
+                            return False
+                        gui.failSafeCheck()
+                        started = True
+                        return True
+
+                    invoked = windows_controls.invoke_observed_button(
+                        expected["window_handle"],
+                        expected["process_id"],
+                        step["automation_id"],
+                        before_invoke=before_invoke,
+                    )
+                    if not invoked:
+                        return _failed("control_unavailable", "原按钮不可用或任务已停止")
+                    completed += 1
+                    continue
                 previous = self._clipboard_text() if _uses_clipboard(step) else None
                 started = True
                 restored = self._step(gui, step, previous)
