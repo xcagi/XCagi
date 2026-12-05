@@ -222,7 +222,8 @@ def _start_original_timed_attempt(repository, queue, child, *, owner, lease_seco
 
 
 @pytest.mark.parametrize("open_effect", [False, True])
-def test_worker_assertion_persists_matching_run_task_and_queue(monkeypatch, actor, open_effect):
+@pytest.mark.parametrize("fault", [AssertionError, TimeoutError])
+def test_worker_assertion_persists_matching_run_task_and_queue(monkeypatch, actor, open_effect, fault):
     repository = InMemoryAgentRunRepository()
     queue = InMemoryTaskExecutionRepository()
     run = _queued_run(actor, "worker-assertion")
@@ -235,7 +236,7 @@ def test_worker_assertion_persists_matching_run_task_and_queue(monkeypatch, acto
             assert queue.mark_open_effect(
                 run.run_id, "external", owner_id="worker", execution_count=claim.execution_count
             )
-        raise AssertionError("workflow initialization failed")
+        raise fault("workflow initialization failed")
 
     monkeypatch.setattr(AgentOrchestrator, "_execute_ready_steps", fail_before_tool)
     AgentTaskDispatcher(execution_repository=queue, run_repository=repository)._execute_claim(

@@ -968,3 +968,98 @@ def test_unknown_nested_tool_receipt_blocks_repair_followups_and_refund(monkeypa
         assert reopened is not None and reopened.status == "blocked"
         assert reopened.tool_calls[0].output["outcome"] == "unknown"
         dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["ledger_error", "market_pending"])
+def test_tool_billing_uncertainty_never_dispatches_tool(monkeypatch, failure):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+
+    def uncertain(**kwargs):
+        if failure == "ledger_error":
+            raise OSError("ledger unavailable")
+        return {
+            "usage_id": "pending-charge",
+            "usage_key": kwargs["usage_key"],
+            "entry_type": "tool_call",
+            "cost_units": kwargs["cost_units"],
+            "billing_status": "market_debit_pending",
+            "wallet_debit": {"status": "market_debit_pending", "outcome_unknown": True},
+        }
+
+    monkeypatch.setattr("app.infrastructure.billing.model_usage.record_tool_usage", uncertain)
+    repo = InMemoryAgentRunRepository()
+    plan = PlanGraph(
+        plan_id="p-tool-billing-uncertain",
+        intent="business_db_read",
+        nodes=[
+            WorkflowNode(
+                node_id="read_products",
+                tool_id="business_db",
+                action="read",
+                params={"entity": "products", "keyword": "5003"},
+                risk="low",
+                idempotent=True,
+            )
+        ],
+    )
+    with patch("app.application.facades.tools_facade.execute_registered_workflow_tool") as execute:
+        run = AgentOrchestrator(repository=repo).start_run_from_plan(
+            user_id="u1", message="查产品", plan=plan, runtime_context={"source": "billing-test"}
+        )
+    execute.assert_not_called()
+    assert run.status in {"failed", "blocked"}
+    assert run.metadata["non_retryable"] is True
+    assert run.tool_calls[0].output["error_code"] == "tool_billing_blocked"
+    assert run.tool_calls[0].metadata["billing_status"] == (
+        "ledger_write_failed" if failure == "ledger_error" else "market_debit_pending"
+    )
+
+
+@pytest.mark.parametrize("first", ["failed", "refund_pending"])
+def test_tool_refund_retries_original_key_without_double_count(monkeypatch, first):
+    from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+    from app.application.agent_orchestrator.run_usage import RunUsageLedger
+
+    run = AgentRun(user_id="u1", message="refund recovery")
+    call = ToolCall(step_id="s", node_id="n", tool_id="business_db", action="read", cost_units=2)
+    key = f"{run.run_id}:{call.call_id}:tool_call"
+    call.metadata["usage_ledger"] = {"status": "recorded", "usage_key": key}
+    calls = []
+
+    def refund(**kwargs):
+        calls.append(kwargs["refund_key"])
+        if len(calls) == 1:
+            if first == "failed":
+                raise OSError("wallet unavailable")
+            return {"refund": {"status": "refund_pending", "cost_units": 2}}
+        return {"refund": {"status": "refunded", "cost_units": 2}}
+
+    monkeypatch.setattr("app.infrastructure.billing.model_usage.refund_tool_usage", refund)
+    RunUsageLedger.record_tool_usage_refund(run, call, reason="tool failed")
+    assert call.metadata["wallet_refund"]["status"] == first
+    RunUsageLedger.record_tool_usage_refund(run, call, reason="tool failed")
+    RunUsageLedger.record_tool_usage_refund(run, call, reason="tool failed")
+    assert calls == [f"{key}:refund", f"{key}:refund"]
+    assert call.metadata["wallet_refund"]["status"] == "refunded"
+    assert run.metadata["tool_usage_refund_count"] == 1
+    assert run.metadata["tool_usage_refund_cost_units_total"] == 2
+
+
+def test_cached_failed_usage_is_not_billing_authority():
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+
+    run = AgentRun(user_id="u1", message="billing recovery")
+    call = ToolCall(step_id="s", node_id="n", tool_id="business_db", action="read", cost_units=2)
+    key = f"{run.run_id}:{call.call_id}:tool_call"
+    call.metadata["usage_ledger"] = {"status": "failed", "usage_key": key}
+    with patch(
+        "app.infrastructure.billing.model_usage.record_tool_usage",
+        side_effect=OSError("ledger unavailable"),
+    ) as charge:
+        ledger = AgentOrchestrator(repository=InMemoryAgentRunRepository())._usage
+        assert not ledger.record_tool_usage_entry(run, call)
+    assert charge.call_args.kwargs["usage_key"] == key
