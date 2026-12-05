@@ -86,6 +86,16 @@ def test_process_teardown_is_not_a_retryable_transport_error(failure):
     assert not is_safe_transport_retry(failure)
 
 
+def test_application_subclass_of_sdk_error_retains_only_transport_classification():
+    class ProviderConnectionError(APIConnectionError):
+        pass
+
+    error = ProviderConnectionError(request=httpx.Request("POST", "https://model.invalid"))
+    error.__cause__ = httpx.ConnectError("upstream failure")
+    assert is_transport_error(error)
+    assert not is_safe_transport_retry(error)
+
+
 @pytest.mark.parametrize("wrapper", [APIConnectionError, APITimeoutError])
 @pytest.mark.parametrize(
     "failure,safe",
