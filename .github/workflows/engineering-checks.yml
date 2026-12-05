@@ -157,6 +157,7 @@ jobs:
           unset DATABASE_URL
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
+          uv run --no-sync pytest -q tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
       - name: Verify NeuroBus delivery and recovery on Redis
         env:

@@ -214,7 +214,7 @@ def test_diagnostic_import_does_not_block_claims_or_heartbeats(monkeypatch, oper
             before = queue.get(run.run_id).heartbeat_at
             renewed.clear()
             with dispatcher._active_lock:
-                dispatcher._active[run.run_id].last_heartbeat -= 10
+                dispatcher._active[run.run_id].next_heartbeat_at -= 10
             assert renewed.wait(timeout=2), "diagnostic import blocked the original heartbeat"
             assert queue.get(run.run_id).heartbeat_at != before
         assert imports == ["app.application.agent_orchestrator.run_diagnostics"]
@@ -1436,3 +1436,92 @@ def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch
         dispatcher.stop(timeout=2)
     assert dispatcher.snapshot()["active_count"] == 0
     assert dispatcher.snapshot()["draining"] is False
+
+
+@pytest.mark.parametrize("replace_expired", [False, True], ids=["recover", "reclaimed"])
+def test_worker_heartbeat_fault_isolated_to_original_claim(
+    admission_sessions, monkeypatch, replace_expired
+):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository, task_dispatcher
+    from app.application.agent_orchestrator import task_execution_sql_repository as sql_queue
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = sql_queue.SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs,
+        execution_repository=queue,
+        max_workers=2,
+        lease_seconds=4,
+        heartbeat_seconds=2,
+    )
+    origin = datetime.now(UTC)
+    elapsed = 0.0
+
+    def timestamp():
+        return (origin + timedelta(seconds=elapsed)).isoformat()
+
+    monkeypatch.setattr(sql_queue, "utc_now_iso", timestamp)
+    monkeypatch.setattr(task_dispatcher, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    failed = runs.save(AgentRun("worker-test", "first"))
+    healthy = runs.save(AgentRun("worker-test", "second"))
+    queue.enqueue(failed, priority=1)
+    queue.enqueue(healthy, priority=2)
+    release = threading.Event()
+    monkeypatch.setattr(dispatcher, "_execute_claim", lambda *_: release.wait(30))
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    renew = queue.heartbeat
+    attempts = []
+
+    def heartbeat(run_id, owner_id, **kwargs):
+        attempts.append(run_id)
+        if run_id == failed.run_id and attempts.count(run_id) == 1:
+            if replace_expired:
+                raise SQLAlchemyTimeoutError("injected pool timeout")
+            raise OSError("injected connection loss")
+        return renew(run_id, owner_id, **kwargs)
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    try:
+        dispatcher._dispatch_available()
+        first = queue.get(failed.run_id)
+        second = queue.get(healthy.run_id)
+        assert first.execution_count == second.execution_count == 1
+        elapsed = 2.0
+        dispatcher._prune_and_heartbeat()
+        assert attempts == [failed.run_id, healthy.run_id]
+        assert queue.get(failed.run_id).lease_expires_at == first.lease_expires_at
+        assert queue.get(healthy.run_id).lease_expires_at > second.lease_expires_at
+        dispatcher._prune_and_heartbeat()
+        assert attempts == [failed.run_id, healthy.run_id]
+
+        if replace_expired:
+            elapsed = 4.5
+            replacement = queue.claim("replacement", run_id=failed.run_id, lease_seconds=4)
+            assert replacement.execution_count == first.execution_count + 1
+            elapsed = 5.0
+            dispatcher._prune_and_heartbeat()
+            current = queue.get(failed.run_id)
+            assert current.lease_owner == "replacement"
+            assert current.execution_count == replacement.execution_count
+            assert current.heartbeat_at == replacement.heartbeat_at
+            assert current.lease_expires_at == replacement.lease_expires_at
+            assert attempts == [failed.run_id, healthy.run_id, failed.run_id, healthy.run_id]
+        else:
+            elapsed = 3.0
+            dispatcher._prune_and_heartbeat()
+            current = queue.get(failed.run_id)
+            assert attempts == [failed.run_id, healthy.run_id, failed.run_id]
+            assert current.lease_expires_at > first.lease_expires_at
+            assert (current.lease_owner, current.execution_count) == (
+                first.lease_owner,
+                first.execution_count,
+            )
+    finally:
+        release.set()
+        dispatcher.stop(timeout=5)
