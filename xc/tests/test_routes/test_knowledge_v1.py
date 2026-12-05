@@ -5,7 +5,11 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.application.dataset_rag_app_service import DatasetRagApplicationService
+from app.fastapi_routes import knowledge_v1
 from app.fastapi_routes.knowledge_v1 import (
     IngestRequest,
     QueryRequest,
@@ -15,6 +19,7 @@ from app.fastapi_routes.knowledge_v1 import (
     query,
     status,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 class TestIngestRequest:
@@ -86,6 +91,54 @@ class TestIngestEndpoint:
         result = ingest(req, request=MagicMock())
         assert result.success is False
         assert result.chunk_count == 0
+
+
+@pytest.mark.parametrize(
+    ("mirror_state", "note", "persisted_sources"),
+    [
+        ("new", "已同步 Persy +1 chunk", ["submitted"]),
+        ("duplicate", "Persy 已复用相同正文的已有文档，本次未新增来源文档", ["original"]),
+        ("unavailable", "Persy 未确认同步，仅确认写入当前进程的索引，服务重启后可能丢失", []),
+    ],
+    ids=["new-document", "duplicate-content", "mirror-unavailable"],
+)
+def test_legacy_ingest_receipt_reports_persy_outcome(
+    tmp_path, monkeypatch, trusted_actor, mirror_state, note, persisted_sources
+):
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    index = _KnowledgeIndex()
+    monkeypatch.setattr(knowledge_v1, "_index", index)
+    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
+    actor = trusted_actor(tenant_id=2, permissions=["dataset.read", "dataset.write"])
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    path = "/api/knowledge/v1/ingest"
+    payload = {"text": "same policy content", "source": "submitted", "chunk_strategy": "fixed"}
+    with TestClient(app, headers=actor.headers) as client:
+        if mirror_state == "duplicate":
+            first = client.post(path, json={**payload, "source": "original"})
+            assert first.json()["message"] == "已入库 1 个 chunk；已同步 Persy +1 chunk"
+        elif mirror_state == "unavailable":
+            monkeypatch.setattr(
+                service, "ingest_document", MagicMock(side_effect=OSError("offline"))
+            )
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": True,
+        "chunk_count": 1,
+        "source": "submitted",
+        "strategy": "fixed",
+        "message": f"已入库 1 个 chunk；{note}",
+    }
+    assert index.status()["chunks"] == (2 if mirror_state == "duplicate" else 1)
+    documents = service.status("persy-knowledge", tenant_id="2")["documents"]
+    assert [doc["source"] for doc in documents] == persisted_sources
 
 
 class TestQueryEndpoint:

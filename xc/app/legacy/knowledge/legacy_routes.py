@@ -64,15 +64,18 @@ class LegacyRoutes:
                     chunk_overlap=req.chunk_overlap,
                     request=request,
                 )
-                mirror_note = ""
-                if mirrored.get("success"):
-                    mirror_note = f"；已同步 Persy +{int(mirrored.get('chunk_count') or 0)} chunk"
+                if not mirrored.get("success"):
+                    mirror_note = "Persy 未确认同步，仅确认写入当前进程的索引，服务重启后可能丢失"
+                elif mirrored.get("duplicate") is True:
+                    mirror_note = "Persy 已复用相同正文的已有文档，本次未新增来源文档"
+                else:
+                    mirror_note = f"已同步 Persy +{int(mirrored.get('chunk_count') or 0)} chunk"
                 return IngestResponse(
                     success=True,
                     chunk_count=count,
                     source=req.source,
                     strategy=req.chunk_strategy,
-                    message=f"已入库 {count} 个 chunk{mirror_note}",
+                    message=f"已入库 {count} 个 chunk；{mirror_note}",
                 )
             except (ValueError, TypeError) as e:
                 return IngestResponse(
