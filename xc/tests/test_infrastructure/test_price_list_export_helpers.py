@@ -45,13 +45,12 @@ def test_border_el_effective_none() -> None:
     assert _border_el_effective(None) is False
 
 
-@patch("app.infrastructure.documents.price_list_export.resolve_template_path_with_meta")
 @patch("app.infrastructure.documents.price_list_export.read_excel_sales_contract_preview")
-def test_build_sales_contract_preview(mock_read: MagicMock, mock_resolve: MagicMock) -> None:
-    mock_resolve.return_value = ("/tmp/c.xlsx", "rel")
+def test_build_sales_contract_preview(mock_read: MagicMock) -> None:
     mock_read.return_value = {"headers": []}
-    out = build_sales_contract_template_preview_json("demo")
-    assert out["template_hint"] == "/tmp/c.xlsx"
+    out = build_sales_contract_template_preview_json("db:7", original=b"admitted")
+    mock_read.assert_called_once_with(b"admitted")
+    assert out["template_hint"] == "db:7"
 
 
 @patch("app.infrastructure.documents.price_list_export.resolve_template_path_with_meta")

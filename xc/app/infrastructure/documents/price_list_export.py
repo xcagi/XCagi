@@ -99,10 +99,13 @@ def read_price_list_docx_template_digest() -> str:
     return hashlib.sha256(target.read_bytes()).hexdigest()
 
 
-def build_sales_contract_template_preview_json(slug: str | None = None) -> dict:
-    path, _ = resolve_template_path_with_meta(role="sales_contract_docx", slug=slug)
-    out = read_excel_sales_contract_preview(path)
-    out["template_hint"] = str(path)
+def build_sales_contract_template_preview_json(
+    slug: str | None = None, *, original: bytes | None = None
+) -> dict:
+    if not original:
+        raise ValueError("缺少已核验的合同模板原件")
+    out = read_excel_sales_contract_preview(original)
+    out["template_hint"] = slug or ""
     return out
 
 

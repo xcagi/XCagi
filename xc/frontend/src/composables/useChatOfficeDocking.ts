@@ -9,6 +9,7 @@ import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { isTemporaryDocument } from '@/utils/documentIntake'
 import { pickOptionalTemplate } from '@/domain/optionalTemplateSelection'
 import {
+  canConfirmOfficeItem,
   newItemId,
   type ChatOfficeDockingReviewItem,
   type UseChatOfficeDockingDeps,
@@ -53,7 +54,7 @@ export function useChatOfficeDocking(deps: UseChatOfficeDockingDeps) {
   const officeDockingProcessing = ref(false)
   const officeDockingPanelOpen = ref(false)
   const officeDockingReviewItems = ref<ChatOfficeDockingReviewItem[]>([])
-  const officeDockingPendingCount = computed(() => officeDockingReviewItems.value.filter((item) => item.status === 'ready' && item.commitStatus !== 'committed').length)
+  const officeDockingPendingCount = computed(() => officeDockingReviewItems.value.filter(canConfirmOfficeItem).length)
 
   function triggerOfficeDocking() {
     if (officeDockingProcessing.value) return
@@ -140,7 +141,7 @@ export function useChatOfficeDocking(deps: UseChatOfficeDockingDeps) {
 
   function pickOfficeWorksheetTemplate(id: string, index: number) {
     const item = officeDockingReviewItems.value.find((row) => row.id === id)
-    if (!item || item.commitStatus === 'committing') return
+    if (!item || !canConfirmOfficeItem(item)) return
     if (index < 0) {
       item.selectedTemplateIndex = -1
       touchItems()
@@ -153,12 +154,14 @@ export function useChatOfficeDocking(deps: UseChatOfficeDockingDeps) {
   }
 
   async function confirmOfficeDockingReview(): Promise<void> {
-    const ready = officeDockingReviewItems.value.filter((item) => item.status === 'ready' && item.commitStatus !== 'committed' && item.upload?.file_path)
+    const ready = officeDockingReviewItems.value.filter((item) => canConfirmOfficeItem(item) && item.upload?.file_path)
     if (!ready.length) return
     for (const item of ready) {
       item.commitStatus = 'committing'
       item.error = ''
-      touchItems()
+    }
+    touchItems()
+    for (const item of ready) {
       try {
         const body = asRecord(await api.post('/api/platform-shell/office/confirm', {
           intent: 'elt_save',
@@ -166,31 +169,47 @@ export function useChatOfficeDocking(deps: UseChatOfficeDockingDeps) {
           workspace_root: item.upload?.workspace_root,
           source_name: item.fileName,
           template_index: item.selectedTemplateIndex ?? -1,
+          expected_sheet: item.worksheetTemplates?.[item.selectedTemplateIndex ?? -1]?.sheet,
         }))
         const data = asRecord(body.data)
         // 生产/配方版式走模版库，不提交业务入库审批；保存后供智能对话生成实际生产表。
         if (asString(data.pipeline) === 'template') {
           const ingest = asRecord(data.template_ingest)
-          const ingested = body.success !== false && asString(data.status) === 'ingested'
-          item.commitStatus = ingested ? 'committed' : 'failed'
-          item.summary = ingested
-            ? `已保存为模版：${asString(data.template_name) || item.fileName}。可在智能对话中用于生成客户实际生产表。`
-            : `模版保存失败：${asString(ingest.message) || asString(data.message) || '未知错误'}`
-          if (!ingested) item.error = item.summary
+          if (body.success !== false && data.status === 'ingested' && ingest.ingested === true) {
+            item.commitStatus = 'committed'
+            item.summary = `已保存为模版：${asString(data.template_name) || item.fileName}。可在智能对话中用于生成客户实际生产表。`
+          } else if (data.status === 'failed' && ingest.ingested === false) {
+            item.commitStatus = 'failed'
+            item.error = asString(ingest.message) || '模版保存失败'
+            item.summary = item.error
+          } else {
+            item.commitStatus = 'unknown'
+            item.summary = '模版保存回执待核验，请查看模版库中的原记录。'
+          }
           await deps.addAndSaveMessage(item.summary, 'ai')
           touchItems()
           continue
         }
         const ingest = asRecord(data.auto_ingest || data)
-        if (body.success === false || (ingest.status && ingest.status !== 'awaiting_approval')) {
-          throw new Error(asString(body.message || data.summary) || '入库审批没有排队')
+        if (body.success === false || ingest.status !== 'awaiting_approval'
+          || typeof ingest.batch_id !== 'string' || !ingest.batch_id.trim()
+          || typeof ingest.approval_request_id !== 'string' || !ingest.approval_request_id.trim()) {
+          item.commitStatus = 'unknown'
+          item.summary = '入库审批回执待核验，请查看原审批记录。'
+          touchItems()
+          continue
         }
         item.commitStatus = 'committed'
         item.summary = `已提交审批：数据对接入库：${item.fileName}。通过后才会写入。`
         await deps.addAndSaveMessage(item.summary, 'ai')
       } catch (err) {
-        item.commitStatus = 'failed'
-        item.error = err instanceof Error ? err.message : '提交失败'
+        if (item.commitStatus === 'committing') {
+          const rejected = [400, 401, 403, 404, 409, 413, 415, 422].includes(Number(asRecord(err).status))
+          item.commitStatus = rejected ? 'failed' : 'unknown'
+          item.error = rejected && err instanceof Error ? err.message : '提交结果待核验，请查看原记录。'
+        } else {
+          item.error = '结果提示未能保存到聊天记录。'
+        }
       }
       touchItems()
     }

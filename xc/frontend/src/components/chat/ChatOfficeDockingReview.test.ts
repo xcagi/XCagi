@@ -62,4 +62,13 @@ describe('ChatOfficeDockingReview', () => {
     await wrapper.get('.office-docking-review__picker button').trigger('click')
     expect(wrapper.emitted('pickTemplate')?.[0]).toEqual(['excel-1', -1])
   })
+  it('shows an unknown result and disables resubmission and worksheet changes', () => {
+    const wrapper = mount(ChatOfficeDockingReview, {
+      props: { items: [item({ commitStatus: 'unknown' })], processing: false },
+    })
+    expect(wrapper.text()).toContain('待核验')
+    expect(wrapper.get('.btn-primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.office-docking-review__capsule').exists()).toBe(false)
+  })
+
 })

@@ -5,7 +5,7 @@ import type { OfficeEmployeeOutputFile, OfficeFileUploadResult } from '@/utils/o
 
 export type OfficeDockingTarget = 'knowledge' | 'database'
 export type OfficeDockingStatus = 'running' | 'ready' | 'error'
-export type OfficeDockingCommitStatus = '' | 'committing' | 'committed' | 'failed'
+export type OfficeDockingCommitStatus = '' | 'committing' | 'committed' | 'failed' | 'unknown'
 export type OfficeDockingIntentId =
   | 'pending'
   | 'attendance_roster'
@@ -74,6 +74,10 @@ export interface UseChatOfficeDockingDeps {
   addAndSaveMessage: (content: string, role?: 'user' | 'ai' | 'task', extras?: Record<string, unknown>) => Promise<void>
   stageExcelAnalysisContext: (payload: Record<string, unknown>) => void
   sendDatabaseImportMessage: (message: string) => Promise<void>
+}
+
+export function canConfirmOfficeItem(item: ChatOfficeDockingReviewItem): boolean {
+  return item.status === 'ready' && (item.commitStatus === '' || item.commitStatus === 'failed')
 }
 
 export function newItemId(): string {

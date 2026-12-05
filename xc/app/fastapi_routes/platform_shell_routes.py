@@ -160,6 +160,7 @@ class OfficeConfirmBody(BaseModel):
     knowledge_text: str = ""
     field_mapping: dict[str, str] = Field(default_factory=dict)
     template_index: int = -1
+    expected_sheet: str | None = None
 
 
 def _office_upload_suffixes() -> set[str]:
@@ -282,6 +283,7 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
                     tenant_id=int(tenant_id),
                     owner_user_id=int(user.id),
                     template_index=int(body.template_index),
+                    expected_sheet=body.expected_sheet,
                 )
         except EltError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from None

@@ -36,11 +36,9 @@ def test_border_el_effective_single() -> None:
     assert _border_el_effective(el) is True
 
 
-@patch("app.infrastructure.documents.price_list_export.resolve_price_list_docx_template")
-def test_build_sales_contract_template_preview(mock_resolve: MagicMock) -> None:
-    mock_resolve.return_value = ("/tmp/c.docx", "templates/c.docx")
-    out = build_sales_contract_template_preview_json()
-    assert out["success"] is True
+def test_sales_contract_preview_requires_an_admitted_original() -> None:
+    with pytest.raises(ValueError, match="原件"):
+        build_sales_contract_template_preview_json()
 
 
 def test_product_row_cell_values_en_keys() -> None:

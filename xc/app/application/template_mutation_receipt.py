@@ -46,13 +46,7 @@ def _db_id(value):
     return int(raw) if raw.isdecimal() and int(raw) > 0 else None
 
 
-def _file_sha(path: str, tenant: str) -> str:
-    if not path:
-        return ""
-    from app.application.shipment_excel_elt_security import (
-        _open_directory_under_root,
-        _windows_open_relative,
-    )
+def owned_template_location(path: str, tenant: str) -> tuple[Path, Path]:
     from app.utils.path_io.path_utils import get_app_data_dir
 
     root = Path(get_app_data_dir(create=False)).resolve()
@@ -68,6 +62,16 @@ def _file_sha(path: str, tenant: str) -> str:
         or not any(candidate.is_relative_to(owned) for owned in roots)
     ):
         raise ValueError("template file is outside the original tenant directory")
+    return root, candidate
+
+
+def _read_owned_file(path: str, tenant: str) -> bytes:
+    from app.application.shipment_excel_elt_security import (
+        _open_directory_under_root,
+        _windows_open_relative,
+    )
+
+    root, candidate = owned_template_location(path, tenant)
     name = re.fullmatch(r"[^/\\\x00]{1,255}", candidate.name)
     if name is None or name.group(0) in {".", ".."}:
         raise ValueError("invalid template filename")
@@ -92,9 +96,29 @@ def _file_sha(path: str, tenant: str) -> str:
             content = stream.read(32 * 1024 * 1024 + 1)
             if len(content) != info.st_size:
                 raise ValueError("template file changed during readback")
-            return hashlib.sha256(content).hexdigest()
+            return content
     finally:
         os.close(directory)
+
+
+def _file_sha(path: str, tenant: str) -> str:
+    return hashlib.sha256(_read_owned_file(path, tenant)).hexdigest() if path else ""
+
+
+def read_owned_template_original(
+    db, template_id: int, tenant_id: int, *, template_type: str
+) -> tuple[str, bytes]:
+    """Read the active original via the same tenant row and file as receipt verification."""
+    row = _row(db, template_id, tenant_id)
+    if (
+        row is None
+        or row["is_active"] not in (None, 1)
+        or row["template_type"] != template_type
+        or not row["original_file_path"]
+    ):
+        raise FileNotFoundError("模板原件不存在")
+    path = row["original_file_path"]
+    return Path(path).suffix.lower(), _read_owned_file(path, str(tenant_id))
 
 
 def _binding(context, action):
