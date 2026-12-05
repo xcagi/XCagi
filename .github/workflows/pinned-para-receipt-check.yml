@@ -32,6 +32,7 @@ jobs:
           import threading
           from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
           from pathlib import Path
+          from urllib.parse import unquote
           
           from app.application.agent_orchestrator.verification_recovery import reverify_run
           from app.application.codex_super_employee_service import CodexSuperEmployeeService
@@ -56,7 +57,7 @@ jobs:
                       if self.path=='/api/devices': return self.reply(200,{'devices':[{'id':'device-0','name':'QA','status':'online','devTool':'codex','tools':[{'toolName':'codex','status':'idle'}]}]})
                       if peer_record.is_file():
                           row=json.loads(peer_record.read_text()); before=self.server.allow_readback
-                          if self.path=='/api/tasks/by-request/'+row['request']['client_request_id'] and before: return self.reply(200,row)
+                          if unquote(self.path)=='/api/tasks/by-request/'+row['request']['client_request_id'] and before: return self.reply(200,row)
                           if self.path=='/api/tasks/task-original': return self.reply(200,{'task':row['task']})
                       return self.reply(404,{'error':'request_not_found'})
                   def do_POST(self):
@@ -88,7 +89,8 @@ jobs:
           PY
           git diff --quiet
           uv run --no-sync pytest -q tests/test_application/test_para_loopback_external_probe.py --junitxml="$RUNNER_TEMP/para-readback/probe.xml"
-          python -c 'import json,os; from pathlib import Path; d=json.loads(Path(os.environ["PARA_AUDIT_OUTPUT"]).read_text()); print("PARA_PROOF",json.dumps(d,separators=(",",":")))'
+          python -c 'import json,os; from pathlib import Path
+          from urllib.parse import unquote; d=json.loads(Path(os.environ["PARA_AUDIT_OUTPUT"]).read_text()); print("PARA_PROOF",json.dumps(d,separators=(",",":")))'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
