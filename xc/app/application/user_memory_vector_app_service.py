@@ -229,6 +229,7 @@ class UserMemoryRagApplicationService:
         def meets_floor(hit: dict[str, Any]) -> bool:
             return not (floor > 0) or float(hit.get("score") or 0.0) >= floor
 
+        hits = [hit for hit in hits if isinstance(hit, dict) and meets_floor(hit)]
         if self._recall_validator is None and not hits:
             hits = retrieve.recall_authoritative_memories(
                 user_id, query_text, bounded, min_score=floor
@@ -242,10 +243,9 @@ class UserMemoryRagApplicationService:
                 min_score=floor,
             )
         safe_hits = []
-        for hit in [hit for hit in hits if isinstance(hit, dict)][:bounded]:
-            if meets_floor(hit):
-                content, metadata = _memory_safe(hit.get("content"), hit.get("metadata"))
-                safe_hits.append({**hit, "content": content, "metadata": metadata})
+        for hit in hits[:bounded]:
+            content, metadata = _memory_safe(hit.get("content"), hit.get("metadata"))
+            safe_hits.append({**hit, "content": content, "metadata": metadata})
         return {
             "success": True,
             "user_id": user_id,
