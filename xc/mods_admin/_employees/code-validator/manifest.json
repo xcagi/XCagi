@@ -93,7 +93,8 @@
           "required": ["source", "language"],
           "properties": {
             "source": {"type": "string"},
-            "language": {"type": "string"}
+            "language": {"type": "string"},
+            "symbol": {"type": "string", "minLength": 1, "maxLength": 256, "description": "可选，精确定位传入 Python 源码中的声明，如 Invoice.total。"}
           }
         },
         "output_schema": {

@@ -195,6 +195,62 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
     assert echo["data"]["items"][0]["echo"] == echo_payload
 
 
+def test_code_validator_locates_only_requested_python_definitions(
+    monkeypatch, trusted_actor, tmp_path
+):
+    import hashlib
+
+    from app.application.agent_orchestrator import orchestrator, run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    actor = trusted_actor(role="admin", tier="admin", tenant_id=None)
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    monkeypatch.setattr(orchestrator, "get_agent_run_repository", lambda: repository)
+    monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repository)
+    name = "code-validator"
+    root = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / name
+    app = FastAPI()
+    import_mod_backend_py(str(root), name, "blueprints").register_fastapi_routes(app, name)
+    client = TestClient(app)
+    url = f"/api/mod/{name}/employees/{name}/run"
+
+    def validate(source, **params):
+        result = client.post(
+            url, headers=actor.headers, json={"language": "python", "source": source, **params}
+        )
+        assert result.status_code == 200, result.text
+        return result.json()["data"]
+
+    source = (
+        "class Invoice:\n"
+        "    if True:\n"
+        "        async def total(self):\n"
+        "            return 42\n"
+        "def total(): return 0\n"
+    )
+    output = validate(source, symbol="Invoice.total")
+    assert output["status"] == "approved" and output["side_effects"] == []
+    assert output["symbol_lookup"] == {
+        "qualified_name": "Invoice.total",
+        "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        "definitions": [{"kind": "async_function", "line": 3, "end_line": 4}],
+        "truncated": False,
+    }
+    assert "symbol_lookup" not in validate(source)
+    assert validate(source, symbol="Invoice.absent")["symbol_lookup"]["definitions"] == []
+    duplicates = validate("def total(): pass\n" * 40, symbol="total")["symbol_lookup"]
+    assert duplicates["truncated"] and len(duplicates["definitions"]) == 20
+    assert [row["line"] for row in duplicates["definitions"]] == list(range(1, 21))
+    rejected = validate("import socket\ndef total(): pass", symbol="total")
+    assert rejected["status"] == "rejected" and not rejected["safe"]
+    assert validate(source, symbol="*.total")["error_code"] == "invalid_symbol"
+    invalid = validate("def unfinished(", symbol="unfinished")
+    assert not invalid["syntax_valid"] and "symbol_lookup" not in invalid
+
+
 def test_pack_manifests_resolve_one_registered_entry_per_product():
     import ast
     import json
