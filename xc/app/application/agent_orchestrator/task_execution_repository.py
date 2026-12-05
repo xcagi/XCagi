@@ -148,11 +148,18 @@ class InMemoryTaskExecutionRepository:
             if initial and (row is not None or (previous is not None and any(previous.values()))):
                 raise ValueError("原任务已存在执行记录，不能再次首次入队")
             if row is not None and (
-                row.state in LEASED_STATES or not execution_requeue_allowed(row.state)
+                row.state in LEASED_STATES or row.lease_owner or row.lease_expires_at
             ):
-                raise LegacyTransitionError("当前执行状态不能恢复入队")
+                raise LegacyTransitionError("任务执行器仍持有执行权，请等待结果核对")
             try:
-                self.enqueue(run, requested_by=run.user_id)
+                if run.status == "queued":
+                    if row is not None and not execution_requeue_allowed(row.state):
+                        raise LegacyTransitionError("当前执行状态不能恢复入队")
+                    self.enqueue(run, requested_by=run.user_id)
+                elif row is not None:
+                    target = "waiting_approval" if run.status == "waiting_user" else run.status
+                    if self.transition(run.run_id, target) is None:
+                        raise LegacyTransitionError("原队列不能恢复为等待状态")
                 yield
             except BaseException:
                 if row is None:
@@ -585,6 +592,26 @@ def locate_task_execution(
         if row is not None:
             return repository, row
     return None, None
+
+
+def local_queue_for_runs(runs: AgentRunRepository) -> InMemoryTaskExecutionRepository | None:
+    """Return the memory queue paired with this run store, without opening the host DB."""
+    from app.application.agent_orchestrator import run_repository
+
+    configured = _task_execution_repository
+    if isinstance(configured, InMemoryTaskExecutionRepository) and (
+        configured._run_repository is runs
+        or configured._run_repository is None
+        and runs is run_repository._agent_run_repository
+    ):
+        return configured
+    with _LOCAL_EXECUTION_QUEUES_LOCK:
+        matches = [queue for queue in _LOCAL_EXECUTION_QUEUES if queue._run_repository is runs]
+    if len(matches) > 1:
+        from app.application.agent_orchestrator.worker_repository import TaskStorageMismatch
+
+        raise TaskStorageMismatch("multiple in-memory execution queues are bound to this run store")
+    return matches[0] if matches else None
 
 
 def find_unbound_local_execution(

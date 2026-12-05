@@ -366,7 +366,6 @@ def sync_execution_terminal_state(run: Any) -> None:
         "blocked": "blocked",
         "completed": "completed",
         "failed": "failed",
-        "cancelled": "cancelled",
     }.get(str(run.status or ""))
     if state:
         get_task_execution_repository().transition(run.run_id, state)

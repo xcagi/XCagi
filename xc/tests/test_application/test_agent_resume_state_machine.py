@@ -53,11 +53,105 @@ def state_history(run):
     ]
 
 
+def test_memory_resume_rolls_back_command_run_task_and_queue_then_retries(monkeypatch):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    repository = InMemoryAgentRunRepository()
+    queue = InMemoryTaskExecutionRepository(run_repository=repository)
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "retry memory publication", status="queued"))
+    queue.enqueue(run, requested_by="owner")
+    before = service.pause_run(run.run_id, requested_by="owner")
+    queue.transition(run.run_id, "paused")
+    command_before = repository.latest_task_control(run.run_id).to_dict()
+    queue_before = queue.get(run.run_id).to_dict()
+    original = queue.enqueue
+
+    def fail_after_enqueue(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("queue interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, "enqueue", fail_after_enqueue)
+        with pytest.raises(RuntimeError, match="queue interrupted"):
+            service.resume_run(run.run_id, requested_by="owner", execution_queue=queue)
+    assert repository.get(run.run_id).to_dict() == before.to_dict()
+    assert repository.latest_task_control(run.run_id).to_dict() == command_before
+    assert queue.get(run.run_id).to_dict() == queue_before
+    for _ in range(2):
+        assert (
+            service.resume_run(run.run_id, requested_by="owner", execution_queue=queue).status
+            == "queued"
+        )
+    commands = [row for row in repository._commands.values() if row.action == "resume"]
+    assert len(commands) == 1 and commands[0].status == "applied"
+    assert queue.claim("one-worker", run_id=run.run_id, lease_seconds=60)
+    assert queue.claim("second-worker", run_id=run.run_id, lease_seconds=60) is None
+    assert queue.get(run.run_id).execution_count == 1 and not service.executed
+
+
+def test_memory_resume_preserves_newer_cancel_and_rejects_foreign_queue():
+    from app.application.agent_orchestrator.approval_grant import ApprovalGrantError
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    repository = InMemoryAgentRunRepository()
+    queue = InMemoryTaskExecutionRepository(run_repository=repository)
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "pending cancellation", status="paused"))
+    cancel = repository.request_task_control(run.run_id, "cancel", requested_by="owner")
+    wrong = InMemoryTaskExecutionRepository(run_repository=InMemoryAgentRunRepository())
+    for candidate in (wrong, queue):
+        with pytest.raises(ApprovalGrantError):
+            service.resume_run(run.run_id, requested_by="owner", execution_queue=candidate)
+        assert candidate.get(run.run_id) is None
+    assert repository.latest_task_control(run.run_id).to_dict() == cancel.to_dict()
+    assert repository.get(run.run_id).to_dict() == run.to_dict()
+
+
+@pytest.mark.parametrize(
+    "waiting,queue_state",
+    [
+        ("waiting_user", "waiting_approval"),
+        ("waiting_input", "waiting_input"),
+        ("waiting_auth", "waiting_auth"),
+    ],
+)
+def test_memory_resume_restores_existing_waiting_queue(waiting, queue_state):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    repository = InMemoryAgentRunRepository()
+    queue = InMemoryTaskExecutionRepository(run_repository=repository)
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "retain historical wait", status=waiting))
+    queue.enqueue(run, requested_by="owner")
+    queue.transition(run.run_id, "paused")
+    service.pause_run(run.run_id, requested_by="owner")
+    result = service.resume_run(run.run_id, requested_by="owner", execution_queue=queue)
+    assert result.status == waiting and queue.get(run.run_id).state == queue_state
+    assert repository.latest_task_control(run.run_id).status == "applied" and not service.executed
+    assert queue.claim("no-worker", run_id=run.run_id, lease_seconds=60) is None
+
+
 def test_resume_commits_queue_and_running_before_execution(repository):
     service = Lifecycle(repository)
     run = repository.save(AgentRun("owner", "resume same run", status="running"))
     assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
     result = service.resume_run(run.run_id, requested_by="owner")
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        from app.application.agent_orchestrator.task_execution_sql_repository import (
+            SQLAlchemyTaskExecutionRepository,
+        )
+
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=repository._session_factory)
+        assert result.status == queue.get(run.run_id).state == "queued"
+        assert not service.executed and state_history(result) == ["running", "paused", "queued"]
+        return
     assert result.status == "completed"
     assert service.executed == [(run.run_id, "running", "running")]
     assert state_history(result) == ["running", "paused", "queued", "running", "completed"]
@@ -97,18 +191,58 @@ def test_resume_cas_loses_to_concurrent_cancel_without_executing(repository, mon
         repository.save(stopped)
         return original(candidate, previous)
 
-    monkeypatch.setattr(repository, "save_if_unchanged", cancel_before_resume)
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        from app.application.agent_orchestrator import resume_transaction
+
+        commit_resume = resume_transaction.resume_and_enqueue
+
+        def cancel_before_transaction(*args, **kwargs):
+            service.cancel_run(run.run_id, requested_by="owner")
+            return commit_resume(*args, **kwargs)
+
+        monkeypatch.setattr(resume_transaction, "resume_and_enqueue", cancel_before_transaction)
+    else:
+        monkeypatch.setattr(repository, "save_if_unchanged", cancel_before_resume)
     result = service.resume_run(run.run_id, requested_by="owner")
     assert result.status == "cancelled"
     assert not service.executed
     assert "queued" not in state_history(result)
-    assert repository.latest_task_control(run.run_id).status == "rejected"
+    command = repository.latest_task_control(run.run_id)
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        assert (command.action, command.status) == ("cancel", "applied")
+    else:
+        assert command.status == "rejected"
 
 
 @pytest.mark.parametrize("control,target", [("cancel", "cancelled"), ("pause", "paused")])
 def test_control_between_resume_and_lease_cannot_execute(repository, monkeypatch, control, target):
     service = Lifecycle(repository)
     run = repository.save(AgentRun("owner", "cancel before execution", status="paused"))
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        from app.application.agent_orchestrator import AgentOrchestrator
+        from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+        from app.application.agent_orchestrator.task_execution_sql_repository import (
+            SQLAlchemyTaskExecutionRepository,
+        )
+
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=repository._session_factory)
+        result = service.resume_run(run.run_id, requested_by="owner", execution_queue=queue)
+        assert result.status == "queued"
+        claim = queue.claim("dispatcher", run_id=run.run_id, lease_seconds=60)
+        assert claim is not None
+        result = getattr(service, control + "_run")(run.run_id, requested_by="owner")
+        assert result.status == target
+        monkeypatch.setattr(
+            AgentOrchestrator,
+            "_execute_ready_steps",
+            lambda *a, **kw: pytest.fail("stopped run executed"),
+        )
+        AgentTaskDispatcher(run_repository=repository, execution_repository=queue)._execute_claim(
+            claim, "dispatcher"
+        )
+        assert repository.get(run.run_id).status == target
+        assert queue.get(run.run_id).state == target and not service.executed
+        return
     original = repository.save_if_unchanged
     intercepted = []
 

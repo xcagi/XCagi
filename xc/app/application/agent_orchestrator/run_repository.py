@@ -267,7 +267,14 @@ class InMemoryAgentRunRepository:
             run, previous
         )
 
-    def _save_if_unchanged(self, run: AgentRun, previous: AgentRun, *, queue: Any = None) -> bool:
+    def _save_if_unchanged(
+        self,
+        run: AgentRun,
+        previous: AgentRun,
+        *,
+        queue: Any = None,
+        resume_command: TaskControlCommand | None = None,
+    ) -> bool:
         with queue._lock if queue is not None else nullcontext(), self._lock:
             current = self._runs.get(previous.run_id)
             if (
@@ -276,17 +283,42 @@ class InMemoryAgentRunRepository:
                 or current.to_dict() != previous.to_dict()
             ):
                 return False
+            if resume_command is not None:
+                current_command = self.latest_task_control(run.run_id)
+                if (
+                    current_command
+                    and current_command.status == "requested"
+                    and current_command.action in {"pause", "cancel"}
+                ):
+                    raise LegacyTransitionError("原任务有待生效的暂停或取消指令")
             try:
                 if queue is None:
                     self._save(run, allow_planning_replacement=True, require_requested_status=True)
                 else:
                     self._publish_queued(run, queue, previous=current)
             except LegacyTransitionError:
+                if resume_command is not None:
+                    raise
                 return False
+            if resume_command is not None:
+                if current_command and current_command.status == "requested":
+                    self.mark_task_control(
+                        current_command.command_id,
+                        "superseded",
+                        applied_at=resume_command.applied_at,
+                    )
+                self._commands[resume_command.command_id] = resume_command
             return True
 
-    def save_if_unchanged(self, run: AgentRun, previous: AgentRun, *, queue: Any = None) -> bool:
-        return self._save_if_unchanged(run, previous, queue=queue)
+    def save_if_unchanged(
+        self,
+        run: AgentRun,
+        previous: AgentRun,
+        *,
+        queue: Any = None,
+        resume_command: TaskControlCommand | None = None,
+    ) -> bool:
+        return self._save_if_unchanged(run, previous, queue=queue, resume_command=resume_command)
 
     def commit_plan_revision(
         self,

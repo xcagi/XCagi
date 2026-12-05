@@ -644,7 +644,6 @@ def _control_agent_run(
 ) -> dict[str, Any] | JSONResponse:
     def apply_control() -> dict[str, Any] | JSONResponse:
         orchestrator = AgentOrchestrator()
-        durable_resume = False
         current, error = _owned_run(orchestrator, run_id, principal)
         if error is not None:
             return error
@@ -681,41 +680,21 @@ def _control_agent_run(
         elif action == "cancel":
             run = orchestrator.cancel_run(run_id, requested_by=principal.user_id)
         else:
-            runs = get_agent_run_repository()
-            queue = get_task_execution_repository()
-            if isinstance(runs, SQLAlchemyAgentRunRepository):
-                from app.application.agent_orchestrator.resume_transaction import resume_and_enqueue
-
-                if not isinstance(queue, SQLAlchemyTaskExecutionRepository):
-                    raise ApprovalGrantStorageError("持久化恢复需要持久化队列")
-                run = resume_and_enqueue(
-                    runs,
-                    queue,
-                    run_id=run_id,
-                    principal_id=principal.user_id,
-                    runtime_context=runtime_context or {},
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
-                durable_resume = True
-            else:
-                run = orchestrator.stage_resume_run(
-                    run_id,
-                    requested_by=principal.user_id,
-                    runtime_context=runtime_context,
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
+            run = orchestrator.resume_run(
+                run_id,
+                requested_by=principal.user_id,
+                runtime_context=runtime_context or {},
+                execution_queue=get_task_execution_repository(),
+                authenticated_binding=principal.mod_authorization,
+                authenticated_actor_binding=principal.actor_authorization,
+            )
         if run is None:
             return JSONResponse(
                 {"success": False, "message": "agent run 不存在"},
                 status_code=404,
             )
-        if run.status == "queued":
-            if durable_resume:
-                notify_agent_task_dispatcher()
-            else:
-                _enqueue_run(run, requested_by=principal.user_id)
+        if run.status == "queued" and action == "resume":
+            notify_agent_task_dispatcher()
         else:
             _sync_execution_terminal_state(run)
         response = _run_response(run, principal=principal)

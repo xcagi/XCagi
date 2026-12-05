@@ -371,6 +371,8 @@ class TaskContinuityRuntime:
         # A new chat/tool request may ask about this run, but must never replace
         # its original admission, parent, turn, step, idempotency key, or budgets.
         # The current actor and current employee gate were revalidated above.
+        actor_binding = context.get("_actor_authorization")
+        mod_binding = context.get("_mod_authorization")
         context = dict(run.metadata.get("runtime_context") or {})
         try:
             if operation == "pause":
@@ -393,17 +395,32 @@ class TaskContinuityRuntime:
                         return _failure(
                             "continuity_reconciliation_required", error, task_id=task_id
                         )
+                from app.application.agent_orchestrator.task_execution_repository import (
+                    get_task_execution_repository,
+                )
+
                 run = orchestrator.resume_run(
-                    task_id, requested_by=str(context["user_id"]), runtime_context=context
+                    task_id,
+                    requested_by=str(context["user_id"]),
+                    runtime_context=context,
+                    execution_queue=get_task_execution_repository(),
+                    authenticated_binding=mod_binding,
+                    authenticated_actor_binding=actor_binding,
                 )
             elif operation == "retry_step":
                 run = orchestrator.retry_run(
                     task_id,
                     requested_by=str(context["user_id"]),
                     runtime_context=context,
-                    authenticated_binding=context.get("_mod_authorization"),
-                    authenticated_actor_binding=context.get("_actor_authorization"),
+                    authenticated_binding=mod_binding,
+                    authenticated_actor_binding=actor_binding,
                 )
+            if operation in {"resume", "retry_step"} and run and run.status == "queued":
+                from app.application.agent_orchestrator.task_dispatcher import (
+                    notify_agent_task_dispatcher,
+                )
+
+                notify_agent_task_dispatcher()
         except ValueError as exc:
             return _failure("continuity_reconciliation_required", str(exc), task_id=task_id)
         return _project_run(run, employee_id)

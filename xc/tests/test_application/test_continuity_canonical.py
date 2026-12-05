@@ -72,6 +72,13 @@ def continuity_case(tmp_path, monkeypatch, trusted_actor, local_tools):
         "workspace_root": str(tmp_path),
         "workspace_path": str(tmp_path),
     }
+    from app.application.agent_orchestrator import task_execution_repository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+    monkeypatch.setattr(task_execution_repository, "get_task_execution_repository", lambda: queue)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     previous = get_agent_run_repository()
     set_agent_run_repository_for_tests(repository)
@@ -106,6 +113,7 @@ def continuity_case(tmp_path, monkeypatch, trusted_actor, local_tools):
             invoke=invoke,
             calls=calls,
             repository=repository,
+            queue=queue,
             workspace=tmp_path,
             employee=employee,
             config=config,
@@ -376,9 +384,17 @@ def test_canonical_pause_resume_keeps_completed_step_and_original_run(continuity
         turn_id="new-turn",
     )
     resumed = case.invoke("resume", task_id=first["task_id"])
-    assert resumed["agent_run_id"] == first["agent_run_id"] and resumed["status"] == "completed", (
+    assert resumed["agent_run_id"] == first["agent_run_id"] and resumed["status"] == "queued", (
         resumed
     )
+    assert len(case.calls) == 1
+    from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+
+    claim = case.queue.claim("continuity-worker", run_id=first["task_id"], lease_seconds=60)
+    AgentTaskDispatcher(
+        run_repository=case.repository, execution_repository=case.queue
+    )._execute_claim(claim, "continuity-worker")
+    assert case.invoke("read", task_id=first["task_id"])["status"] == "completed"
     stored = case.repository.get(resumed["task_id"])
     for key in (
         "run_id",
@@ -397,6 +413,44 @@ def test_canonical_pause_resume_keeps_completed_step_and_original_run(continuity
     assert stored.tool_calls[0].call_id == original_call
     assert [step.status for step in stored.steps] == ["completed", "completed"]
     assert not ledger_path(case.workspace).exists()
+
+
+@pytest.mark.parametrize("claim_state", ["claimed", "paused_with_owner", "paused_with_deadline"])
+def test_resume_refuses_original_queue_claim_and_rolls_back(
+    continuity_case, monkeypatch, claim_state
+):
+    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+
+    case = continuity_case
+    submit = AgentOrchestrator.start_run_from_plan
+
+    def accept_only(self, **kwargs):
+        return submit(self, **{**kwargs, "auto_execute": False, "execution_queue": case.queue})
+
+    monkeypatch.setattr(AgentOrchestrator, "start_run_from_plan", accept_only)
+    submitted = case.invoke(steps=_steps())
+    run_id = submitted["agent_run_id"]
+    claim = case.queue.claim("original-worker", run_id=run_id, lease_seconds=60)
+    assert claim is not None and case.invoke("pause", task_id=run_id)["status"] == "paused"
+    if claim_state != "claimed":
+        from app.db.models.agent import AgentTaskExecutionRecord
+
+        with case.actor.factory.begin() as db:
+            record = db.get(AgentTaskExecutionRecord, run_id)
+            record.state = "paused"
+            if claim_state == "paused_with_owner":
+                record.lease_expires_at = None
+            else:
+                record.lease_owner = None
+    before = case.repository.get(run_id).to_dict()
+    queue_before = case.queue.get(run_id).to_dict()
+    result = case.invoke("resume", task_id=run_id)
+    assert (
+        result["success"] is False and result["error_code"] == "continuity_reconciliation_required"
+    )
+    assert case.repository.get(run_id).to_dict() == before
+    assert case.queue.get(run_id).to_dict() == queue_before and not case.calls
+    assert case.repository.latest_task_control(run_id).action == "pause"
 
 
 @pytest.mark.parametrize(

@@ -201,6 +201,10 @@ jobs:
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
           tests/test_application/test_subtask_contract_admission.py
+          tests/test_application/test_agent_resume_state_machine.py
+          tests/test_application/test_continuity_canonical.py
+          tests/test_application/test_core_execution_reliability.py
+          tests/test_application/test_cross_module_recovery_faults.py
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
           tests/test_routes/test_agent_routes.py

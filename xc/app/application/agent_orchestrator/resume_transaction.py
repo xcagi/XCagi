@@ -10,7 +10,10 @@ from app.application.agent_orchestrator.approval_grant import (
     ApprovalGrantError,
     ApprovalGrantStorageError,
 )
-from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
+from app.application.agent_orchestrator.run_lifecycle import (
+    requires_retry_reconciliation,
+    resumed_run_status,
+)
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict, utc_now_iso
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
@@ -469,7 +472,11 @@ def resume_and_enqueue(
             .with_for_update()
             .one_or_none()
         )
-        if execution is not None and execution.state in {"running", "claimed"}:
+        if execution is not None and (
+            execution.state in {"running", "claimed"}
+            or execution.lease_owner
+            or execution.lease_expires_at
+        ):
             raise ApprovalGrantError("任务执行器仍持有执行权，请等待结果核对")
         if execution is not None:
             # SQLite ignores FOR UPDATE. A conditional write both rechecks the
@@ -480,6 +487,8 @@ def resume_and_enqueue(
                     AgentTaskExecutionRecord.run_id == run_id,
                     AgentTaskExecutionRecord.state == execution.state,
                     AgentTaskExecutionRecord.execution_count == execution.execution_count,
+                    AgentTaskExecutionRecord.lease_owner == execution.lease_owner,
+                    AgentTaskExecutionRecord.lease_expires_at == execution.lease_expires_at,
                 )
                 .update(
                     {AgentTaskExecutionRecord.updated_at: execution.updated_at},
@@ -509,10 +518,7 @@ def resume_and_enqueue(
             operation="resume",
         )
         context = merge_runtime_context(run, runtime_context)
-        control = run.metadata.get("control") or {}
-        needs_approval = control.get("resume_status") == "waiting_user" or any(
-            step.status == "waiting_user" for step in run.steps
-        )
+        next_status = resumed_run_status(run)
         changed = (
             db.query(AgentRunRecord)
             .filter(
@@ -520,7 +526,7 @@ def resume_and_enqueue(
                 AgentRunRecord.payload_json == old_payload,
             )
             .update(
-                {AgentRunRecord.status: "waiting_user" if needs_approval else "queued"},
+                {AgentRunRecord.status: next_status},
                 synchronize_session=False,
             )
         )
@@ -560,8 +566,8 @@ def resume_and_enqueue(
             "requested_by": principal_id,
             "command_id": command.command_id,
         }
-        run.status = "waiting_user" if needs_approval else "queued"
-        if not needs_approval:
+        run.status = next_status
+        if next_status == "queued":
             run.metadata["dispatch"] = {
                 "state": "queued",
                 "approved_step_id": "",
@@ -574,13 +580,14 @@ def resume_and_enqueue(
             {"requested_by": principal_id, "command_id": command.command_id},
         )
         runs.save_in_session(db, run)
-        if not needs_approval:
+        if next_status == "queued":
             queue.enqueue_in_session(db, run, requested_by=principal_id)
         elif execution is not None:
             from app.domain.task_lifecycle.adapters import execution_transition_allowed
 
-            if not execution_transition_allowed(str(execution.state), "waiting_approval"):
+            queue_state = "waiting_approval" if next_status == "waiting_user" else next_status
+            if not execution_transition_allowed(str(execution.state), queue_state):
                 raise ApprovalGrantError("任务队列已结束，不能改回暂停")
-            execution.state = "waiting_approval"
+            execution.state = queue_state
             execution.updated_at = now
     return run

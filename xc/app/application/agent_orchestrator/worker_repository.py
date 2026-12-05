@@ -52,6 +52,34 @@ def assert_shared_task_storage(run_repository: object, execution_repository: obj
         return bind
 
 
+def execution_queue_for_runs(runs, *, execution_queue=None):
+    """Use the original run database or its explicitly paired memory queue."""
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+        local_queue_for_runs,
+    )
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    if isinstance(runs, ClaimedRunRepository):
+        runs = runs._repository
+    if execution_queue is not None:
+        assert_shared_task_storage(runs, execution_queue)
+        if isinstance(execution_queue, InMemoryTaskExecutionRepository) and (
+            execution_queue._run_repository is not None
+            and execution_queue._run_repository is not runs
+        ):
+            raise TaskStorageMismatch("execution queue belongs to another in-memory run store")
+        return execution_queue
+    if isinstance(runs, SQLAlchemyAgentRunRepository):
+        return SQLAlchemyTaskExecutionRepository(
+            session_factory=runs._session_factory, auto_create=runs.allows_schema_setup
+        )
+    return local_queue_for_runs(runs)
+
+
 @contextmanager
 def task_state_snapshot(
     runs: AgentRunRepository,
