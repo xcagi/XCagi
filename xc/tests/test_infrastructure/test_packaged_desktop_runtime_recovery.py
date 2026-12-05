@@ -246,3 +246,44 @@ def test_revision_repair_backup_failure_blocks_upgrade_and_preserves_database(tm
         )
         assert conn.execute("select id from business_data").fetchall() == [(42,)]
     assert not list((data_dir / "backups").glob("xcagi-pre-revfix-*.db"))
+
+
+def test_cli_backup_failure_blocks_upgrade(tmp_path, capsys) -> None:
+    from app.desktop_runtime import migrate
+
+    for extra in ([], ["--upgrade", "heads"]):
+        with (
+            patch.object(migrate, "configure_desktop_environment"),
+            patch.object(migrate, "backup_database", return_value=None) as backup,
+            patch.object(migrate, "run_alembic_upgrade") as upgrade,
+        ):
+            assert migrate.main(["--data-dir", str(tmp_path), "--backup", *extra]) == 1
+        backup.assert_called_once()
+        upgrade.assert_not_called()
+        assert capsys.readouterr().out == ""
+
+
+def test_cli_successful_backup_allows_upgrade(tmp_path, capsys) -> None:
+    import sqlite3
+
+    from app.desktop_runtime import migrate
+
+    dirs = migrate.ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE proof (id INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO proof DEFAULT VALUES")
+    with (
+        patch.object(migrate, "configure_desktop_environment"),
+        patch.object(migrate, "run_alembic_upgrade") as upgrade,
+    ):
+        assert migrate.main(
+            ["--data-dir", str(tmp_path), "--backup", "--version", "1.0.0", "--upgrade", "heads"]
+        ) == 0
+    upgrade.assert_called_once_with(str(tmp_path), "heads")
+    snapshots = list(dirs["backups"].glob("xcagi-1.0.0-*.db"))
+    assert len(snapshots) == 1
+    assert capsys.readouterr().out.strip() == str(snapshots[0])
+    with sqlite3.connect(snapshots[0]) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("SELECT count(*) FROM proof").fetchone() == (1,)
