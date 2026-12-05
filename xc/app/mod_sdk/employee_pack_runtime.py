@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import uuid
 from collections.abc import Callable
 from functools import partial
@@ -31,7 +33,9 @@ def _execute_pack(work, *, pack_entry: str):
         runtime_context=work.runtime_context,
         pack_entry=pack_entry,
     )
-    if result.get("success") is True:
+    # Hosted office downloads require a tenant. Personal desktop callers keep
+    # the native package file path in the original tool receipt.
+    if result.get("success") is True and work.tenant_id:
         artifacts = employee_output_receipts(
             work.employee_id, result, work.runtime_context, work.workspace_root
         )
@@ -43,12 +47,36 @@ def _execute_pack(work, *, pack_entry: str):
 def _pack_response(receipt: dict[str, Any], *, member_result: bool = False) -> JSONResponse:
     business = receipt.get("result")
     business = business if isinstance(business, dict) else {}
-    outputs = business.get("outputs") if isinstance(business, dict) else None
-    native = None
-    if isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict):
-        native = outputs[0].get("output")
+    outputs = business.get("outputs")
+    handler = (
+        outputs[0]
+        if isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict)
+        else {}
+    )
+    native = handler.get("output")
     ok = receipt.get("success") is True
     message = str(receipt.get("message") or receipt.get("error") or "")
+    # Delegation replaces the caller's result with the refreshed, scope-checked child.
+    child = receipt.get("child_receipt")
+    agent = handler
+    if (
+        isinstance(child, dict)
+        and child.get("source") == "child_run"
+        and child.get("parent_run_id") == receipt.get("run_id")
+        and child.get("run_id") == receipt.get("child_run_id")
+        and isinstance(child.get("final_output"), dict)
+    ):
+        agent = child["final_output"].get("xiaox_result") or {}
+    if isinstance(agent, dict) and agent.get("handler") == "agent":
+        from app.mod_sdk.manifest_employee_runtime import ManifestEmployeeRuntime
+
+        native = ManifestEmployeeRuntime.agent_result(
+            {
+                **agent,
+                "ok": ok and agent.get("ok") is True,
+                "error": message or agent.get("error") or "员工未交付已核验的结果",
+            }
+        )
     if not isinstance(native, dict) or "ok" not in native:
         native = {
             "ok": ok,
@@ -75,22 +103,38 @@ def _pack_response(receipt: dict[str, Any], *, member_result: bool = False) -> J
         "artifacts",
     )
     body = {key: receipt[key] for key in fields if key in receipt}
+    # The direct worker emits an output only after its business function
+    # returns. A host exception, access check or dispatch failure has no such output.
+    native_returned = (
+        receipt.get("source") == "employee_runtime.local"
+        and business.get("handlers") == ["direct_python"]
+        and handler.get("handler") == "direct_python"
+        and handler.get("ok") is False
+        and isinstance(handler.get("output"), dict)
+        and handler["output"].get("ok") is False
+    )
+    denial_codes = (
+        "tool_identity_required",
+        "tool_permission_denied",
+        "employee_file_access_denied",
+        "employee_host_admin_required",
+    )
+    denied = receipt.get("error_code") in denial_codes or native.get("error_code") in denial_codes
+    for_host_reconciliation = receipt.get("requires_reconciliation") or receipt.get(
+        "reconciliation_required"
+    )
     delivered = ok or (
-        member_result
-        and receipt.get("execution_state") == "failed"
-        and business.get("member_returned") is True
+        receipt.get("execution_state") == "failed"
+        and not denied
+        and not for_host_reconciliation
+        and (native_returned or (member_result and business.get("member_returned") is True))
         and native.get("ok") is False
     )
     body.update(success=delivered, data=native)
     if not delivered:
         body["error"] = native.get("error") or message
     code = 200
-    if receipt.get("error_code") in {
-        "tool_identity_required",
-        "tool_permission_denied",
-        "employee_file_access_denied",
-        "employee_host_admin_required",
-    }:
+    if denied:
         code = 403
     elif receipt.get("execution_state") in {
         "unknown",
@@ -103,6 +147,51 @@ def _pack_response(receipt: dict[str, Any], *, member_result: bool = False) -> J
     }:
         code = 202
     return JSONResponse(body, status_code=code)
+
+
+def _implicit_pack_key(
+    path: str, inputs: dict[str, Any], employee_id: str, context: dict[str, Any]
+) -> str:
+    from app.application.admin_control.employee_run import read_employee_receipt
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.application.employee_runtime.loader import load_employee_pack_from_disk
+    from app.application.employee_runtime.office_workers import is_trusted_workbook_pack
+    from app.application.office_parse_app_service import EMPLOYEE_BY_SUFFIX
+    from app.application.tools.workflow_spreadsheet_scope import (
+        office_reader_source,
+        workflow_file_snapshot,
+    )
+
+    key = "pack_" + canonical_hash([path, inputs])
+    source = office_reader_source(inputs)
+    if employee_id not in EMPLOYEE_BY_SUFFIX.values() or not source:
+        return key
+    if actor_tool_denial("employee", "execute", context, {"employee_id": employee_id}):
+        return key
+    try:
+        if not is_trusted_workbook_pack(employee_id, load_employee_pack_from_disk(employee_id)):
+            return key
+    except (OSError, ValueError):
+        return key
+    # A historical unversioned admission with unsettled effects still owns its call.
+    previous = read_employee_receipt(employee_id, key, context)
+    if previous and previous["execution_state"] not in {
+        "completed",
+        "failed",
+        "cancelled",
+        "rejected",
+    }:
+        return key
+    try:
+        with workflow_file_snapshot(source, context) as snapshot, snapshot.open("rb") as stream:
+            revision = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, ValueError):
+        # The admitted worker returns the original file-access error, with an
+        # auditable task. A previous successful snapshot cannot satisfy this read.
+        revision = "unavailable"
+    context["_pack_reader_sha256"] = revision
+    return "pack_" + canonical_hash([path, inputs, revision])
 
 
 def run_employee_pack_request(
@@ -118,7 +207,6 @@ def run_employee_pack_request(
 
     context = request_runtime_context(request)
     from app.application.admin_control.employee_run import execute_admitted_employee
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.office_parse_app_service import EMPLOYEE_BY_SUFFIX
     from app.domain.task_lifecycle.employee_work import EmployeeWork
@@ -133,11 +221,20 @@ def run_employee_pack_request(
     host_workspace = Path(context["workspace_root"])
     actor = _bound_actor(context)
     platform = actor.role == "admin" and actor.tier == "admin" and actor.tenant_id is None
-    workspace = (
-        host_workspace
-        if platform
-        else owner_workspace(employee_id, owner_id=f"{tenant}/{actor.id}").root
-    )
+    if platform and member is None:
+        from app.utils.path_io.path_utils import get_app_data_dir
+
+        # Existing installations store host-owned package files here. A tenant
+        # cannot claim that shared directory through a request or a relative path.
+        workspace = Path(
+            os.environ.get("EMPLOYEE_WORKSPACE_ROOT")
+            or Path(get_app_data_dir()) / "mods" / "_employees" / "workspace"
+        ).resolve()
+        workspace.mkdir(parents=True, exist_ok=True)
+    elif platform:
+        workspace = host_workspace
+    else:
+        workspace = owner_workspace(employee_id, owner_id=f"{tenant}/{actor.id}").root
     context["workspace_root"] = str(workspace)
     if payload.get("workspace_root") and str(payload["workspace_root"]) not in {
         str(host_workspace),
@@ -171,30 +268,30 @@ def run_employee_pack_request(
     task = str(
         inputs.get("task") or inputs.get("user_request") or inputs.get("action") or employee_id
     )
-    # Legacy clients send flat bodies. An exact repeat reads its original receipt.
-    if member is None:
-        execute = partial(_execute_pack, pack_entry=stem)
-        source = "employee_pack"
-        key = key or "pack_" + canonical_hash([request.url.path, inputs])
-    else:
-        mod_id, execute = member
-        source = "workflow_mod_employee"
-        # The same query can observe new shipment or file state. Only an explicit
-        # retry key refers to the previous observation for this mounted member.
-        key = "member_" + canonical_hash([mod_id, employee_id, key or uuid.uuid4().hex])
-    work = EmployeeWork(
-        employee_id=employee_id,
-        task=task,
-        payload=inputs,
-        user_id=int(actor.id),
-        tenant_id=int(tenant) if tenant else 0,
-        session_id="",
-        workspace_root=str(workspace),
-        idempotency_key=key,
-        runtime_context=context,
-    )
     try:
         with owned_tenant_scope(int(tenant)) if tenant else tenant_scope(None):
+            if member is None:
+                execute = partial(_execute_pack, pack_entry=stem)
+                source = "employee_pack"
+                key = key or _implicit_pack_key(request.url.path, inputs, employee_id, context)
+            else:
+                from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+
+                mod_id, execute = member
+                source = "workflow_mod_employee"
+                # Reusing an explicit key reopens the original mounted member's observation.
+                key = "member_" + canonical_hash([mod_id, employee_id, key or uuid.uuid4().hex])
+            work = EmployeeWork(
+                employee_id=employee_id,
+                task=task,
+                payload=inputs,
+                user_id=int(actor.id),
+                tenant_id=int(tenant) if tenant else 0,
+                session_id="",
+                workspace_root=str(workspace),
+                idempotency_key=key,
+                runtime_context=context,
+            )
             receipt = execute_admitted_employee(work, execute, source=source)
     except UnifiedTaskConflictError:
         return JSONResponse(

@@ -24,6 +24,7 @@ from app.application.agent_orchestrator.task_models import (
     TaskControlAction,
     TaskControlCommand,
     TaskControlStatus,
+    control_stops_execution,
     mod_id_of_run,
     task_from_run,
     tenant_id_of_run,
@@ -41,7 +42,9 @@ class AgentRunRepository(Protocol):
 
     def save(self, run: AgentRun) -> AgentRun: ...
 
-    def save_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool: ...
+    def save_if_unchanged(
+        self, run: AgentRun, previous: AgentRun, *, require_uncontrolled: bool = False
+    ) -> bool: ...
 
     def commit_plan_revision(
         self,
@@ -312,6 +315,7 @@ class InMemoryAgentRunRepository:
         *,
         queue: Any = None,
         resume_command: TaskControlCommand | None = None,
+        require_uncontrolled: bool = False,
     ) -> bool:
         with queue._lock if queue is not None else nullcontext(), self._lock:
             current = self._runs.get(previous.run_id)
@@ -321,6 +325,10 @@ class InMemoryAgentRunRepository:
                 or current.to_dict() != previous.to_dict()
             ):
                 return False
+            if require_uncontrolled:
+                command = self.latest_task_control(run.run_id)
+                if control_stops_execution(command):
+                    return False
             if run is previous and run.status == "paused":
                 if queue is not None:
                     with queue.staged_execution(run, initial=False):
@@ -360,8 +368,15 @@ class InMemoryAgentRunRepository:
         *,
         queue: Any = None,
         resume_command: TaskControlCommand | None = None,
+        require_uncontrolled: bool = False,
     ) -> bool:
-        return self._save_if_unchanged(run, previous, queue=queue, resume_command=resume_command)
+        return self._save_if_unchanged(
+            run,
+            previous,
+            queue=queue,
+            resume_command=resume_command,
+            require_uncontrolled=require_uncontrolled,
+        )
 
     def commit_plan_revision(
         self,

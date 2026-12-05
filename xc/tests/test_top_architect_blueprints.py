@@ -114,7 +114,7 @@ def test_invalid_input_and_replay_preserve_native_error(admin_review):
         response = api.post(EMPLOYEE + "/run", headers=headers, json={})
         assert response.status_code == 200, response.text
         first = response.json()
-        assert first["success"] is False and first["execution_state"] == "failed"
+        assert first["success"] is True and first["execution_state"] == "failed"
         assert first["data"] == {
             "ok": False,
             "status": "failed",

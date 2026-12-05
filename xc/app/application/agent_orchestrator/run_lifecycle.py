@@ -985,6 +985,20 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
                 "state": "manual_reconciliation_required",
                 "error_code": "legacy_stream_control_unsettled",
             }
+        if (
+            run.metadata.get("admin_employee_key")
+            and run.metadata.get("non_retryable")
+            and len(run.steps) == 1
+            and run.steps[0].status == "running"
+            and not run.final_output.get("admin_employee_receipt")
+        ):
+            # A pre-upgrade running step can have zero attempts even when its
+            # non-idempotent callback already started. New grants transition pending to running.
+            run.metadata["recovery"] = {
+                **(run.metadata.get("recovery") or {}),
+                "state": "manual_reconciliation_required",
+                "error_code": "employee_call_in_flight",
+            }
         if control == "cancel":
             for step in run.steps:
                 if step.status in {"pending", "retrying", "waiting_user"}:

@@ -201,6 +201,9 @@ jobs:
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
           tests/test_application/test_subtask_contract_admission.py
+          tests/test_application/test_subtask_contract_group_dispatch.py
+          tests/test_routes/test_im_group_employee_authority.py
+          tests/test_routes/test_mobile_employee_authority.py
           tests/test_application/test_plan_live_preflight.py
           tests/test_application/test_xiaox_gateway.py::test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity
           tests/test_application/test_xiaox_gateway.py::test_parent_queue_rollback_removes_audit_and_allows_same_object_retry

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.test_routes.test_im_group_employee_authority import group_entry as group_entry
 
 
 @pytest.mark.asyncio
@@ -51,81 +52,60 @@ async def test_mobile_route_denies_host_employee_before_agent(trusted_actor, mon
     run.assert_not_called()
 
 
-@pytest.mark.parametrize("scope", ["missing", "wrong_user", "trusted"])
-def test_default_group_executor_requires_bound_actor(trusted_actor, monkeypatch, scope):
-    from app.application.employee_runtime.agent import EmployeeAgent
-    from app.application.group_chat.employee_registry import _default_employee_executor
-
-    actor = trusted_actor()
-    run = MagicMock(side_effect=AssertionError("host employee must not execute"))
-    monkeypatch.setattr(EmployeeAgent, "run", run)
-    context = actor.context if scope != "missing" else None
-    result = _default_employee_executor(
-        "artifact-generator",
-        "task",
-        {
-            "handler": "specialized",
-            "tool": "sandbox_python",
-            "params": {"code": "print(1)", "confirm": True},
-        },
-        actor.user_id + (1 if scope == "wrong_user" else 0),
-        runtime_context=context,
-    )
-    assert result["error_code"] == (
-        "employee_host_admin_required" if scope == "trusted" else "tool_identity_required"
-    )
-    run.assert_not_called()
-
-
 @pytest.mark.asyncio
-async def test_group_post_binds_request_not_body(trusted_actor, monkeypatch, tmp_path):
-    from app.application.ai_group_chat_service import AiGroupChatService
-    from app.application.employee_runtime.agent import EmployeeAgent
+@pytest.mark.parametrize("wrong_user", [False, True])
+async def test_group_post_binds_request_not_body(trusted_actor, group_entry, wrong_user):
     from app.fastapi_routes.mobile_extensions.models import AiGroupMessageBody
     from app.fastapi_routes.mobile_extensions.routes_ai_groups import GroupRoutes, GroupRoutesPorts
+    from app.infrastructure.tenant_scope import tenant_scope
 
-    actor = trusted_actor()
-    observed = []
-    run = MagicMock(side_effect=AssertionError("host employee must not execute"))
-    monkeypatch.setattr(EmployeeAgent, "run", run)
-
-    async def post(self, **kwargs):
-        result = self._employee_executor_fn("artifact-generator", "task", {}, kwargs["user_id"])
-        observed.append(result)
-        return result
-
-    monkeypatch.setattr(AiGroupChatService, "post_message", post)
+    actor = trusted_actor(role="user")
+    entry = group_entry(actor)
     routes = GroupRoutes(
         GroupRoutesPorts(
             mobile_request_user_id=lambda r, u: actor.user_id,
             mobile_session_meta=lambda r: {},
             require_mobile_admin_or_enterprise=lambda r, u: (u, None),
-            ai_group_service=lambda **kw: AiGroupChatService(storage_root=tmp_path, **kw),
+            ai_group_service=entry.service,
             mobile_group_mode=lambda r: "enterprise",
-            mobile_group_uid=lambda r, u: actor.user_id,
+            mobile_group_uid=lambda r, u: actor.user_id + int(wrong_user),
         ),
         lambda: None,
     )
-    await routes.mobile_ai_group_post(
+    result = await routes.mobile_ai_group_post(
         actor.request,
-        "group",
-        AiGroupMessageBody(message="task", context={"_actor_authorization": {"role": "admin"}}),
+        entry.group["id"],
+        AiGroupMessageBody(
+            message="核验原任务",
+            dispatch=True,
+            mentions=["artifact-generator"],
+            context={"_actor_authorization": {"role": "admin"}, "user_id": 99999},
+        ),
         SimpleNamespace(id=actor.user_id),
     )
-    assert observed[0]["error_code"] == "employee_host_admin_required"
-    run.assert_not_called()
+    with tenant_scope(actor.tenant_id):
+        runs = entry.repo.list_recent()
+    if wrong_user:
+        assert result.status_code >= 400 and not runs
+    else:
+        assert result["success"], result
+        [run] = runs
+        assert run.status == "queued" and not run.tool_calls
+        assert (
+            run.metadata["runtime_context"]["_actor_authorization"]
+            == actor.context["_actor_authorization"]
+        )
+        assert run.user_id == str(actor.user_id)
 
 
 @pytest.fixture
-def group_reader(trusted_actor, monkeypatch, tmp_path):
+def installed_reader(trusted_actor, monkeypatch, tmp_path):
     from contextlib import contextmanager
     from io import BytesIO
 
     from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
-    from app.application.ai_group_chat_service import AiGroupChatService
     from app.application.elt.service import get_elt_service
     from app.application.employee_runtime.agent import EmployeeAgent
-    from app.application.group_chat.employee_registry import _default_employee_executor
     from app.infrastructure.tenant_scope import tenant_scope
     from app.request_active_mod_ctx import set_request_active_mod_id
 
@@ -149,28 +129,6 @@ def group_reader(trusted_actor, monkeypatch, tmp_path):
             content_type="text/csv",
             stream=BytesIO(b"amount\n20\n"),
         )
-    with tenant_scope(owner.tenant_id):
-        groups = AiGroupChatService(
-            storage_root=tmp_path / "groups",
-            runtime_context=owner.context,
-            department_loader=lambda: {},
-            employee_loader=lambda: [],
-        )
-        group = groups.create_group(user_id=owner.user_id, name="文档复核")
-        work_order = groups._message_row(
-            user_id=owner.user_id,
-            group_id=group["id"],
-            role="ai",
-            sender_id="ai-group-dispatcher",
-            sender_name="工作流调度",
-            sender_avatar="",
-            body="读取已上传 CSV",
-            kind="work_order",
-            status="assigned",
-            work_order_id="original-office-order",
-            payload={"task": "read", "target_employee_ids": ["csv-full-read-employee"]},
-        )
-        groups._append_messages([work_order])
 
     @contextmanager
     def same_database():
@@ -195,28 +153,40 @@ def group_reader(trusted_actor, monkeypatch, tmp_path):
         return original_run(self, task, payload, **kwargs)
 
     monkeypatch.setattr(EmployeeAgent, "run", run)
-    params = {
-        "upload_id": upload["upload_id"],
-        "group_id": group["id"],
-        "work_order_id": work_order["work_order_id"],
-    }
+    from pathlib import Path
 
-    def execute(actor=owner, **changes):
-        with tenant_scope(actor.tenant_id):
-            return _default_employee_executor(
-                "csv-full-read-employee",
-                "read",
-                {**params, **changes},
-                actor.user_id,
-                runtime_context=actor.context,
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.mod_sdk.mods_bus import import_mod_backend_py
+
+    employee = "csv-full-read-employee"
+    root = Path(__file__).resolve().parents[2] / "mods" / "_employees" / employee
+    app = FastAPI()
+    import_mod_backend_py(str(root), employee, "blueprints").register_fastapi_routes(app, employee)
+    params = {"upload_id": upload["upload_id"], "task": "read"}
+    endpoint = f"/api/mod/{employee}/employees/{employee}/run"
+    with TestClient(app) as client:
+
+        def execute(actor=owner, **changes):
+            response = client.post(
+                endpoint,
+                headers={**actor.headers, "Idempotency-Key": "original-upload"},
+                json={**params, **changes},
             )
+            return response.json()
 
-    return SimpleNamespace(
-        owner=owner, other=other, repository=repository, execute=execute, seen=seen, params=params
-    )
+        yield SimpleNamespace(
+            owner=owner,
+            other=other,
+            repository=repository,
+            execute=execute,
+            seen=seen,
+            params=params,
+        )
 
 
-def test_group_office_upload_requires_actual_owner(group_reader):
+def test_installed_office_upload_requires_actual_owner(installed_reader):
     import hashlib
 
     from fastapi import FastAPI
@@ -227,7 +197,7 @@ def test_group_office_upload_requires_actual_owner(group_reader):
     from app.fastapi_routes.domains.agent.artifact_routes import download_agent_artifact
     from app.infrastructure.tenant_scope import tenant_scope
 
-    case = group_reader
+    case = installed_reader
     app = FastAPI()
     app.add_api_route(
         "/api/agent/runs/{run_id}/artifacts/{artifact_id}",
@@ -245,10 +215,8 @@ def test_group_office_upload_requires_actual_owner(group_reader):
             assert stored is not None and stored.status == "completed"
             [call] = stored.tool_calls
             [receipt] = result["artifacts"]
-            assert (
-                result["file_path"]
-                == receipt["uri"]
-                == (f"/api/agent/runs/{stored.run_id}/artifacts/{receipt['artifact_id']}")
+            assert receipt["uri"] == (
+                f"/api/agent/runs/{stored.run_id}/artifacts/{receipt['artifact_id']}"
             )
             expected = {
                 "run_id": stored.run_id,
@@ -272,10 +240,8 @@ def test_group_office_upload_requires_actual_owner(group_reader):
                 assert client.get(receipt["uri"], headers=case.other.headers).status_code == 403
             saved_context = stored.metadata["runtime_context"]
             assert saved_context["_actor_authorization"] == actor.context["_actor_authorization"]
-            assert saved_context["source"] == "ai_group_chat"
-            assert saved_context["group_id"] == case.params["group_id"]
-            assert saved_context["work_order_id"] == case.params["work_order_id"]
-            assert stored.run_id not in (case.params["group_id"], case.params["work_order_id"])
+            assert saved_context["source"] == "employee_pack"
+            assert stored.steps[0].params["employee_id"] == "csv-full-read-employee"
             replay = case.execute(actor)
             assert replay["success"] and replay["deduplicated"]
             assert replay["run_id"] == result["run_id"] and replay["artifacts"] == [receipt]
@@ -285,42 +251,83 @@ def test_group_office_upload_requires_actual_owner(group_reader):
     assert [raw for raw, _ in case.seen] == [b"amount\n20\n"]
 
 
-def test_group_reader_rejects_changed_input_and_revoked_session(group_reader):
+def test_installed_reader_rejects_changed_input_and_revoked_session(installed_reader):
     from app.db.models.user import Session
 
-    case = group_reader
+    case = installed_reader
     original = case.execute()
     changed = case.execute(upload_id="different-upload")
     assert original["success"] is True
     assert changed["success"] is False
-    assert changed["error_code"] == "execution_idempotency_conflict"
+    assert changed["error_code"] == "task_idempotency_conflict"
     with case.owner.factory.begin() as db:
         db.delete(db.get(Session, case.owner.session_row_id))
     revoked = case.execute()
-    assert revoked["success"] is False and revoked["error_code"] == "tool_identity_required"
+    assert revoked.get("detail"), revoked
     assert len(case.seen) == 1
 
 
-@pytest.mark.parametrize("missing", ["group_id", "work_order_id"])
-def test_group_reader_requires_original_work_identity(group_reader, missing):
-    from app.db.models.agent import AgentRunRecord
+def test_original_group_reader_receipt_survives_adapter_retirement(installed_reader):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
-    case = group_reader
-    result = case.execute(**{missing: ""})
-    assert result["error_code"] == "task_identity_required" and result["retryable"] is False
-    assert not case.seen
-    with case.owner.factory() as db:
-        assert db.query(AgentRunRecord).count() == 0
+    from app.application.admin_control.employee_run import (
+        EmployeeWork,
+        execute_admitted_employee,
+        read_employee_receipt,
+    )
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.fastapi_routes.domains.agent.agent_routes import get_agent_run
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    case = installed_reader
+    identity = {"group_id": "old-group", "work_order_id": "original-office-order"}
+    employee = "csv-full-read-employee"
+    key = "ai_group_reader_" + canonical_hash([identity, employee])
+    context = {**case.owner.context, **identity}
+    work = EmployeeWork(
+        employee,
+        "read",
+        {**case.params, **identity},
+        case.owner.user_id,
+        case.owner.tenant_id,
+        case.owner.session_id,
+        context["workspace_root"],
+        key,
+        context,
+    )
+    with tenant_scope(case.owner.tenant_id):
+        first = execute_admitted_employee(
+            work,
+            lambda _work: {"success": True, "summary": "已归档的原回执"},
+            source="ai_group_chat",
+        )
+        assert first["success"]
+        before = case.repository.get(first["run_id"]).to_dict()
+    client = FastAPI()
+    client.add_api_route(
+        "/api/agent/runs/{run_id}", get_agent_run, methods=["GET"], response_model=None
+    )
+    with TestClient(client) as http, tenant_scope(case.owner.tenant_id):
+        response = http.get("/api/agent/runs/" + first["run_id"], headers=case.owner.headers)
+        assert response.status_code == 200 and first["run_id"] in response.text
+        assert (
+            http.get("/api/agent/runs/" + first["run_id"], headers=case.other.headers).status_code
+            == 403
+        )
+        replay = read_employee_receipt(employee, key, context)
+        assert replay["success"] and replay["deduplicated"] and replay["run_id"] == first["run_id"]
+        assert case.repository.get(first["run_id"]).to_dict() == before
 
 
 @pytest.mark.parametrize("interruption", ["cancelled", "unknown"])
-def test_group_reader_replay_does_not_repeat_cancelled_or_unknown_call(
-    group_reader, monkeypatch, interruption
+def test_installed_reader_replay_does_not_repeat_cancelled_or_unknown_call(
+    installed_reader, monkeypatch, interruption
 ):
     from app.application.admin_control import employee_run
     from app.application.employee_runtime import executor
 
-    case = group_reader
+    case = installed_reader
     if interruption == "cancelled":
         publish = employee_run.publish_task_run
 
@@ -349,12 +356,14 @@ def test_group_reader_replay_does_not_repeat_cancelled_or_unknown_call(
 
 
 @pytest.mark.parametrize("drift", ["owner", "call", "uri", "bytes"])
-def test_admission_does_not_register_an_invalid_published_file(group_reader, monkeypatch, drift):
+def test_admission_does_not_register_an_invalid_published_file(
+    installed_reader, monkeypatch, drift
+):
     from app.application.agent_orchestrator.artifact_files import artifact_path
     from app.application.employee_runtime import executor
     from app.infrastructure.tenant_scope import tenant_scope
 
-    case = group_reader
+    case = installed_reader
     execute = executor.execute_employee_task_local
 
     def corrupt_receipt_after_real_publication(*args, **kwargs):
@@ -389,13 +398,13 @@ def test_admission_does_not_register_an_invalid_published_file(group_reader, mon
     assert len(case.seen) == 1
 
 
-def test_late_reader_receipt_does_not_overwrite_cancelled_run(group_reader, monkeypatch):
+def test_late_reader_receipt_does_not_overwrite_cancelled_run(installed_reader, monkeypatch):
     from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.artifact_files import read_verified_run_file
     from app.application.employee_runtime import executor
     from app.infrastructure.tenant_scope import tenant_scope
 
-    case = group_reader
+    case = installed_reader
     execute = executor.execute_employee_task_local
     cancelled_snapshots = []
 
@@ -413,27 +422,43 @@ def test_late_reader_receipt_does_not_overwrite_cancelled_run(group_reader, monk
     monkeypatch.setattr(
         executor, "execute_employee_task_local", cancel_after_actual_file_publication
     )
-    first, replay = case.execute(), case.execute()
+    first = case.execute()
+    with tenant_scope(case.owner.tenant_id):
+        reconciled = case.repository.get(first["run_id"]).to_dict()
+    replay = case.execute()
     assert first["success"] is replay["success"] is False
-    assert first["execution_state"] == replay["execution_state"] == "cancelled"
+    assert first["execution_state"] == replay["execution_state"] == "unknown"
+    assert first["requires_reconciliation"] and replay["requires_reconciliation"]
     assert first["run_id"] == replay["run_id"] and replay["deduplicated"] is True
     with tenant_scope(case.owner.tenant_id):
         stored = case.repository.get(first["run_id"])
-        assert stored is not None and stored.to_dict() == cancelled_snapshots[0]
-        assert stored.artifacts == []
+        previous = cancelled_snapshots[0]
+        assert stored.status == previous["status"] == "cancelled"
+        assert stored.to_dict() == reconciled
+        assert stored.steps[0].to_dict() == previous["steps"][0]
+        [late_call] = stored.tool_calls
+        assert late_call.call_id == previous["tool_calls"][0]["call_id"]
+        [observed_file] = late_call.output["artifacts"]
+        assert json.loads(read_verified_run_file(stored.run_id, observed_file))["rows"] == [
+            {"amount": "20"}
+        ]
+        assert (
+            len([e for e in stored.events if e.event_type == "employee.receipt_after_control"]) == 1
+        )
+        assert stored.artifacts == [] and "admin_employee_receipt" not in stored.final_output
     assert not first.get("artifacts") and not replay.get("artifacts")
     assert len(case.seen) == len(cancelled_snapshots) == 1
 
 
 @pytest.mark.parametrize("producer_drift", [False, True])
 def test_default_admin_admission_binds_real_reader_artifact_to_original_call(
-    group_reader, producer_drift
+    installed_reader, producer_drift
 ):
     from app.application.admin_control.employee_run import EmployeeWork, execute_admitted_employee
     from app.application.employee_runtime.executor import execute_employee_task_local
     from app.infrastructure.tenant_scope import tenant_scope
 
-    case = group_reader
+    case = installed_reader
     work = EmployeeWork(
         "csv-full-read-employee",
         "read",

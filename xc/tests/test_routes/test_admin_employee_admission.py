@@ -1007,6 +1007,15 @@ def test_admin_reads_current_exact_child_receipt_without_reexecution(
             assert first["execution_state"] == "running"
             assert first["child_receipt"]["execution_state"] == "queued"
             assert entry.repository.get(first["run_id"]).status == "running"
+        if outcome == "completed":
+            from app.application.agent_orchestrator.stale_run_reconciler import (
+                reconcile_stale_running_runs,
+            )
+
+            # A healthy queued child may survive its synchronous parent's original
+            # callback budget. Only the child's verified result settles this parent.
+            assert reconcile_stale_running_runs(now="2999-01-01T00:00:00+00:00") == 0
+            assert entry.repository.get(first["run_id"]).status == "running"
         if outcome == "missing":
             with entry.factory.begin() as db:
                 db.query(AgentRunRecord).filter_by(run_id=child.run_id).delete()
@@ -1444,3 +1453,193 @@ def test_historical_employee_decision_honors_expiry_before_history_is_read(admin
         history = SessionBook(db).get(*scope)["history"]
         assert [event["code"] for event in history].count("approval_timeout") == 1
     case.invocation.assert_not_called()
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel"])
+@pytest.mark.parametrize("phase", ["published", "after_effect", "settling", "settling_intent"])
+def test_admin_control_fences_original_delivery(admin_employee, monkeypatch, control, phase):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    entry = admin_employee
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=entry.factory)
+    service = AgentOrchestrator(repository=entry.repository)
+    applied = []
+
+    def stop(run_id):
+        assert queue.claim("independent-worker", lease_seconds=60, run_id=run_id) is None
+        if phase == "settling_intent":
+            entry.repository.request_task_control(run_id, control, requested_by="17")
+        else:
+            stopped = getattr(service, control + "_run")(run_id, requested_by="17")
+            assert stopped.status == {"pause": "paused", "cancel": "cancelled"}[control]
+        applied.append(run_id)
+
+    if phase == "published":
+        publish = employee_run.publish_task_run
+
+        def stop_before_claim(**kwargs):
+            publication = publish(**kwargs)
+            if not publication.deduplicated:
+                stop(publication.run.run_id)
+            return publication
+
+        monkeypatch.setattr(employee_run, "publish_task_run", stop_before_claim)
+    elif phase == "after_effect":
+        execute = entry.invocation.side_effect
+
+        def stop_after_effect(*args, **kwargs):
+            result = execute(*args, **kwargs)
+            stop(kwargs["runtime_context"]["run_id"])
+            return result
+
+        entry.invocation.side_effect = stop_after_effect
+    else:
+        save = SQLAlchemyAgentRunRepository.save_if_unchanged
+
+        def stop_before_receipt(repo, run, previous, **kwargs):
+            if kwargs.get("require_uncontrolled") and run.final_output.get(
+                "admin_employee_receipt"
+            ):
+                stop(run.run_id)
+            return save(repo, run, previous, **kwargs)
+
+        monkeypatch.setattr(SQLAlchemyAgentRunRepository, "save_if_unchanged", stop_before_receipt)
+
+    with entry.client() as client:
+        first = client.post("/employees/clerk/execute", json=entry.body)
+        if phase == "settling_intent":
+            in_flight = entry.repository.get(first.json()["run_id"])
+            assert in_flight.status == "running" and in_flight.tool_calls[0].output
+            assert service._apply_requested_control(in_flight)
+        retry = client.post("/employees/clerk/execute", json=entry.body)
+        read = client.get(
+            "/employees/clerk/runs", params={"idempotency_key": entry.body["idempotency_key"]}
+        )
+    assert first.status_code == retry.status_code == read.status_code == 200
+    run_id = first.json()["run_id"]
+    assert applied == [run_id] and read.json() == retry.json()
+    assert retry.json()["deduplicated"] and retry.json()["run_id"] == run_id
+    run = entry.repository.get(run_id)
+    assert run.status == {"pause": "paused", "cancel": "cancelled"}[control]
+    assert entry.repository.latest_task_control(run_id).status == "applied"
+    assert len(run.steps) == len(run.tool_calls) == 1
+    assert queue.get(run_id) is None
+    effects = int(phase != "published")
+    assert entry.invocation.call_count == run.steps[0].attempt_count == effects
+    with entry.factory() as db:
+        assert (
+            db.connection().exec_driver_sql("SELECT count(*) FROM admin_employee_effects").scalar()
+            == effects
+        )
+    if effects:
+        assert first.json()["execution_state"] == retry.json()["execution_state"] == "unknown"
+        assert retry.json()["requires_reconciliation"] and not retry.json()["retryable"]
+        assert run.tool_calls[0].output["employee_run_id"] > 0
+    else:
+        assert first.json()["execution_state"] == retry.json()["execution_state"] == run.status
+        assert not run.tool_calls[0].output
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel"])
+def test_published_control_intent_blocks_employee_before_state_projection(
+    admin_employee, monkeypatch, control
+):
+    entry = admin_employee
+    publish = employee_run.publish_task_run
+
+    def request_only(**kwargs):
+        publication = publish(**kwargs)
+        if not publication.deduplicated:
+            entry.repository.request_task_control(
+                publication.run.run_id, control, requested_by="17"
+            )
+        return publication
+
+    monkeypatch.setattr(employee_run, "publish_task_run", request_only)
+    with entry.client() as client:
+        first = client.post("/employees/clerk/execute", json=entry.body)
+        retry = client.post("/employees/clerk/execute", json=entry.body)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["run_id"] == retry.json()["run_id"]
+    run = entry.repository.get(first.json()["run_id"])
+    assert run.steps[0].attempt_count == 0
+    assert entry.repository.latest_task_control(run.run_id).status == "requested"
+    entry.invocation.assert_not_called()
+
+
+def test_startup_respects_sync_employee_deadline_without_worker_readmission(
+    admin_employee, monkeypatch
+):
+    from datetime import datetime, timedelta
+
+    from app.application.agent_orchestrator.stale_run_reconciler import reconcile_stale_running_runs
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    entry = admin_employee
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=entry.factory)
+    publish = employee_run.publish_task_run
+
+    def inspect_original(**kwargs):
+        publication = publish(**kwargs)
+        if not publication.deduplicated:
+            run = publication.run
+            deadline = datetime.fromisoformat(run.metadata["admin_employee_receipt_deadline"])
+            fresh = deadline - timedelta(seconds=1)
+            assert fresh > datetime.fromisoformat(run.updated_at) + timedelta(seconds=60)
+            assert reconcile_stale_running_runs(now=fresh.isoformat()) == 0
+            assert entry.repository.get(run.run_id).status == "running"
+            assert queue.claim("other-process", lease_seconds=60, run_id=run.run_id) is None
+            assert (
+                reconcile_stale_running_runs(now=(deadline + timedelta(seconds=1)).isoformat()) == 1
+            )
+            assert entry.repository.get(run.run_id).status == "unknown"
+            assert queue.get(run.run_id) is None
+        return publication
+
+    monkeypatch.setattr(employee_run, "publish_task_run", inspect_original)
+    with entry.client() as client:
+        first = client.post("/employees/clerk/execute", json=entry.body)
+        retry = client.post("/employees/clerk/execute", json=entry.body)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["run_id"] == retry.json()["run_id"]
+    assert retry.json()["execution_state"] == "unknown" and not retry.json()["retryable"]
+    entry.invocation.assert_not_called()
+
+
+@pytest.mark.parametrize("control", ["cancel", "pause"])
+def test_control_keeps_historical_unconfirmed_employee_effect(admin_employee, monkeypatch, control):
+    import copy
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+
+    entry = admin_employee
+    service = AgentOrchestrator(repository=entry.repository)
+    publish = employee_run.publish_task_run
+
+    def stop_historical(**kwargs):
+        publication = publish(**kwargs)
+        if not publication.deduplicated:
+            # Historical versions registered the step as running, with no
+            # attempt/time distinguishing admission from a submitted effect.
+            old = copy.deepcopy(publication.run)
+            assert old.steps[0].status == "pending"
+            old.steps[0].status = "running"
+            entry.repository.save(old)
+            stopped = getattr(service, control + "_run")(old.run_id, requested_by="17")
+            assert stopped.metadata["recovery"]["state"] == "manual_reconciliation_required"
+        return publication
+
+    monkeypatch.setattr(employee_run, "publish_task_run", stop_historical)
+    with entry.client() as client:
+        first = client.post("/employees/clerk/execute", json=entry.body)
+        replay = client.post("/employees/clerk/execute", json=entry.body)
+    assert first.status_code == replay.status_code == 200
+    assert first.json()["run_id"] == replay.json()["run_id"]
+    assert first.json()["execution_state"] == replay.json()["execution_state"] == "unknown"
+    assert replay.json()["requires_reconciliation"] and not replay.json()["retryable"]
+    entry.invocation.assert_not_called()

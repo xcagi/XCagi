@@ -165,13 +165,12 @@ def make_service(
     service = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=make_completion(seen),
-        employee_executor_fn=executor,
         department_loader=fake_enterprise_departments if mode == "enterprise" else fake_departments,
         employee_loader=(employees if callable(employees) else (lambda: employees or [])),
         mode=mode,
         runtime_context=runtime_context,
     )
-    return install_presentation_dispatch(service) if executor is not None else service
+    return install_presentation_dispatch(service, executor) if executor is not None else service
 
 
 def test_seeds_six_department_groups(tmp_path: Path):
@@ -448,11 +447,10 @@ async def test_super_development_group_discusses_routes_then_dispatches(tmp_path
     svc = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=completion,
-        employee_executor_fn=executor,
         department_loader=fake_departments,
         employee_loader=lambda: [],
     )
-    install_presentation_dispatch(svc)
+    install_presentation_dispatch(svc, executor)
     group = svc.create_group(user_id=9, name="超级开发部")
     for member in [
         {
@@ -549,11 +547,10 @@ async def test_super_development_group_discussion_timeout_keeps_dispatch_moving(
     svc = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=slow_completion,
-        employee_executor_fn=executor,
         department_loader=fake_departments,
         employee_loader=lambda: [],
     )
-    install_presentation_dispatch(svc)
+    install_presentation_dispatch(svc, executor)
     group = svc.create_group(user_id=9, name="超级开发部")
     for member in [
         {
@@ -617,11 +614,10 @@ async def test_super_development_group_replaces_placeholder_discussion(tmp_path:
     svc = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=completion,
-        employee_executor_fn=executor,
         department_loader=fake_departments,
         employee_loader=lambda: [],
     )
-    install_presentation_dispatch(svc)
+    install_presentation_dispatch(svc, executor)
     group = svc.create_group(user_id=9, name="超级开发部")
     for member in [
         {

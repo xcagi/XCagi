@@ -175,23 +175,18 @@ def test_real_approval_dispatches_once_through_default_executor_and_verifies_out
 def test_group_adapter_preserves_core_approval_dimensions_without_using_input_claims(
     core, monkeypatch
 ):
-    from app.application.group_chat.employee_transport import EmployeeTransport
-    from app.application.group_chat.protocols import EmployeeProviders
-
     monkeypatch.setattr(core.service, "_invoke_native", lambda **kw: pytest.fail("native bypass"))
-    adapter = EmployeeTransport(
-        EmployeeProviders(relay=lambda: None, super_employee=lambda employee: core.service),
-        lambda **kwargs: pytest.fail("direct relay bypass"),
-        runtime_context=core.context,
-    )
-    response = adapter.invoke_super_employee_task(
-        employee_id=CODEX_PROFILE.employee_id,
-        task="original group task",
-        input_data={"state_dimensions": {"approval_status": "approved"}},
+    response = core.service.invoke(
         user_id=core.actor.user_id,
+        message="original group task",
+        context={
+            **core.context,
+            "mode": "task",
+            "state_dimensions": {"approval_status": "approved"},
+        },
     )
     run = core.repo.get(response["agent_run_id"])
-    assert response["status"] == "waiting_approval" and response["success"] is False
+    assert run.status == "waiting_user" and run.tool_calls == []
     assert response["state_dimensions"] == run_state_dimensions(run)
     assert response["state_dimensions"]["approval_status"] == "pending"
     assert run.tool_calls == []

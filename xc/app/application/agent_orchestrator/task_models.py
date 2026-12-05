@@ -27,6 +27,14 @@ TaskControlAction = Literal["pause", "cancel", "resume"]
 TaskControlStatus = Literal["requested", "applied", "superseded", "rejected"]
 
 
+def control_stops_execution(command: Any) -> bool:
+    return bool(
+        command
+        and command.action in {"pause", "cancel"}
+        and command.status in {"requested", "applied"}
+    )
+
+
 def attention_for_status(
     status: str, *, approval_status: str = "", input_required: bool = False
 ) -> TaskAttention:
