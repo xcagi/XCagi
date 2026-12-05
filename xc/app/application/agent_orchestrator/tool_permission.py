@@ -69,6 +69,7 @@ _SERVER_FIELDS = frozenset(
         "_credential_authorization",
         "_mod_authorization",
         "_tool_approval_scope",
+        "_employee_event_binding",
         "task_id",
         "run_id",
         "agent_run_id",
@@ -98,6 +99,7 @@ _UNTRUSTED_CONTROL = frozenset(
         "_credential_authorization",
         "_mod_authorization",
         "_tool_approval_scope",
+        "_employee_event_binding",
         "_approval_agent_run_required",
         "_bulk_preview_scope",
         "_bulk_preview_scopes",
@@ -253,6 +255,21 @@ def actor_tool_denial(
     re-reading the session and mod rows for every action.
     """
     ctx = dict(context or {})
+    if (tool_id, action) == ("employee", "execute") and (
+        "_employee_event_binding" in ctx or (
+            str(ctx.get("task_id", "")).startswith("employee_event_")
+            and isinstance((params or {}).get("input"), dict)
+            and (params or {})["input"].get("trigger_event")
+        )
+    ):
+        from app.application.employee_runtime.triggers import queued_employee_event_allowed
+
+        if not queued_employee_event_allowed(ctx, params):
+            return _denial(
+                "tool_permission_denied",
+                "原事件订阅或企业自治授权已失效",
+                context=ctx, tool_id=tool_id, action=action, reason="employee_event_authority_changed",
+            )
     if tool_id == "super_employee":
         from app.application.super_employee.canonical import execution_denial
 

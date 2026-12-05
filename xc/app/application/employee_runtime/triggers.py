@@ -110,6 +110,35 @@ def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
     return True
 
 
+def queued_employee_event_allowed(
+    context: dict[str, Any], params: dict[str, Any] | None
+) -> bool:
+    """Recheck the original event subscriber before a queued employee is invoked."""
+    marker = context.get("_employee_event_binding")
+    if marker is None:
+        # Enterprise event runs queued by an older build have no frozen subscriber.
+        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
+
+        return automatic_employee_runtime_enabled()
+    if not isinstance(marker, dict) or not isinstance(params, dict):
+        return False
+    employee = params.get("employee_id")
+    if not isinstance(employee, str) or employee != marker.get("employee_id"):
+        return False
+    event_type = marker.get("event_type")
+    if not isinstance(event_type, str):
+        return False
+    try:
+        current = _trigger_recipient_bindings(event_type, {"employee_id": employee}).get(employee)
+        return bool(
+            current
+            and current[0] == marker.get("manifest_sha256")
+            and _autonomy_event_allowed(context, current[1].required_autonomy_level)
+        )
+    except RECOVERABLE_ERRORS:
+        return False
+
+
 def bind_employee_event(
     event_type: str, payload: dict[str, Any], runtime_context: dict[str, Any]
 ) -> dict[str, Any]:
@@ -312,6 +341,11 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
             idempotency_key=identifier,
             workspace_root=str(workspace_root()),
         )
+        context["_employee_event_binding"] = {
+            "employee_id": employee_id,
+            "event_type": event_type,
+            "manifest_sha256": current[0],
+        }
         with tenant_scope(int(context["tenant_id"])):
             if actor_tool_denial("employee", "execute", context, params):
                 return

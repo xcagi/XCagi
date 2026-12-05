@@ -300,11 +300,18 @@ describe('xcmaxMarketProxy functions', () => {
       expect(result).toBeDefined()
     })
 
+    it('preserves a missing target response without replaying the command', async () => {
+      const failure = Object.assign(new Error('missing'), { status: 404 })
+      mockApi.post.mockRejectedValueOnce(failure)
+      await expect(xcmaxMarketProxy.selfMaintenanceGovernanceReview()).rejects.toBe(failure)
+      expect(mockApi.post).toHaveBeenCalledTimes(1)
+    })
+
     it('uses empty object as default payload', async () => {
       mockApi.get.mockResolvedValue({ ok: true })
       mockApi.post.mockResolvedValue({ success: true })
       await xcmaxMarketProxy.selfMaintenanceGovernanceReview()
-      expect(mockApi.post).toHaveBeenCalledWith(expect.any(String), {})
+      expect(mockApi.post).toHaveBeenCalledWith(expect.any(String), {}, { retry: false })
     })
   })
 })

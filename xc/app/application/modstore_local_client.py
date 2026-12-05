@@ -158,13 +158,19 @@ async def modstore_post(
     authorization: str | None = None,
     timeout: float = 120.0,
     base_url: str | None = None,
+    retry_unauthorized: bool = True,
 ) -> dict[str, Any]:
     base = (base_url or modstore_base_url()).strip().rstrip("/")
     payload = dict(json_body) if isinstance(json_body, dict) else {}
     async with _async_client(timeout=timeout) as client:
         headers = await auth_headers(client, base, authorization)
         resp = await client.post(f"{base}{path}", headers=headers, json=payload)
-        if resp.status_code == 401 and prefer_local_modstore() and authorization:
+        if (
+            retry_unauthorized
+            and resp.status_code == 401
+            and prefer_local_modstore()
+            and authorization
+        ):
             headers = await auth_headers(client, base, None)
             resp = await client.post(f"{base}{path}", headers=headers, json=payload)
         resp.raise_for_status()

@@ -90,6 +90,8 @@ def validate_binding(manifest, state, run, env, *, allow_finished=False):
     )
     branch = manifest.get("branch", "")
     repair = state.get("kind") == ORIGINAL_PR_REPAIR
+    if env.get("PARA_ORIGINAL_PR_ONLY") == "1" and not repair:
+        raise ValueError("original_ci_repair_required")
     base_sha = state.get("source_sha") if repair else env["GITHUB_SHA"]
     if (
         env.get("GITHUB_ACTIONS") != "true"

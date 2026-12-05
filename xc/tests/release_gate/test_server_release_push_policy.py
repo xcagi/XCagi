@@ -567,45 +567,80 @@ def test_production_deploy_requires_human_environment_approval() -> None:
     assert "Health SHA not converged" in deploy
 
 
-def test_forced_self_maintenance_survives_its_own_service_restart() -> None:
-    script = (FHD_ROOT / "scripts/deploy/force_self_maintenance_remote.sh").read_text(
-        encoding="utf-8"
+@pytest.mark.parametrize(
+    "mode,outcome,code",
+    [("lost", "unconfirmed", 3), ("complete", "completed", 0), ("wrong_sha", "identity_failed", 6)],
+)
+def test_forced_self_maintenance_uses_one_verified_service(tmp_path, mode, outcome, code):
+    from tempfile import NamedTemporaryFile
+
+    sha = "a" * 40
+    manifest = tmp_path / "release.json"
+    manifest.write_text(json.dumps({"git_sha": sha}))
+    calls = tmp_path / "requests.jsonl"
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+url = next(arg for arg in args if arg.startswith("http://"))
+if url.endswith("/run"):
+    payload = json.loads(Path(args[args.index("--data-binary") + 1][1:]).read_text())
+    assert payload == {"reason": 'operator "test"'}
+with Path(os.environ["REQUESTS"]).open("a") as out:
+    print(json.dumps(url), file=out)
+if url.endswith("/api/health"):
+    print(json.dumps({"git_sha": ("b" if os.environ["MODE"] == "wrong_sha" else "a") * 40}))
+    sys.exit(0)
+path = Path(args[args.index("-o") + 1])
+if url.endswith("/run") and os.environ["MODE"] == "lost":
+    print("000", end="")
+    sys.exit(28)
+if url.endswith("/run"):
+    payload = {"result": {"run_id": "original-run", "status": "completed"}}
+else:
+    payload = {"ok": True, "current_gate": {"runtime_provenance": {"ok": True}}}
+path.write_text(json.dumps(payload))
+if "-w" in args:
+    print("200", end="")
+"""
     )
-    workflow = (REPO_ROOT / ".github/workflows/fhd-force-self-maintenance.yml").read_text(
-        encoding="utf-8"
-    )
-
-    inprocess_call = script.index("if run_inprocess_with_live_env; then")
-    preflight = script.index("if choose_base_via_http; then")
-    identity_gate = script.index('if ! DEPLOYED_SHA="$(verify_runtime_identity')
-    provenance_gate = script.index('if ! GATE_SUMMARY="$(verify_provenance_gate')
-    http_call = script.index('if post_run_http "$PREFLIGHT_BASE"; then')
-    assert preflight < identity_gate < provenance_gate < inprocess_call < http_call
-    assert 'REASON_FILE="${2:?reason_file}"' in script
-    assert 'TOKEN_FILE="${3:-}"' in script
-    assert 'rm -f -- "$REASON_FILE"' in script
-    assert 'rm -f -- "$TOKEN_FILE"' in script
-    assert script.count('status == "completed" or status.startswith("completed_")') == 2
-    assert "status not in fail_statuses" not in script
-    assert 'print("1" if success else "0")' in script
-    assert "raise SystemExit(0 if success else 3)" in script
-    assert "timeout-minutes: 120" in workflow
-    assert 'SSH_OPTS=(-i "$KEY_FILE"' in workflow
-    assert 'SCP_OPTS=(-i "$KEY_FILE"' in workflow
-    assert workflow.count("-o ServerAliveInterval=30") == 2
-    assert workflow.count("-o ServerAliveCountMax=120") == 2
-    assert workflow.count("-o TCPKeepAlive=yes") == 2
-    assert 'ssh "${SSH_OPTS[@]}"' in workflow
-    assert workflow.count('scp "${SCP_OPTS[@]}"') == 3
-
-
-def test_forced_self_maintenance_does_not_put_secret_or_reason_in_ssh_argv() -> None:
-    workflow = (REPO_ROOT / ".github/workflows/fhd-force-self-maintenance.yml").read_text(
-        encoding="utf-8"
-    )
-
-    assert 'printf \'%s\' "$LOOP_REASON" > "$LOCAL_REASON_FILE"' in workflow
-    assert 'printf \'%s\' "$OPS_TOKEN" > "$LOCAL_TOKEN_FILE"' in workflow
-    assert "'${LOOP_REASON}'" not in workflow
-    assert "'${OPS_TOKEN}'" not in workflow
-    assert "'${REMOTE_REASON_FILE}' '${REMOTE_TOKEN_FILE}'" in workflow
+    curl.chmod(0o700)
+    with (
+        NamedTemporaryFile(
+            dir="/tmp", prefix="xcmax-force-loop-", suffix=".reason", delete=False
+        ) as reason,
+        NamedTemporaryFile(
+            dir="/tmp", prefix="xcmax-force-loop-", suffix=".token", delete=False
+        ) as token,
+    ):
+        reason.write(b'operator "test"')
+        token.write(b"test-token")
+    try:
+        proc = _run_bash(
+            str(FHD_ROOT / "scripts/deploy/force_self_maintenance_remote.sh"),
+            "5100",
+            reason.name,
+            token.name,
+            env={
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "MODE": mode,
+                "REQUESTS": str(calls),
+                "MODSTORE_RELEASE_MANIFEST": str(manifest),
+            },
+        )
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        result = json.loads(proc.stdout.split("LOOP_SUMMARY_JSON=")[-1])
+        assert result["outcome"] == outcome
+        paths = [json.loads(row) for row in calls.read_text().splitlines()]
+        assert sum(path.endswith("/run") for path in paths) == int(mode != "wrong_sha")
+        assert len({path.split("/")[2] for path in paths}) == 1
+        if mode == "lost":
+            assert "/status?" in paths[-1]
+        if mode == "complete":
+            assert result["run_id"] == "original-run"
+        assert not Path(reason.name).exists() and not Path(token.name).exists()
+    finally:
+        Path(reason.name).unlink(missing_ok=True)
+        Path(token.name).unlink(missing_ok=True)
