@@ -136,3 +136,23 @@ def test_feedback_routes_validate_and_forward() -> None:
     assert invalid.status_code == 422
     assert summary.status_code == 200
     assert calls[-1] == ("get", 5)
+
+
+def test_full_feedback_store_only_replaces_the_current_tenants_oldest(tmp_path, monkeypatch):
+    from app.application.dataset_rag import feedback
+
+    monkeypatch.setattr(feedback, "_MAX_RECORDS_PER_DATASET", 2)
+    service = _service(tmp_path)
+    assert _record(service, "up", tenant="a")["success"]
+    assert _record(service, "up", tenant="b")["success"]
+    assert _record(service, "down", tenant="b")["success"]
+    path = tmp_path / "dataset_feedback.json"
+    previous = path.read_bytes()
+    result = _record(service, "down", tenant="c")
+    assert result["success"] is False and "capacity" in result["message"]
+    assert "feedback" not in result and path.read_bytes() == previous
+
+    service = _service(tmp_path)
+    assert service.feedback_summary("kb-refund", access_context=_ctx("a"))["up"] == 1
+    assert service.feedback_summary("kb-refund", access_context=_ctx("b"))["down"] == 1
+    assert service.feedback_summary("kb-refund", access_context=_ctx("c"))["total"] == 0

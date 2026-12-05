@@ -18,46 +18,16 @@ from transformers import (
     BertTokenizer,
 )
 
+from app.domain.shared_services.bert_intent_labels import (
+    ID_TO_LABEL,
+    INTENT_LABELS,
+)
+from app.domain.shared_services.bert_intent_labels import (
+    LABEL_TO_ID as LABEL_TO_ID,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-INTENT_LABELS = [
-    "shipment_generate",
-    "customers",
-    "products",
-    "shipments",
-    "wechat_send",
-    "print_label",
-    "upload_file",
-    "materials",
-    "shipment_template",
-    "template_extract",
-    "business_docking",
-    "template_preview",
-    "shipment_records",
-    "wechat",
-    "printer_list",
-    "settings",
-    "tools_table",
-    "other_tools",
-    "ai_ecosystem",
-    "excel_decompose",
-    "show_images",
-    "show_videos",
-    "greet",
-    "goodbye",
-    "help",
-    "negation",
-    "customer_export",
-    "customer_edit",
-    "customer_supplement",
-    "unk",
-]
-
-LABEL_TO_ID = {label: idx for idx, label in enumerate(INTENT_LABELS)}
-ID_TO_LABEL = {idx: label for idx, label in enumerate(INTENT_LABELS)}
 
 
 class BertIntentClassifier:

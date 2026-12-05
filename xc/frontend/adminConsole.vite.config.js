@@ -3,6 +3,7 @@
  * 入口：admin-console/index.html → admin-console/src/main.ts → frontend/src/main.ts
  */
 import { defineConfig } from 'vite'
+import { materializeMediaAssets } from '../scripts/dev/materialize_media_assets.mjs'
 import { openimAssets } from './vite/openimAssets.js'
 import vue from '@vitejs/plugin-vue'
 import { routerDevtoolsNullGuard } from './vite/routerDevtoolsGuard.js'
@@ -18,6 +19,7 @@ import { resolveViteGitSha } from './vite/build.js'
 import { resolveApiBase } from './vite/resolveApiBase.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+materializeMediaAssets('frontend')
 const hostRoot = __dirname
 const adminRoot = path.resolve(hostRoot, '../admin-console')
 const adminSrc = path.join(adminRoot, 'src')

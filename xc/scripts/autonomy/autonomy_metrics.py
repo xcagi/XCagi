@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.application.autonomy.audit_log import summarize_autonomy_audit
+from app.domain.autonomy.audit_log import summarize_autonomy_audit
 from app.domain.autonomy.operating_metrics import evaluate_autonomy_window
 
 

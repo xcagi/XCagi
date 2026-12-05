@@ -29,7 +29,6 @@ EVIDENCE_SOURCE = [
     "xc/scripts/ci/frontend_shard*.mjs",
     "xc/scripts/dev/check_business_contract_evidence.py",
     "xc/.github/workflows/ci-cd.yml",
-    "xc/.github/workflows/ci-mobile-flutter.yml",
     ".github/workflows/fhd-ci-cd.yml",
     ".github/workflows/fhd-ci-mobile-flutter.yml",
     ".github/workflows/modstore-ci-backend-python.yml",
@@ -762,7 +761,7 @@ def main() -> None:
                 ),
                 "shared": data is None
                 or any(
-                    name.startswith(("packages/xcagi_common/", "xc/mods/_employees/"))
+                    name.startswith(("xc/packages/xcagi_common/", "xc/mods/_employees/"))
                     for name in data["paths"]
                 ),
             }

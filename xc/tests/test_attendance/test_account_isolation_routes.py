@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 MOD_BACKEND = (
-    Path(__file__).resolve().parents[2] / "XCAGI" / "mods" / "attendance-industry" / "backend"
+    Path(__file__).resolve().parents[2] / "mods" / "attendance-industry" / "backend"
 )
 
 

@@ -16,11 +16,7 @@ from app.application.im_app_service import (
 from app.db.models.im import ImConversation, ImConversationMember, ImMessage
 from app.db.models.user import User
 from app.domain.shared_services.xcmax_sync_service import (
-    _apply_im_message,
-    _apply_im_read_state,
     apply_inbox,
-    record_change,
-    utc_now_ms,
 )
 
 
@@ -82,8 +78,7 @@ def test_sync_db_archives_incompatible_sidecar_and_recreates(tmp_path):
     assert backups[0].read_bytes() == incompatible_bytes
 
 
-def test_record_change_on_send_message(im_db, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("app.db.get_db", lambda: _session_ctx(im_db))
+def test_record_change_on_send_message(im_db):
     svc = ImApplicationService(im_db)
     conv = svc.get_or_create_direct(1, 2)
     result = svc.send_message(conv["id"], 1, "sync hello")
@@ -99,8 +94,7 @@ def test_record_change_on_send_message(im_db, monkeypatch: pytest.MonkeyPatch):
     assert result.get("updated_at_ms") == int((payload.get("meta") or {}).get("updated_at_ms") or 0)
 
 
-def test_record_change_on_mark_read(im_db, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("app.db.get_db", lambda: _session_ctx(im_db))
+def test_record_change_on_mark_read(im_db):
     svc = ImApplicationService(im_db)
     conv = svc.get_or_create_direct(1, 2)
     sent = svc.send_message(conv["id"], 1, "read me")
@@ -167,139 +161,99 @@ def test_list_conversations_can_exclude_enterprise_dedicated_cs_for_admin_side(i
     assert not any(c.get("is_enterprise_dedicated_cs") for c in conversations)
 
 
-def test_apply_im_message_insert(im_db, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("app.db.get_db", lambda: _session_ctx(im_db))
-    conv = ImApplicationService(im_db).get_or_create_direct(1, 2)
-    updated_at_ms = utc_now_ms()
-    _apply_im_message(
-        {
-            "entity_type": "im_message",
-            "entity_id": "9001",
-            "operation": "insert",
-            "payload": {
-                "id": 9001,
-                "conversation_id": conv["id"],
-                "sender_user_id": 1,
-                "body": "from remote",
-                "meta": {"updated_at_ms": updated_at_ms},
-            },
-        }
-    )
-    row = im_db.execute(select(ImMessage).where(ImMessage.id == 9001)).scalar_one_or_none()
-    assert row is not None
-    assert row.body == "from remote"
-
-
-def test_apply_im_read_state_lww(im_db, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("app.db.get_db", lambda: _session_ctx(im_db))
-    svc = ImApplicationService(im_db)
-    conv = svc.get_or_create_direct(1, 2)
-    sent = svc.send_message(conv["id"], 1, "lww")
-    msg_id = sent["message"]["id"]
-    member = im_db.execute(
-        select(ImConversationMember).where(
-            ImConversationMember.conversation_id == conv["id"],
-            ImConversationMember.user_id == 2,
-        )
-    ).scalar_one()
-    member.last_read_message_id = 0
-    im_db.commit()
-
-    older_ms = utc_now_ms() - 10_000
-    _apply_im_read_state(
-        {
-            "entity_type": "im_read_state",
-            "entity_id": f"{conv['id']}:2",
-            "operation": "update",
-            "payload": {
-                "conversation_id": conv["id"],
-                "user_id": 2,
-                "last_read_message_id": msg_id,
-                "meta": {"updated_at_ms": older_ms},
-            },
-        }
-    )
-    im_db.expire_all()
-    member = im_db.execute(
-        select(ImConversationMember).where(
-            ImConversationMember.conversation_id == conv["id"],
-            ImConversationMember.user_id == 2,
-        )
-    ).scalar_one()
-    assert int(member.last_read_message_id or 0) == msg_id
-
-    newer_ms = utc_now_ms()
-    _apply_im_read_state(
-        {
-            "entity_type": "im_read_state",
-            "entity_id": f"{conv['id']}:2",
-            "operation": "update",
-            "payload": {
-                "conversation_id": conv["id"],
-                "user_id": 2,
-                "last_read_message_id": max(0, msg_id - 1),
-                "meta": {"updated_at_ms": newer_ms},
-            },
-        }
-    )
-    im_db.expire_all()
-    member = im_db.execute(
-        select(ImConversationMember).where(
-            ImConversationMember.conversation_id == conv["id"],
-            ImConversationMember.user_id == 2,
-        )
-    ).scalar_one()
-    assert int(member.last_read_message_id or 0) == msg_id
-
-
-def test_apply_inbox_registers_im_appliers(im_db, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("app.db.get_db", lambda: _session_ctx(im_db))
-    conv = ImApplicationService(im_db).get_or_create_direct(1, 2)
+def test_inbox_requires_locally_emitted_receipt_and_matching_host_fact(im_db, monkeypatch):
     from app.db.xcmax_sync import SyncDb
 
-    sync_db = SyncDb()
-    change_id = record_change(
-        "im_message",
-        "9100",
-        "insert",
-        {
-            "id": 9100,
-            "conversation_id": conv["id"],
-            "sender_user_id": 1,
-            "body": "inbox path",
-            "meta": {"updated_at_ms": utc_now_ms()},
-        },
+    db = SyncDb()
+    monkeypatch.setattr("app.db.HostSessionLocal", sessionmaker(bind=im_db.get_bind()))
+    svc = ImApplicationService(im_db)
+    conversation = svc.get_or_create_direct(1, 2)
+    sent = svc.send_message(conversation["id"], 1, "canonical")
+    original = next(
+        change
+        for change in db.get_changes(limit=100)
+        if change["entity_type"] == "im_message"
+        and change["entity_id"] == str(sent["message"]["id"])
     )
-    assert change_id > 0
-    sync_db.enqueue_inbox(
-        [
-            {
-                "entity_type": "im_message",
-                "entity_id": "9100",
-                "operation": "insert",
-                "payload": {
-                    "id": 9100,
-                    "conversation_id": conv["id"],
-                    "sender_user_id": 1,
-                    "body": "inbox path",
-                    "meta": {"updated_at_ms": utc_now_ms()},
-                },
-            }
-        ]
+    db.enqueue_inbox([original, original])
+    assert apply_inbox() == {"applied": 2, "errors": 0, "conflicts": 0}
+    other = {**original, "payload": {**original["payload"], "body": "unverified"}}
+    db.enqueue_inbox([other])
+    assert apply_inbox() == {"applied": 0, "errors": 1, "conflicts": 1}
+    assert im_db.get(ImMessage, sent["message"]["id"]).body == "canonical"
+    conflict = db.list_conflicts(10)[0]
+    row = db.get_conflict(conflict["id"])
+    import json
+
+    assert json.loads(row["payload_json"]) == other["payload"]
+    assert db.resolve_conflict(conflict["id"], applied=False)
+    assert not db.resolve_conflict(conflict["id"], applied=True)
+
+    # The outbox alone cannot confirm a business fact that has since changed.
+    message = im_db.get(ImMessage, sent["message"]["id"])
+    message.body = "host edit"
+    im_db.commit()
+    db.enqueue_inbox([original])
+    assert apply_inbox() == {"applied": 0, "errors": 1, "conflicts": 1}
+    assert im_db.get(ImMessage, message.id).body == "host edit"
+
+
+def test_read_receipt_confirms_only_the_current_authoritative_cursor(im_db, monkeypatch):
+    from app.db.xcmax_sync import SyncDb
+
+    db = SyncDb()
+    monkeypatch.setattr("app.db.HostSessionLocal", sessionmaker(bind=im_db.get_bind()))
+    svc = ImApplicationService(im_db)
+    conv = svc.get_or_create_direct(1, 2)["id"]
+    first = svc.send_message(conv, 1, "first")["message"]["id"]
+    svc.mark_read(conv, 2, first)
+    receipt = next(
+        change for change in db.get_changes() if change["entity_type"] == "im_read_state"
     )
-    result = apply_inbox(limit=10)
-    assert result.get("applied", 0) >= 1
-    row = im_db.execute(select(ImMessage).where(ImMessage.id == 9100)).scalar_one_or_none()
-    assert row is not None
-    assert row.body == "inbox path"
+    db.enqueue_inbox([receipt, receipt])
+    assert apply_inbox() == {"applied": 2, "conflicts": 0, "errors": 0}
+
+    second = svc.send_message(conv, 1, "second")["message"]["id"]
+    svc.mark_read(conv, 2, second)
+    db.enqueue_inbox([receipt])
+    assert apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    assert (
+        im_db.scalar(
+            select(ImConversationMember.last_read_message_id).where(
+                ImConversationMember.conversation_id == conv, ImConversationMember.user_id == 2
+            )
+        )
+        == second
+    )
 
 
-class _session_ctx:
-    def __init__(self, session):
-        self._session = session
+def test_named_node_receipts_reconcile_persisted_history_and_refuse_other_origins(
+    im_db, monkeypatch
+):
+    from app.db.xcmax_sync import SyncDb, _get_conn
+    from app.domain.shared_services.xcmax_sync_service import mobile_im_events
 
-    def __enter__(self):
-        return self._session
-
-    def __exit__(self, *args):
-        return False
+    monkeypatch.setenv("XCMAX_NODE_ID", "named-host")
+    monkeypatch.setattr("app.db.HostSessionLocal", sessionmaker(bind=im_db.get_bind()))
+    im = ImApplicationService(im_db)
+    conversation = im.get_or_create_direct(1, 2)["id"]
+    im.send_message(conversation, 1, "named receipt")
+    db = SyncDb()
+    original = db.get_changes()[0]
+    assert original["origin_node"] == "named-host"
+    assert db.get_pending_outbox()[0]["change_id"] == original["id"]
+    db.enqueue_inbox([original])
+    assert apply_inbox()["applied"] == 1
+    assert [entry["origin_node"] for entry in mobile_im_events(db, 1, None, since=0)[0]] == [
+        "named-host"
+    ]
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM sync_outbox WHERE change_id=?", (original["id"],))
+        conn.commit()
+    # Pre-upgrade named hosts persisted the change but did not create an outbox row.
+    db.enqueue_inbox([original])
+    assert apply_inbox()["applied"] == 1
+    monkeypatch.setenv("XCMAX_NODE_ID", "another-host")
+    db.enqueue_inbox([original])
+    assert apply_inbox()["conflicts"] == 1
+    assert mobile_im_events(db, 1, None, since=0)[0] == []

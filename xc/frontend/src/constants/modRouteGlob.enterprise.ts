@@ -5,8 +5,7 @@ export const modRouteGlob = {
   ...import.meta.glob('../../../mods/industry/taiyangniao-pro/frontend/routes.js'),
   ...import.meta.glob('../../../mods/industry/sz-qsm-pro/frontend/routes.js'),
   ...import.meta.glob('../../../mods/industry/coating-industry/frontend/routes.js'),
-  // attendance-industry 是当前仅存在于 XCAGI/mods 的兼容交付模块。
-  ...import.meta.glob('../../../XCAGI/mods/attendance-industry/frontend/routes.js'),
+  ...import.meta.glob('../../../mods/attendance-industry/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-planner-bridge/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-erp-domain-bridge/frontend/routes.js'),
   ...import.meta.glob('../../../mods/bridge/xcagi-workflow-visualization-bridge/frontend/routes.js'),

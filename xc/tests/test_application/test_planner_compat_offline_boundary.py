@@ -166,7 +166,7 @@ def test_business_success_requires_verified_completed_receipt(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("admitted", [False, True])
 async def test_json_timeout_returns_only_original_admitted_run(admitted):
-    from app.application.planner_compat import runtime
+    from app.application.agent_task_context import publish_admitted_chat_run
 
     admission, paths = _components(Mock())
     calls = []
@@ -174,7 +174,7 @@ async def test_json_timeout_returns_only_original_admitted_run(admitted):
     def worker():
         calls.append("started")
         if admitted:
-            runtime.publish_admitted_chat_run("original-run", "test-turn")
+            publish_admitted_chat_run("original-run", "test-turn")
 
     async def mainline(*_args, **_kwargs):
         await asyncio.to_thread(worker)
@@ -355,3 +355,23 @@ async def test_offline_saved_replay_requires_current_read_authorization(monkeypa
     prepare.assert_not_called()
     business.assert_not_called()
     executor.execute.assert_not_called()
+
+
+def test_offline_policy_has_no_retired_planner_module():
+    from pathlib import Path
+
+    from app.application.agent_runtime.chat import (
+        is_offline,
+        offline_unavailable_payload,
+        resolve_chat_mode,
+    )
+
+    app = Path(__file__).resolve().parents[2] / "app"
+    assert not (app / "application/planner_compat/offline.py").exists()
+    assert all(
+        function.__module__ == "app.application.agent_runtime.chat"
+        for function in (is_offline, offline_unavailable_payload, resolve_chat_mode)
+    )
+    assert is_offline("local") is True
+    assert is_offline("cloud") is False
+    assert offline_unavailable_payload()["data"]["model_called"] is False

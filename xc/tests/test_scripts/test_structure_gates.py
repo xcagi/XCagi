@@ -48,6 +48,10 @@ def test_initialized_submodule_does_not_change_first_party_gates(tmp_path, monke
     ordinary = repo / "external/ordinary"
     ordinary.mkdir(parents=True)
     (ordinary / "giant.py").write_text("#" + "x" * 100_001, encoding="utf-8")
+    (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
+    build = repo / "xc/build/lib/app"
+    build.mkdir(parents=True)
+    (build / "ports.py").write_text("#" + "x" * 100_001, encoding="utf-8")
     submodule = "external/独立 child"
     git(
         repo,

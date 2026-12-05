@@ -49,12 +49,14 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 root = Path.cwd()
 ci = str(root / 'scripts/ci')
-modstore = str(root.parent / '成都修茈科技有限公司/MODstore_deploy')
+modstore = os.environ.get('MODSTORE_DEPLOY_ROOT') or str(root.parent / '成都修茈科技有限公司/MODstore_deploy')
 sys.path.insert(0, str(root))
 if sys.argv[2] == 'existing':
     sys.path.extend([modstore, modstore])
 before = list(sys.path)
 namespace = runpy.run_path('scripts/dev/escalate_to_human.py')
+assert 'modstore_server' not in sys.modules
+append_event = namespace['_load_event_writer']()
 assert [p for p in sys.path if p != ci] == [p for p in before if p != ci]
 assert Path(PathFinder.find_spec('tests', sys.path).origin) == root / 'tests/__init__.py'
 from modstore_server import daily_digest, evolution_ledger
@@ -65,7 +67,7 @@ os.environ.pop('MODSTORE_EVOLUTION_LEDGER_PATH', None)
 default_dir = Path(daily_digest._repo_root()) / '成都修茈科技有限公司/MODstore_deploy/modstore_server/data'
 assert evolution_ledger._ledger_path() == default_dir / evolution_ledger.LEDGER_FILENAME
 os.environ['MODSTORE_EVOLUTION_LEDGER_PATH'] = sys.argv[1]
-record = namespace['append_event']({'event_type': 'import-scope-test'})
+record = append_event({'event_type': 'import-scope-test'})
 assert evolution_ledger.list_events() == [record]
 """
     completed = subprocess.run(
@@ -87,6 +89,8 @@ assert evolution_ledger.list_events() == [record]
 def env_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     """注入必要的 env。"""
     monkeypatch.setenv("GITHUB_REPO", "owner/repo")
+    monkeypatch.delenv("FHD_API_BASE_URL", raising=False)
+    monkeypatch.delenv("MODSTORE_OPS_BASE_URL", raising=False)
 
 
 @pytest.fixture
@@ -117,7 +121,7 @@ class TestLedgerCall:
     ) -> None:
         with (
             patch.object(esc.subprocess, "run"),
-            patch.object(esc, "append_event"),
+            patch.object(esc, "_load_event_writer"),
             patch.object(esc, "post_to_approval_ledger") as mock_ledger,
             patch.object(esc, "notify_boss_im"),
         ):
@@ -145,9 +149,10 @@ class TestLedgerCall:
         failure_reasons: list[str],
     ) -> None:
         """client fail-open 返回 None 时主流程仍正常完成。"""
+        mock_append = MagicMock()
         with (
             patch.object(esc.subprocess, "run") as mock_run,
-            patch.object(esc, "append_event") as mock_append,
+            patch.object(esc, "_load_event_writer", return_value=mock_append),
             patch.object(esc, "post_to_approval_ledger", return_value=None) as mock_ledger,
             patch.object(esc, "notify_boss_im"),
         ):
@@ -172,7 +177,7 @@ class TestLedgerCall:
         manager = MagicMock()
         with (
             patch.object(esc.subprocess, "run"),
-            patch.object(esc, "append_event", manager.append_event),
+            patch.object(esc, "_load_event_writer", return_value=manager.append_event),
             patch.object(esc, "post_to_approval_ledger", manager.post_to_approval_ledger),
             patch.object(esc, "notify_boss_im"),
         ):
@@ -203,7 +208,7 @@ class TestExistingBehavior:
     ) -> None:
         with (
             patch.object(esc.subprocess, "run") as mock_run,
-            patch.object(esc, "append_event"),
+            patch.object(esc, "_load_event_writer"),
             patch.object(esc, "post_to_approval_ledger"),
             patch.object(esc, "notify_boss_im"),
         ):
@@ -229,9 +234,10 @@ class TestExistingBehavior:
         proposal: dict,
         failure_reasons: list[str],
     ) -> None:
+        mock_append = MagicMock()
         with (
             patch.object(esc.subprocess, "run"),
-            patch.object(esc, "append_event") as mock_append,
+            patch.object(esc, "_load_event_writer", return_value=mock_append),
             patch.object(esc, "post_to_approval_ledger"),
             patch.object(esc, "notify_boss_im"),
         ):
@@ -248,6 +254,25 @@ class TestExistingBehavior:
         assert event["failure_reasons"] == failure_reasons
         assert event["final_status"] == "needs_human"
         assert event["llm_proposal"] == proposal
+
+    def test_missing_modstore_stops_before_side_effects(
+        self, monkeypatch: pytest.MonkeyPatch, env_ok: None, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("MODSTORE_DEPLOY_ROOT", str(tmp_path))
+        monkeypatch.setitem(sys.modules, "modstore_server", None)
+        monkeypatch.delitem(sys.modules, "modstore_server.evolution_ledger", raising=False)
+        before = list(sys.path)
+        with (
+            patch.object(esc.subprocess, "run") as github,
+            patch.object(esc, "post_to_approval_ledger") as approval,
+            patch.object(esc, "notify_boss_im") as notify,
+            pytest.raises(RuntimeError, match="MODSTORE_DEPLOY_ROOT"),
+        ):
+            esc.escalate(issue_number=1, proposal={}, failure_reasons=[])
+        github.assert_not_called()
+        approval.assert_not_called()
+        notify.assert_not_called()
+        assert sys.path == before
 
     def test_missing_github_repo_raises_runtime_error(
         self,

@@ -83,7 +83,7 @@ permissions:
 
 defaults:
   run:
-    working-directory: FHD
+    working-directory: xc
 
 env:
   XCAGI_BUILD_SHA: ${{ inputs.release_sha }}
@@ -514,7 +514,7 @@ jobs:
     needs: [notice-publication-policy]
     if: ${{ github.ref == 'refs/heads/main' && inputs.verify_only != true && inputs.windows_installer_only != true && inputs.candidate_only != true }}
     runs-on: ubuntu-latest
-    # Security evidence lives at repository root; do not inherit FHD working directory.
+    # Security evidence lives at repository root; do not inherit the xc working directory.
     defaults:
       run:
         working-directory: .
@@ -649,7 +649,7 @@ jobs:
       - name: Assert shared vue-dist present (fail closed)
         shell: pwsh
         run: |
-          # defaults.run.working-directory=FHD：相对路径相对 xc/
+          # defaults.run.working-directory=xc：相对路径相对 xc/
           if (-not (Test-Path "templates/vue-dist/index.html")) {
             Write-Error "::error::Shared vue-dist missing from artifact (frontend_run_id=${{ inputs.frontend_run_id }}). Refusing to build a frontend-less desktop."
             exit 1
@@ -1054,7 +1054,7 @@ jobs:
             python scripts/dev/sign_update_metadata.py "$metadata"
           done
       - name: Generate manifest.json + download-release.json
-        working-directory: FHD
+        working-directory: xc
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1437,7 +1437,7 @@ jobs:
       - name: Verify download URLs (HTTP 200 + SHA256 + size)
         run: |
           set -euo pipefail
-          # Workflow-level defaults already set working-directory to FHD.
+          # Workflow-level defaults already set working-directory to xc.
           bash scripts/deploy/verify-download.sh "${RUNNER_TEMP}/manifest/manifest.json"
       - name: Verify public update metadata parity and signed identity
         run: |

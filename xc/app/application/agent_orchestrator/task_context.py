@@ -14,6 +14,16 @@ if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
 
 
+def task_id_of_run(run: AgentRun | None) -> str:
+    """Read the persisted task identity, including the pre-task-ledger fallback."""
+    if run is None:
+        return ""
+    context = run.metadata.get("task_context")
+    if isinstance(context, dict):
+        return str(context.get("task_id") or run.run_id)
+    return run.run_id
+
+
 def ensure_run_trace(run: AgentRun, *, bind: bool = False, live: bool = True) -> dict[str, str]:
     """Bind durable observations to server context, never caller-supplied task fields."""
     from app.neuro_bus.tracer import NeuroTracer, get_trace_context
@@ -53,9 +63,7 @@ def ensure_run_trace(run: AgentRun, *, bind: bool = False, live: bool = True) ->
         context.update(current)
     context.setdefault("trace_flags", "00")
     context["run_id"] = run.run_id
-    task = run.metadata.get("task_context")
-    task = task if isinstance(task, dict) else {}
-    context["task_id"] = str(task.get("task_id") or run.run_id)
+    context["task_id"] = task_id_of_run(run)
     return context
 
 
@@ -256,7 +264,7 @@ def task_context_of(run: AgentRun) -> dict[str, Any]:
     return build_task_context(run, runtime if isinstance(runtime, dict) else {})
 
 
-__all__ = ["apply_task_context", "build_task_context", "task_context_of"]
+__all__ = ["apply_task_context", "build_task_context", "task_context_of", "task_id_of_run"]
 
 
 class SourceTaskIdentityError(ValueError):

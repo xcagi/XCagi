@@ -36,6 +36,6 @@ workflow 日志、APK/AAB、签名证书摘要和真实安装启动证据。
 
 - 唯一移动实现：`xc/mobile-flutter-poc/lib/`
 - Android Runner：`xc/mobile-flutter-poc/android/`
-- 统一 CI：`xc/.github/workflows/ci-mobile-flutter.yml`
+- 统一 CI：`.github/workflows/fhd-ci-mobile-flutter.yml`
 - Android 发布：`xc/.github/workflows/release-android.yml`
 - 禁止恢复独立 Kotlin 产品工程或重复 Android CI。

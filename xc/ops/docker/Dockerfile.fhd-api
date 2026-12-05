@@ -69,6 +69,7 @@ COPY --chown=appuser:appuser packages /app/packages
 COPY --chown=appuser:appuser XCAGI /app/XCAGI
 COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
+COPY --chown=appuser:appuser VERSION.md /app/VERSION.md
 COPY --chown=appuser:appuser resources /app/resources
 COPY --from=builder --chown=appuser:appuser /build/memory-model /app/resources/models/fastembed
 COPY --chown=appuser:appuser mods_admin /app/mods_admin

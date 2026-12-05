@@ -2,16 +2,12 @@
 // Not a rendered-page audit: only registered pairs, including explicit
 // single-layer alpha backgrounds, are checked. Unresolved pairs fail closed.
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const root = new URL('../../', import.meta.url);
 const tokens = JSON.parse(readFileSync(new URL('config/mobile_design_tokens.json', root), 'utf8'));
 const dialog = readFileSync(new URL('frontend/src/components/ConfirmDialog.vue', root), 'utf8');
 const generatedCss = readFileSync(new URL('frontend/src/styles/design-tokens.generated.css', root), 'utf8');
-const marketDialog = readFileSync(new URL('../成都修茈科技有限公司/MODstore_deploy/market/src/components/AppConfirmDialog.vue', root), 'utf8');
-const marketGeneratedCss = readFileSync(new URL('../成都修茈科技有限公司/MODstore_deploy/market/src/design-tokens.generated.css', root), 'utf8');
-for (const fragment of ['<ElDialog', 'data-dialog-initial-focus', ':close-on-press-escape="true"', '@opened="focusCancel"']) {
-  if (!marketDialog.includes(fragment)) throw Error('Market modal focus contract missing: ' + fragment);
-}
 const themeSource = readFileSync(new URL('mobile-flutter-poc/lib/src/theme/app_theme.dart', root), 'utf8');
 for (const [fragment, expected] of [
   ['static const brand = DesignTokens.semanticLightPrimary;', 1],
@@ -128,76 +124,6 @@ for (const name of ['primary', 'secondary', 'danger', 'success']) {
   }
 }
 
-function marketBlock(selector) {
-  const start = marketDialog.indexOf(selector + ' {');
-  if (start < 0) throw Error('Market selector missing: ' + selector);
-  const end = marketDialog.indexOf('}', start);
-  if (end < 0) throw Error('Market block unterminated: ' + selector);
-  return marketDialog.slice(start + selector.length + 2, end);
-}
-function marketDeclaration(block, key) {
-  const value = new RegExp('(?:^|;)\\s*' + key + '\\s*:\\s*([^;]+)').exec(block)?.[1]?.trim();
-  if (!value) throw Error('Market style missing: ' + key);
-  return resolveColor(value, [], marketGeneratedCss);
-}
-for (const [label, selector] of [
-  ['primary', '.app-confirm-dialog__confirm:not(.app-confirm-dialog__confirm--danger)'],
-  ['danger', '.app-confirm-dialog__confirm--danger'],
-]) {
-  pair('Market AppConfirmDialog ' + label,
-    () => marketDeclaration(marketBlock(selector), 'color'),
-    () => marketDeclaration(marketBlock(selector), 'background'));
-}
-// Audit the component's actual focus declaration and the registered Element
-// Plus dialog overlay surface, not a detached copy of the expected colors.
-const marketThemeCss = readFileSync(new URL('../成都修茈科技有限公司/MODstore_deploy/market/src/tokens.css', root), 'utf8');
-if (!marketThemeCss.includes('--el-bg-color-overlay: var(--wb-dialog-bg);')) {
-  throw Error('Market dialog overlay surface alias changed');
-}
-const marketFocusBlock = marketBlock('.app-confirm-dialog__cancel:focus-visible,\n.app-confirm-dialog__confirm:focus-visible');
-const marketFocusColor = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(marketFocusBlock)?.[1]?.trim();
-for (const label of ['light', 'dark']) {
-  const surfaceCssVariable = '--xc-token-market-' + label + '-wb-dialog-bg';
-  if (!marketThemeCss.includes('--wb-dialog-bg: var(' + surfaceCssVariable + ');')) {
-    throw Error('Market dialog surface alias missing: ' + label);
-  }
-  pair('Market AppConfirmDialog focus ring on ' + label,
-    () => resolveColor(marketFocusColor, [], marketGeneratedCss),
-    () => resolveColor('var(' + surfaceCssVariable + ')', [], marketGeneratedCss), 3);
-}
-
-// Market light muted text is rendered in blockquotes, placeholders, sidebar
-// and dialog text. Keep these semantic roles readable on registered surfaces.
-for (const [role, backgrounds] of [
-  ['wb-text-muted', ['color-bg-body', 'color-bg-page', 'color-bg-card']],
-  ['wb-sidebar-text-muted', ['color-bg-body', 'color-bg-page']],
-  ['wb-dialog-text-muted', ['wb-dialog-bg']],
-]) {
-  for (const background of backgrounds) {
-    pair('Market light ' + role + ' / ' + background,
-      () => resolveColor('var(--xc-token-market-light-' + role + ')', [], marketGeneratedCss),
-      () => resolveColor('var(--xc-token-market-light-' + background + ')', [], marketGeneratedCss));
-  }
-}
-
-// Market dark muted ordinary text is consumed by Element Plus placeholders
-// and legacy workbench aliases. Cover the registered opaque surfaces;
-// alpha-composited / overlay states still require rendered inspection.
-for (const [role, backgrounds] of [
-  ['wb-text-muted', ['color-bg-page', 'color-bg-card', 'wb-surface-elevated', 'wb-input-bg']],
-  ['wb-sidebar-text-muted', ['wb-sidebar-bg', 'wb-sidebar-item-active']],
-  ['wb-dialog-text-muted', ['wb-dialog-bg']],
-]) {
-  for (const background of backgrounds) {
-    pair('Market dark ' + role + ' / ' + background,
-      () => resolveColor('var(--xc-token-market-dark-' + role + ')', [], marketGeneratedCss),
-      () => resolveColor('var(--xc-token-market-dark-' + background + ')', [], marketGeneratedCss));
-  }
-}
-pair('Market dark wb-text-muted / body',
-  () => resolveColor('var(--xc-token-market-dark-wb-text-muted)', [], marketGeneratedCss),
-  () => resolveColor('var(--xc-token-market-base-color-bg-body)', [], marketGeneratedCss));
-
 // The global office primary button is separate from ConfirmDialog. Check
 // both endpoints of its two-stop gradient; rendered/cascade checks remain
 // mandatory. Reject unregistered expressions rather than trusting fallbacks.
@@ -234,105 +160,183 @@ for (const [state, block] of [['default', officeSuccessDefault], ['hover', offic
 }
 
 
-// Read the order-list component's actual ordinary-text and opaque surface
-// declarations. Keep the existing explicit light override paired with its
-// own background; default rules must remain readable even without a theme attribute.
-const marketOrders = readFileSync(new URL('../成都修茈科技有限公司/MODstore_deploy/market/src/views/OrderListView.vue', root), 'utf8');
-function orderStyle(selector) {
-  const marker = '\n' + selector + ' {';
-  // Refund has a shared cancel/refund rule followed by its own color override.
-  const start = selector.endsWith('.btn-refund') ? marketOrders.lastIndexOf(marker) : marketOrders.indexOf(marker);
-  if (start < 0) throw Error('Missing order-list selector: ' + selector);
-  const end = marketOrders.indexOf('}', start);
-  if (end < 0) throw Error('Unterminated order-list selector: ' + selector);
-  return marketOrders.slice(start + marker.length, end);
-}
-for (const mode of ['dark', 'light']) {
-  const prefix = mode === 'light' ? "html[data-workbench-theme='light'] " : '';
-  for (const [selector, surface] of [
-    ['.order-list-toolbar__hint', '.order-list-page'],
-    ['.loading', '.order-list-page'],
-    ['.order-no', '.order-card'],
-    ['.order-time', '.order-card'],
-    ['.empty', '.order-list-page'],
-  ]) {
-    pair('Market order list ' + mode + ' ' + selector,
-      () => {
-        const value = /(?:^|;)\s*color\s*:\s*([^;]+);/.exec(orderStyle(prefix + selector))?.[1]?.trim();
-        if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list text must use a generated token: ' + selector);
-        return resolveColor(value, [], marketGeneratedCss);
-      },
-      () => marketDeclaration(orderStyle(prefix + surface), 'background'));
+const marketSource = process.env.XCAGI_MARKET_SRC;
+if (marketSource) {
+  const marketDialog = readFileSync(resolve(marketSource, 'components/AppConfirmDialog.vue'), 'utf8');
+  const marketGeneratedCss = readFileSync(resolve(marketSource, 'design-tokens.generated.css'), 'utf8');
+  for (const fragment of ['<ElDialog', 'data-dialog-initial-focus', ':close-on-press-escape="true"', '@opened="focusCancel"']) {
+    if (!marketDialog.includes(fragment)) throw Error('Market modal focus contract missing: ' + fragment);
   }
+  function marketBlock(selector) {
+    const start = marketDialog.indexOf(selector + ' {');
+    if (start < 0) throw Error('Market selector missing: ' + selector);
+    const end = marketDialog.indexOf('}', start);
+    if (end < 0) throw Error('Market block unterminated: ' + selector);
+    return marketDialog.slice(start + selector.length + 2, end);
+  }
+  function marketDeclaration(block, key) {
+    const value = new RegExp('(?:^|;)\\s*' + key + '\\s*:\\s*([^;]+)').exec(block)?.[1]?.trim();
+    if (!value) throw Error('Market style missing: ' + key);
+    return resolveColor(value, [], marketGeneratedCss);
+  }
+  for (const [label, selector] of [
+    ['primary', '.app-confirm-dialog__confirm:not(.app-confirm-dialog__confirm--danger)'],
+    ['danger', '.app-confirm-dialog__confirm--danger'],
+  ]) {
+    pair('Market AppConfirmDialog ' + label,
+      () => marketDeclaration(marketBlock(selector), 'color'),
+      () => marketDeclaration(marketBlock(selector), 'background'));
+  }
+  // Audit the component's actual focus declaration and the registered Element
+  // Plus dialog overlay surface, not a detached copy of the expected colors.
+  const marketThemeCss = readFileSync(resolve(marketSource, 'tokens.css'), 'utf8');
+  if (!marketThemeCss.includes('--el-bg-color-overlay: var(--wb-dialog-bg);')) {
+    throw Error('Market dialog overlay surface alias changed');
+  }
+  const marketFocusBlock = marketBlock('.app-confirm-dialog__cancel:focus-visible,\n.app-confirm-dialog__confirm:focus-visible');
+  const marketFocusColor = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(marketFocusBlock)?.[1]?.trim();
+  for (const label of ['light', 'dark']) {
+    const surfaceCssVariable = '--xc-token-market-' + label + '-wb-dialog-bg';
+    if (!marketThemeCss.includes('--wb-dialog-bg: var(' + surfaceCssVariable + ');')) {
+      throw Error('Market dialog surface alias missing: ' + label);
+    }
+    pair('Market AppConfirmDialog focus ring on ' + label,
+      () => resolveColor(marketFocusColor, [], marketGeneratedCss),
+      () => resolveColor('var(' + surfaceCssVariable + ')', [], marketGeneratedCss), 3);
+  }
+
+  // Market light muted text is rendered in blockquotes, placeholders, sidebar
+  // and dialog text. Keep these semantic roles readable on registered surfaces.
+  for (const [role, backgrounds] of [
+    ['wb-text-muted', ['color-bg-body', 'color-bg-page', 'color-bg-card']],
+    ['wb-sidebar-text-muted', ['color-bg-body', 'color-bg-page']],
+    ['wb-dialog-text-muted', ['wb-dialog-bg']],
+  ]) {
+    for (const background of backgrounds) {
+      pair('Market light ' + role + ' / ' + background,
+        () => resolveColor('var(--xc-token-market-light-' + role + ')', [], marketGeneratedCss),
+        () => resolveColor('var(--xc-token-market-light-' + background + ')', [], marketGeneratedCss));
+    }
+  }
+
+  // Market dark muted ordinary text is consumed by Element Plus placeholders
+  // and legacy workbench aliases. Cover the registered opaque surfaces;
+  // alpha-composited / overlay states still require rendered inspection.
+  for (const [role, backgrounds] of [
+    ['wb-text-muted', ['color-bg-page', 'color-bg-card', 'wb-surface-elevated', 'wb-input-bg']],
+    ['wb-sidebar-text-muted', ['wb-sidebar-bg', 'wb-sidebar-item-active']],
+    ['wb-dialog-text-muted', ['wb-dialog-bg']],
+  ]) {
+    for (const background of backgrounds) {
+      pair('Market dark ' + role + ' / ' + background,
+        () => resolveColor('var(--xc-token-market-dark-' + role + ')', [], marketGeneratedCss),
+        () => resolveColor('var(--xc-token-market-dark-' + background + ')', [], marketGeneratedCss));
+    }
+  }
+  pair('Market dark wb-text-muted / body',
+    () => resolveColor('var(--xc-token-market-dark-wb-text-muted)', [], marketGeneratedCss),
+    () => resolveColor('var(--xc-token-market-base-color-bg-body)', [], marketGeneratedCss));
+
+  // Read the order-list component's actual ordinary-text and opaque surface
+  // declarations. Keep the existing explicit light override paired with its
+  // own background; default rules must remain readable even without a theme attribute.
+  const marketOrders = readFileSync(resolve(marketSource, 'views/OrderListView.vue'), 'utf8');
+  function orderStyle(selector) {
+    const marker = '\n' + selector + ' {';
+    // Refund has a shared cancel/refund rule followed by its own color override.
+    const start = selector.endsWith('.btn-refund') ? marketOrders.lastIndexOf(marker) : marketOrders.indexOf(marker);
+    if (start < 0) throw Error('Missing order-list selector: ' + selector);
+    const end = marketOrders.indexOf('}', start);
+    if (end < 0) throw Error('Unterminated order-list selector: ' + selector);
+    return marketOrders.slice(start + marker.length, end);
+  }
+  for (const mode of ['dark', 'light']) {
+    const prefix = mode === 'light' ? "html[data-workbench-theme='light'] " : '';
+    for (const [selector, surface] of [
+      ['.order-list-toolbar__hint', '.order-list-page'],
+      ['.loading', '.order-list-page'],
+      ['.order-no', '.order-card'],
+      ['.order-time', '.order-card'],
+      ['.empty', '.order-list-page'],
+    ]) {
+      pair('Market order list ' + mode + ' ' + selector,
+        () => {
+          const value = /(?:^|;)\s*color\s*:\s*([^;]+);/.exec(orderStyle(prefix + selector))?.[1]?.trim();
+          if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list text must use a generated token: ' + selector);
+          return resolveColor(value, [], marketGeneratedCss);
+        },
+        () => marketDeclaration(orderStyle(prefix + surface), 'background'));
+    }
+  }
+
+  // The active filter and light status badges have translucent backgrounds.
+  // Composite against the component's explicit page/card surface, not white by assumption.
+  function orderTokenColor(selector, property, backdrop) {
+    const value = new RegExp('(?:^|;)\\s*' + property + '\\s*:\\s*([^;]+);').exec(orderStyle(selector))?.[1]?.trim();
+    if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list style must use a generated token: ' + selector + ' ' + property);
+    return resolveColor(value, [], marketGeneratedCss, backdrop);
+  }
+  const orderLight = "html[data-workbench-theme='light'] ";
+  for (const mode of ['dark', 'light']) {
+    const prefix = mode === 'light' ? orderLight : '';
+    for (const [selector, surface] of [
+      ['.err', '.order-list-page'],
+      ['.order-amount', '.order-card'],
+      ['.btn-refund', '.order-card'],
+    ]) {
+      pair('Market order list ' + mode + ' ' + selector,
+        () => orderTokenColor(prefix + selector, 'color'),
+        () => marketDeclaration(orderStyle(prefix + surface), 'background'));
+    }
+  }
+  pair('Market order list light active filter',
+    () => orderTokenColor(orderLight + '.filter-btn.active', 'color'),
+    () => orderTokenColor(orderLight + '.filter-btn.active', 'background',
+      marketDeclaration(orderStyle(orderLight + '.order-list-page'), 'background')));
+  for (const status of ['paid', 'pending']) {
+    pair('Market order list light badge ' + status,
+      () => orderTokenColor(orderLight + '.order-status.' + status, 'color'),
+      () => orderTokenColor(orderLight + '.order-status.' + status, 'background',
+        marketDeclaration(orderStyle(orderLight + '.order-card'), 'background')));
+    pair('Market order list dark badge ' + status,
+      () => orderTokenColor('.order-status.' + status, 'color'),
+      () => marketDeclaration(orderStyle('.order-status'), 'background'));
+  }
+  // Keyboard focus must remain distinguishable on both theme surfaces.
+  const orderFocusSelector = '.order-card:focus-visible, .retry-btn:focus-visible';
+  const orderLightFocusSelector = orderLight + '.order-card:focus-visible,\n' + orderLight + '.retry-btn:focus-visible';
+  const orderFocusValue = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(orderStyle(orderFocusSelector))?.[1]?.trim();
+  for (const mode of ['dark', 'light']) {
+    const prefix = mode === 'light' ? orderLight : '';
+    for (const surface of ['.order-list-page', '.order-card']) {
+      pair('Market order list ' + mode + ' focus / ' + surface,
+        () => {
+          if (mode === 'light') return orderTokenColor(orderLightFocusSelector, 'outline-color');
+          if (!orderFocusValue?.startsWith('var(--xc-token-')) throw Error('Order-list focus must use a generated token');
+          return resolveColor(orderFocusValue, [], marketGeneratedCss);
+        },
+        () => marketDeclaration(orderStyle(prefix + surface), 'background'), 3);
+    }
+  }
+  // Order page/card surfaces and inherited primary text use the registered light
+  // theme values. Explicitly audit the actual page and ordinary action text.
+  for (const mode of ['dark', 'light']) {
+    const prefix = mode === 'light' ? orderLight : '';
+    for (const surface of ['.order-list-page', '.order-card']) {
+      pair('Market order list ' + mode + ' primary text / ' + surface,
+        () => orderTokenColor(prefix + '.order-list-page', 'color'),
+        () => mode === 'light'
+          ? orderTokenColor(prefix + surface, 'background')
+          : marketDeclaration(orderStyle(prefix + surface), 'background'));
+    }
+  }
+  pair('Market order list light normal filter',
+    () => orderTokenColor(orderLight + '.filter-btn', 'color'),
+    () => orderTokenColor(orderLight + '.order-list-page', 'background'));
+  pair('Market order list light cancel action',
+    () => orderTokenColor(orderLight + '.btn-cancel,\n' + orderLight + '.btn-refund', 'color'),
+    () => orderTokenColor(orderLight + '.order-card', 'background'));
 }
 
-// The active filter and light status badges have translucent backgrounds.
-// Composite against the component's explicit page/card surface, not white by assumption.
-function orderTokenColor(selector, property, backdrop) {
-  const value = new RegExp('(?:^|;)\\s*' + property + '\\s*:\\s*([^;]+);').exec(orderStyle(selector))?.[1]?.trim();
-  if (!value?.startsWith('var(--xc-token-')) throw Error('Order-list style must use a generated token: ' + selector + ' ' + property);
-  return resolveColor(value, [], marketGeneratedCss, backdrop);
-}
-const orderLight = "html[data-workbench-theme='light'] ";
-for (const mode of ['dark', 'light']) {
-  const prefix = mode === 'light' ? orderLight : '';
-  for (const [selector, surface] of [
-    ['.err', '.order-list-page'],
-    ['.order-amount', '.order-card'],
-    ['.btn-refund', '.order-card'],
-  ]) {
-    pair('Market order list ' + mode + ' ' + selector,
-      () => orderTokenColor(prefix + selector, 'color'),
-      () => marketDeclaration(orderStyle(prefix + surface), 'background'));
-  }
-}
-pair('Market order list light active filter',
-  () => orderTokenColor(orderLight + '.filter-btn.active', 'color'),
-  () => orderTokenColor(orderLight + '.filter-btn.active', 'background',
-    marketDeclaration(orderStyle(orderLight + '.order-list-page'), 'background')));
-for (const status of ['paid', 'pending']) {
-  pair('Market order list light badge ' + status,
-    () => orderTokenColor(orderLight + '.order-status.' + status, 'color'),
-    () => orderTokenColor(orderLight + '.order-status.' + status, 'background',
-      marketDeclaration(orderStyle(orderLight + '.order-card'), 'background')));
-  pair('Market order list dark badge ' + status,
-    () => orderTokenColor('.order-status.' + status, 'color'),
-    () => marketDeclaration(orderStyle('.order-status'), 'background'));
-}
-// Keyboard focus must remain distinguishable on both theme surfaces.
-const orderFocusSelector = '.order-card:focus-visible, .retry-btn:focus-visible';
-const orderLightFocusSelector = orderLight + '.order-card:focus-visible,\n' + orderLight + '.retry-btn:focus-visible';
-const orderFocusValue = /(?:^|;)\s*outline\s*:\s*[\d.]+px\s+solid\s+([^;]+);/.exec(orderStyle(orderFocusSelector))?.[1]?.trim();
-for (const mode of ['dark', 'light']) {
-  const prefix = mode === 'light' ? orderLight : '';
-  for (const surface of ['.order-list-page', '.order-card']) {
-    pair('Market order list ' + mode + ' focus / ' + surface,
-      () => {
-        if (mode === 'light') return orderTokenColor(orderLightFocusSelector, 'outline-color');
-        if (!orderFocusValue?.startsWith('var(--xc-token-')) throw Error('Order-list focus must use a generated token');
-        return resolveColor(orderFocusValue, [], marketGeneratedCss);
-      },
-      () => marketDeclaration(orderStyle(prefix + surface), 'background'), 3);
-  }
-}
-// Order page/card surfaces and inherited primary text use the registered light
-// theme values. Explicitly audit the actual page and ordinary action text.
-for (const mode of ['dark', 'light']) {
-  const prefix = mode === 'light' ? orderLight : '';
-  for (const surface of ['.order-list-page', '.order-card']) {
-    pair('Market order list ' + mode + ' primary text / ' + surface,
-      () => orderTokenColor(prefix + '.order-list-page', 'color'),
-      () => mode === 'light'
-        ? orderTokenColor(prefix + surface, 'background')
-        : marketDeclaration(orderStyle(prefix + surface), 'background'));
-  }
-}
-pair('Market order list light normal filter',
-  () => orderTokenColor(orderLight + '.filter-btn', 'color'),
-  () => orderTokenColor(orderLight + '.order-list-page', 'background'));
-pair('Market order list light cancel action',
-  () => orderTokenColor(orderLight + '.btn-cancel,\n' + orderLight + '.btn-refund', 'color'),
-  () => orderTokenColor(orderLight + '.order-card', 'background'));
-
-console.log(JSON.stringify({ scope: 'static source pairs only (explicit alpha backgrounds included)', rows }, null, 2));
+console.log(JSON.stringify({ scope: marketSource ? 'desktop, Flutter and Market static source pairs' : 'desktop and Flutter static source pairs', rows }, null, 2));
 if (rows.some((row) => row.result !== 'PASS_STATIC_PAIR')) process.exitCode = 1;

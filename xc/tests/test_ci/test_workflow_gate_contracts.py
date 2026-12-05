@@ -2,9 +2,9 @@
 
 import os
 import re
+import shlex
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -13,61 +13,94 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml",
-        ".github/workflows/modstore-ci-backend-python.yml",
-    ],
-)
-def test_modstore_runs_original_gates_for_every_workflow_event(path):
-    workflow = yaml.safe_load((ROOT / path).read_text())
-    assert "CI_TEST_SCOPE" not in workflow["env"]
-    for event in ("pull_request", "push"):
-        assert "xc/mods_admin/_employees/**" in workflow[True][event]["paths"]
-    jobs = workflow["jobs"]
-    for name in ("release-gate", "modstore-backend-test", "java-payment-test"):
-        assert "if" not in jobs[name] and not jobs[name].get("continue-on-error", False)
-    assert "outputs" not in jobs["release-gate"]
-    release = next(
+CI_SOURCE = ROOT / "xc/.github/workflows/ci-cd.yml"
+
+
+def test_root_runtime_checks_run_the_host_archive_and_postgres_suites():
+    root = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
+    job = root["jobs"]["runtime-contracts"]
+    assert not job.get("if") and not job.get("continue-on-error")
+    directory = ROOT / job["defaults"]["run"]["working-directory"]
+    assert directory == ROOT / "xc"
+    steps = {step.get("name"): step for step in job["steps"]}
+    archive = steps["Verify product employee archives"]
+    assert not archive.get("if") and not archive.get("continue-on-error")
+    assert archive["env"]["PYTHONPATH"] == "packages/xcagi_common"
+    assert archive["run"] == "uv run --no-sync pytest -q packages/xcagi_common/tests"
+    assert (directory / "packages/xcagi_common/tests").is_dir()
+    postgres = steps["Verify PostgreSQL history and transactional recovery"]
+    assert not postgres.get("if") and not postgres.get("continue-on-error")
+    assert postgres["env"]["PGHOST"] == "127.0.0.1"
+    assert postgres["env"]["PGPORT"] == "${{ job.services.postgres.ports[5432] }}"
+    assert postgres["env"]["XCMAX_MIGRATION_TEST_ONLY"] == "1"
+    commands = postgres["run"]
+    assert commands.index("verify_pg_history_upgrade.py") < commands.index(
+        "uv run --no-sync pytest"
+    )
+    assert "XCAGI_TEST_AGENT_POSTGRES_URL=" in commands
+    assert 'XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"' in commands
+    selected = next(
+        line for line in commands.splitlines() if line.startswith("uv run --no-sync pytest -q ")
+    )
+    targets = [directory / path for path in selected.split()[5:]]
+    assert targets and all(path.exists() for path in targets)
+    for required in (
+        "tests/test_application/test_cross_module_execution_transactions.py",
+        "tests/test_db/test_agent_schema_concurrency.py",
+        "tests/test_db/test_finance_archive_postgres.py",
+    ):
+        test_file = directory / required
+        assert test_file.is_file() and any(
+            test_file == target or target in test_file.parents for target in targets
+        )
+
+
+def test_root_business_workflow_requires_the_original_junit(tmp_path):
+    job = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())["jobs"][
+        "runtime-contracts"
+    ]
+    step = next(
         step
-        for step in jobs["release-gate"]["steps"]
-        if step.get("name") == "Release gate subset (hard)"
-    )
-    assert "if" not in release
-    assert release["run"] == "python -m pytest -m release_gate -q --tb=short"
-    backend = jobs["modstore-backend-test"]["steps"]
-    coverage = next(
-        step for step in backend if step.get("name", "").startswith("Run tests with coverage")
-    )
-    assert "if" not in coverage and coverage["env"]["MODSTORE_PY_COVERAGE_FLOOR"] == "40"
-    assert coverage["run"].startswith(
-        "python -m pytest tests/ -v --cov=modman --cov=modstore_server"
-    )
-    assert "--cov-fail-under=${MODSTORE_PY_COVERAGE_FLOOR}" in coverage["run"]
-    archive = next(
-        step for step in backend if step.get("name") == "Test shared employee archive builds"
-    )
-    assert "if" not in archive
-    assert all(
-        "pr_test_scope.py" not in step.get("run", "")
-        for job in jobs.values()
         for step in job["steps"]
+        if step.get("name") == "Run business scenarios and verify receipts"
     )
+    assert not step.get("if") and not step.get("continue-on-error")
+    commands = step["run"].splitlines()
+    collect = next(
+        line for line in commands if "check_business_contract_evidence.py test-nodes" in line
+    )
+    execute = next(line for line in commands if "pytest" in line)
+    verify = next(
+        line for line in commands if "check_business_contract_evidence.py ci-gate" in line
+    )
+    assert commands.index(collect) < commands.index(execute) < commands.index(verify)
+    assert '"@$RUNNER_TEMP/business-nodes"' in execute
+    assert '--junitxml="$RUNNER_TEMP/business-evidence/full.xml"' in execute
+    assert '--source-sha "$GITHUB_SHA"' in verify and '--run-id "$GITHUB_RUN_ID"' in verify
+    assert '--run-attempt "$GITHUB_RUN_ATTEMPT"' in verify
+    prefix = "uv run --no-sync python "
+    assert verify.startswith(prefix)
+    result = subprocess.run(
+        ["bash", "-e", "-c", shlex.quote(sys.executable) + " " + verify.removeprefix(prefix)],
+        cwd=ROOT / job["defaults"]["run"]["working-directory"],
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_RUN_ID": "37",
+            "GITHUB_RUN_ATTEMPT": "2",
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1 and "no junit evidence" in result.stderr
+    assert not (tmp_path / "business-evidence/scenarios.json").exists()
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
-        (path, name)
-        for path in ("xc/.github/workflows/ci-cd.yml", ".github/workflows/fhd-ci-cd.yml")
-        for name in ("backend-test", "frontend-test")
-    ],
-)
+@pytest.fixture(scope="module", params=["backend-test", "frontend-test"])
 def gate(request):
-    path, name = request.param
-    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
-    job = jobs[name]
+    jobs = yaml.safe_load(CI_SOURCE.read_text())["jobs"]
+    job = jobs[request.param]
     assert job["if"] == "always()"
     return job["steps"][0]["run"]
 
@@ -95,13 +128,10 @@ def test_gate_accepts_complete_execution_or_explicit_irrelevance(gate):
     assert run_gate(gate, SHOULD_RUN="false", SKIP="true", SHARDS="skipped") == 0
 
 
-@pytest.mark.parametrize(
-    "path", ["xc/.github/workflows/ci-cd.yml", ".github/workflows/fhd-ci-cd.yml"]
-)
 @pytest.mark.parametrize("state", ["success", "failure", "cancelled", "skipped", "", "unknown"])
 @pytest.mark.parametrize("irrelevant", [False, True])
-def test_backend_gate_requires_joint_transaction_evidence(path, state, irrelevant):
-    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
+def test_backend_gate_requires_joint_transaction_evidence(state, irrelevant):
+    jobs = yaml.safe_load(CI_SOURCE.read_text())["jobs"]
     job = jobs["backend-test"]
     assert "agent-postgres-transactions" in job["needs"]
     prerequisite = job["steps"][0]
@@ -115,11 +145,8 @@ def test_backend_gate_requires_joint_transaction_evidence(path, state, irrelevan
     assert (run_gate(prerequisite["run"], **changes) == 0) == (state == "success")
 
 
-@pytest.mark.parametrize(
-    "path", ["xc/.github/workflows/ci-cd.yml", ".github/workflows/fhd-ci-cd.yml"]
-)
-def test_transaction_suite_paths_exist_in_the_tested_tree(path):
-    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
+def test_transaction_suite_paths_exist_in_the_tested_tree():
+    jobs = yaml.safe_load(CI_SOURCE.read_text())["jobs"]
     commands = "\n".join(
         step.get("run", "") for step in jobs["agent-postgres-transactions"]["steps"]
     )
@@ -133,11 +160,8 @@ def test_transaction_suite_paths_exist_in_the_tested_tree(path):
     assert not [name for name in sorted(paths) if not (ROOT / "xc" / name).is_file()]
 
 
-@pytest.mark.parametrize(
-    "path", ["xc/.github/workflows/ci-cd.yml", ".github/workflows/fhd-ci-cd.yml"]
-)
-def test_original_controls_are_blocking_and_share_the_candidate_identity(path):
-    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
+def test_original_controls_are_blocking_and_share_the_candidate_identity():
+    jobs = yaml.safe_load(CI_SOURCE.read_text())["jobs"]
     shard = jobs["backend-test-shard"]
     execution = next(
         step for step in shard["steps"] if "trusted_backend_controls.py run" in step.get("run", "")
@@ -209,7 +233,7 @@ def test_gate_rejects_incomplete_or_inconsistent_evidence(gate, changes):
 
 
 def test_parallel_work_keeps_cheap_guards_and_publish_dependencies():
-    jobs = yaml.safe_load((ROOT / ".github/workflows/fhd-ci-cd.yml").read_text())["jobs"]
+    jobs = yaml.safe_load(CI_SOURCE.read_text())["jobs"]
     prerequisites = {"guard-temp-scripts"}
     for name in (
         "backend-quality",
@@ -240,11 +264,8 @@ def test_parallel_work_keeps_cheap_guards_and_publish_dependencies():
         )
 
 
-@pytest.mark.parametrize(
-    "path", ["xc/.github/workflows/ci-cd.yml", ".github/workflows/fhd-ci-cd.yml"]
-)
-def test_pr_and_push_collection_and_aggregation_share_the_original_scope(path):
-    workflow = yaml.safe_load((ROOT / path).read_text())
+def test_pr_and_push_collection_and_aggregation_share_the_original_scope():
+    workflow = yaml.safe_load(CI_SOURCE.read_text())
     assert "github.event_name == 'pull_request'" in workflow["env"]["CI_TEST_SCOPE"]
     assert "github.event_name == 'push'" in workflow["env"]["CI_TEST_SCOPE"]
     assert "startsWith(github.ref, 'refs/heads/')" in workflow["env"]["CI_TEST_SCOPE"]
@@ -283,33 +304,51 @@ def test_pr_and_push_collection_and_aggregation_share_the_original_scope(path):
     )
 
 
-@pytest.mark.parametrize(
-    "path",
-    ["xc/.github/workflows/ci-mobile-flutter.yml", ".github/workflows/fhd-ci-mobile-flutter.yml"],
-)
-def test_both_mobile_platforms_use_the_same_scope_and_keep_builds(path):
-    workflow = yaml.safe_load((ROOT / path).read_text())
-    assert "github.event_name == 'pull_request'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "github.event_name == 'push'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "startsWith(github.ref, 'refs/heads/')" in workflow["env"]["CI_TEST_SCOPE"]
+def test_standalone_mobile_workflow_runs_the_full_flutter_suite_and_preserves_candidates():
+    path = ".github/workflows/fhd-ci-mobile-flutter.yml"
+    body = (ROOT / path).read_text()
+    workflow = yaml.load(body, Loader=yaml.BaseLoader)
+    assert workflow["permissions"] == {"contents": "read"}
+    for event in ("pull_request", "push"):
+        assert {path, "xc/mobile-flutter-poc/**", "xc/VERSION.md"} <= set(
+            workflow["on"][event]["paths"]
+        )
+    assert (
+        workflow["concurrency"]["cancel-in-progress"]
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+    assert "secrets." not in body
     jobs = workflow["jobs"]
-    for name in ("test-and-apk", "test-and-ios"):
-        steps = jobs[name]["steps"]
+    for name, runner in (
+        ("test-and-apk", "ubuntu-latest"),
+        ("test-and-ios", "macos-26"),
+        ("harmony-hap-candidate", "ubuntu-latest"),
+    ):
+        job = jobs[name]
+        assert job["runs-on"] == runner
+        assert job["defaults"]["run"]["working-directory"] == "xc/mobile-flutter-poc"
         checkout = next(
-            step for step in steps if step.get("uses", "").startswith("actions/checkout@")
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
         )
-        assert checkout["with"]["fetch-depth"] == "${{ github.event_name == 'push' && '0' || '2' }}"
-        binding = next(step for step in steps if "Bind the shared scope" in step.get("name", ""))
-        assert binding["if"] == "env.CI_TEST_SCOPE != ''"
-        commands = "\n".join(step.get("run", "") for step in steps)
+        assert checkout["with"]["persist-credentials"] == "false"
+        assert any(
+            step.get("uses", "").startswith("actions/upload-artifact@") for step in job["steps"]
+        )
+    for name in ("test-and-apk", "test-and-ios"):
+        commands = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
+        steps = {step.get("name"): step for step in jobs[name]["steps"]}
+        assert steps["Flutter pub get"]["id"] == "dependencies"
         assert (
-            'pr_test_scope.py create --source "$GITHUB_SHA" --head "$PR_HEAD_SHA" --output "$CI_TEST_SCOPE"'
-            in commands
+            "steps.dependencies.outcome == 'success'"
+            in steps["Test the complete Flutter suite"]["if"]
         )
-        assert 'pr_test_scope.py run-mobile --output "${RUNNER_TEMP}/mobile-scope"' in commands
-        assert "flutter test --no-pub" not in commands
+        assert "flutter test --no-pub --machine >" in commands
+        assert "pr_test_scope.py" not in commands
         assert "flutter build " in commands
+        assert "source-commit.txt" in commands and "SHA256SUMS" in commands
     assert any(step.get("run") == "flutter analyze" for step in jobs["test-and-apk"]["steps"])
+    assert "apksigner" in body and ":app:signingReport" in body
+    assert "flutter build ios --release --no-codesign" in body
 
 
 @pytest.mark.parametrize("guard", ["GUARD", "SSOT"])
@@ -321,41 +360,85 @@ def test_parallel_guard_must_pass_even_when_suite_is_irrelevant(gate, guard, sta
         changes.update(SHOULD_RUN="false", SKIP="true", SHARDS="skipped")
     assert run_gate(gate, **changes) != 0
 
-
 @pytest.mark.parametrize(
-    "path",
-    ["xc/.github/workflows/browser-runtime.yml", ".github/workflows/fhd-browser-runtime.yml"],
+    "count, rows, config, expected",
+    [
+        ("1", ["Signer #1 certificate SHA-256 digest: {digest}"], "debug", True),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", True),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3.1 Signer: certificate SHA-256 digest: {digest}",
+            ],
+            "debug",
+            True,
+        ),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {other}"], "debug", False),
+        ("2", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", False),
+        ("", ["V2 Signer: certificate SHA-256 digest: {digest}"], "debug", False),
+        ("1", [], "debug", False),
+        ("1", ["V2 Signer: public key SHA-256 digest: {digest}"], "debug", False),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3 Signer: certificate SHA-256 digest: {other}",
+            ],
+            "debug",
+            False,
+        ),
+        (
+            "1",
+            [
+                "Signer #1 certificate SHA-256 digest: {digest}",
+                "Signer #2 certificate SHA-256 digest: {digest}",
+            ],
+            "debug",
+            False,
+        ),
+        (
+            "1",
+            [
+                "V2 Signer: certificate SHA-256 digest: {digest}",
+                "V3 Signer: certificate SHA-256 digest: malformed",
+            ],
+            "debug",
+            False,
+        ),
+        ("1", ["V2 Signer: certificate SHA-256 digest: {digest}"], "release", False),
+    ],
 )
-@pytest.mark.parametrize(
-    "problem", [None, "missing-agent", "missing-computer", "skipped", "failure"]
-)
-def test_browser_gate_requires_both_real_adapters(tmp_path, path, problem):
-    jobs = yaml.safe_load((ROOT / path).read_text())["jobs"]
+def test_android_candidate_signer_requires_matching_debug_certificate(
+    tmp_path, count, rows, config, expected
+):
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/fhd-ci-mobile-flutter.yml").read_text()
+    )
     step = next(
         step
-        for step in jobs["browser-runtime-e2e"]["steps"]
-        if step.get("name") == "Reject missing, skipped or failing browser evidence"
+        for step in workflow["jobs"]["test-and-apk"]["steps"]
+        if step.get("name") == "Verify APK bytes and the generated test certificate"
     )
-    names = [
-        "test_form_receipt_upload_and_durable_download",
-        "test_context_isolation_between_runs",
-        "test_screenshot_masks_embedded_frame_rectangle[agent]",
-        "test_screenshot_masks_embedded_frame_rectangle[computer]",
-        "test_browser_executes_under_default_tool_worker_resource_limits",
-    ]
-    if problem and problem.startswith("missing-"):
-        names.remove(f"test_screenshot_masks_embedded_frame_rectangle[{problem[8:]}]")
-    suite = ET.Element("testsuite")
-    for name in names:
-        case = ET.SubElement(suite, "testcase", name=name)
-        if name.endswith("[computer]") and problem in {"skipped", "failure"}:
-            ET.SubElement(case, problem)
-    directory = tmp_path / "browser-runtime"
-    directory.mkdir()
-    ET.ElementTree(suite).write(directory / "results.xml")
+    assert not step.get("continue-on-error")
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in step["run"]
+    assert '"$apksigner" verify --verbose --print-certs "$apk"' in step["run"]
+    script = step["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    digest = "317fb6af3e999d03a2953e40833f7c5a4801bfe04ad1e3f5b0e4bfbd5fa196ba"
+    gradle_report = tmp_path / "gradle.txt"
+    apk_report = tmp_path / "signer.txt"
+    gradle_report.write_text(
+        f"Variant: release\nConfig: {config}\nSHA-256: "
+        + ":".join(digest[i:i + 2].upper() for i in range(0, 64, 2))
+        + "\n"
+    )
+    lines = [f"Number of signers: {count}"] if count else []
+    lines += [row.format(digest=digest, other="0" * 64) for row in rows]
+    apk_report.write_text("\n".join(lines) + "\n")
     result = subprocess.run(
-        [sys.executable, "-c", step["run"]],
-        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        [sys.executable, "-c", script, str(gradle_report), str(apk_report)],
         capture_output=True,
+        text=True,
     )
-    assert (result.returncode == 0) == (problem is None), result.stderr.decode()
+    assert (result.returncode == 0) is expected, result.stdout + result.stderr
+

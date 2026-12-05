@@ -42,6 +42,7 @@ def recover_abandoned_goal_verification(
     from app.application.agent_runtime.verification_budget import (
         JOB_KEY,
         VERIFIER_VERSION,
+        fence_time_observations,
         fold_runtime_time,
         record_runtime_time,
         time_budget_write,
@@ -213,6 +214,18 @@ def recover_abandoned_goal_verification(
             token_hashes={},
             close_reason=interrupted_code,
         )
+        if inventory:
+            message = (
+                "原独立核验资料已保留，将在原任务继续。"
+                if retryable
+                else "原核验资料已保留，原任务预算已耗尽。"
+            )
+        else:
+            message = (
+                "原业务回执已保留，独立核验将在原任务继续。"
+                if retryable
+                else "原业务回执已保留，独立核验的原任务预算已耗尽。"
+            )
         result = {
             **base_runtime_result(run.run_id),
             "execution_state": "blocked",
@@ -221,11 +234,7 @@ def recover_abandoned_goal_verification(
             "retryable": retryable,
             "resume_required": retryable,
             "error_code": interrupted_code,
-            "output": (
-                "原独立核验资料已保留，将在原任务继续。"
-                if retryable
-                else "原核验资料已保留，原任务预算已耗尽。"
-            ),
+            "output": message,
             **(
                 {"terminal_code": checkpoint["terminal_code"]}
                 if checkpoint.get("terminal_code")
@@ -258,6 +267,16 @@ def recover_abandoned_goal_verification(
             result["artifacts"] = [artifact.to_dict() for artifact in run.artifacts] + files
             if files:
                 result["output_artifacts"] = files
+            if run.metadata.get("subtask_contract"):
+                from app.application.agent_orchestrator.subtask_contracts import (
+                    validate_run_contract_output,
+                )
+                from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
+
+                try:
+                    validate_run_contract_output(run, {**run.final_output, "xiaox_result": result})
+                except SubtaskContractError as exc:
+                    raise XiaoxBindingError(exc.code, str(exc)) from exc
             result["session_messages"] = [{"role": "assistant", "content": result["output"]}]
             current["runtime_status"] = "completed"
             current["close_reason"] = "completed"
@@ -271,7 +290,9 @@ def recover_abandoned_goal_verification(
             return_queue_result(run, pending["request_key"], result)
         run.add_event(
             f"runtime.goal.{kind}.recovered",
-            "原核验执行者已退出，保留原输入与已结算证据",
+            "原核验执行者已退出，保留原输入与已结算证据"
+            if inventory
+            else "原核验执行者已退出，仅恢复核验",
             {
                 "job_id": checkpoint["job_id"],
                 "generation": current["generation"],
@@ -348,6 +369,8 @@ def recover_abandoned_goal_verification(
                 raise XiaoxBindingError("reconciliation_required", "原业务效果尚未核对，未恢复队列")
             publication_guard(db, current, current.metadata["xiaox_runtime"], credential_current)
             recover(current, current.metadata["xiaox_runtime"])
+            if not inventory and not fence_time_observations(db, current):
+                raise XiaoxBindingError("goal_verification_changed", "原活动时间证据已变化")
             if not store.repository.save_if_unchanged_in_session(db, current, previous):
                 raise XiaoxBindingError("binding_conflict", "原核验执行权已变化，未恢复队列")
             if current.metadata[job_key]["state"] in resumable_states:
@@ -355,6 +378,21 @@ def recover_abandoned_goal_verification(
                 requeue(current)
                 if not store.repository.save_if_unchanged_in_session(db, current, parked):
                     raise XiaoxBindingError("binding_conflict", "原核验队列已变化，恢复事务已回滚")
-    else:
+    elif inventory:
         store.update(run_id, recover, guard=publication_guard)
+    else:
+        previous = binding.run
+        current = copy.deepcopy(previous)
+        from app.db.models.agent import AgentRunRecord
+
+        with time_budget_write(run_id), store.repository.transaction() as db:
+            recover(current, current.metadata["xiaox_runtime"])
+            if not fence_time_observations(db, current):
+                raise XiaoxBindingError("goal_verification_changed", "原活动时间证据已变化")
+            db.query(AgentRunRecord).filter_by(run_id=run_id).update(
+                {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
+            )
+            store._validate_control(previous)
+            if not store.repository.save_if_unchanged_in_session(db, current, previous):
+                raise XiaoxBindingError("goal_verification_changed", "原核验检查点已变化")
     return True

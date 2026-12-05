@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.application.agent_orchestrator import AgentOrchestrator, set_agent_run_repository_for_tests
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_repository import (
     SQLAlchemyTaskExecutionRepository,
     set_task_execution_repository_for_tests,
@@ -244,7 +245,7 @@ def _retry_snapshot(setup, queue):
     run = setup.store.repository.get(setup.run.run_id)
     task = setup.store.repository.get_task(
         user_id=run.user_id,
-        task_id=setup.store.repository._run_task_id(run),
+        task_id=task_id_of_run(run),
         tenant_id=tenant_id_of_run(run),
     )
     execution = queue.get(run.run_id)

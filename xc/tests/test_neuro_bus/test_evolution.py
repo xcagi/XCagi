@@ -30,7 +30,6 @@ from app.domain.neuro.evolution.kb_retriever import (
     KBEntry,
     KBRetriever,
     KBSearchResult,
-    _cosine_similarity,
     _extract_search_text,
     get_kb_retriever,
     reset_kb_retriever,
@@ -48,6 +47,7 @@ from app.domain.neuro.evolution.runtime_self_fix import (
     get_runtime_self_fix,
     reset_runtime_self_fix,
 )
+from app.utils.vector_similarity import cosine_similarity
 
 # ============================================================================
 # 辅助函数测试
@@ -60,23 +60,23 @@ class TestCosineSimilarity:
     def test_identical_vectors_returns_one(self):
         """相同向量返回 1。"""
         v = [1.0, 2.0, 3.0]
-        assert _cosine_similarity(v, v) == pytest.approx(1.0)
+        assert cosine_similarity(v, v) == pytest.approx(1.0)
 
     def test_orthogonal_vectors_returns_zero(self):
         """正交向量返回 0。"""
-        assert _cosine_similarity([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
+        assert cosine_similarity([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
 
     def test_empty_vectors_returns_zero(self):
         """空向量返回 0。"""
-        assert _cosine_similarity([], []) == 0.0
+        assert cosine_similarity([], []) == 0.0
 
     def test_different_length_returns_zero(self):
         """不同长度返回 0。"""
-        assert _cosine_similarity([1.0], [1.0, 2.0]) == 0.0
+        assert cosine_similarity([1.0], [1.0, 2.0]) == 0.0
 
     def test_zero_norm_returns_zero(self):
         """零范数返回 0。"""
-        assert _cosine_similarity([0.0, 0.0], [1.0, 2.0]) == 0.0
+        assert cosine_similarity([0.0, 0.0], [1.0, 2.0]) == 0.0
 
 
 class TestExtractSearchText:

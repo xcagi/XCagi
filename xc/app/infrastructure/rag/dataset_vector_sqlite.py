@@ -16,6 +16,7 @@ from typing import Any, cast
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
+from app.utils.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ class DatasetVectorSQLiteIndex:
                 metadata = chunk.metadata or {}
                 embedding = _facade()._embedding_from_metadata(metadata)
                 chunk.score = (
-                    float(_facade()._cosine(query_vector, embedding)) if embedding else 0.0
+                    float(cosine_similarity(query_vector, embedding)) if embedding else 0.0
                 )
                 if not math.isfinite(chunk.score):
                     raise ValueError("Vector index contains a non-finite score; rebuild it")

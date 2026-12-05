@@ -125,7 +125,8 @@ def test_build_fails_before_toolchain_for_catalog_or_runner_drift(project, mutat
 
 def test_ci_resolves_the_catalog_filename_without_a_toolchain(tmp_path):
     workflow = yaml.load(
-        (ROOT / ".github/workflows/ci-mobile-flutter.yml").read_text(), Loader=yaml.BaseLoader
+        (ROOT.parent / ".github/workflows/fhd-ci-mobile-flutter.yml").read_text(),
+        Loader=yaml.BaseLoader,
     )
     job = workflow["jobs"]["harmony-hap-candidate"]
     assert "HAP_BASENAME" not in job["env"]

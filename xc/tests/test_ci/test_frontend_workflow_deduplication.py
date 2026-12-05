@@ -1,5 +1,6 @@
-"""The single frontend execution retains every previous gate and report."""
+"""Check the active web builds and the retained frontend gate implementations."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -7,17 +8,71 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.test_dev.test_publish_ci_workflows import publisher
-
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "xc/.github/workflows/ci-cd.yml"
 HYGIENE = ROOT / "xc/scripts/ci/check_repo_hygiene.sh"
 
 
-@pytest.fixture(params=[False, True])
-def pipeline(request):
-    content = publisher._render_fhd(SOURCE)[1] if request.param else SOURCE.read_text()
-    return yaml.safe_load(content)["jobs"]
+@pytest.fixture
+def pipeline():
+    return yaml.safe_load(SOURCE.read_text())["jobs"]
+
+
+@pytest.mark.parametrize("failing_script", ["", "tokens:check", "build:strict"])
+def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, failing_script):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
+    job = workflow["jobs"]["web-builds"]
+    assert not job.get("if") and not job.get("continue-on-error")
+    steps = [step for step in job["steps"] if "run" in step]
+    expected = [
+        ("xc/frontend", "ci"),
+        ("xc/frontend", "tokens:check"),
+        ("xc/frontend", "build:strict"),
+        ("xc/admin-console", "build"),
+        ("xc/sunbird-console", "build"),
+    ]
+    setup = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-node@")
+    )
+    assert setup["with"]["cache-dependency-path"] == "xc/frontend/package-lock.json"
+    assert (ROOT / setup["with"]["cache-dependency-path"]).is_file()
+    calls = tmp_path / "calls"
+    npm = tmp_path / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = run ]; then shift; fi\n'
+        'echo "$PWD $1" >> "$CALLS"\n'
+        'test "$1" != "$FAIL_SCRIPT"\n'
+    )
+    npm.chmod(0o755)
+    for step in steps:
+        assert not step.get("if") and not step.get("continue-on-error")
+        result = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            cwd=ROOT / step["working-directory"],
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "CALLS": str(calls),
+                "FAIL_SCRIPT": failing_script,
+            },
+            capture_output=True,
+        )
+        if result.returncode:
+            break
+    got = []
+    for line in calls.read_text().splitlines():
+        folder, script = line.rsplit(" ", 1)
+        got.append((str(Path(folder).relative_to(ROOT)), script))
+    if failing_script:
+        assert result.returncode != 0
+        expected = expected[: expected.index(("xc/frontend", failing_script)) + 1]
+    else:
+        assert result.returncode == 0
+    assert got == expected
+    for folder, script in got:
+        if script != "ci":
+            assert script in json.loads((ROOT / folder / "package.json").read_text())["scripts"]
 
 
 @pytest.mark.parametrize("name", ["vitest", "frontend-smoke"])
@@ -83,16 +138,6 @@ def test_suite_and_mock_run_once_while_real_e2e_and_hygiene_remain(pipeline):
         step for step in pipeline["frontend-e2e"]["steps"] if "test:e2e:p0" in step.get("run", "")
     ]
     assert len(owner) == 1 and owner[0]["env"]["E2E_VITE_MOCK_API"] == "1"
-    live = yaml.safe_load((ROOT / ".github/workflows/e2e-playwright-reusable.yml").read_text())[
-        "jobs"
-    ]["playwright"]
-    assert live["name"] == "Playwright P0"
-    assert not any("test:e2e:p0" in step.get("run", "") for step in live["steps"])
-    actual = next(
-        step for step in live["steps"] if step.get("run") == "bash ../scripts/dev/e2e-full.sh"
-    )
-    assert actual["env"]["E2E_FULL_STACK"] == "1"
-    assert "if" not in actual and not actual.get("continue-on-error", False)
     assert "npm run build:strict" in (ROOT / "xc/scripts/dev/e2e-full.sh").read_text()
 
 

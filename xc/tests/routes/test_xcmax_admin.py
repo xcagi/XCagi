@@ -958,9 +958,24 @@ class TestSyncPull:
 
 
 class TestSyncConflicts:
+    def test_requires_admin_before_read_or_resolution(self, client, monkeypatch):
+        monkeypatch.setattr(
+            "app.fastapi_routes.domains.misc.helpers._session_id_from_request", lambda request: None
+        )
+        with patch("app.db.xcmax_sync.SyncDb") as store:
+            assert client.get("/api/xcmax/sync/conflicts").status_code == 401
+            assert (
+                client.post(
+                    "/api/xcmax/sync/conflicts/7/resolve", json={"action": "skip"}
+                ).status_code
+                == 401
+            )
+            store.assert_not_called()
+
+    @pytest.mark.usefixtures("sync_admin_session")
     def test_list_conflicts_success(self, client: TestClient) -> None:
         with patch(
-            "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+            "app.db.xcmax_sync.SyncDb.list_conflicts",
             return_value=[{"id": 1}],
         ):
             resp = client.get("/api/xcmax/sync/conflicts")
@@ -968,62 +983,57 @@ class TestSyncConflicts:
         data = resp.json()
         assert data["count"] == 1
 
+    @pytest.mark.usefixtures("sync_admin_session")
     def test_list_conflicts_error(self, client: TestClient) -> None:
         with patch(
-            "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+            "app.db.xcmax_sync.SyncDb.list_conflicts",
             side_effect=ImportError("no module"),
         ):
             resp = client.get("/api/xcmax/sync/conflicts")
-        assert resp.status_code == 200
+        assert resp.status_code == 503
         data = resp.json()
-        assert data["count"] == 0
+        assert "count" not in data
 
 
 class TestResolveConflict:
-    def test_apply_action(self, client: TestClient) -> None:
-        mock_db = MagicMock()
+    @pytest.mark.usefixtures("sync_admin_session")
+    @pytest.mark.parametrize(
+        "action,receipt,expected",
+        [("apply", False, 409), ("apply", True, 200), ("skip", False, 200)],
+    )
+    def test_only_confirmed_or_explicitly_skipped_conflicts_resolve(
+        self, client, action, receipt, expected
+    ):
+        store = MagicMock()
+        store.get_conflict.return_value = {"id": 7, "entity_type": "im_message"}
+        store.resolve_conflict.return_value = True
         with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
+            patch("app.db.xcmax_sync.SyncDb", return_value=store),
             patch(
-                "app.domain.shared_services.admin_sync_service.fetch_inbox_row",
-                return_value={"entity_type": "test", "payload": {}},
-            ),
-            patch(
-                "app.application.xcmax_sync_app.entity_appliers",
-                return_value={},
+                "app.domain.shared_services.xcmax_sync_service.confirmed_local_receipt",
+                return_value=receipt,
             ),
         ):
-            resp = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "apply"},
-            )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["action"] == "apply"
-        mock_db.mark_inbox_applied.assert_called_once_with(1)
+            response = client.post("/api/xcmax/sync/conflicts/7/resolve", json={"action": action})
+        assert response.status_code == expected
+        if expected == 200:
+            store.resolve_conflict.assert_called_once_with(7, applied=action == "apply")
+        else:
+            store.resolve_conflict.assert_not_called()
 
-    def test_skip_action(self, client: TestClient) -> None:
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=MagicMock()),
-            patch(
-                "app.domain.shared_services.admin_sync_service.mark_inbox_skipped",
-            ),
-        ):
-            resp = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "skip"},
-            )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["action"] == "skip"
-
-    def test_error_returns_500(self, client: TestClient) -> None:
-        with patch("app.db.xcmax_sync.SyncDb", side_effect=RuntimeError("db error")):
-            resp = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "skip"},
-            )
-        assert resp.status_code == 500
+    @pytest.mark.usefixtures("sync_admin_session")
+    def test_missing_or_changed_conflict(self, client):
+        store = MagicMock()
+        with patch("app.db.xcmax_sync.SyncDb", return_value=store):
+            for row, expected in [(None, 404), ({"id": 7}, 409)]:
+                store.get_conflict.return_value = row
+                store.resolve_conflict.return_value = False
+                response = client.post(
+                    "/api/xcmax/sync/conflicts/7/resolve", json={"action": "skip"}
+                )
+                assert response.status_code == expected
+            response = client.post("/api/xcmax/sync/conflicts/7/resolve", json={})
+            assert response.status_code == 422
 
 
 # ---------------------------------------------------------------------------

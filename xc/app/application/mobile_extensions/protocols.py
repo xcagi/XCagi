@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager
 from datetime import datetime
@@ -139,7 +138,7 @@ class ApplyMarketProfileCall(Protocol):
 
 
 class ApprovalItemsCall(Protocol):
-    def __call__(self, limit: int = 100) -> list[dict[str, Any]]: ...
+    def __call__(self, user: object, limit: int = 100) -> list[dict[str, Any]]: ...
 
 
 class CachedDesktopRelayForAccountBindingCall(Protocol):
@@ -155,7 +154,7 @@ class CompactTextCall(Protocol):
 
 
 class EmployeeSsotPayloadCall(Protocol):
-    def __call__(self) -> dict[str, Any]: ...
+    def __call__(self, request: Request, user: MobilePrincipal) -> dict[str, Any]: ...
 
 
 class EnrichPairingPayloadCall(Protocol):
@@ -256,10 +255,6 @@ class MobileSessionMetaCall(Protocol):
     def __call__(self, request: Request) -> dict[str, Any]: ...
 
 
-class MobileSyncCirclePostsCall(Protocol):
-    async def __call__(self, user: object, *, limit: int = 50) -> list[dict[str, Any]]: ...
-
-
 class MobileSyncRuntimeContractCall(Protocol):
     def __call__(self) -> dict[str, Any]: ...
 
@@ -338,12 +333,6 @@ class RequireMobileAdminOrEnterpriseCall(Protocol):
     ) -> tuple[dict[str, Any], JSONResponse | None]: ...
 
 
-class SafeMobileSyncItemsCall(Protocol):
-    def __call__(
-        self, name: str, loader: Callable[[], list[dict[str, Any]]]
-    ) -> list[dict[str, Any]]: ...
-
-
 class SafeUserIdCall(Protocol):
     def __call__(self, user: object) -> int: ...
 
@@ -353,7 +342,7 @@ class SafeUserTextCall(Protocol):
 
 
 class ShipmentItemsCall(Protocol):
-    def __call__(self, limit: int = 100) -> list[dict[str, Any]]: ...
+    def __call__(self, user: object, limit: int = 100) -> list[dict[str, Any]]: ...
 
 
 class SseLineCall(Protocol):
@@ -388,10 +377,6 @@ class AddCommentCall(Protocol):
     def __call__(self, *, post_id: int, user_id: int, author_name: str, body: str) -> int: ...
 
 
-class ApplyInboxCall(Protocol):
-    def __call__(self, *, limit: int) -> dict[str, Any]: ...
-
-
 class AuthHeaderCall(Protocol):
     def __call__(self, token: str) -> str: ...
 
@@ -418,14 +403,6 @@ class DatabaseCall(Protocol):
 
 class DutyRosterCall(Protocol):
     def __call__(self) -> dict[str, Any]: ...
-
-
-class EmployeeSsotCall(Protocol):
-    def __call__(self, *, installed_ids: set[str]) -> dict[str, Any]: ...
-
-
-class EnsureSyncSchemaCall(Protocol):
-    def __call__(self, conn: sqlite3.Connection) -> None: ...
 
 
 class ExecuteEmployeeCall(Protocol):
@@ -494,10 +471,6 @@ class InstallModCall(Protocol):
     ) -> ModStoreInstallResult: ...
 
 
-class InstalledEmployeeIdsCall(Protocol):
-    def __call__(self) -> set[str]: ...
-
-
 class IsDesktopCall(Protocol):
     def __call__(self) -> bool: ...
 
@@ -511,7 +484,9 @@ class LatestMarketTokenCall(Protocol):
 
 
 class ListPostsCall(Protocol):
-    def __call__(self, *, user_id: int, limit: int = 50) -> list[dict[str, Any]]: ...
+    def __call__(
+        self, *, user_id: int, limit: int = 50, owned_only: bool = False
+    ) -> list[dict[str, Any]]: ...
 
 
 class LookupByShortcodeCall(Protocol):
@@ -588,10 +563,6 @@ class SetAccountIndustryCall(Protocol):
 
 class SyncCircleCall(Protocol):
     async def __call__(self) -> object: ...
-
-
-class SyncConnectionCall(Protocol):
-    def __call__(self) -> AbstractContextManager[sqlite3.Connection]: ...
 
 
 class SyncDatabaseCall(Protocol):

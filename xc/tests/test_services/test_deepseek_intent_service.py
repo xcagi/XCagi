@@ -29,6 +29,67 @@ from app.domain.shared_services.deepseek_intent_service import (
 )
 
 
+@pytest.mark.asyncio
+async def test_hybrid_turn_keeps_rule_cache_independent(monkeypatch):
+    from app.domain.shared_services import intent_service as rules
+    from app.utils.performance.cache_manager import LRUCache, LRUTTLCache
+
+    cache = LRUCache()
+    monkeypatch.setattr(rules, "_intent_cache", cache)
+    monkeypatch.setattr(ds, "_intent_recognition_cache", LRUTTLCache())
+    monkeypatch.setenv("FHD_INTENT_SEMANTIC_ENABLED", "0")
+    model = AsyncMock(
+        return_value={
+            "intent": "products",
+            "confidence": 1.0,
+            "slots": {"keyword": "本轮样品"},
+            "reasoning": "本轮备注",
+        }
+    )
+    monkeypatch.setattr(ds.get_llm_port(), "complete_structured", model)
+    message = "沿用前述信息"
+    result = await HybridIntentWithDeepSeek().recognize(
+        message, [{"role": "user", "content": "查看本轮样品"}]
+    )
+    assert result["deepseek_reasoning"] == "本轮备注"
+    model.assert_awaited_once()
+
+    rule = rules.recognize_intents(message)
+    assert "deepseek_reasoning" not in rule and rule["slots"] == {}
+    rule["intent_hints"].append("request-only")
+    rule["slots"]["keyword"] = "request-only"
+    replay = rules.recognize_intents(message)
+    assert "request-only" not in replay["intent_hints"] and replay["slots"] == {}
+    assert cache.stats.hits == 2
+
+
+def test_rule_customer_model_slots_read_the_current_tenant(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import session as db
+    from app.db.models import PurchaseUnit
+    from app.domain.context.current_request import owned_tenant_scope
+    from app.domain.shared_services import intent_service as rules
+    from app.utils.performance.cache_manager import LRUCache
+
+    monkeypatch.setenv("FHD_INTENT_SEMANTIC_ENABLED", "0")
+    monkeypatch.setattr(rules, "_intent_cache", LRUCache())
+    engine = create_engine("sqlite://")
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(db, "get_db", sessions)
+    try:
+        PurchaseUnit.__table__.create(engine)
+        with sessions.begin() as session:
+            session.add_all([PurchaseUnit(tenant_id=t, unit_name=f"样例客户{t}") for t in (1, 2)])
+        for tenant in (1, 2, 1):
+            with owned_tenant_scope(tenant):
+                result = rules.recognize_intents("样例客户的123")
+            assert result["slots"] == {"unit_name": f"样例客户{tenant}", "model_number": "123"}
+    finally:
+        engine.dispose()
+
+
 @_shared_scope_contextmanager
 def _shared_scope_case_0(rule):
     with (

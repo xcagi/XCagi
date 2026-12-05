@@ -416,23 +416,16 @@ def _initialize_databases_sync(app: FastAPI):
     database_url = resolve_effective_database_url(getattr(app.state.config, "DATABASE_URL", None))
     try:
         if is_sqlite_url(database_url):
-            initialize_databases()
-            try:
-                from app.db.init_db import ensure_sqlite_per_mod_database_copies
-                from app.infrastructure.mods.mod_manager import get_mod_manager
-
-                mm = get_mod_manager()
-                ids = [m.id for m in (mm.list_loaded_mods() or []) if getattr(m, "id", None)]
-                if not ids:
-                    ids = [m.id for m in mm.scan_mods() if getattr(m, "id", None)]
-                ensure_sqlite_per_mod_database_copies(ids)
-            except RECOVERABLE_ERRORS as mod_db_exc:
-                logger.warning("SQLite 按 Mod 拆分母库副本时跳过: %s", mod_db_exc)
+            initialize_databases(database_url=database_url)
             sqlite_file = sqlite_db_file_from_url(database_url)
             if sqlite_file:
                 init_template_tables(sqlite_file)
             else:
                 init_template_tables()
+        else:
+            from app.infrastructure.db.mod_database_url import require_reconciled_mod_databases
+
+            require_reconciled_mod_databases(database_url)
 
         engine = get_runtime_engine()
 
@@ -483,21 +476,6 @@ def _initialize_databases_sync(app: FastAPI):
             init_persona_tables(engine)
         except RECOVERABLE_ERRORS as persona_err:
             logger.warning("persona 表初始化失败（不影响主流程）: %s", persona_err)
-
-        if not is_sqlite_url(database_url):
-            try:
-                from app.db.ensure_mod_postgres import ensure_postgres_per_mod_databases
-                from app.infrastructure.mods.mod_manager import get_mod_manager
-
-                mm = get_mod_manager()
-                mod_ids = [m.id for m in (mm.list_loaded_mods() or []) if getattr(m, "id", None)]
-                if not mod_ids:
-                    mod_ids = [m.id for m in mm.scan_mods() if getattr(m, "id", None)]
-                created = ensure_postgres_per_mod_databases(mod_ids=mod_ids, migrate_new=True)
-                if created:
-                    logger.info("已自动创建并迁移 Mod 分库: %s", ", ".join(created))
-            except RECOVERABLE_ERRORS as mod_pg_exc:
-                logger.warning("PostgreSQL Mod 分库自检跳过: %s", mod_pg_exc)
 
         try:
             _run_ensure_ai_action_audit_table()

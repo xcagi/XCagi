@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol, cast
 
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.machine import TaskState
 
@@ -82,19 +83,12 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
     return "unknown", "needs_verification"
 
 
-def _task_id_of(run: AgentRun) -> str:
-    context = run.metadata.get("task_context")
-    if isinstance(context, dict):
-        return str(context.get("task_id") or run.run_id)
-    return run.run_id
-
-
 def _same_execution_run(run: AgentRun | None, execution: Any) -> bool:
     return run is not None and (
         run.run_id,
         run.user_id,
         tenant_id_of_run(run),
-        _task_id_of(run),
+        task_id_of_run(run),
     ) == (
         execution.run_id,
         execution.user_id,

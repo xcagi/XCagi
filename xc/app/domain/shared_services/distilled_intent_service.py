@@ -14,45 +14,13 @@ import os
 from collections.abc import Callable
 from typing import Any, ParamSpec, TypeVar
 
+from app.domain.shared_services.bert_intent_labels import INTENT_LABELS as DEFAULT_INTENT_LABELS
 from app.utils.distillation_paths import get_distillation_checkpoints_dir
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 CHECKPOINT_DIR = get_distillation_checkpoints_dir()
-
-DEFAULT_INTENT_LABELS = [
-    "shipment_generate",
-    "customers",
-    "products",
-    "shipments",
-    "wechat_send",
-    "print_label",
-    "upload_file",
-    "materials",
-    "shipment_template",
-    "template_extract",
-    "business_docking",
-    "template_preview",
-    "shipment_records",
-    "wechat",
-    "printer_list",
-    "settings",
-    "tools_table",
-    "other_tools",
-    "ai_ecosystem",
-    "excel_decompose",
-    "show_images",
-    "show_videos",
-    "greet",
-    "goodbye",
-    "help",
-    "negation",
-    "customer_export",
-    "customer_edit",
-    "customer_supplement",
-    "unk",
-]
 
 
 _ModelParams = ParamSpec("_ModelParams")

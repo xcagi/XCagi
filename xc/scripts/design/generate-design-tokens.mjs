@@ -1,5 +1,6 @@
 // Dependency-free design token generator. Run from any directory.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 function render(c) {
  const keb=s=>s.replace(/[._]/g,"-"),camel=s=>s.split(/[._-]/).map((x,i)=>i?x[0].toUpperCase()+x.slice(1):x).join("");
  const ref=/^\{([a-z0-9_.-]+)\}$/;
@@ -27,11 +28,14 @@ const contract = JSON.parse(read('config/mobile_design_tokens.json'));
 const result = render(contract);
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length && args[0] !== '--check')) throw Error('Usage: node generate-design-tokens.mjs [--check]');
-for (const [path,content] of Object.entries({'frontend/src/styles/design-tokens.generated.css':result.css,'mobile-flutter-poc/lib/src/theme/design_tokens.generated.dart':result.dart,'../成都修茈科技有限公司/MODstore_deploy/market/src/design-tokens.generated.css':result.market})) {
-  if (args[0] === '--check') {
-    if (read(path) !== content) throw Error('Design token drift: '+path);
-  } else writeFileSync(new URL(path,root),content,'utf8');
+const check = args[0] === '--check';
+function emit(path, content) {
+  if (check) {
+    if (readFileSync(path, 'utf8') !== content) throw Error('Design token drift: ' + path);
+  } else writeFileSync(path, content, 'utf8');
 }
+emit(new URL('frontend/src/styles/design-tokens.generated.css', root), result.css);
+emit(new URL('mobile-flutter-poc/lib/src/theme/design_tokens.generated.dart', root), result.dart);
 const sources = {enterprise:'frontend/src/styles/tokens.css',office_base:'frontend/src/styles/css/base.css',office:'frontend/src/styles/css/office-theme.css',professional:'frontend/src/styles/variables.css'};
 for(const [profile,path] of Object.entries(sources)){
  const s=read(path);
@@ -43,28 +47,35 @@ for(const [profile,path] of Object.entries(sources)){
   if(!value.includes('var('))throw Error('Unregistered theme literal: '+path+': '+name);
  }
 }
-const marketTokenSource=read('../成都修茈科技有限公司/MODstore_deploy/market/src/tokens.css');
-const marketStyleSource=read('../成都修茈科技有限公司/MODstore_deploy/market/src/style.css');
-if(!marketTokenSource.includes("@import './design-tokens.generated.css';"))throw Error('Market token import missing');
-for(const [profile,obj] of Object.entries(contract.platform_overrides.market.profiles)){
- for(const key of Object.keys(obj)){
-  const name='--xc-token-market-'+profile.replaceAll('_','-')+'-'+key;
-  if(!(marketTokenSource+'\n'+marketStyleSource).includes('var('+name+')'))throw Error('Unused Market token: '+name);
- }
-}
-for(const [,name,value] of marketTokenSource.matchAll(/^[ \t]*(--[\w-]+):\s*([^;{}]+);/gm)){
- if(!value.includes('var('))throw Error('Unregistered Market theme literal: '+name);
-}
-const marketDeclarations=marketStyleSource.replace(/\/\*[\s\S]*?\*\//g,'').match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g);
-if(marketDeclarations)throw Error('Unregistered Market global color: '+marketDeclarations[0]);
-
 const elementMappings = [["--el-color-primary","--xc-color-primary","--wb-accent-primary"],["--el-color-success","--xc-color-success","--wb-status-success"],["--el-color-warning","--xc-color-warning","--wb-status-warning"],["--el-color-danger","--xc-color-danger","--wb-status-danger"],["--el-text-color-primary","--xc-color-text","--wb-text-primary"],["--el-bg-color","--xc-color-surface","--wb-surface-elevated"],["--el-color-primary-light-9","--xc-color-primary-soft","--wb-accent-soft"]];
 const desktopElements = read('frontend/src/styles/tokens.css');
-for(const [elementName,desktopRef,marketRef] of elementMappings){
- if(!desktopElements.includes(elementName+': var('+desktopRef+')'))throw Error('Desktop Element Plus mapping missing: '+elementName);
- if(!marketTokenSource.includes(elementName+': var('+marketRef+')'))throw Error('Market Element Plus mapping missing: '+elementName);
+for (const [name, desktopRef] of elementMappings) {
+  if (!desktopElements.includes(name + ': var(' + desktopRef + ')')) throw Error('Desktop Element Plus mapping missing: ' + name);
 }
 
+// External MODstore builds supply their own source directory and retain their full checks.
+const marketSource = process.env.XCAGI_MARKET_SRC;
+if (marketSource) {
+  emit(resolve(marketSource, 'design-tokens.generated.css'), result.market);
+  const marketTokenSource=readFileSync(resolve(marketSource, 'tokens.css'), 'utf8');
+  const marketStyleSource=readFileSync(resolve(marketSource, 'style.css'), 'utf8');
+  if(!marketTokenSource.includes("@import './design-tokens.generated.css';"))throw Error('Market token import missing');
+  for(const [profile,obj] of Object.entries(contract.platform_overrides.market.profiles)){
+   for(const key of Object.keys(obj)){
+    const name='--xc-token-market-'+profile.replaceAll('_','-')+'-'+key;
+    if(!(marketTokenSource+'\n'+marketStyleSource).includes('var('+name+')'))throw Error('Unused Market token: '+name);
+   }
+  }
+  for(const [,name,value] of marketTokenSource.matchAll(/^[ \t]*(--[\w-]+):\s*([^;{}]+);/gm)){
+   if(!value.includes('var('))throw Error('Unregistered Market theme literal: '+name);
+  }
+  const marketDeclarations=marketStyleSource.replace(/\/\*[\s\S]*?\*\//g,'').match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g);
+  if(marketDeclarations)throw Error('Unregistered Market global color: '+marketDeclarations[0]);
+
+  for (const [name, , marketRef] of elementMappings) {
+    if (!marketTokenSource.includes(name + ': var(' + marketRef + ')')) throw Error('Market Element Plus mapping missing: ' + name);
+  }
+}
 /* Keep completed migrations from regressing. This is a scoped gate, not a
  * claim that all existing legacy components are tokenized. */
 const migratedDesktopStyles = [
@@ -98,4 +109,5 @@ for (const path of migratedDesktopStyles) {
   if (violations.length) throw Error('Design token consumption violation: ' + path + ': ' + violations.join(', '));
 }
 
-console.log('All three generated design-token outputs, desktop/Market aliases and migrated desktop styles verified');
+console.log('Verified desktop CSS, Flutter tokens, desktop aliases and migrated styles.');
+if (marketSource) console.log('Verified external Market CSS and aliases.');

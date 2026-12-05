@@ -1,0 +1,62 @@
+name: Upgrade and rollback evidence
+run-name: Upgrade rollback evidence ${{ inputs.release_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact 40-character release SHA exercised in production and on controlled real devices
+        required: true
+        type: string
+      claims_sha256:
+        description: SHA256 of the UTF-8 JSON stored in the ROLLBACK_CLAIMS_JSON repository secret
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: xc
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Register rollback claims without certifying physical acceptance
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          CLAIMS_SHA256: ${{ inputs.claims_sha256 }}
+          EVIDENCE_JSON: ${{ secrets.ROLLBACK_CLAIMS_JSON }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$RELEASE_SHA" HEAD
+          [[ "$CLAIMS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          umask 077
+          trap 'rm -f "${RUNNER_TEMP}/upgrade-rollback-raw.json"' EXIT
+          printf '%s' "$EVIDENCE_JSON" > "${RUNNER_TEMP}/upgrade-rollback-raw.json"
+          test "$(sha256sum "${RUNNER_TEMP}/upgrade-rollback-raw.json" | cut -d' ' -f1)" = "$CLAIMS_SHA256"
+          python scripts/release/verify_upgrade_rollback_evidence.py \
+            --evidence "${RUNNER_TEMP}/upgrade-rollback-raw.json" \
+            --release-sha "$RELEASE_SHA" \
+            --register-claims \
+            --output "${RUNNER_TEMP}/upgrade-rollback-verification.json"
+      - name: Upload verification summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-upgrade-rollback-evidence
+          path: ${{ runner.temp }}/upgrade-rollback-verification.json
+          retention-days: 120
+          if-no-files-found: error

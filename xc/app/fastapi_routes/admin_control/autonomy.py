@@ -44,7 +44,7 @@ class AutonomyAdmin:
         gate = self._gate(request)
         if gate is not None:
             return gate
-        from app.application.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
+        from app.domain.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
         from app.domain.autonomy.operating_metrics import evaluate_autonomy_window
 
         items = list_autonomy_audit(
@@ -165,7 +165,7 @@ class AutonomyAdmin:
             operating_metrics_windows,
         )
         from app.application.autonomy.approval_center import list_pending_actions
-        from app.application.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
+        from app.domain.autonomy.audit_log import list_autonomy_audit, summarize_autonomy_audit
         from app.application.ops_closure_status import build_ops_closure_status
         from app.fastapi_routes.xcmax_admin import _self_maintenance_local_or_proxy
 

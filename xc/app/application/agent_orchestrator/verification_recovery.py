@@ -27,7 +27,8 @@ from app.application.agent_orchestrator.runtime_context import (
     RuntimeContextOwnershipError,
 )
 from app.application.agent_orchestrator.task_background import task_execution_context
-from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution, _task_id_of
+from app.application.agent_orchestrator.task_context import task_id_of_run
+from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.application.agent_orchestrator.verification_integrity import verified_execution_frontier
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled
@@ -136,7 +137,7 @@ def _stopped_queue_proof(
     if (
         execution is None
         or (execution.run_id, execution.task_id, execution.user_id, execution.tenant_id)
-        != (run.run_id, _task_id_of(run), run.user_id, tenant_id_of_run(run))
+        != (run.run_id, task_id_of_run(run), run.user_id, tenant_id_of_run(run))
         or execution.state
         not in ({"unknown", "failed", "blocked"} if allow_parked else {"unknown", "failed"})
         or (not allow_parked and execution.last_error_code != "needs_verification")

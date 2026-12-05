@@ -19,9 +19,7 @@ from app.application.mobile_extensions.protocols import (
     ApplyMarketProfileCall,
     CompactTextCall,
     DutyRosterCall,
-    EmployeeSsotCall,
     EnrichWorkflowEmployeesCall,
-    InstalledEmployeeIdsCall,
     LoadAdminDutyRecordsCall,
     MobileModItemsCall,
     ModManagerCall,
@@ -51,8 +49,6 @@ class EmployeeCatalogPorts:
     admin_employee_items: AdminEmployeeItemsCall
     admin_duty_mod_item: AdminDutyModItemCall
     mobile_mod_items: MobileModItemsCall
-    installed_employee_ids: InstalledEmployeeIdsCall
-    employee_ssot: EmployeeSsotCall
 
 
 class EmployeeCatalog:
@@ -378,15 +374,3 @@ class EmployeeCatalog:
             return profiles
 
         self._ai_circle_employee_profiles = _ai_circle_employee_profiles
-
-        def _employee_ssot_payload() -> dict[str, Any]:
-            """管理端 6 部门上岗 + 企业端 4 部门上架/未上架，自动派生自 SSOT。"""
-
-            installed: set[str] = set()
-            try:
-                installed = ports.installed_employee_ids()
-            except RECOVERABLE_ERRORS as exc:
-                logger.warning("mobile employee-ssot: 读取已安装 employee_pack 失败: %s", exc)
-            return ports.employee_ssot(installed_ids=installed)
-
-        self._employee_ssot_payload = _employee_ssot_payload

@@ -297,9 +297,9 @@ def test_mobile_home(mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch)
     assert r.status_code == 200
 
 
-def test_mobile_sync_status(mobile_client: TestClient) -> None:
+def test_mobile_sync_status_requires_a_persisted_account(mobile_client: TestClient) -> None:
     r = mobile_client.get("/sync/status")
-    assert r.status_code == 200
+    assert r.status_code == 403
 
 
 def test_mobile_platform_shell(mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

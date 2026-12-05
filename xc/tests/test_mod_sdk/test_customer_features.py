@@ -189,7 +189,7 @@ def test_shared_runtime_conversion_routes_are_all_guarded(monkeypatch, tmp_path)
 
     path = (
         Path(__file__).resolve().parents[2]
-        / "XCAGI/mods/attendance-industry/backend/attendance_routes.py"
+        / "mods/attendance-industry/backend/attendance_routes.py"
     )
     spec = importlib.util.spec_from_file_location("custom_conversion_routes_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -233,7 +233,7 @@ def test_shared_runtime_conversion_routes_are_all_guarded(monkeypatch, tmp_path)
 @pytest.mark.parametrize(
     "relative_path",
     [
-        "XCAGI/mods/attendance-industry/backend/attendance_routes.py",
+        "mods/attendance-industry/backend/attendance_routes.py",
         "mods/industry/taiyangniao-pro/backend/attendance_routes.py",
         "mods/industry/taiyangniao-pro/backend/attendance_routes.py",
     ],

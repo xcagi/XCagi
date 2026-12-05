@@ -25,3 +25,6 @@ ios/Flutter/ephemeral/
 
 # OS noise
 .DS_Store
+
+# Materialized from the Android launcher icon at build time.
+/ohos/AppScope/resources/base/media/app_icon.png

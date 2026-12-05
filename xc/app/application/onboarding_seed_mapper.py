@@ -53,7 +53,7 @@ def _resolve_mod_dir(mod_id: str) -> Path | None:
     fallback 到 xc/XCAGI/mods（导出副本，平铺）。
 
     与 app/infrastructure/mods/mod_manager.py 双份 mods 查找一致；
-    attendance-industry 等已迁移至 XCAGI/mods/ 的包由此 fallback 找到。
+    历史平铺安装目录中的包由此 fallback 找到。
     """
     fhd_root = Path(__file__).resolve().parents[2]
     for candidate in (fhd_root / "mods", fhd_root / "XCAGI" / "mods"):

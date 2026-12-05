@@ -134,7 +134,7 @@ def test_only_access_token_repair_requires_the_column_after_a_ddl_failure(monkey
         init_db.ensure_sessions_market_refresh_token_column(engine)
 
 
-def test_mod_seed_copies_preserve_existing_content_and_use_first_seed(monkeypatch, tmp_path):
+def test_seed_is_shared_across_mod_contexts_and_preserved_after_restart(monkeypatch, tmp_path):
     work = tmp_path / "work"
     seeds = [tmp_path / "first", tmp_path / "second"]
     for directory, value in zip(seeds, (1, 2), strict=True):
@@ -146,66 +146,20 @@ def test_mod_seed_copies_preserve_existing_content_and_use_first_seed(monkeypatc
     monkeypatch.setattr(init_db, "_iter_seed_dirs", lambda: [str(path) for path in seeds])
 
     init_db.initialize_databases(["products.db"])
-    init_db.ensure_sqlite_per_mod_database_copies(["alpha", "beta", "alpha"], ["products.db"])
-    token = set_request_active_mod_id("alpha")
-    try:
-        active_path = Path(init_db.get_db_path())
-        assert active_path.name == "products__alpha.db"
-        with sqlite3.connect(active_path) as connection:
-            connection.execute("UPDATE seed SET value = 9")
-    finally:
-        reset_request_active_mod_id(token)
-    init_db.initialize_databases(["products.db"])
-    init_db.ensure_sqlite_per_mod_database_copies(["alpha", "beta"], ["products.db"])
-    for filename, expected in (
-        ("products.db", 1),
-        ("products__alpha.db", 9),
-        ("products__beta.db", 1),
-    ):
-        with sqlite3.connect(work / filename) as connection:
-            assert connection.execute("SELECT value FROM seed").fetchall() == [(expected,)]
-
-
-@pytest.mark.parametrize(
-    "factory",
-    [list, tuple, lambda names: (name for name in names)],
-    ids=["list", "tuple", "generator"],
-)
-def test_mod_seed_copies_are_identical_for_each_input_type(monkeypatch, tmp_path, factory):
-    monkeypatch.setattr(init_db, "get_app_data_dir", lambda: str(tmp_path))
-    for name in ("products.db", "orders.db"):
-        with sqlite3.connect(tmp_path / name) as connection:
-            connection.execute("CREATE TABLE seed (value INTEGER)")
-            connection.execute("INSERT INTO seed VALUES (7)")
-
-    init_db.ensure_sqlite_per_mod_database_copies(
-        ["alpha", "beta"], factory(("products.db", "orders.db"))
-    )
-
-    for mod in ("alpha", "beta"):
-        for name in ("products", "orders"):
-            path = tmp_path / f"{name}__{mod}.db"
-            assert path.is_file()
-            with sqlite3.connect(path) as connection:
-                assert connection.execute("SELECT value FROM seed").fetchall() == [(7,)]
-
-
-def test_mod_seed_copies_skip_missing_source_for_every_mod(monkeypatch, tmp_path):
-    monkeypatch.setattr(init_db, "get_app_data_dir", lambda: str(tmp_path))
-    with sqlite3.connect(tmp_path / "products.db") as connection:
-        connection.execute("CREATE TABLE seed (value INTEGER)")
-        connection.execute("INSERT INTO seed VALUES (7)")
-
-    init_db.ensure_sqlite_per_mod_database_copies(
-        ["alpha", "beta"], (name for name in ("products.db", "missing.db"))
-    )
-
-    for mod in ("alpha", "beta"):
-        path = tmp_path / f"products__{mod}.db"
-        assert path.is_file()
-        with sqlite3.connect(path) as connection:
-            assert connection.execute("SELECT value FROM seed").fetchall() == [(7,)]
-        assert not (tmp_path / f"missing__{mod}.db").exists()
+    for mod, expected, updated in (("alpha", 1, 9), ("beta", 9, 12)):
+        token = set_request_active_mod_id(mod)
+        try:
+            active_path = Path(init_db.get_db_path())
+            assert active_path == work / "products.db"
+            with sqlite3.connect(active_path) as connection:
+                assert connection.execute("SELECT value FROM seed").fetchall() == [(expected,)]
+                connection.execute("UPDATE seed SET value = ?", (updated,))
+        finally:
+            reset_request_active_mod_id(token)
+        init_db.initialize_databases(["products.db"])
+    assert sorted(work.iterdir()) == [work / "products.db"]
+    with sqlite3.connect(work / "products.db") as connection:
+        assert connection.execute("SELECT value FROM seed").fetchall() == [(12,)]
 
 
 class _PostgresSequenceOnSQLite:

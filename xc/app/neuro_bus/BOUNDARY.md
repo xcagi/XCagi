@@ -19,8 +19,8 @@
 
 编排叙事以**稳定入口 + 契约测试**为准，不以文件数为准。
 
-## debt19 orchestration surface
+## 与宿主任务执行的衔接
 
-- agent_registry / agent_dispatcher
-- orchestration_saga
-- capability_router
+NeuroBus 通过领域事件和命令触发业务处理。通用智能任务使用
+`app.application.agent_runtime` 和 `app.application.agent_orchestrator`
+的能力目录、SQL 队列与恢复机制。

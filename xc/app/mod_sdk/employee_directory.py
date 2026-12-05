@@ -195,6 +195,14 @@ def visible_employee_directory(request: Any, *, include_admin: bool) -> list[dic
     ]
 
 
+def employee_ssot_for_request(request: Any, *, include_admin: bool) -> dict[str, Any]:
+    from app.mod_sdk.employee_ssot import derive_employee_ssot
+
+    employees = visible_employee_directory(request, include_admin=include_admin)
+    payload = derive_employee_ssot(installed_ids={row["pack_id"] for row in employees})
+    return scope_employee_ssot(payload, employees, include_admin=include_admin)
+
+
 def scope_employee_ssot(
     payload: dict[str, Any], employees: list[dict[str, Any]], *, include_admin: bool
 ) -> dict[str, Any]:
@@ -243,4 +251,9 @@ def scope_employee_ssot(
     return payload
 
 
-__all__ = ["build_employee_directory", "visible_employee_directory", "scope_employee_ssot"]
+__all__ = [
+    "build_employee_directory",
+    "visible_employee_directory",
+    "scope_employee_ssot",
+    "employee_ssot_for_request",
+]

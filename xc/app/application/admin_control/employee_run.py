@@ -282,7 +282,7 @@ def _save_child_receipt(service: AgentOrchestrator, run: AgentRun, previous: Age
     from app.application.agent_orchestrator.resume_transaction import unresolved_effects
     from app.application.agent_orchestrator.run_audit_scope import project_child_results
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.agent_orchestrator.task_execution_models import _task_id_of
+    from app.application.agent_orchestrator.task_context import task_id_of_run
     from app.application.agent_orchestrator.task_models import tenant_id_of_run
     from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord, AgentTaskExecutionRecord
     from app.domain.task_lifecycle.adapters import canonical_execution_state, canonicalize
@@ -367,7 +367,7 @@ def _save_child_receipt(service: AgentOrchestrator, run: AgentRun, previous: Age
             and (
                 (child_execution.task_id, child_execution.user_id, child_execution.tenant_id)
                 != (
-                    _task_id_of(child),
+                    task_id_of_run(child),
                     child.user_id,
                     tenant_id_of_run(child),
                 )

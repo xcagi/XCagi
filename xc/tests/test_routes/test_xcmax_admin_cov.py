@@ -1282,40 +1282,7 @@ class TestSyncEndpoints:
         assert result["success"] is True
         assert "apply_result" in result
 
-    def test_sync_resolve_conflict_apply_action(self, client: TestClient):
-        """Lines 1797: action='apply' → fetch_inbox_row + applier called."""
-        mock_db = MagicMock()
-        mock_applier = MagicMock()
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch(
-                "app.domain.shared_services.admin_sync_service.fetch_inbox_row",
-                return_value={"entity_type": "product", "id": 1},
-            ),
-            patch(
-                "app.application.xcmax_sync_app.entity_appliers",
-                return_value={"product": mock_applier},
-            ),
-        ):
-            resp = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "apply"},
-            )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["success"] is True
-        assert body["action"] == "apply"
 
-    def test_sync_resolve_conflict_skip_action(self, client: TestClient):
-        """Lines 1807-1810: action='skip' → mark_inbox_skipped called."""
-        with patch("app.domain.shared_services.admin_sync_service.mark_inbox_skipped") as mock_skip:
-            resp = client.post(
-                "/api/xcmax/sync/conflicts/5/resolve",
-                json={"action": "skip"},
-            )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["action"] == "skip"
 
 
 # ---------------------------------------------------------------------------

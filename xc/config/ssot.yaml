@@ -29,13 +29,11 @@ domains:
   - name: ci-workflows
     owner: ci
     enabled: true
-    ssot: xc/.github/workflows/
-    derived:
-      - .github/workflows/
-    mode: generate
-    # publish 脚本无 --check 模式；check = 只读 header 检查（ci_workflows.py）
+    ssot: .github/workflows/
+    derived: []
+    mode: verify
     check: python scripts/dev/ssot_plugins/ci_workflows.py check
-    sync: python scripts/dev/publish_ci_workflows_to_root.py
+    sync: null
 
   - name: coverage
     owner: qa
@@ -55,6 +53,7 @@ domains:
     enabled: true
     ssot: xc/VERSION.md
     derived:
+      - xc/Dockerfile#version
       - xc/pyproject.toml#[project]version
       - xc/XCAGI/pyproject.toml#[project]version
       - xc/frontend/package.json#version
@@ -113,22 +112,13 @@ domains:
       - xc/config/industry_presets.json
       - xc/config/industry_baseline.json
       - xc/config/industry_mod_aliases.json
-      - xc/app/application/account_tier_derivation.py
+      - xc/app/domain/app_pure/account_tier_derivation.py
       - xc/frontend/src/api/auth.ts
       - xc/frontend/src/api/modelPayment.ts
       - xc/frontend/src/views/RegisterView.vue
       - xc/frontend/src/views/AdminEntitlementsView.vue
-      - 成都修茈科技有限公司/MODstore_deploy/modstore_server/data/commerce_terms.generated.json
-      - 成都修茈科技有限公司/MODstore_deploy/java_payment_service/src/main/resources/commerce_terms.generated.json
-      - 成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md
-      - 成都修茈科技有限公司/MODstore_deploy/docs/developer/01-quickstart.md
-      - 成都修茈科技有限公司/MODstore_deploy/docs/developer/02-authentication.md
-      - 成都修茈科技有限公司/MODstore_deploy/docs/developer/05-sdk-examples.md
-      - 成都修茈科技有限公司/MODstore_deploy/docs/developer/08-key-export-desktop.md
-      - 成都修茈科技有限公司/MODstore_deploy/market/src/views/developer/DeveloperTokensPanel.vue
-      - 成都修茈科技有限公司/MODstore_deploy/market/src/views/developer/DeveloperDocsPanel.vue
     mode: lint
-    check: python scripts/dev/ssot_plugins/account_system.py check
+    check: python scripts/dev/ssot_plugins/account_system.py check --host-only
     sync: null
 
   - name: public-site
@@ -204,34 +194,27 @@ domains:
   - name: employee-roster
     owner: hr-platform
     enabled: true
-    # 员工/部门花名册 SSOT；生成器在仓库根 scripts/dev/（非 xc/scripts/）。
-    # check 脚本以 Path(__file__) 自解析路径，cwd=FHD 时用 ../ 引用即可。
     ssot: xc/config/duty_roster.json
     derived:
-      - 成都修茈科技有限公司/MODstore_deploy/modstore_server/duty_roster.py
       - xc/app/mod_sdk/duty_roster.py
       - xc/frontend/src/domain/yuangonDutyRoster.ts
-      - 成都修茈科技有限公司/MODstore_deploy/market/src/domain/yuangonDutyRoster.ts
       - xc/app/infrastructure/mods/catalog_visibility.py
       - xc/frontend/src/constants/enterpriseWorkflowEstablishment.ts
       - xc/mobile-flutter-poc/lib/src/data/duty_roster_ssot.dart
     mode: sync
-    check: python ../scripts/dev/sync_duty_roster.py --check
-    sync: python ../scripts/dev/sync_duty_roster.py --generate
+    check: python scripts/dev/sync_duty_roster.py --check
+    sync: python scripts/dev/sync_duty_roster.py --generate
 
   - name: db-schema
     owner: backend
     enabled: true
-    # DB schema：alembic 为唯一演进真相源；ensure_* 仅允许回填 ORM 已声明列（冻结守卫）。
-    # 此处 check = 纯 stdlib 结构守卫（单 head / 无悬挂 down_revision）。
-    # ORM-parity（alembic upgrade head == models）由 fhd-alembic-ssot.yml 的
-    # ssot-parity-sqlite job 阻断；PG parity 见 SCHEMA_DIALECT_NOTES（方言假阳性）。
+    # 在临时 SQLite 实例上跑完整迁移并与宿主模型比对。
     ssot: xc/alembic/versions/
     derived:
       - xc/app/db/
       - xc/scripts/dev/verify_pg_history_upgrade.py
     mode: verify
-    check: python ../scripts/guard_alembic_single_head.py
+    check: python scripts/dev/check_schema_drift.py
     sync: null
 
   - name: service-topology

@@ -27,6 +27,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     validate_runtime_goal,
 )
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled
+from app.domain.task_lifecycle.goal_review_models import goal_json_text, unique_goal_json
 from app.domain.task_lifecycle.plan_selection import CandidateSet
 
 KEY = "plan_candidate_review"
@@ -196,8 +197,6 @@ def _stage(
 
 
 def _parse_response(raw: dict[str, Any], schema: type[_Contract]) -> dict[str, Any]:
-    from app.application.agent_runtime.goal_verifier import _review_json_text, _unique_json_object
-
     items = raw.get("output")
     if raw.get("status") != "completed" or not isinstance(items, list) or not items:
         raise _Blocked("plan_review_response_incomplete")
@@ -218,7 +217,7 @@ def _parse_response(raw: dict[str, Any], schema: type[_Contract]) -> dict[str, A
                 ):
                     raise _Blocked("plan_review_output_invalid")
                 text += part["text"]
-    decoded = json.loads(_review_json_text(text), object_pairs_hook=_unique_json_object)
+    decoded = json.loads(goal_json_text(text), object_pairs_hook=unique_goal_json)
     return schema.model_validate(decoded).model_dump(mode="json")
 
 

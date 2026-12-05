@@ -28,8 +28,8 @@ class ThreadSafeLRUCache:
             if entry is None:
                 self._misses += 1
                 return None
-            ts, value = entry
-            if time.time() - ts > self._ttl_seconds:
+            expires_at, value = entry
+            if time.time() >= expires_at:
                 del self._data[key]
                 self._evictions += 1
                 self._misses += 1
@@ -38,10 +38,10 @@ class ThreadSafeLRUCache:
             self._hits += 1
             return value
 
-    def set(self, key: str, value: Any) -> None:
+    def set(self, key: str, value: Any, *, ttl: float | None = None) -> None:
         with self._lock:
             now = time.time()
-            expired = [k for k, (ts, _) in self._data.items() if now - ts > self._ttl_seconds]
+            expired = [k for k, (expires_at, _) in self._data.items() if now >= expires_at]
             for k in expired:
                 del self._data[k]
                 self._evictions += 1
@@ -50,7 +50,7 @@ class ThreadSafeLRUCache:
             while len(self._data) >= self._max_size:
                 self._data.popitem(last=False)
                 self._evictions += 1
-            self._data[key] = (now, value)
+            self._data[key] = (now + (self._ttl_seconds if ttl is None else ttl), value)
 
     def delete(self, key: str) -> bool:
         with self._lock:

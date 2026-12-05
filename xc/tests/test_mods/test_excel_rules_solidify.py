@@ -30,7 +30,7 @@ MAPPER_VENDOR = FHD_ROOT / "mods/_employees/excel-rules-map-employee/backend/ven
 SUNBIRD_DIR = FHD_ROOT / "tests/fixtures/synthetic_attendance"
 SUNBIRD_TEMPLATE = SUNBIRD_DIR / "synthetic-attendance-template.xlsx"
 SUNBIRD_SOURCE = SUNBIRD_DIR / "synthetic-dingtalk-source.xlsx"
-SUNBIRD_VENDOR = FHD_ROOT / "XCAGI/mods/attendance-industry/backend"
+SUNBIRD_VENDOR = FHD_ROOT / "mods/attendance-industry/backend"
 
 
 def _load_pkg():
@@ -490,10 +490,7 @@ def test_solidify_reproduces_sunbird_conversion(tmp_path: Path) -> None:
     # 4) mock LLM「生成」桥接脚本：调太阳鸟真实算子转 records（验证窄接口契约
     #    足以无损承载太阳鸟转化；真 LLM 场景由宿主环境执行同一循环）
     bridge_script = f"""```python
-import sys
-
 def produce_records(source_workbook: dict, rules: dict) -> list[dict]:
-    sys.path.insert(0, {str(SUNBIRD_VENDOR)!r})
     from attendance_engine.convert import _aggregate_employee_records, _filter_records_to_template_roster
     from attendance_engine.mapper import build_template_profiles
     from attendance_engine.parser import parse_attendance_workbook

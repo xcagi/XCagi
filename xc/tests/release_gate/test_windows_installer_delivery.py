@@ -13,7 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.dev.mods_ssot import EXPORT_ONLY_MODS, EXPORT_ROOT, find_source_dir
+from scripts.dev.mods_ssot import find_source_dir
 
 
 def test_enterprise_bundle_covers_required_host_bridges():
@@ -25,9 +25,6 @@ def test_enterprise_bundle_covers_required_host_bridges():
 
 
 def _mod_manifest_exists(mod_id: str) -> bool:
-    """双路径解析：编辑源 SSOT 优先；EXPORT_ONLY mod 落在运行时副本 SSOT。"""
-    if mod_id in EXPORT_ONLY_MODS:
-        return (EXPORT_ROOT / mod_id / "manifest.json").is_file()
     return find_source_dir(mod_id) is not None
 
 
@@ -165,9 +162,12 @@ def test_stable_lane_still_requires_signing():
 
 
 def test_branch_backend_runtime_candidate_builds_without_release_privileges():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/windows-backend-runtime.yml").read_text())
+    workflow = yaml.safe_load(
+        (ROOT.parent / ".github/workflows/fhd-windows-backend-runtime.yml").read_text()
+    )
     trigger = workflow.get("on", workflow.get(True))
-    assert set(trigger) == {"pull_request"}
+    assert set(trigger) == {"pull_request", "push", "workflow_dispatch"}
+    assert trigger["push"] == {"branches": ["main"], "paths": trigger["pull_request"]["paths"]}
     assert "xc/pyproject.toml" in trigger["pull_request"]["paths"]
     assert "xc/scripts/package/xcagi_backend.spec" in trigger["pull_request"]["paths"]
     assert workflow["permissions"] == {"contents": "read"}
@@ -181,7 +181,14 @@ def test_branch_backend_runtime_candidate_builds_without_release_privileges():
     assert "source_sha = (git rev-parse HEAD).Trim()" in runs
     assert "installer_tested = $false; published = $false" in runs
     assert "secrets." not in yaml.safe_dump(workflow)
-    assert "build-installer.ps1" not in runs
+    assert "build-installer.ps1 -Version $version -ProductSku enterprise -SkipBackend" in runs
+    assert "Get-AuthenticodeSignature" in runs and "$signature.Status -ne 'NotSigned'" in runs
+    assert "$installer.VersionInfo.ProductVersion" in runs and "Get-FileHash" in runs
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    assert "'--publish', 'never'" in (ROOT / "scripts/package/build-installer.ps1").read_text()
+    assert (
+        workflow["jobs"]["frozen-backend-runtime"]["defaults"]["run"]["working-directory"] == "xc"
+    )
 
 
 def test_retired_customer_workflow_cannot_checkout_old_sources(tmp_path):

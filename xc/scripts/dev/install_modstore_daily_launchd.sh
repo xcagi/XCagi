@@ -112,7 +112,10 @@ if [[ "${MODSTORE_DAILY_SKIP_RUNTIME_SYNC:-0}" != "1" ]]; then
     "${MODSTORE_DEPLOY_ROOT}/" "${RUNTIME_DEPLOY_ROOT}/"
   log "同步共享 packages → ${RUNTIME_PACKAGES_ROOT}"
   mkdir -p "${RUNTIME_PACKAGES_ROOT}"
-  rsync -a --delete "${XCMAX_ROOT}/packages/" "${RUNTIME_PACKAGES_ROOT}/"
+  if [[ -d "${XCMAX_ROOT}/packages" ]]; then
+    rsync -a --delete --exclude xcagi_common "${XCMAX_ROOT}/packages/" "${RUNTIME_PACKAGES_ROOT}/"
+  fi
+  rsync -a --delete "${FHD_ROOT}/packages/xcagi_common/" "${RUNTIME_PACKAGES_ROOT}/xcagi_common/"
   log "同步元工定义 → ${RUNTIME_YUANGON_ROOT}"
   mkdir -p "${RUNTIME_YUANGON_ROOT}"
   rsync -a --delete "${XCMAX_ROOT}/成都修茈科技有限公司/yuangon/" "${RUNTIME_YUANGON_ROOT}/"

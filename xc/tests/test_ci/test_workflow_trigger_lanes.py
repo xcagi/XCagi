@@ -1,7 +1,7 @@
-"""Protect PR deduplication without dropping main, tag, or scheduled evidence."""
+"""Exercise active XCagi triggers and local acceptance contracts retained with the product."""
 
-import ast
 import os
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -10,68 +10,163 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.test_dev.test_publish_ci_workflows import publisher
-
 ROOT = Path(__file__).resolve().parents[3]
-DUPLICATE_SOURCES = (
-    "xc/.github/workflows/ci-mobile-flutter.yml",
-    "xc/.github/workflows/ci-mobile-android-smoke.yml",
-    "成都修茈科技有限公司/MODstore_deploy/.github/workflows/market-e2e.yml",
-    ".github/workflows/retort-engine.yml",
+
+
+def workflow(source):
+    return yaml.load((ROOT / source).read_text(), Loader=yaml.BaseLoader)
+
+
+def test_root_engineering_checks_cover_every_pr_and_main_push():
+    doc = workflow(".github/workflows/engineering-checks.yml")
+    assert doc["on"] == {
+        "pull_request": "",
+        "push": {"branches": ["main"]},
+        "workflow_dispatch": "",
+    }
+    assert doc["permissions"] == {"contents": "read"}
+    for name in ("source-of-truth", "runtime-contracts", "web-builds"):
+        job = doc["jobs"][name]
+        assert not job.get("if") and not job.get("continue-on-error")
+        checkout = job["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] == "false"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"skipped": "1"},
+        {"errors": "1"},
+        {"failures": "1"},
+        {"tests": "0"},
+        {"name": "another-sha"},
+    ],
 )
-PR_LANES = DUPLICATE_SOURCES + (
-    ".github/workflows/gitleaks.yml",
-    ".github/workflows/fhd-alembic-ssot.yml",
-    ".github/workflows/dr-resilience-ci.yml",
-    ".github/workflows/guard-guards.yml",
-    ".github/workflows/media-assets.yml",
-    ".github/workflows/e2e.yml",
-    "xc/.github/workflows/release-gate-ci.yml",
-    "xc/.github/workflows/slo-promql-tests.yml",
-    "xc/.github/workflows/changelog-gate.yml",
-    "xc/.github/workflows/mac-control-contract.yml",
-    "成都修茈科技有限公司/.github/workflows/ci-runtime-artifacts-guard.yml",
+def test_root_neurobus_workflow_requires_an_executed_same_commit_receipt(tmp_path, change):
+    job = workflow(".github/workflows/engineering-checks.yml")["jobs"]["runtime-contracts"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    gate = steps["Verify NeuroBus delivery and recovery on Redis"]
+    assert gate["env"]["XCAGI_NEUROBUS_TEST_REDIS_URL"].endswith(
+        "${{ job.services.redis.ports[6379] }}/15"
+    )
+    assert not gate.get("continue-on-error") and not gate.get("if")
+    report = tmp_path / "neurobus-redis-results.xml"
+    receipt = steps["Preserve the Redis test receipt"]
+    assert receipt["if"] == "always()" and receipt["with"]["if-no-files-found"] == "error"
+    assert receipt["with"]["path"] == "${{ runner.temp }}/" + report.name
+    sha = "a" * 40
+    node = ET.Element("testsuites")
+    attributes = {"tests": "30", "skipped": "0", "errors": "0", "failures": "0", "name": sha}
+    ET.SubElement(node, "testsuite", {**attributes, **change})
+    ET.ElementTree(node).write(report)
+    verifier = gate["run"].rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON")[0]
+    result = subprocess.run(
+        [sys.executable, "-c", verifier],
+        env={**os.environ, "GITHUB_SHA": sha, "RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+    )
+    assert (result.returncode == 0) == (not change)
+
+
+def test_changelog_cancels_only_earlier_runs_of_the_same_pr():
+    from scripts.dev.push_preflight import product_patterns
+
+    source = ".github/workflows/fhd-changelog-gate.yml"
+    doc = workflow(source)
+    assert set(doc["on"]) == {"pull_request"}
+    assert doc["on"]["pull_request"]["paths"] == product_patterns((ROOT / source).read_text())
+    assert doc["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    step = doc["jobs"]["changelog"]["steps"][-1]
+    assert step["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
+    assert step["working-directory"] == "xc"
+    assert step["run"] == 'python scripts/dev/push_preflight.py --base "$BASE_SHA"'
+    assert not step.get("if") and not step.get("continue-on-error")
+
+
+@pytest.mark.parametrize(
+    "source,job_name,extra_input",
+    [
+        ("fhd-release-convergence-readback.yml", "readback", "product_version"),
+        ("fhd-upgrade-rollback-evidence.yml", "verify", "claims_sha256"),
+    ],
 )
+def test_root_release_evidence_uses_explicit_main_dispatch(tmp_path, source, job_name, extra_input):
+    doc = workflow(f".github/workflows/{source}")
+    assert set(doc["on"]) == {"workflow_dispatch"}
+    inputs = doc["on"]["workflow_dispatch"]["inputs"]
+    for name in ("release_sha", extra_input):
+        assert inputs[name]["required"] == "true" and inputs[name]["type"] == "string"
+    assert doc["permissions"] == {"contents": "read"}
+    job = doc["jobs"][job_name]
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    bound = [
+        step
+        for step in job["steps"]
+        if step.get("env", {}).get("RELEASE_SHA") == "${{ inputs.release_sha }}"
+    ]
+    assert len(bound) == 1
+    # Neither workflow may fetch evidence for an invalid SHA. No network tools are on PATH.
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", bound[0]["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "ADMIN_TOKEN": "test",
+            "RELEASE_SHA": "invalid",
+            "PRODUCT_VERSION": "1.0.0",
+            "CLAIMS_SHA256": "a" * 64,
+        },
+        capture_output=True,
+    )
+    assert result.returncode == 1
+    assert not list(tmp_path.iterdir())
+    uploads = [
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert len(uploads) == 1
+    assert uploads[0]["if"] == "always()" and uploads[0]["with"]["if-no-files-found"] == "error"
 
 
-def workflow(source, published=True):
-    path = ROOT / source
-    render = None
-    if source.startswith("xc/"):
-        render = publisher._render_fhd
-    elif source.startswith("成都修茈科技有限公司/MODstore_deploy/"):
-        render = publisher._render_mod
-    elif source.startswith("成都修茈科技有限公司/"):
-        render = publisher._render_corp
-    name, text = render(path) if published and render else (path.name, path.read_text())
-    return name, yaml.load(text, Loader=yaml.BaseLoader)
-
-
-@pytest.mark.parametrize("source", DUPLICATE_SOURCES)
-@pytest.mark.parametrize("published", [False, True])
-def test_feature_push_is_removed_while_pr_main_and_tag_evidence_remain(source, published):
-    _, doc = workflow(source, published)
+@pytest.mark.parametrize(
+    "source",
+    [
+        "xc/.github/workflows/ci-mobile-android-smoke.yml",
+        ".github/workflows/fhd-ci-mobile-flutter.yml",
+    ],
+)
+def test_retained_mobile_workflow_inputs_and_trigger_lanes(source):
+    doc = workflow(source)
     events = doc["on"]
     assert set(events["push"]["branches"]) == {"main", "develop", "master"}
     assert events["push"]["tags"] == ["**"]
     assert not events["pull_request"].get("branches")
     assert events["pull_request"]["paths"] == events["push"]["paths"]
+    assert "workflow_dispatch" in events
+    if source.endswith("/ci-mobile-android-smoke.yml"):
+        assert (
+            events["schedule"]
+            and "xc/scripts/ci/android_smoke.sh" in events["pull_request"]["paths"]
+        )
 
 
-@pytest.mark.parametrize("source", DUPLICATE_SOURCES)
-def test_ci_source_and_published_workflow_changes_both_run_the_component(source):
-    name, doc = workflow(source)
-    paths = doc["on"]["pull_request"]["paths"]
-    assert source in paths
-    assert f".github/workflows/{name}" in paths
-    if source != ".github/workflows/retort-engine.yml":
-        assert "scripts/dev/publish_ci_workflows_to_root.py" in paths
-
-
-@pytest.mark.parametrize("source", PR_LANES)
-@pytest.mark.parametrize("published", [False, True])
-def test_only_superseded_runs_of_the_same_pr_are_cancelled(source, published):
-    _, doc = workflow(source, published)
+@pytest.mark.parametrize(
+    "source",
+    [
+        ".github/workflows/fhd-ci-mobile-flutter.yml",
+        "xc/.github/workflows/ci-mobile-android-smoke.yml",
+        "xc/.github/workflows/release-gate-ci.yml",
+        "xc/.github/workflows/slo-promql-tests.yml",
+        "xc/.github/workflows/mac-control-contract.yml",
+    ],
+)
+def test_retained_pr_workflows_cancel_only_superseded_runs(source):
+    doc = workflow(source)
     assert "pull_request" in doc["on"]
     assert doc["concurrency"] == {
         "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
@@ -79,9 +174,8 @@ def test_only_superseded_runs_of_the_same_pr_are_cancelled(source, published):
     }
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_ai_review_keeps_pr_and_manual_run_groups_separate(published):
-    _, doc = workflow("xc/.github/workflows/ai-review.yml", published)
+def test_ai_review_keeps_pr_and_manual_run_groups_separate():
+    doc = workflow("xc/.github/workflows/ai-review.yml")
     assert set(doc["on"]) == {"pull_request", "workflow_dispatch"}
     assert doc["concurrency"] == {
         "group": (
@@ -94,14 +188,9 @@ def test_ai_review_keeps_pr_and_manual_run_groups_separate(published):
     assert doc["permissions"] == {"contents": "read", "pull-requests": "write"}
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_real_model_secrets_require_an_exact_protected_main_revision(published):
+def test_real_model_secrets_require_an_exact_protected_main_revision():
     source = "xc/.github/workflows/task-holdout-real-model.yml"
-    name, doc = workflow(source, published)
-    if published:
-        assert (ROOT / ".github/workflows" / name).read_text() == publisher._render_fhd(
-            ROOT / source
-        )[1]
+    doc = workflow(source)
     assert set(doc["on"]) == {"push", "workflow_dispatch"}
     assert doc["on"]["push"] == {"branches": ["main"]}
     inputs = doc["on"]["workflow_dispatch"]["inputs"]
@@ -144,9 +233,8 @@ def test_real_model_secrets_require_an_exact_protected_main_revision(published):
     )
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_protected_real_model_workflow_keeps_the_original_holdout_gate(published):
-    _, doc = workflow("xc/.github/workflows/task-holdout-real-model.yml", published)
+def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
+    doc = workflow("xc/.github/workflows/task-holdout-real-model.yml")
     job = doc["jobs"]["original-model-holdout"]
     assert job["timeout-minutes"] == "140"
     assert {key: value for key, value in job["env"].items() if key.startswith("TASK_")} == {
@@ -170,41 +258,8 @@ def test_protected_real_model_workflow_keeps_the_original_holdout_gate(published
     assert steps["Upload raw receipts even on failures"]["if"] == "always()"
 
 
-def test_global_secret_gate_and_scheduled_mobile_acceptance_remain():
-    _, secrets = workflow(".github/workflows/gitleaks.yml")
-    assert "paths" not in secrets["on"]["pull_request"]
-    assert "gitleaks" in secrets["jobs"]
-    _, android = workflow(DUPLICATE_SOURCES[1])
-    assert android["on"]["schedule"]
-    assert "workflow_dispatch" in android["on"]
-    assert "xc/scripts/ci/android_smoke.sh" in android["on"]["pull_request"]["paths"]
-    _, flutter = workflow(DUPLICATE_SOURCES[0])
-    assert "workflow_dispatch" in flutter["on"]
-    _, retort = workflow(DUPLICATE_SOURCES[3])
-    assert "xc/packages/xcagi_langgraph_*/**" in retort["on"]["pull_request"]["paths"]
-
-
-def test_real_browser_gate_covers_its_reusable_workflow_and_python_inputs():
-    _, doc = workflow(".github/workflows/e2e.yml")
-    events = doc["on"]
-    assert events["push"]["paths"] == events["pull_request"]["paths"]
-    assert {
-        ".github/workflows/e2e.yml",
-        ".github/workflows/e2e-playwright-reusable.yml",
-        "xc/scripts/dev/e2e-full.sh",
-        "xc/scripts/dev/e2e_supervise.py",
-        "xc/scripts/dev/check_requirements_lock.py",
-        "xc/requirements-server-api.txt",
-        "xc/ops/deploy/requirements*.txt",
-        "xc/uv.lock",
-        "xc/pyproject.toml",
-        "xc/packages/xcagi_langgraph_*/**",
-    } <= set(events["pull_request"]["paths"])
-    assert events["schedule"] and "workflow_dispatch" in events
-
-
 def test_runtime_contract_keeps_native_and_scheduled_coverage():
-    _, doc = workflow("xc/.github/workflows/mac-control-contract.yml")
+    doc = workflow("xc/.github/workflows/mac-control-contract.yml")
     steps = doc["jobs"]["classify"]["steps"]
     assert steps[0]["with"]["fetch-depth"] == "1"
     assert steps[1]["env"] == {
@@ -242,7 +297,7 @@ def test_runtime_contract_keeps_native_and_scheduled_coverage():
     ],
 )
 def test_native_business_replay_requires_executed_original_scenarios(tmp_path, fault):
-    _, doc = workflow("xc/.github/workflows/mac-control-contract.yml")
+    doc = workflow("xc/.github/workflows/mac-control-contract.yml")
     steps = doc["jobs"]["runtime-contract"]["steps"]
     run = next(
         step
@@ -284,29 +339,6 @@ def test_native_business_replay_requires_executed_original_scenarios(tmp_path, f
         "real promptfoo uses the approved model through the official SRT proxy",
         "real promptfoo uses the approved model inside native SRT",
     ]
-    # Parse the original test without importing or executing its native fixtures.
-    source = ROOT / (
-        "成都修茈科技有限公司/MODstore_deploy/tests/test_workflow_training_replay_capture.py"
-    )
-    parameters = {
-        "test_production_freezes_original_source_and_oracle_before_delivery": "reference_change",
-        "test_frozen_training_snapshot_still_rejects_changed_business_input": "capture_state",
-    }
-    for test_name, parameter in parameters.items():
-        original = next(
-            node
-            for node in ast.parse(source.read_text()).body
-            if isinstance(node, ast.FunctionDef) and node.name == test_name
-        )
-        marker = next(
-            node
-            for node in original.decorator_list
-            if isinstance(node, ast.Call) and ast.unparse(node.func) == "pytest.mark.parametrize"
-        )
-        assert ast.literal_eval(marker.args[0]) == parameter
-        assert {f"{test_name}[{state}]" for state in ast.literal_eval(marker.args[1])} == {
-            name for name in required if name.startswith(test_name + "[")
-        }
     suites = {
         name: ET.Element("testsuite")
         for name in ("native-business-replay.xml", "native-trainer.xml")
@@ -341,86 +373,3 @@ def test_native_business_replay_requires_executed_original_scenarios(tmp_path, f
         text=True,
     )
     assert (result.returncode == 0) == (fault is None), result.stdout + result.stderr
-
-
-def test_modstore_full_suite_keeps_native_replays_on_a_supported_host():
-    _, doc = workflow(
-        "成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml"
-    )
-    job = doc["jobs"]["modstore-backend-test"]
-    assert job["runs-on"] == "ubuntu-22.04"
-    install = next(
-        step
-        for step in job["steps"]
-        if step.get("name") == "Install the pinned experiment evaluator"
-    )
-    assert "bubblewrap socat ripgrep" in install["run"]
-    assert "PROMPTFOO_SANDBOX_ENTRY=" in install["run"]
-    tests = next(
-        step for step in job["steps"] if step.get("name", "").startswith("Run tests with coverage")
-    )
-    assert "python -m pytest tests/ -v" in tests["run"]
-    assert "--ignore" not in tests["run"] and " -m " not in tests["run"].replace(
-        "python -m ", "python "
-    )
-
-
-@pytest.mark.parametrize(
-    "changed_path,fetchable,expected",
-    [
-        ("docs/runtime.md", True, "false"),
-        ("xc/scripts/autonomy/runtime_tools/worker.mjs", True, "true"),
-        ("docs/runtime.md", False, "true"),
-    ],
-)
-def test_runtime_selection_fetches_exact_revisions_from_a_shallow_checkout(
-    tmp_path, changed_path, fetchable, expected
-):
-    origin = tmp_path / "origin"
-    origin.mkdir()
-
-    def git(*args, cwd=origin):
-        return subprocess.run(
-            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
-        ).stdout.strip()
-
-    git("init", "-q")
-    git("config", "user.name", "CI fixture")
-    git("config", "user.email", "ci@example.invalid")
-    classifier = origin / "scripts/dev/change_classifier.py"
-    classifier.parent.mkdir(parents=True)
-    classifier.write_text((ROOT / "scripts/dev/change_classifier.py").read_text())
-    (origin / "xc").mkdir()
-    (origin / "xc/README.md").write_text("fixture\n")
-    changed = origin / changed_path
-    changed.parent.mkdir(parents=True, exist_ok=True)
-    changed.write_text("before\n")
-    git("add", ".")
-    git("commit", "-qm", "base")
-    base = git("rev-parse", "HEAD")
-    changed.write_text("after\n")
-    git("add", ".")
-    git("commit", "-qm", "head")
-    head = git("rev-parse", "HEAD")
-    checkout = tmp_path / "checkout"
-    git("clone", "-q", "--depth=1", origin.as_uri(), str(checkout))
-    missing_base = subprocess.run(
-        ["git", "cat-file", "-e", base], cwd=checkout, capture_output=True
-    )
-    assert missing_base.returncode != 0
-    _, doc = workflow("xc/.github/workflows/mac-control-contract.yml")
-    output = tmp_path / "outputs"
-    result = subprocess.run(
-        ["bash", "-eu", "-c", doc["jobs"]["classify"]["steps"][1]["run"]],
-        cwd=checkout / "xc",
-        env={
-            **os.environ,
-            "PR_BASE_SHA": base if fetchable else "a" * 40,
-            "PR_HEAD_SHA": head,
-            "GITHUB_OUTPUT": str(output),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert f"run={expected}" in output.read_text().splitlines()

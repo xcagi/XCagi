@@ -38,7 +38,7 @@ HERE = Path(__file__).resolve().parent
 FHD_ROOT = HERE.parents[1]
 REPO_ROOT = FHD_ROOT.parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(REPO_ROOT / "packages" / "xcagi_common"))
+sys.path.insert(0, str(FHD_ROOT / "packages" / "xcagi_common"))
 
 from benchmark_evidence import recorded_provenance
 from verify_version_anchors import canonical_version, toolchain_version

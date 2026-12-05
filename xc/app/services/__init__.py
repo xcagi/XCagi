@@ -39,7 +39,7 @@ from app.domain.shared_services.unified_intent_recognizer import (
     UnifiedIntentRecognizer,
 )
 from app.infrastructure.session.session_manager import SessionManager, get_session_manager
-from app.domain.shared_services.ai_conversation_service import (
+from app.domain.shared_services.conversation import (
     AIConversationService,
     get_ai_conversation_service,
     init_ai_conversation_service,

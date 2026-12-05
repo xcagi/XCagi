@@ -6,13 +6,12 @@ import contextlib
 import json
 import sqlite3
 from datetime import UTC, datetime
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.domain.shared_services.xcmax_sync_service import (
     _ENTITY_APPLIERS,
-    _payload_updated_at_ms,
     apply_inbox,
     pull_from_remote,
     push_outbox,
@@ -33,16 +32,6 @@ def _shared_scope_push_0(opener, mock_db):
         patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
     ):
         yield None
-
-
-def _mock_get_db(mock_db):
-    """Create a contextmanager mock for get_db generator."""
-
-    @contextlib.contextmanager
-    def _get_db():
-        yield mock_db
-
-    return _get_db
 
 
 def _mock_http_opener(response=None, side_effect=None):
@@ -69,22 +58,6 @@ class TestUtcNowMs:
         val = utc_now_ms()
         now_s = datetime.now(UTC).timestamp()
         assert abs(val / 1000 - now_s) < 2  # within 2 seconds
-
-
-class TestPayloadUpdatedAtMs:
-    def test_extracts_ms_from_meta(self):
-        payload = {"meta": {"updated_at_ms": 1700000000000}}
-        assert _payload_updated_at_ms(payload) == 1700000000000
-
-    def test_returns_zero_when_meta_missing(self):
-        assert _payload_updated_at_ms({}) == 0
-        assert _payload_updated_at_ms({"meta": None}) == 0
-
-    def test_returns_zero_when_updated_at_ms_missing(self):
-        assert _payload_updated_at_ms({"meta": {}}) == 0
-
-    def test_converts_non_int_to_int(self):
-        assert _payload_updated_at_ms({"meta": {"updated_at_ms": "12345"}}) == 12345
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +174,6 @@ class TestRecordChange:
             payload={"status": "done"},
             version=2,
             actor="admin",
-            origin_node=ANY,
             enqueue_outbox=True,
         )
 
@@ -555,7 +527,7 @@ class TestApplyInbox:
         assert result["applied"] == 1
         assert result["errors"] == 0
 
-    def test_skips_unknown_entity_type(self, tmp_path):
+    def test_preserves_unknown_entity_as_conflict(self, tmp_path):
         db_path = tmp_path / "test_sync.db"
         with (
             patch("app.db.xcmax_sync._resolve_db_path", return_value=db_path),
@@ -574,7 +546,7 @@ class TestApplyInbox:
 
             result = apply_inbox()
 
-        assert result["applied"] == 1
+        assert result == {"applied": 0, "conflicts": 1, "errors": 1}
 
     def test_returns_error_on_db_failure(self, tmp_path):
         db_path = tmp_path / "test_sync.db"
@@ -644,161 +616,6 @@ class TestApplyDepartment:
             applier({"payload": {"department": "研发部"}, "operation": "insert"})
 
 
-class TestApplyAttendance:
-    def test_skips_when_required_fields_missing(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        assert applier is not None
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {}, "operation": "sync"})
-
-    def test_delete_operation(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"id": 999}, "operation": "delete"})
-
-    def test_handles_db_error_gracefully(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        mock_db = MagicMock()
-        mock_db.query.side_effect = OSError("db down")
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"purchase_unit": "u", "product_name": "p"}, "operation": "sync"})
-
-
-class TestApplyApproval:
-    def test_skips_when_no_record_id(self):
-        applier = _ENTITY_APPLIERS.get("approval")
-        assert applier is not None
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {}, "operation": "sync"})
-
-    def test_skips_when_obj_not_found(self):
-        applier = _ENTITY_APPLIERS.get("approval")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"id": 999}, "operation": "sync"})
-
-    def test_delete_operation(self):
-        applier = _ENTITY_APPLIERS.get("approval")
-        mock_db = MagicMock()
-        mock_obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = mock_obj
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"id": 1}, "operation": "delete"})
-            mock_db.delete.assert_called_once_with(mock_obj)
-
-    def test_updates_existing_approval(self):
-        applier = _ENTITY_APPLIERS.get("approval")
-        mock_db = MagicMock()
-        mock_obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = mock_obj
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {"payload": {"id": 1, "status": "approved", "title": "新标题"}, "operation": "sync"}
-            )
-            assert mock_obj.status == "approved"
-            assert mock_obj.title == "新标题"
-
-
-class TestApplyApprovalFlow:
-    def test_skips_when_flow_key_empty(self):
-        applier = _ENTITY_APPLIERS.get("approval_flow")
-        assert applier is not None
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {}, "operation": "sync"})
-
-    def test_updates_existing_flow(self):
-        applier = _ENTITY_APPLIERS.get("approval_flow")
-        mock_db = MagicMock()
-        mock_obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = mock_obj
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"flow_key": "test_flow", "is_active": True}, "operation": "sync"})
-            assert mock_obj.is_active is True
-
-    def test_skips_when_flow_not_found(self):
-        applier = _ENTITY_APPLIERS.get("approval_flow")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"flow_key": "nonexistent"}, "operation": "sync"})
-            mock_db.commit.assert_not_called()
-
-
-class TestApplyPrintJob:
-    def test_handles_db_error_gracefully(self):
-        applier = _ENTITY_APPLIERS.get("print_job")
-        assert applier is not None
-        mock_db = MagicMock()
-        mock_db.execute.side_effect = OSError("table not found")
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"status": "done"}, "operation": "sync", "entity_id": "e1"})
-
-
-class TestApplyTemplate:
-    def test_skips_when_template_id_empty(self):
-        applier = _ENTITY_APPLIERS.get("template")
-        assert applier is not None
-        applier({"payload": {}, "operation": "sync", "entity_id": ""})
-
-    def test_delete_operation(self):
-        applier = _ENTITY_APPLIERS.get("template")
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {"payload": {"template_id": "tpl1"}, "operation": "delete", "entity_id": "tpl1"}
-            )
-            mock_db.execute.assert_called()
-
-    def test_upsert_operation(self):
-        applier = _ENTITY_APPLIERS.get("template")
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {"template_id": "tpl1", "name": "模板1", "category": "word"},
-                    "operation": "sync",
-                    "entity_id": "tpl1",
-                }
-            )
-            mock_db.execute.assert_called()
-
-
-class TestApplyModelConfig:
-    def test_skips_when_no_user_id(self):
-        applier = _ENTITY_APPLIERS.get("model_config")
-        assert applier is not None
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {}, "operation": "sync"})
-
-    def test_updates_user_llm_config(self):
-        applier = _ENTITY_APPLIERS.get("model_config")
-        mock_db = MagicMock()
-        mock_user = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = mock_user
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {"payload": {"user_id": 1, "llm_config": {"model": "gpt-4"}}, "operation": "sync"}
-            )
-            assert mock_user.default_llm_json is not None
-
-    def test_skips_when_user_not_found(self):
-        applier = _ENTITY_APPLIERS.get("model_config")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {"payload": {"user_id": 999, "llm_config": {"model": "gpt-4"}}, "operation": "sync"}
-            )
-            mock_db.commit.assert_not_called()
-
-
 class TestApplyEcosystem:
     def test_writes_to_sync_meta(self, tmp_path):
         db_path = tmp_path / "test_sync.db"
@@ -857,97 +674,3 @@ class TestApplyWorkflowEmployee:
     def test_skips_when_employee_id_empty(self):
         applier = _ENTITY_APPLIERS.get("workflow_employee")
         applier({"payload": {}, "entity_id": "", "operation": "sync"})
-
-
-class TestApplyImMessage:
-    def test_skips_delete_when_no_message_id(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        assert applier is not None
-        applier({"payload": {}, "operation": "delete"})
-
-    def test_skips_insert_when_no_conversation_id(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        applier({"payload": {"id": 1, "body": "hello"}, "operation": "insert"})
-
-    def test_skips_insert_when_no_body(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        applier({"payload": {"id": 1, "conversation_id": 1, "body": ""}, "operation": "insert"})
-
-    def test_skips_insert_when_no_sender(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        applier(
-            {
-                "payload": {"id": 1, "conversation_id": 1, "body": "hello", "sender_user_id": 0},
-                "operation": "insert",
-            }
-        )
-
-    def test_lww_skips_older_message(self, tmp_path):
-        db_path = tmp_path / "test_sync.db"
-        applier = _ENTITY_APPLIERS.get("im_message")
-        with (
-            patch("app.db.xcmax_sync._resolve_db_path", return_value=db_path),
-            patch("app.db.xcmax_sync._db_path", None),
-        ):
-            from app.domain.shared_services.xcmax_sync_service import (
-                _read_sync_meta,
-                _write_sync_meta,
-            )
-
-            # Write a newer timestamp first
-            _write_sync_meta("im_message:1", {"updated_at_ms": 2000, "id": 1})
-            # Try to apply an older message - should skip
-            applier(
-                {
-                    "payload": {
-                        "id": 1,
-                        "conversation_id": 1,
-                        "body": "old",
-                        "sender_user_id": 1,
-                        "meta": {"updated_at_ms": 1000},
-                    },
-                    "operation": "insert",
-                    "entity_id": "1",
-                }
-            )
-
-
-class TestApplyImReadState:
-    def test_skips_when_no_conversation_or_user(self):
-        applier = _ENTITY_APPLIERS.get("im_read_state")
-        assert applier is not None
-        applier({"payload": {}, "entity_id": ""})
-
-    def test_parses_entity_id_format(self):
-        applier = _ENTITY_APPLIERS.get("im_read_state")
-        mock_db = MagicMock()
-        mock_db.execute.return_value.scalar_one_or_none.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            # entity_id "5:10" format → conversation_id=5, user_id=10
-            applier({"payload": {}, "entity_id": "5:10"})
-
-    def test_lww_skips_older_read_state(self, tmp_path):
-        db_path = tmp_path / "test_sync.db"
-        applier = _ENTITY_APPLIERS.get("im_read_state")
-        with (
-            patch("app.db.xcmax_sync._resolve_db_path", return_value=db_path),
-            patch("app.db.xcmax_sync._db_path", None),
-        ):
-            from app.domain.shared_services.xcmax_sync_service import _write_sync_meta
-
-            # Write a newer timestamp
-            _write_sync_meta(
-                "im_read_state:1:1", {"updated_at_ms": 2000, "last_read_message_id": 50}
-            )
-            # Try to apply an older read state
-            applier(
-                {
-                    "payload": {
-                        "conversation_id": 1,
-                        "user_id": 1,
-                        "last_read_message_id": 30,
-                        "meta": {"updated_at_ms": 1000},
-                    },
-                    "entity_id": "1:1",
-                }
-            )

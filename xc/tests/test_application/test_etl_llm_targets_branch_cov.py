@@ -678,7 +678,7 @@ def test_llm_assist_active_software_llm(monkeypatch):
             side_effect=lambda *a, **k: FakeProvider() if "conversation_service" in k else None,
         ),
         patch(
-            "app.domain.shared_services.ai_conversation_service.get_ai_conversation_service",
+            "app.domain.shared_services.conversation.get_ai_conversation_service",
             return_value=object(),
         ),
     ):
@@ -693,7 +693,7 @@ def test_llm_assist_active_software_llm(monkeypatch):
         ),
         patch("app.infrastructure.llm.providers.registry.get_active_provider", return_value=None),
         patch(
-            "app.domain.shared_services.ai_conversation_service.get_ai_conversation_service",
+            "app.domain.shared_services.conversation.get_ai_conversation_service",
             return_value=None,
         ),
     ):

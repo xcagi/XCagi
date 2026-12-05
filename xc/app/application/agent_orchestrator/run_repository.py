@@ -17,6 +17,7 @@ from app.application.agent_orchestrator.run_models import (
 from app.application.agent_orchestrator.run_sql_repository import (
     SQLAlchemyAgentRunRepository,
 )
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_models import (
     AgentTask,
     TaskControlAction,
@@ -143,7 +144,7 @@ class InMemoryAgentRunRepository:
                     if current is not None
                     else (self._save(run), True)
                 )
-            key = self._task_key(tenant_id_of_run(run), run.user_id, self._run_task_id(run))
+            key = self._task_key(tenant_id_of_run(run), run.user_id, task_id_of_run(run))
             task = self._tasks.get(key)
             if task is not None:
                 current = self._runs.get(task.active_run_id)
@@ -208,7 +209,7 @@ class InMemoryAgentRunRepository:
             key = self._task_key(
                 tenant_id_of_run(run),
                 run.user_id,
-                self._run_task_id(run),
+                task_id_of_run(run),
             )
             self._tasks[key] = copy.deepcopy(task_from_run(run, existing=self._tasks.get(key)))
             record_terminal_transition(run, previous)
@@ -474,7 +475,7 @@ class InMemoryAgentRunRepository:
     ) -> TaskControlCommand:
         with self._lock:
             run = self._runs.get(str(run_id or ""))
-            task_id = self._run_task_id(run) if run is not None else ""
+            task_id = task_id_of_run(run)
             now = utc_now_iso()
             for previous in self._commands.values():
                 if previous.run_id == str(run_id or "") and previous.status == "requested":
@@ -526,16 +527,6 @@ class InMemoryAgentRunRepository:
     @staticmethod
     def _task_key(tenant_id: str, user_id: str, task_id: str) -> tuple[str, str, str]:
         return str(tenant_id or ""), str(user_id or ""), str(task_id or "")
-
-    @staticmethod
-    def _run_task_id(run: AgentRun | None) -> str:
-        if run is None:
-            return ""
-        context = run.metadata.get("task_context")
-        if isinstance(context, dict):
-            return str(context.get("task_id") or run.run_id)
-        return run.run_id
-
 
 _agent_run_repository: AgentRunRepository | None = None
 _agent_run_repository_status: dict[str, str | bool] = {

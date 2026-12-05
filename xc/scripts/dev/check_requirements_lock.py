@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in missing:
             print(f"  - {name}", file=sys.stderr)
         print(
-            "Regenerate: pip install -r requirements-server-api.txt && pip freeze > ops/deploy/requirements-server-api.lock.txt",
+            "Regenerate: pip install -r requirements-server-api.txt && python scripts/dev/regenerate_requirements_lock.py",
             file=sys.stderr,
         )
         return 1

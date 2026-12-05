@@ -23,7 +23,7 @@
 | Element Plus | `package.json` 已锁定 | MIT | `el-skeleton` 骨架屏；按钮/表格/标签沿用既有组件语义 |
 | 原生 CSS / View Transitions API | Chromium 115+，渐进增强 | - | 分区切换视图过渡、层级阴影与缓动令牌；不支持的浏览器直接切换 |
 
-动效令牌在 `docs/xcagi-dashboard/admin-tokens.css`，共用样式在 `src/styles/adminMotion.css`。
+动效令牌在 `src/styles/admin-tokens.css`，共用样式在 `src/styles/adminMotion.css`。
 新增动效必须复用上述令牌与组件，不另起动画库或硬编码时长/曲线。
 
 ## 端口 SSOT

@@ -91,20 +91,13 @@ class TestSQLiteUserMemoryVectorStore:
         result = store.delete_index("nonexistent")
         assert result is False
 
-    def test_cosine_similarity(self, store_cls=SQLiteUserMemoryVectorStore):
-        a = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        b = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        assert store_cls._cosine_similarity(a, b) == pytest.approx(1.0)
-
-    def test_cosine_similarity_orthogonal(self, store_cls=SQLiteUserMemoryVectorStore):
-        a = np.array([1.0, 0.0], dtype=np.float32)
-        b = np.array([0.0, 1.0], dtype=np.float32)
-        assert store_cls._cosine_similarity(a, b) == pytest.approx(0.0)
-
-    def test_cosine_similarity_zero_vector(self, store_cls=SQLiteUserMemoryVectorStore):
-        a = np.array([0.0, 0.0], dtype=np.float32)
-        b = np.array([1.0, 0.0], dtype=np.float32)
-        assert store_cls._cosine_similarity(a, b) == 0.0
+    @pytest.mark.parametrize("vector,score", [([1, 0], 1.0), ([0, 1], 0.0), ([0, 0], 0.0)])
+    def test_cosine_similarity(self, store, vector, score):
+        store.create_or_update_index("memory", "user")
+        store.upsert_chunks(
+            "memory", [{"chunk_id": "row", "content": "memory", "embedding": vector}]
+        )
+        assert store.query("memory", [1, 0])[0]["score"] == pytest.approx(score)
 
     def test_query_top_k_limit(self, store):
         store.create_or_update_index("idx-1", "user-1")

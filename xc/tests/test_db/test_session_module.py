@@ -25,6 +25,28 @@ def test_query_cache_roundtrip():
     assert session_mod.get_cached_query(key) is None
 
 
+def test_query_cache_honors_ttl_during_redis_outage(monkeypatch):
+    from app.utils.performance.redis_cache import RedisCache
+
+    server = MagicMock()
+    server.ping.return_value = True
+    backend = RedisCache(server)
+    monkeypatch.setattr(
+        session_mod, "_redis_cache_backend", lambda: backend if backend.is_available else None
+    )
+    with patch("app.db.session_cache.time.time", return_value=100.0):
+        session_mod.set_cached_query("short", "v", ttl=2)
+        session_mod.set_cached_query("long", "v", ttl=20)
+    # An available server's miss wins, even while the local value is live.
+    server.get.return_value = None
+    assert session_mod.get_cached_query("long") is None
+    server.ping.return_value = False
+    with patch("app.db.session_cache.time.time", return_value=102.0):
+        assert session_mod.get_cached_query("short") is None
+        assert session_mod.get_cached_query("long") == "v"
+    session_mod.clear_query_cache()
+
+
 def test_timed_query_decorator_runs():
     @session_mod.timed_query("unit-test-query")
     def _work():

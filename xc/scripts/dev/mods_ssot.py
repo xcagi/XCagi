@@ -2,7 +2,7 @@
 """Mod SSOT 统一派发入口（唯一源 = xc/mods）。
 
 SSOT: xc/mods（唯一编辑源）
-下游唯一副本: xc/XCAGI/mods（后端运行时 / 打包路径），由本脚本单向派发。
+旧安装平铺目录: xc/XCAGI/mods，由本脚本从编辑源单向生成。
 
 历史双副本 mods-admin-runtime 已移除（前端统一只读 mods/，见
 frontend/src/constants/mod{Route,PhysicalView}Glob.*、router/registerModRoutes.ts、
@@ -12,7 +12,7 @@ sync-enterprise-mod-seeds.sh 已删除。
 用法:
   python scripts/dev/mods_ssot.py sync              # 全量同步 SSOT → XCAGI/mods
   python scripts/dev/mods_ssot.py sync --dry-run
-  python scripts/dev/mods_ssot.py sync --mod xcagi-erp-domain-bridge
+  python scripts/dev/mods_ssot.py sync --mod attendance-industry
   python scripts/dev/mods_ssot.py check             # 检查漂移（CI / 发版前）
 """
 
@@ -23,6 +23,7 @@ import filecmp
 import hashlib
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,11 +35,9 @@ SKIP_FILE_NAMES = frozenset({".DS_Store"})
 # Binary data files ignored by XCAGI/.gitignore (*.xlsx, etc.) — skip in diff check
 SKIP_SUFFIXES = frozenset({".xlsx", ".xls", ".csv.gz"})
 
-# 仅存在于 EXPORT_ROOT（xc/XCAGI/mods/）的 mod 白名单。
-# 这些 mod 是"运行时副本 SSOT"——有意不放在编辑源 SSOT_ROOT（xc/mods/），
-# 避免双份漂移。见 commit 6804159c3（attendance-industry 迁移）。
-# 治理工具必须跟上代码意图：双路径查找（a34114a0a）+ 导出副本 SSOT 模型。
-EXPORT_ONLY_MODS = frozenset({"attendance-industry"})
+# Legacy flat installations can request these projections with sync. The host,
+# Vite, and the desktop packager all read the editing sources directly.
+ON_DEMAND_EXPORT_MODS = frozenset({"attendance-industry", "kellai"})
 SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"})
 
 # debt19 (#2631): XCAGI dual-tree shrink — SSOT remains xc/mods; these mods intentionally
@@ -136,9 +135,9 @@ def file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def compare_mod(mod_id: str) -> list[str]:
+def compare_mod(mod_id: str, *, export_root: Path = EXPORT_ROOT) -> list[str]:
     src = find_source_dir(mod_id)
-    dst = EXPORT_ROOT / mod_id
+    dst = export_root / mod_id
     issues: list[str] = []
     if src is None or not src.is_dir():
         issues.append(f"{mod_id}: SSOT 目录不存在")
@@ -170,19 +169,20 @@ def compare_mod(mod_id: str) -> list[str]:
     return issues
 
 
-def sync_mod(mod_id: str, *, dry_run: bool, prune: bool) -> None:
+def sync_mod(
+    mod_id: str, *, dry_run: bool, prune: bool, export_root: Path = EXPORT_ROOT
+) -> None:
     if mod_id in SOURCE_ONLY_MODS:
         raise SystemExit(f"私有 Mod 不允许导出到 XCAGI/mods: {mod_id}")
     if mod_id in NO_XCAGI_EXPORT_MODS:
         raise SystemExit(f"debt19: Mod 不允许导出到 XCAGI/mods: {mod_id}")
     src = find_source_dir(mod_id)
-    dst = EXPORT_ROOT / mod_id
+    dst = export_root / mod_id
     if src is None or not src.is_dir():
         raise SystemExit(f"SSOT 中无 Mod 目录: {mod_id}")
     if not (src / "manifest.json").is_file():
         raise SystemExit(f"缺少 manifest.json: {src / 'manifest.json'}")
 
-    EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
     if dry_run:
         print(f"[dry-run] sync {src} -> {dst}")
     else:
@@ -216,13 +216,25 @@ def cmd_check(mod_ids: list[str]) -> int:
     if not SSOT_ROOT.is_dir():
         print(f"SSOT 根目录不存在: {SSOT_ROOT}", file=sys.stderr)
         return 2
-    targets = mod_ids or list_mod_ids(SSOT_ROOT)
+    targets = mod_ids or sorted(set(list_mod_ids(SSOT_ROOT)) | ON_DEMAND_EXPORT_MODS)
     issues: list[str] = []
-    for mod_id in targets:
-        issues.extend(compare_mod(mod_id))
+    with tempfile.TemporaryDirectory() as temporary:
+        for mod_id in targets:
+            root = EXPORT_ROOT
+            destination = root / mod_id
+            if mod_id in ON_DEMAND_EXPORT_MODS and (
+                not destination.exists()
+                or (destination.is_dir() and not iter_relative_files(destination))
+            ):
+                # Git can leave bytecode behind when updating an old checkout.
+                # Any actual package files still require in-place verification.
+                root = Path(temporary)
+                if find_source_dir(mod_id) is not None:
+                    sync_mod(mod_id, dry_run=False, prune=False, export_root=root)
+            issues.extend(compare_mod(mod_id, export_root=root))
 
     export_only = sorted(
-        set(list_mod_ids(EXPORT_ROOT)) - set(list_mod_ids(SSOT_ROOT)) - EXPORT_ONLY_MODS
+        set(list_mod_ids(EXPORT_ROOT)) - set(list_mod_ids(SSOT_ROOT))
     )
     for mod_id in export_only:
         issues.append(f"{mod_id}: 仅存在于 XCAGI/mods（SSOT 中无此 Mod，应删除或移回 mods/）")

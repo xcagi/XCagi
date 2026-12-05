@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.application.mobile_extensions.protocols import (
@@ -131,12 +131,17 @@ class WorklistRoutes:
         self.mobile_shipments = mobile_shipments
 
         @router.get("/employee-ssot", response_model=None)
-        async def mobile_employee_ssot(user: MobilePrincipal | None = Depends(get_user)) -> object:
+        async def mobile_employee_ssot(
+            request: Request,
+            response: Response,
+            user: MobilePrincipal | None = Depends(get_user),
+        ) -> object:
             if user is None:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
-            return format_mobile_response(data=ports.employee_ssot_payload())
+            response.headers["Cache-Control"] = "private, no-store"
+            return format_mobile_response(data=ports.employee_ssot_payload(request, user))
 
         self.mobile_employee_ssot = mobile_employee_ssot

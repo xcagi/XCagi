@@ -9,6 +9,7 @@ import pytest
 
 from app.application.local_file_access import indexer, paths, service
 from app.infrastructure.tenant_scope import tenant_scope
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def _grant(root, mode="folder"):
@@ -273,6 +274,7 @@ def test_new_grants_bind_host_without_adopting_foreign_grant(tmp_path, monkeypat
         assert not indexer._still_active(grant["id"], 7, 1)
 
 
+@pytest.mark.usefixtures("trusted_actor")
 def test_file_change_evidence_survives_bus_outage_and_duplicate_signals(tmp_path, monkeypatch):
     import json
 

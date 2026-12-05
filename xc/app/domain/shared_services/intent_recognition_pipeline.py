@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from typing import Any, cast
 
 
@@ -38,10 +39,12 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
     msg = _normalize(message)
     msg_lower = (msg or "").lower()
 
-    cache_key = _make_intent_cache_key(message)
-    cached_result = _intent_cache.get(cache_key)
+    # Customer names are resolved from the current tenant's live business data.
+    unit_model_match = re.search(r"([^\s的]{2,10})的(\d+[A-Z]?)", msg)
+    cache_key = None if unit_model_match else _make_intent_cache_key(message)
+    cached_result = _intent_cache.get(cache_key) if cache_key else None
     if cached_result is not None:
-        return cast("dict[str, Any]", cached_result)
+        return deepcopy(cast("dict[str, Any]", cached_result))
 
     result: dict[str, Any] = {
         "primary_intent": None,
@@ -65,7 +68,8 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
         if looks_like_raw_sql(msg):
             result["is_likely_unclear"] = False
             result["blocked_reason"] = "raw_sql"
-            _intent_cache.set(cache_key, result)
+            if cache_key:
+                _intent_cache.set(cache_key, deepcopy(result))
             return result
     except RECOVERABLE_ERRORS as exc:
         logger.warning("raw SQL guard skipped: %s", exc)
@@ -255,7 +259,6 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
         and not result["intent_hints"]
     )
 
-    unit_model_match = re.search(r"([^\s的]{2,10})的(\d+[A-Z]?)", msg)
     if unit_model_match:
         potential_unit = unit_model_match.group(1)
         model = unit_model_match.group(2)
@@ -284,5 +287,7 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
     else:
         result["slots"] = {}
 
-    _intent_cache.set(cache_key, result)
+    if cache_key:
+        # Hybrid recognition enriches its returned dictionary with per-turn data.
+        _intent_cache.set(cache_key, deepcopy(result))
     return result

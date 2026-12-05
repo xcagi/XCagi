@@ -71,6 +71,7 @@ docker-compose*.yml
 # Documentation
 *.md
 !README.md
+!VERSION.md
 docs/
 
 # Tests

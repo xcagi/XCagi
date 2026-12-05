@@ -312,7 +312,6 @@ _read_models = MobileReadModels(
 )
 _approval_items: contracts.ApprovalItemsCall = _read_models._approval_items
 _shipment_items: contracts.ShipmentItemsCall = _read_models._shipment_items
-_safe_mobile_sync_items: contracts.SafeMobileSyncItemsCall = _read_models._safe_mobile_sync_items
 _ai_conversation_changes: contracts.AiConversationChangesCall = (
     _read_models._ai_conversation_changes
 )
@@ -339,8 +338,6 @@ _employee_catalog = EmployeeCatalog(
         admin_employee_items=contracts.late_callback(lambda: _admin_employee_items),
         admin_duty_mod_item=contracts.late_callback(lambda: _admin_duty_mod_item),
         mobile_mod_items=contracts.late_callback(lambda: _mobile_mod_items),
-        installed_employee_ids=backends.installed_employee_ids,
-        employee_ssot=backends.employee_ssot,
     )
 )
 _mobile_mod_items: contracts.MobileModItemsCall = _employee_catalog._mobile_mod_items
@@ -364,7 +361,21 @@ _upsert_admin_duty_mod_item: contracts.UpsertAdminDutyModItemCall = (
 _ai_circle_employee_profiles: contracts.AiCircleEmployeeProfilesCall = (
     _employee_catalog._ai_circle_employee_profiles
 )
-_employee_ssot_payload: contracts.EmployeeSsotPayloadCall = _employee_catalog._employee_ssot_payload
+
+
+def _employee_ssot_payload(request: Request, user: contracts.MobilePrincipal) -> dict[str, Any]:
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+    from app.mod_sdk.employee_directory import employee_ssot_for_request
+
+    if request.headers.get("Authorization", "").startswith("Bearer "):
+        # Private Mod receipts belong to the verified mobile session.
+        sid = _mobile_session_id_from_request(request)
+        headers = []
+        if sid and backends.session_owner(sid) == user.id:
+            headers.append((b"x-session-id", sid.encode("latin-1")))
+        request = Request({**request.scope, "headers": headers})
+    return employee_ssot_for_request(request, include_admin=is_platform_admin(user))
+
 
 _worklists = WorklistRoutes(
     WorklistRoutesPorts(
@@ -865,27 +876,18 @@ extension_router.include_router(_super_employee.router)
 
 _sync = SyncRoutes(
     SyncRoutesPorts(
-        ai_circle_employee_profiles=contracts.late_callback(lambda: _ai_circle_employee_profiles),
-        ai_circle_user=contracts.late_callback(lambda: _ai_circle_user),
         list_posts=backends.list_posts,
-        sync_circle=backends.sync_circle,
         mobile_sync_runtime_contract=contracts.late_callback(lambda: _mobile_sync_runtime_contract),
         sync_database=backends.sync_database,
-        ensure_sync_schema=backends.ensure_sync_schema,
-        sync_connection=backends.sync_connection,
         ai_conversation_changes=contracts.late_callback(lambda: _ai_conversation_changes),
         approval_items=contracts.late_callback(lambda: _approval_items),
-        mobile_sync_circle_posts=contracts.late_callback(lambda: _mobile_sync_circle_posts),
-        safe_mobile_sync_items=contracts.late_callback(lambda: _safe_mobile_sync_items),
         shipment_items=contracts.late_callback(lambda: _shipment_items),
-        apply_inbox=backends.apply_inbox,
     ),
     get_mobile_user,
 )
 _mobile_sync_runtime_contract: contracts.MobileSyncRuntimeContractCall = (
     _sync._mobile_sync_runtime_contract
 )
-_mobile_sync_circle_posts: contracts.MobileSyncCirclePostsCall = _sync._mobile_sync_circle_posts
 mobile_sync_status = _sync.mobile_sync_status
 mobile_sync_pull = _sync.mobile_sync_pull
 mobile_sync_push = _sync.mobile_sync_push

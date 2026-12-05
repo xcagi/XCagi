@@ -29,9 +29,9 @@ flutter build ios --debug --no-codesign
 
 ## CI 与发版
 
-- 统一 CI：`fhd-ci-mobile-flutter.yml`（Flutter test + Android APK + iOS no-codesign build）
+- 候选构建使用 `.github/workflows/fhd-ci-mobile-flutter.yml`，在 GitHub 托管运行器上验证 Flutter 并归档 Android APK、iOS Runner.app 和 HarmonyOS ARM64 HAP。Android 回执包含本次测试证书摘要和 APK 校验和，iOS 与 HarmonyOS 为未签名候选。
 - Android：`fhd-release-android.yml`
 - iOS/TestFlight/App Store：`fhd-release-ios.yml`
-- 修改实现源后运行：`python scripts/dev/publish_ci_workflows_to_root.py`
+- 移动源码或候选工作流变更会自动触发 PR 检查。
 
 禁止恢复独立原生产品工程、重复 Android CI，或把业务逻辑放进平台 Runner。

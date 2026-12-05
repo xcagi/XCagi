@@ -35,7 +35,6 @@ from app.application.agent_runtime.goal_verification_task import (
     resolve_file_citations,
     verbatim_blocks,
 )
-from app.application.agent_runtime.goal_verifier import _review_json_text, _unique_json_object
 from app.application.agent_runtime.verification_budget import JOB_KEY, VERIFIER_VERSION
 from app.db.models.agent import AgentRunRecord
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -49,8 +48,10 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled, receipt_verified
 from app.domain.task_lifecycle.goal_review_models import (
     GoalReview,
+    goal_json_text,
     language_continuity_feedback,
     normalize_review_provenance,
+    unique_goal_json,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ def _recorded_review(
         text = "".join(
             part["text"] for item in items if item["type"] == "message" for part in item["content"]
         )
-        review = json.loads(_review_json_text(text), object_pairs_hook=_unique_json_object)
+        review = json.loads(goal_json_text(text), object_pairs_hook=unique_goal_json)
         json.dumps(review, allow_nan=False)
         review = normalize_review_provenance(review, contract)
         if file_evidence is not None:
@@ -442,7 +443,6 @@ def account_task_routes(
     from app.application.agent_runtime.configuration import (
         RuntimeSetupError,
         _account_runtime_inputs,
-        enterprise_model_for_actor,
         httpx_sync_client,
     )
 
@@ -460,7 +460,7 @@ def account_task_routes(
         ):
             raise RuntimeSetupError("runtime_changed", "原任务备用路由记录无效。")
         for identity in frozen:
-            candidate, _, _ = _account_runtime_inputs(owner, identity)
+            candidate, _, _, _ = _account_runtime_inputs(owner, identity)
             candidate.require_qualified()
             fallbacks.append(candidate)
         return replace(settings, authorized_fallbacks=tuple(fallbacks))
@@ -468,7 +468,7 @@ def account_task_routes(
     router = get_model_router()
     # Explicit account choices remain exact. Recovered tasks above keep their
     # original authorization even after a configuration switch changes.
-    if not router.enabled or enterprise_model_for_actor(owner):
+    if not router.enabled:
         return settings
     discovery = FailoverDiscovery(
         prepared.connection,
@@ -480,7 +480,7 @@ def account_task_routes(
         if candidate_choice == prepared.route:
             continue
         try:
-            candidate, _, _ = _account_runtime_inputs(owner, selected_candidate=candidate_choice)
+            candidate, _, _, _ = _account_runtime_inputs(owner, selected_candidate=candidate_choice)
             candidate.require_qualified()
             assert candidate.qualification_file is not None
             attempt_path = candidate.qualification_file.with_name("setup-attempt.json")

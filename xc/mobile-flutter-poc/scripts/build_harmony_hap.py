@@ -63,7 +63,7 @@ def git_output(directory: Path, *arguments: str) -> str:
 
 
 def stage_project(destination: Path) -> None:
-    root = PROJECT.parents[1]
+    root = PROJECT.parent
     run("node", root / "scripts/dev/materialize_media_assets.mjs", "harmony", cwd=root)
     destination.mkdir()
     for name in ("pubspec.yaml", "pubspec.lock", ".metadata", ".flutter-version"):

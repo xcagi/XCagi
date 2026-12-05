@@ -14,6 +14,7 @@ TOOLCHAIN_VERSION = "toolchain"
 
 # (相对路径, 捕获版本号的正则, VERSION.md 中对应的版本口径)
 ANCHORS: list[tuple[str, str, str]] = [
+    ("Dockerfile", r'(?m)^LABEL version="([\d.]+)"', PRODUCT_VERSION),
     ("pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
     ("XCAGI/pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
     ("frontend/package.json", r'"version"\s*:\s*"([\d.]+)"', TOOLCHAIN_VERSION),

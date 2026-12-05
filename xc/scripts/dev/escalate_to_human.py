@@ -9,6 +9,7 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -27,13 +28,26 @@ sys.path.insert(0, str(_FHD_SCRIPTS / "ci"))
 from _approval_ledger_client import post_to_approval_ledger
 from _im_notify_client import notify_boss_im
 
-# Keep MODstore's sibling packages (including tests) out of later spawn imports.
-_MODSTORE_ROOT = str(_FHD_ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy")
-sys.path.insert(0, _MODSTORE_ROOT)
-try:
-    from modstore_server.evolution_ledger import append_event
-finally:
-    sys.path.remove(_MODSTORE_ROOT)
+
+def _load_event_writer() -> Callable[[dict[str, Any]], dict[str, Any]]:
+    # The deployment may be separate from XCAGI or in the original sibling directory.
+    root = os.environ.get("MODSTORE_DEPLOY_ROOT") or str(
+        _FHD_ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy"
+    )
+    sys.path.insert(0, root)
+    try:
+        from modstore_server.evolution_ledger import append_event
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"modstore_server", "modstore_server.evolution_ledger"}:
+            raise
+        raise RuntimeError(
+            "Escalation requires the MODstore evolution ledger. Install modstore_server "
+            "or set MODSTORE_DEPLOY_ROOT to its deployment directory."
+        ) from exc
+    finally:
+        # The deployment also contains top-level packages such as tests.
+        sys.path.remove(root)
+    return append_event
 
 
 def escalate(
@@ -46,6 +60,8 @@ def escalate(
     repo = os.environ.get("GITHUB_REPO", "")
     if not repo:
         raise RuntimeError("GITHUB_REPO env var not set")
+
+    append_event = _load_event_writer()
 
     body = (
         """## 自动实现失败：转人工处理

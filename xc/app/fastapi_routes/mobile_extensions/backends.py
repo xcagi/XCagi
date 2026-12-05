@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -42,18 +41,6 @@ def auth_header(token: str) -> str:
     return cast("str", operation(token))
 
 
-def ensure_sync_schema(conn: sqlite3.Connection) -> None:
-    from app.db.xcmax_sync import _ensure_schema as operation
-
-    operation(conn)
-
-
-def sync_connection() -> AbstractContextManager[sqlite3.Connection]:
-    from app.db.xcmax_sync import _get_conn as operation
-
-    return cast("AbstractContextManager[sqlite3.Connection]", operation())
-
-
 async def install_mod(pkg_id: str, version: str, activate: bool = True) -> ModStoreInstallResult:
     from app.fastapi_routes.mod_store_routes import _install_from_catalog as operation
 
@@ -64,12 +51,6 @@ async def install_foundation(edition: str | None) -> ModStoreInstallResult:
     from app.fastapi_routes.mod_store_routes import _install_host_foundation_internal as operation
 
     return cast("ModStoreInstallResult", await operation(edition))
-
-
-def installed_employee_ids() -> set[str]:
-    from app.application.ops_closure_status import _installed_employee_pack_ids as operation
-
-    return cast("set[str]", operation())
 
 
 def market_base_url() -> str:
@@ -107,12 +88,6 @@ def add_comment(*, post_id: int, user_id: int, author_name: str, body: str) -> i
     return cast(
         "int", operation(post_id=post_id, user_id=user_id, author_name=author_name, body=body)
     )
-
-
-def apply_inbox(*, limit: int) -> dict[str, Any]:
-    from app.application.xcmax_sync_app import apply_inbox as operation
-
-    return cast("dict[str, Any]", operation(limit=limit))
 
 
 def select_industry(user: object, industry_id: str, *, industry_mod_id: str = "") -> dict[str, Any]:
@@ -161,12 +136,6 @@ def duty_roster() -> dict[str, Any]:
     from app.mod_sdk.employee_ssot import derive_admin_duty_roster as operation
 
     return cast("dict[str, Any]", operation())
-
-
-def employee_ssot(*, installed_ids: set[str]) -> dict[str, Any]:
-    from app.mod_sdk.employee_ssot import derive_employee_ssot as operation
-
-    return cast("dict[str, Any]", operation(installed_ids=installed_ids))
 
 
 def execute_employee(
@@ -258,10 +227,12 @@ def latest_market_token(*, user_id: int | None = None) -> str:
     return cast("str", operation(user_id=user_id))
 
 
-def list_posts(*, user_id: int, limit: int = 50) -> list[dict[str, Any]]:
+def list_posts(*, user_id: int, limit: int = 50, owned_only: bool = False) -> list[dict[str, Any]]:
     from app.application.ai_circle_service import list_posts as operation
 
-    return cast("list[dict[str, Any]]", operation(user_id=user_id, limit=limit))
+    return cast(
+        "list[dict[str, Any]]", operation(user_id=user_id, limit=limit, owned_only=owned_only)
+    )
 
 
 def roster_document() -> dict[str, Any]:

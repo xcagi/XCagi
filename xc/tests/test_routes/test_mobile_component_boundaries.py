@@ -603,9 +603,8 @@ async def test_independent_worklists_preserve_real_tenant_filter(database, tenan
                 )
             )
     port = _database_port(database)
-    queries = MobileReadModels(MobileReadModelsPorts(database=port))
     component = WorklistRoutes(
-        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda: {}), _principal
+        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda request, user: {}), _principal
     )
     with tenant_scope(tenant):
         customers = _payload(await component.mobile_customers(1, 20, Principal()))
@@ -617,8 +616,6 @@ async def test_independent_worklists_preserve_real_tenant_filter(database, tenan
         for result in (customers, approvals, shipments):
             assert [row["id"] for row in result["data"]["items"]] == expected
             assert result["data"]["pagination"]["total"] == len(expected)
-        assert [row["id"] for row in queries._approval_items()] == expected
-        assert [row["id"] for row in queries._shipment_items()] == expected
 
 
 def test_conversation_projection_uses_session_owner_even_if_message_claims_another(database):

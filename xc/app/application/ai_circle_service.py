@@ -184,17 +184,29 @@ def upsert_employee_post(
         return int(row.id)
 
 
-def list_posts(*, user_id: int, limit: int = 50) -> list[dict[str, Any]]:
+def list_posts(*, user_id: int, limit: int = 50, owned_only: bool = False) -> list[dict[str, Any]]:
     ensure_ai_circle_tables()
     safe_limit = max(1, min(int(limit), 100))
     with get_db() as db:
-        posts = db.query(AiCirclePost).order_by(AiCirclePost.id.desc()).limit(safe_limit).all()
+        query = db.query(AiCirclePost)
+        if owned_only:
+            # Legacy posts retain authorship but have no durable tenant binding.
+            query = query.filter(
+                AiCirclePost.author_user_id == user_id, AiCirclePost.author_kind == "user"
+            )
+        posts = query.order_by(AiCirclePost.id.desc()).limit(safe_limit).all()
         if not posts:
             return []
         post_ids = [int(post.id) for post in posts]
+        reactions = db.query(AiCircleReaction.post_id, func.count(AiCircleReaction.id))
+        comment_query = db.query(AiCircleComment)
+        if owned_only:
+            reactions = reactions.filter(AiCircleReaction.user_id == user_id)
+            comment_query = comment_query.filter(AiCircleComment.user_id == user_id)
         like_rows = (
-            db.query(AiCircleReaction.post_id, func.count(AiCircleReaction.id))
-            .filter(AiCircleReaction.post_id.in_(post_ids), AiCircleReaction.kind == "like")
+            reactions.filter(
+                AiCircleReaction.post_id.in_(post_ids), AiCircleReaction.kind == "like"
+            )
             .group_by(AiCircleReaction.post_id)
             .all()
         )
@@ -210,8 +222,7 @@ def list_posts(*, user_id: int, limit: int = 50) -> list[dict[str, Any]]:
             .all()
         }
         comments = (
-            db.query(AiCircleComment)
-            .filter(AiCircleComment.post_id.in_(post_ids))
+            comment_query.filter(AiCircleComment.post_id.in_(post_ids))
             .order_by(AiCircleComment.id.asc())
             .all()
         )

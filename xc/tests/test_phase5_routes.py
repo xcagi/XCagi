@@ -490,21 +490,19 @@ def test_xcmax_ops_dispatch_desktop_source(
     assert captured["body"]["dispatch_source"] == "desktop"
 
 
+@pytest.mark.usefixtures("sync_admin_session")
 def test_xcmax_sync_conflicts_list(xcmax_client, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
-        lambda limit=50: [{"inbox_id": 1}],
+        "app.db.xcmax_sync.SyncDb.list_conflicts",
+        staticmethod(lambda limit=50: [{"inbox_id": 1}]),
     )
     r = xcmax_client.get("/api/xcmax/sync/conflicts")
     assert r.status_code == 200
     assert r.json()["count"] == 1
 
 
+@pytest.mark.usefixtures("sync_admin_session")
 def test_xcmax_sync_resolve_skip(xcmax_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "app.domain.shared_services.admin_sync_service.mark_inbox_skipped",
-        lambda inbox_id: None,
-    )
     mock_db = MagicMock()
     monkeypatch.setattr("app.db.xcmax_sync.SyncDb", lambda: mock_db)
     r = xcmax_client.post("/api/xcmax/sync/conflicts/9/resolve", json={"action": "skip"})

@@ -657,7 +657,7 @@ def test_storage_failure_stops_before_model_and_keeps_internal_path_private(acco
 
 def test_status_cannot_borrow_another_accounts_directory(account):
     first = configuration.get_account_runtime_settings("41")
-    second, _scope, _prepared = configuration._account_runtime_inputs("42")
+    second, _, _, _ = configuration._account_runtime_inputs("42")
     second.runtime_root.symlink_to(first.runtime_root, target_is_directory=True)
     for check in (
         configuration.get_account_runtime_status,
@@ -767,7 +767,7 @@ def test_incomplete_previous_binding_never_triggers_silent_paid_retry(account, d
     account.succeeds = False
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings("41")
-    settings, _scope, _prepared = configuration._account_runtime_inputs("41")
+    settings, _, _, _ = configuration._account_runtime_inputs("41")
     attempt = settings.qualification_file.with_name("setup-attempt.json")
     state = json.loads(attempt.read_text())
     if defect == "missing_host":
@@ -815,7 +815,7 @@ def test_upgrade_preserves_legacy_account_state_and_qualification(account, tmp_p
 
 
 def test_xiaox_only_account_directory_is_reused_without_copy(account, tmp_path):
-    settings, scope, _ = configuration._account_runtime_inputs("41")
+    settings, scope, _, _ = configuration._account_runtime_inputs("41")
     renamed = tmp_path / "xiaox-runtime" / scope
     renamed.mkdir(parents=True)
     marker = renamed / "original-state"
@@ -829,7 +829,7 @@ def test_xiaox_only_account_directory_is_reused_without_copy(account, tmp_path):
 
 
 def test_split_account_state_blocks_before_paid_probe(account, tmp_path):
-    settings, scope, _ = configuration._account_runtime_inputs("41")
+    settings, scope, _, _ = configuration._account_runtime_inputs("41")
     settings.runtime_root.mkdir(parents=True)
     renamed = tmp_path / "xiaox-runtime" / scope
     renamed.mkdir(parents=True)

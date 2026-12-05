@@ -89,7 +89,7 @@
 | business-contracts | `xc/config/business_contracts.json` | blocking |
 | release-scope-evidence | `xc/config/release_scope_evidence.json` | blocking |
 | mods | `xc/mods/` | blocking |
-| ci-workflows | `xc/.github/workflows/` | blocking |
+| ci-workflows | `.github/workflows/` | blocking |
 | coverage | `xc/metrics/coverage_ratchet_baseline.json` | blocking |
 | version | `xc/VERSION.md` | blocking |
 | docs-ssot | `xc/docs/SSOT_INDEX.md` | blocking |

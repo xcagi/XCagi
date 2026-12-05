@@ -399,89 +399,9 @@ class TestMobileHomeWithUser:
 # ---------------------------------------------------------------------------
 
 
-class TestMobileSyncStatusWithUser:
-    @pytest.mark.asyncio
-    async def test_success(self, ext_mod):
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_status.return_value = {"healthy": True, "local_cursor": 1}
-        mock_conn = MagicMock()
-        mock_conn.execute.return_value.fetchone.return_value = (5,)
-        mock_ctx = MagicMock()
-        mock_ctx.__enter__ = MagicMock(return_value=mock_conn)
-        mock_ctx.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch("app.db.xcmax_sync._ensure_schema"),
-            patch("app.db.xcmax_sync._get_conn", return_value=mock_ctx),
-        ):
-            result = await ext_mod.mobile_sync_status(user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_error(self, ext_mod):
-        with _shared_scope_case_0(case_value_1="app.db.xcmax_sync.SyncDb", case_value_2="db fail"):
-            result = await ext_mod.mobile_sync_status(user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-
 # ---------------------------------------------------------------------------
 # mobile_sync_pull with user
 # ---------------------------------------------------------------------------
-
-
-class TestMobileSyncPullWithUser:
-    @pytest.mark.asyncio
-    async def test_success_with_im_changes(self, ext_mod):
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_changes.return_value = [
-            {"entity_type": "im_message", "id": 1},
-            {"entity_type": "customer", "id": 2},
-        ]
-        mock_sync_db.get_status.return_value = {"local_cursor": 5}
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.fastapi_routes.mobile_api_extensions._approval_items",
-                return_value=[],
-            ),
-            patch(
-                "app.fastapi_routes.mobile_api_extensions._shipment_items",
-                return_value=[],
-            ),
-        ):
-            body = ext_mod.SyncPullBody(since_cursor=0)
-            result = await ext_mod.mobile_sync_pull(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_success_no_cursor(self, ext_mod):
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_changes.return_value = []
-        mock_sync_db.get_status.return_value = {"local_cursor": None}
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.fastapi_routes.mobile_api_extensions._approval_items",
-                return_value=[],
-            ),
-            patch(
-                "app.fastapi_routes.mobile_api_extensions._shipment_items",
-                return_value=[],
-            ),
-        ):
-            body = ext_mod.SyncPullBody(since_cursor=0)
-            result = await ext_mod.mobile_sync_pull(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_error(self, ext_mod):
-        with _shared_scope_case_0(case_value_1="app.db.xcmax_sync.SyncDb", case_value_2="db fail"):
-            body = ext_mod.SyncPullBody(since_cursor=0)
-            result = await ext_mod.mobile_sync_pull(body=body, user=_mock_user())
-        assert result.status_code == 500
 
 
 # ---------------------------------------------------------------------------
@@ -491,62 +411,17 @@ class TestMobileSyncPullWithUser:
 
 class TestMobileSyncPushWithUser:
     @pytest.mark.asyncio
-    async def test_success(self, ext_mod):
-        mock_sync_db = MagicMock()
-        body = ext_mod.SyncPushBody(
-            items=[
-                ext_mod.SyncPushItem(entity_type="customer", entity_id="1"),
-                ext_mod.SyncPushItem(entity_type="order", entity_id="2"),
-            ]
-        )
+    async def test_empty_handshake_does_not_run_other_work(self, ext_mod):
         with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 2},
-            ),
+            patch("app.db.xcmax_sync.SyncDb") as store,
+            patch("app.application.xcmax_sync_app.apply_inbox") as apply,
         ):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_apply_error(self, ext_mod):
-        mock_sync_db = MagicMock()
-        body = ext_mod.SyncPushBody(
-            items=[ext_mod.SyncPushItem(entity_type="customer", entity_id="1")]
-        )
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                side_effect=OSError("apply fail"),
-            ),
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_db_error(self, ext_mod):
-        body = ext_mod.SyncPushBody(
-            items=[ext_mod.SyncPushItem(entity_type="customer", entity_id="1")]
-        )
-        with _shared_scope_case_0(case_value_1="app.db.xcmax_sync.SyncDb", case_value_2="db fail"):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert result.status_code == 500
-
-    @pytest.mark.asyncio
-    async def test_empty_items(self, ext_mod):
-        mock_sync_db = MagicMock()
-        body = ext_mod.SyncPushBody(items=[])
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 0},
-            ),
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
+            result = await ext_mod.mobile_sync_push(
+                body=ext_mod.SyncPushBody(items=[]), user=_mock_user()
+            )
+        assert result["data"]["written"] == 0
+        store.assert_not_called()
+        apply.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -554,57 +429,9 @@ class TestMobileSyncPushWithUser:
 # ---------------------------------------------------------------------------
 
 
-class TestMobileSyncAckWithUser:
-    @pytest.mark.asyncio
-    async def test_success(self, ext_mod):
-        mock_sync_db = MagicMock()
-        with patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db):
-            body = ext_mod.SyncAckBody(cursor=10)
-            result = await ext_mod.mobile_sync_ack(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_error(self, ext_mod):
-        with _shared_scope_case_0(case_value_1="app.db.xcmax_sync.SyncDb", case_value_2="db fail"):
-            body = ext_mod.SyncAckBody(cursor=10)
-            result = await ext_mod.mobile_sync_ack(body=body, user=_mock_user())
-        assert result.status_code == 500
-
-
 # ---------------------------------------------------------------------------
 # mobile_sync_conflicts with user
 # ---------------------------------------------------------------------------
-
-
-class TestMobileSyncConflictsWithUser:
-    @pytest.mark.asyncio
-    async def test_success(self, ext_mod):
-        mock_conn = MagicMock()
-        mock_row = MagicMock()
-        mock_row.__iter__ = MagicMock(return_value=iter([("id", 1), ("entity_type", "customer")]))
-        mock_row.keys.return_value = ["id", "entity_type"]
-        # Make dict(mock_row) work
-        mock_row.keys = MagicMock(return_value=["id", "entity_type"])
-        mock_row.__getitem__ = MagicMock(side_effect=lambda k: 1 if k == "id" else "customer")
-        mock_conn.execute.return_value.fetchall.return_value = [mock_row]
-        mock_ctx = MagicMock()
-        mock_ctx.__enter__ = MagicMock(return_value=mock_conn)
-        mock_ctx.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("app.db.xcmax_sync._ensure_schema"),
-            patch("app.db.xcmax_sync._get_conn", return_value=mock_ctx),
-        ):
-            result = await ext_mod.mobile_sync_conflicts(user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-
-    @pytest.mark.asyncio
-    async def test_error(self, ext_mod):
-        with _shared_scope_case_0(
-            case_value_1="app.db.xcmax_sync._get_conn", case_value_2="conn fail"
-        ):
-            result = await ext_mod.mobile_sync_conflicts(user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
 
 
 # ---------------------------------------------------------------------------

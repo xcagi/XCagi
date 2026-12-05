@@ -20,7 +20,7 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Body, Request
 from fastapi.responses import JSONResponse as JSONResponse
 
-from app.application import market_account_live as _market_account_live
+from app.domain.app_pure import market_account_live as _market_account_live
 from app.application import market_auth_payloads as _market_payloads
 from app.application.market_auth_payloads import (
     market_identity_from_payloads as _market_identity_from_payloads,

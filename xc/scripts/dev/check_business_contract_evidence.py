@@ -384,6 +384,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("catalog")
+    sub.add_parser(
+        "test-nodes", help="print the distinct required pytest nodes for the current catalog"
+    )
     floor = sub.add_parser("floor")
     floor.add_argument("--floor", type=Path, required=True)
     gate = sub.add_parser("ci-gate")
@@ -395,11 +398,21 @@ def main(argv: list[str] | None = None) -> int:
     gate.add_argument("--evidence-out", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == "catalog":
-            errors = catalog_errors(load_catalog())
+        if args.command in {"catalog", "test-nodes"}:
+            data = load_catalog()
+            errors = catalog_errors(data)
             if errors:
                 print("\n".join(errors), file=sys.stderr)
                 return 1
+            if args.command == "test-nodes":
+                nodes = {
+                    node
+                    for item in data["contracts"]
+                    if item["required_for_merge"]
+                    for node in item["tests"]
+                }
+                print("\n".join(sorted(nodes)))
+                return 0
             print(f"business contracts ok: required={','.join(MINIMUM_REQUIRED)}")
             return 0
         if args.command == "floor":

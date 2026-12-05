@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XCMAX SSOT 统一 CLI。
+"""XCAGI SSOT 统一 CLI。
 
 用法:
   python scripts/dev/ssot_cli.py list                 # 列所有域
@@ -7,7 +7,8 @@
   python scripts/dev/ssot_cli.py sync [domain...]     # 跑 sync（默认 dry-run）
   python scripts/dev/ssot_cli.py sync <domain> --apply  # 真写
   python scripts/dev/ssot_cli.py drift                # 全域漂移报告（JSON）
-  python scripts/dev/ssot_cli.py gate                 # CI 门禁（= check-all）
+  python scripts/dev/ssot_cli.py gate                 # 全部已启用的域，含官网
+  python scripts/dev/ssot_cli.py gate --product       # 本产品仓拥有的域
   python scripts/dev/ssot_cli.py enable <domain>      # 启用某域
 
 退出码: 0=一致 1=漂移 2=配置错误 3=脚本执行失败
@@ -36,7 +37,7 @@ EXIT_DRIFT = 1
 EXIT_CONFIG = 2
 EXIT_EXEC = 3
 
-# derived 路径是相对于仓库根 XCMAX/（不是 xc/）。ROOT = xc/，REPO_ROOT = XCMAX/。
+# 注册表中的路径从仓库根定位，工程工具从 xc/ 执行。
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # derived 路径中含这些片段的视为生成产物，存在性校验跳过（避免首次运行即红）。
@@ -72,7 +73,7 @@ def _check_derived_paths(domain: dict[str, Any]) -> tuple[int, str] | None:
         # 生成产物跳过（避免首次运行即红）
         if any(marker in path_str for marker in _DERIVED_OPTIONAL_MARKERS):
             continue
-        # derived 路径相对于仓库根 XCMAX/（如 xc/config/...、成都修茈科技有限公司/...）
+        # 保留跨产品联验时的原目录约定。
         path = REPO_ROOT / path_str
         if not path.exists():
             missing.append(path_str)
@@ -132,6 +133,18 @@ def cmd_check(args: argparse.Namespace) -> int:
             to_run.append(d)
     else:
         to_run = [d for d in domains if d.get("enabled", True)]
+
+    if getattr(args, "product", False):
+        if targets:
+            print("产品门禁必须覆盖全部产品域，不能指定单独的域。", file=sys.stderr)
+            return EXIT_CONFIG
+        external = [d["name"] for d in to_run if d.get("owner") == "marketing-site"]
+        if external:
+            print("官网权威域需另作跨仓验收：" + "、".join(external))
+        to_run = [d for d in to_run if d.get("owner") != "marketing-site"]
+        if not to_run:
+            print("未找到已启用的产品域。", file=sys.stderr)
+            return EXIT_CONFIG
 
     worst = EXIT_OK
     for d in to_run:
@@ -208,7 +221,7 @@ def cmd_enable(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="XCMAX SSOT 统一 CLI")
+    parser = argparse.ArgumentParser(description="XCAGI SSOT 统一 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="列所有域")
@@ -217,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     check_p.add_argument("domains", nargs="*", help="指定域（默认所有 enabled）")
 
     gate_p = sub.add_parser("gate", help="CI 门禁（= check-all）")
+    gate_p.add_argument("--product", action="store_true", help="核验本产品仓中的全部权威域")
     gate_p.add_argument("domains", nargs="*", help="指定域（默认所有 enabled）")
 
     sync_p = sub.add_parser("sync", help="跑 sync")

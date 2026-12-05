@@ -13,7 +13,7 @@ from fastapi import Body, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 
-from app.application import excel_template_decompose as _decompose
+from app.domain.app_pure import excel_template_decompose as _decompose
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir
 

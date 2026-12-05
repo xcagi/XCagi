@@ -1,8 +1,8 @@
 """考勤转换相关能力（SDK re-export）。
 
 供 ``attendance-industry`` Mod 及 legacy ``taiyangniao-pro`` 使用。考勤转换引擎的
-唯一正本是 ``xc/XCAGI/mods/attendance-industry/backend/attendance_engine/``
-（EXPORT_ONLY 运行时副本 SSOT，见 ``scripts/dev/mods_ssot.py``）；本模块通过
+唯一正本是 ``xc/mods/attendance-industry/backend/attendance_engine/``
+；本模块通过
 mods root 解析加载它（仓库与打包桌面端同源），未安装时降级为显式 RuntimeError。
 """
 
