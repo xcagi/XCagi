@@ -281,6 +281,195 @@ def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env,
 
 
 @pytest.mark.parametrize(
+    ("reverse", "control"),
+    [
+        (False, ""),
+        (True, ""),
+        (True, "cancel"),
+        (True, "revoke"),
+        (False, "unbound"),
+        (False, "unsettled_effect"),
+        (True, "host_unavailable"),
+    ],
+)
+def test_startup_recovers_original_read_under_registered_bridge(
+    handoff_env, customers_db, tmp_path, monkeypatch, reverse, control
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import create_engine, event
+
+    from app.application.agent_orchestrator import run_repository
+    from app.application.agent_orchestrator import stale_run_reconciler as startup
+    from app.db import HostSessionLocal
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+    from app.db.models.user import User
+
+    # Snapshot a real registered handoff inside its first read, before the receipt.
+    snapshot = tmp_path / "interrupted.sqlite"
+    execute = AgentToolExecutor.execute
+
+    def capture(self, step, *, runtime_context):
+        with (
+            closing(sqlite3.connect(customers_db.url.database)) as source,
+            closing(sqlite3.connect(snapshot)) as destination,
+        ):
+            source.backup(destination)
+        return execute(self, step, runtime_context=runtime_context)
+
+    monkeypatch.setattr(AgentToolExecutor, "execute", capture)
+    first = _commit(handoff_env)
+    assert first["success"], first
+    parent_id, child_id = first["parent_run_id"], first["child_run_id"]
+    engine = create_engine(f"sqlite:///{snapshot}")
+
+    @event.listens_for(engine, "connect")
+    def set_scan_order(connection, record):
+        connection.execute(f"PRAGMA reverse_unordered_selects={int(reverse)}")
+
+    repo = SQLAlchemyAgentRunRepository(
+        session_factory=sessionmaker(bind=engine), auto_create=False
+    )
+    monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repo)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("reconciliation must not create children, claim new work or execute tools")
+
+    monkeypatch.setattr(AgentToolExecutor, "execute", forbidden)
+    monkeypatch.setattr(
+        "app.application.employee_runtime.handoff_commit.begin_idempotent_replay", forbidden
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.AgentOrchestrator.start_employee_handoff",
+        forbidden,
+    )
+    order = []
+    owns = startup._owns_current_task
+
+    def trace(db, repository, run, **kwargs):
+        if run.run_id not in order:
+            order.append(run.run_id)
+        return owns(db, repository, run, **kwargs)
+
+    monkeypatch.setattr(startup, "_owns_current_task", trace)
+    try:
+        parent, child = repo.get(parent_id), repo.get(child_id)
+        assert parent.status == child.status == child.steps[0].status == "running"
+        assert child.tool_calls[0].status == "running" and not child.steps[0].output
+        if control == "cancel":
+            repo.request_task_control(parent_id, "cancel", requested_by=parent.user_id)
+        if control == "revoke":
+            with HostSessionLocal() as db, db.begin():
+                db.get(User, 11).is_active = False
+        if control == "unsettled_effect":
+            from app.domain.task_lifecycle.control import SessionBook
+
+            with repo.transaction() as db:
+                book = SessionBook(db)
+                state = book.get("agent", "11", child_id)
+                state["effects"] = [child.steps[0].step_id]
+                book.put("agent", "11", child_id, state)
+        if control == "unbound":
+            with repo.transaction() as db:
+                row = db.get(AgentRunRecord, parent_id)
+                value = json.loads(row.payload_json)
+                value["metadata"]["child_results"] = {}
+                row.payload_json = json.dumps(value)
+        now = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+        if control == "host_unavailable":
+            from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+            def no_connection():
+                raise PoolTimeout("host database pool unavailable")
+
+            with monkeypatch.context() as unavailable:
+                unavailable.setattr("app.db.HostSessionLocal", no_connection)
+                assert startup.reconcile_stale_running_runs(now=now) == 0
+            assert repo.get(parent_id).to_dict() == parent.to_dict()
+            assert repo.get(child_id).to_dict() == child.to_dict()
+            with repo.transaction(read_only=True) as db:
+                assert db.query(AgentTaskExecutionRecord).count() == 0
+        startup.reconcile_stale_running_runs(now=now)
+        assert order == ([child_id, parent_id] if reverse else [parent_id, child_id])
+        assert {
+            r.run_id
+            for r in repo.list_task_runs(user_id="11", task_id=handoff_env.context["task_id"])
+        } == {parent_id, child_id}
+        with repo.transaction(read_only=True) as db:
+            queued = [
+                (r.run_id, r.state, r.lease_owner) for r in db.query(AgentTaskExecutionRecord).all()
+            ]
+        recovered = repo.get(child_id)
+        if control and control != "host_unavailable":
+            assert not queued and recovered.status != "completed"
+            if control == "unsettled_effect":
+                assert recovered.status == "unknown"
+                assert recovered.metadata["recovery"]["state"] == "manual_reconciliation_required"
+            return
+        assert queued == [(child_id, "queued", None)]
+        assert repo.get(parent_id).to_dict() == parent.to_dict()
+        assert recovered.status == "queued" and recovered.steps[0].status == "pending"
+        assert len(recovered.tool_calls) == 1 and recovered.tool_calls[0].status == "failed"
+        assert not recovered.steps[0].output
+        assert startup.reconcile_stale_running_runs(now=now) == 0
+    finally:
+        engine.dispose()
+
+
+def test_stale_scan_keeps_original_completed_child_among_unusable_links(handoff_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.agent_orchestrator import run_repository
+    from app.application.agent_orchestrator.stale_run_reconciler import (
+        _registered_handoff_bridge,
+        reconcile_stale_running_runs,
+    )
+    from app.db.models.agent import AgentRunRecord
+
+    receipt = _commit(handoff_env)
+    assert receipt["success"]
+    repo = handoff_env.repository()
+    monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repo)
+    parent_id, child_id = receipt["parent_run_id"], receipt["child_run_id"]
+    with repo.transaction() as db:
+        parent_row = db.get(AgentRunRecord, parent_id)
+        value = json.loads(parent_row.payload_json)
+        links = value["metadata"]["child_results"]
+        child = db.get(AgentRunRecord, child_id)
+        for key, payload in (
+            ("broken", '{"metadata":{"runtime_context":["invalid"]}}'),
+            ("alias", child.payload_json),
+        ):
+            db.add(
+                AgentRunRecord(
+                    run_id=key,
+                    user_id=child.user_id,
+                    status="completed",
+                    message="",
+                    payload_json=payload,
+                    updated_at=child.updated_at,
+                    created_at=child.created_at,
+                )
+            )
+            links = {key: links[child_id], **links}
+        value["metadata"]["child_results"] = links
+        parent_row.payload_json = json.dumps(value)
+    at = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    assert reconcile_stale_running_runs(now=at) == 0
+    parent = repo.get(parent_id)
+    assert parent.status == "running"
+    assert repo.get(child_id).final_output == receipt["result"]["final_output"]
+    with repo.transaction(read_only=True) as db:
+        assert _registered_handoff_bridge(db, parent)
+        del parent.metadata["child_results"][child_id]
+        assert not _registered_handoff_bridge(db, parent)
+    # The duplicated raw child payload is ambiguous to the independent receipt reader.
+    assert _commit(handoff_env)["error_code"] == "handoff_reconciliation_required"
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"delegated_params": {"entity": "customers", "keyword": "other"}},
