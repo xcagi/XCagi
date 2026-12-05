@@ -1,0 +1,47 @@
+name: Verify all governed original protocol scenarios on the immutable merge
+on:
+  push:
+    branches: [verification/para-166-main-7078bd9c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7078bd9cd42db8491940ec9b503c979fa239a6a9
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 7078bd9cd42db8491940ec9b503c979fa239a6a9
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_application/test_para_original_request_recovery.py tests/test_application/test_super_employee_dispatch_recovery.py tests/test_application/test_super_employee_canonical_para.py tests/test_application/test_super_employee_canonical.py::test_public_invocation_requires_real_actor_and_current_admin --junitxml="$RUNNER_TEMP/receipts/tests.xml"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          path=Path(os.environ["RUNNER_TEMP"])/"receipts"
+          root=ET.parse(path/"tests.xml")
+          cases=root.findall(".//testcase")
+          assert not any(root.findall(".//"+x) for x in ("failure","error","skipped"))
+          ids=[case.attrib["classname"]+"::"+case.attrib["name"] for case in cases]
+          assert len(ids)==len(set(ids))==61
+          target=[key for key in ids if "test_para_original_request_recovery" in key]
+          assert len(target)==18
+          (path/"original-protocol-nodes.json").write_text(json.dumps({"sha":(path/"commit").read_text().strip(),"all_passed":61,"original_cases":target},indent=2))
+          print("Original governed protocol scenarios:",len(target),"Total distinct successful tests:",len(ids))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
