@@ -1,0 +1,50 @@
+name: Pinned web brand and roster verification
+on:
+  push:
+    branches: [qa/web-brand-d87859f1-two-suites]
+    paths: ['.github/workflows/qa-d87859f1-web-brand.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: ${{ matrix.suite }} at d87859f1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: lan
+            test: src/components/lan/LanGatePanel.test.ts
+          - suite: roster
+            test: src/domain/yuangonDutyRoster.test.ts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d87859f1e5e87bd649f93ff98982a57b25ad4842
+          persist-credentials: false
+      - name: Record the original source
+        run: |
+          mkdir -p "$RUNNER_TEMP/web-proof"
+          test "$(git rev-parse HEAD)" = d87859f1e5e87bd649f93ff98982a57b25ad4842
+          git rev-parse HEAD > "$RUNNER_TEMP/web-proof/tested-commit.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Install the locked frontend
+        run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - name: Run the candidate suite
+        env:
+          TEST_PATH: ${{ matrix.test }}
+        run: npm test -- "$TEST_PATH" --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/web-proof/vitest.xml"
+        working-directory: xc/frontend
+      - name: Preserve the original test result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: web-brand-d87859f1-${{ matrix.suite }}
+          path: ${{ runner.temp }}/web-proof
+          if-no-files-found: error
