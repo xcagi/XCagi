@@ -463,10 +463,9 @@ def _registered_router_sales(
     if action == "credit_note":
         return svc.credit_note(int(params.get("order_id") or 0))
     if action == "payment":
-        amount = params.get("amount")
         return svc.payment(
             int(params.get("order_id") or 0),
-            float(amount) if amount is not None else None,
+            params.get("amount"),
             idempotency_key=params.get("idempotency_key"),
         )
     if action == "refund":

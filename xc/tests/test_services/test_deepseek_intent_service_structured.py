@@ -186,3 +186,84 @@ async def test_public_classifier_preserves_raw_intent_fields_and_its_model_input
         "source": "deepseek",
     }
     assert bounded["intent"] is None and provider.await_count == 1
+
+
+@pytest.mark.parametrize("extra,expected", [(0, "products"), (1, None)])
+@pytest.mark.asyncio
+async def test_domain_intent_response_bound_precedes_json_parse_and_repair(extra, expected):
+    from app.infrastructure.llm import structured_output
+
+    prefix, suffix = '{"intent":"products","unused":"', '"}'
+    raw = prefix + "x" * (32768 - len(prefix) - len(suffix) + extra) + suffix
+    provider = AsyncMock(return_value=_payload(raw))
+    with (
+        patch("app.infrastructure.llm.invoke.chat_completion_openai_format", provider),
+        patch.object(
+            structured_output, "extract_json", wraps=structured_output.extract_json
+        ) as parse,
+    ):
+        result = await DeepSeekIntentRecognizer().recognize("查询产品")
+    assert result["intent"] == expected
+    assert parse.call_count == (0 if extra else 1)
+    provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "content,intent,confidence,reasoning",
+    [
+        (
+            '{"intent":"products","confidence":0.9,"slots":{},"reasoning":"库存"}',
+            "products",
+            0.9,
+            "库存",
+        ),
+        ('{"intent":"greet","confidence":2.5}', "greet", 1.0, ""),
+        ('{"intent":"negation"}', "negation", 0.5, ""),
+        ('```json\n{"intent":"greet"}\n```', "greet", 0.5, ""),
+        ('说明 {"intent":"greet"} 结束', "greet", 0.5, ""),
+        ('{"intent":"unregistered"}', None, 0.0, "DeepSeek 识别失败"),
+        ('{"intent":"greet","confidence":"bad"}', None, 0.0, "DeepSeek 识别失败"),
+        ("```json\nempty\n```", None, 0.0, "DeepSeek 识别失败"),
+        ("不是 JSON", None, 0.0, "DeepSeek 识别失败"),
+        ("", None, 0.0, "DeepSeek 识别失败"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_recognize_uses_one_parser_for_business_results(
+    content, intent, confidence, reasoning
+):
+    provider = AsyncMock(return_value=_payload(content))
+    with patch("app.infrastructure.llm.invoke.chat_completion_openai_format", provider):
+        result = await DeepSeekIntentRecognizer(max_retries=1).recognize("识别普通业务意图")
+    assert result["intent"] == intent and result["confidence"] == confidence
+    assert result["source"] == "deepseek" and result["reasoning"] == reasoning
+    provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tenant_scoped_intents_are_not_served_from_the_public_cache(monkeypatch):
+    from app.domain.context.current_request import tenant_scope
+    from app.domain.shared_services import deepseek_intent_service as domain
+    from app.utils.performance.cache_manager import LRUTTLCache
+
+    cache = LRUTTLCache()
+    monkeypatch.setattr(domain, "_intent_recognition_cache", cache)
+    provider = AsyncMock(
+        side_effect=[
+            _payload('{"intent":"help"}'),
+            _payload('{"intent":"products"}'),
+            _payload('{"intent":"customers"}'),
+        ]
+    )
+    recognizer = DeepSeekIntentRecognizer()
+    with patch("app.infrastructure.llm.invoke.chat_completion_openai_format", provider):
+        for tenant, expectation in (
+            (None, "help"),
+            (7, "products"),
+            (9, "customers"),
+            (None, "help"),
+        ):
+            with tenant_scope(tenant):
+                result = await recognizer.recognize("同一查询")
+                assert result["intent"] == expectation
+    assert len(cache) == 1 and provider.await_count == 3

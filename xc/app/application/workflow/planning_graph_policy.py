@@ -151,7 +151,9 @@ def effective_execution_policy(
     return normalized, bool(idempotent)
 
 
-def validate_required_params(plan: PlanGraph, tool_registry: dict[str, Any]) -> str | None:
+def validate_required_params(
+    plan: PlanGraph, tool_registry: dict[str, Any], *, unavailable_action: str = ""
+) -> str | None:
     """Preflight every node against the current registry before graph execution."""
     clarification_by_target: dict[str, list[dict[str, Any]]] = {}
     node_by_id = {node.node_id: node for node in plan.nodes or []}
@@ -181,20 +183,22 @@ def validate_required_params(plan: PlanGraph, tool_registry: dict[str, Any]) -> 
             node.risk, node.idempotent = "low", True
             continue
         tool_spec = (tool_registry or {}).get(str(node.tool_id) or "")
-        if not isinstance(tool_spec, dict):
-            return f"节点 {node.node_id} 使用未授权工具: {node.tool_id}"
-        actions = tool_spec.get("actions") or {}
-        if not isinstance(actions, dict):
-            return f"工具 {node.tool_id} 没有可用动作"
-        action_meta = actions.get(str(node.action) or "")
+        actions = (tool_spec.get("actions") or {}) if isinstance(tool_spec, dict) else None
+        action_meta = actions.get(str(node.action) or "") if isinstance(actions, dict) else None
         if not isinstance(action_meta, dict):
+            if unavailable_action:
+                return f"{unavailable_action}：{node.tool_id}.{node.action}"
+            if not isinstance(tool_spec, dict):
+                return f"节点 {node.node_id} 使用未授权工具: {node.tool_id}"
+            if not isinstance(actions, dict):
+                return f"工具 {node.tool_id} 没有可用动作"
             return f"节点 {node.node_id} 使用未授权动作: {node.tool_id}.{node.action}"
         node.risk, node.idempotent = effective_execution_policy(
             node.tool_id,
             node.action,
             node.params or {},
             risk=action_meta.get("risk") or "high",
-            idempotent=bool(action_meta.get("idempotent", False)),
+            idempotent=action_meta.get("idempotent") is True,
             approval_required=node.node_id
             in (plan.metadata.get("approval_required_node_ids") or []),
         )

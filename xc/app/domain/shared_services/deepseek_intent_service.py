@@ -76,6 +76,7 @@ class DeepSeekIntentRecognizer:
     _cache_key = staticmethod(_make_intent_cache_key)
     _cache_fallback = True
     _message_limit: int | None = _MAX_INTENT_MESSAGE_CHARS
+    _response_limit: int | None = _MAX_INTENT_RESPONSE_CHARS
 
     def __init__(
         self,
@@ -121,6 +122,7 @@ class DeepSeekIntentRecognizer:
             schema=_INTENT_SCHEMA,
             timeout_seconds=self.timeout,
             max_repairs=self.max_retries - 1,
+            max_response_chars=self._response_limit,
             profile="intent",
             temperature=0.1,
             max_tokens=300,
@@ -151,61 +153,6 @@ class DeepSeekIntentRecognizer:
             "reasoning": str(data.get("reasoning") or ""),
             "source": "deepseek",
         }
-
-    def _parse_response(self, content: str, original_message: str) -> dict[str, Any]:
-        import json
-
-        content = content.strip()
-        if len(content) > _MAX_INTENT_RESPONSE_CHARS:
-            return self._fallback_result(original_message)
-        if content.startswith("```"):
-            lines = content.split("\n")
-            for i, line in enumerate(lines):
-                if "{" in line:
-                    content = "\n".join(lines[i:])
-                    break
-
-        try:
-            data = json.loads(content)
-            intent = data.get("intent", "")
-            confidence = float(data.get("confidence", 0.5))
-            slots = data.get("slots", {})
-            reasoning = data.get("reasoning", "")
-
-            if intent in INTENT_DESCRIPTIONS or intent == "negation":
-                normalized_slots = self._normalize_slots(slots, original_message)
-                return {
-                    "intent": intent,
-                    "confidence": min(confidence, 1.0),
-                    "slots": normalized_slots,
-                    "reasoning": reasoning,
-                    "source": "deepseek",
-                }
-        except json.JSONDecodeError:
-            pass
-
-        try:
-            json_match = re.search(r"\{.*\}", content, re.DOTALL)
-            if json_match:
-                data = json.loads(json_match.group())
-                intent = data.get("intent", "")
-                confidence = float(data.get("confidence", 0.5))
-                slots = data.get("slots", {})
-                reasoning = data.get("reasoning", "")
-
-                if intent in INTENT_DESCRIPTIONS or intent == "negation":
-                    normalized_slots = self._normalize_slots(slots, original_message)
-                    return {
-                        "intent": intent,
-                        "confidence": min(confidence, 1.0),
-                        "slots": normalized_slots,
-                        "reasoning": reasoning,
-                        "source": "deepseek",
-                    }
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-        return self._fallback_result(original_message, content)
 
     def _normalize_slots(self, slots: dict, message: str) -> dict[str, Any]:
         """规范化槽位值"""

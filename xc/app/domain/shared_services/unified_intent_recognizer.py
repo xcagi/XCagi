@@ -1,18 +1,8 @@
 """
 统一意图识别服务
 
-整合6套意图识别实现：
-1. 规则引擎 (rule_engine.py) - 快速、确定性高
-2. DeepSeek API (deepseek_intent_service.py) - 深度语义理解
-3. BERT 模型 (bert_intent_service.py) - 预训练模型
-4. RASA NLU (rasa_nlu_service.py) - 口语化处理
-5. 蒸馏模型 (distilled_intent_service.py) - 轻量级本地模型
-6. 混合引擎 (hybrid_intent_service.py) - 多引擎组合
-
-使用策略：
-- 优先级：规则 > 蒸馏 > BERT > DeepSeek > RASA
-- 规则优先保证速度和可靠性
-- DeepSeek/BERT 提供语义理解能力
+规则与对话上下文、蒸馏模型、BERT 与 DeepSeek 按既有策略合并识别结果。
+独立的 Rasa 与 Hybrid 服务由各自调用方加载。
 """
 
 from __future__ import annotations
@@ -88,12 +78,9 @@ class UnifiedIntentRecognizer:
             return
 
         self._initialized = True
-        self._rule_recognizer = None
         self._distilled_recognizer = None
         self._bert_recognizer = None
         self._deepseek_recognizer = None
-        self._rasa_service = None
-        self._hybrid_service = None
 
         self._init_recognizers()
 
@@ -158,24 +145,6 @@ class UnifiedIntentRecognizer:
         except RECOVERABLE_ERRORS as e:
             logger.warning("DeepSeek识别器加载失败: %s", e)
             self._deepseek_recognizer = None
-
-        try:
-            from app.domain.shared_services.rasa_nlu_service import RasaNLUService
-
-            self._rasa_service = RasaNLUService()
-            logger.info("RASA NLU已加载")
-        except RECOVERABLE_ERRORS as e:
-            logger.warning("RASA NLU加载失败: %s", e)
-            self._rasa_service = None
-
-        try:
-            from app.domain.shared_services.hybrid_intent_service import HybridIntentService
-
-            self._hybrid_service = HybridIntentService()
-            logger.info("混合意图服务已加载")
-        except RECOVERABLE_ERRORS as e:
-            logger.warning("混合意图服务加载失败: %s", e)
-            self._hybrid_service = None
 
     def recognize(
         self,
@@ -459,13 +428,15 @@ class UnifiedIntentRecognizer:
 
     def get_engine_status(self) -> dict[str, Any]:
         """返回各子识别器加载状态，供健康与诊断端点使用。"""
+        rasa = sys.modules.get("app.ai_engines.rasa.nlu_service")
+        hybrid = sys.modules.get("app.domain.shared_services.hybrid_intent_service")
         return {
             "rule": {"loaded": self._rule_engine is not None},
             "distilled": {"loaded": self._distilled_recognizer is not None},
             "bert": {"loaded": self._bert_recognizer is not None},
             "deepseek": {"loaded": self._deepseek_recognizer is not None},
-            "rasa": {"loaded": self._rasa_service is not None},
-            "hybrid": {"loaded": self._hybrid_service is not None},
+            "rasa": {"loaded": getattr(rasa, "_rasa_nlu_service", None) is not None},
+            "hybrid": {"loaded": getattr(hybrid, "_hybrid_service_instance", None) is not None},
         }
 
     def reload(self):

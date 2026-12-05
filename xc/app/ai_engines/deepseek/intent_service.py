@@ -15,6 +15,7 @@ from app.utils.performance.cache_manager import cache_key
 
 class DeepseekIntentClassifier(DeepSeekIntentRecognizer):
     _cache_fallback = False
+    _response_limit = None
     _message_limit = None  # This public classifier accepts inputs up to the bound model's budget.
 
     @staticmethod

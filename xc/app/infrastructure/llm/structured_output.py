@@ -140,6 +140,7 @@ async def _complete_structured(
     *,
     schema: dict[str, Any],
     max_repairs: int | None = None,
+    max_response_chars: int | None = None,
     profile: str = "default",
     temperature: float = 0.3,
     max_tokens: int = 2000,
@@ -147,6 +148,10 @@ async def _complete_structured(
     provider: Any | None = None,
 ) -> StructuredResult:
     """调用 LLM 并保证返回通过 schema 校验的 dict；失败带反馈重试。"""
+    if max_response_chars is not None and (
+        type(max_response_chars) is not int or max_response_chars <= 0
+    ):
+        raise ValueError("max_response_chars must be a positive integer")
     validator_for(schema).check_schema(schema)  # Configuration errors must fail before paid I/O.
     schema_instruction = "仅返回符合以下 JSON Schema 的完整 JSON 对象：\n" + json.dumps(
         schema, ensure_ascii=False, allow_nan=False
@@ -213,6 +218,8 @@ async def _complete_structured(
                 attempts_used, ["模型响应未正常完成，禁止将局部 JSON 认定为成功"], ""
             )
         raw = message_text({"choices": [first]})
+        if max_response_chars is not None and len(raw) > max_response_chars:
+            raise StructuredOutputError(attempts_used, ["模型响应超过允许长度"], "")
         last_raw = raw
         data = extract_json(raw)
         if data is None:

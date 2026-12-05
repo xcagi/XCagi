@@ -290,3 +290,43 @@ class TestRecognizeHelpers:
         recognizer._deepseek_recognizer = None
         result = recognizer._recognize_deepseek("test")
         assert result is None
+
+
+def test_status_observes_independently_loaded_engines_without_creating_duplicates(monkeypatch):
+    import app.ai_engines.rasa.nlu_service as rasa
+    import app.domain.shared_services.hybrid_intent_service as hybrid
+    import app.domain.shared_services.rasa_nlu_service as rasa_facade
+
+    monkeypatch.setattr(rasa, "_rasa_nlu_service", None)
+    monkeypatch.setattr(hybrid, "_hybrid_service_instance", None)
+    monkeypatch.setattr(UnifiedIntentRecognizer, "_instance", None)
+    # The public factories still construct a real offline instance on demand.
+    with (
+        patch.object(rasa_facade, "RasaNLUService", wraps=rasa.RasaNLUService) as rasa_init,
+        patch.object(
+            hybrid, "HybridIntentService", wraps=hybrid.HybridIntentService
+        ) as hybrid_init,
+    ):
+        recognizer = UnifiedIntentRecognizer()
+        for _ in range(2):
+            status = recognizer.get_engine_status()
+            assert set(status) == {"rule", "distilled", "bert", "deepseek", "rasa", "hybrid"}
+            assert status["rasa"] == status["hybrid"] == {"loaded": False}
+        rasa_init.assert_not_called()
+        hybrid_init.assert_not_called()
+        assert rasa.get_rasa_nlu_service() is rasa_facade.get_rasa_nlu_service()
+        assert hybrid.get_hybrid_intent_service(use_bert=False) is hybrid.get_hybrid_intent_service(
+            use_bert=False
+        )
+        hybrid_init.assert_called_once()
+        assert (
+            recognizer.get_engine_status()["rasa"]
+            == recognizer.get_engine_status()["hybrid"]
+            == {"loaded": True}
+        )
+        result = recognizer.recognize(
+            "请查一下客户资料",
+            context_data={"tool_execution_profile": "normal", "ui_surface": "normal"},
+        )
+        assert result.sources_used and result.raw_results
+        assert not ({"rasa", "hybrid"} & (set(result.sources_used) | set(result.raw_results)))

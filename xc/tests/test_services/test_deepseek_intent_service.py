@@ -135,11 +135,6 @@ class TestDeepSeekIntentRecognizer:
         assert result["intent"] is None
         complete.assert_not_awaited()
 
-    def test_oversized_model_response_is_rejected_before_regex_parsing(self, recognizer):
-        result = recognizer._parse_response("{" * 100_000, "ordinary request")
-
-        assert result["intent"] is None
-
     def test_hybrid_slot_extractor_declines_oversized_message(self):
         hybrid = HybridIntentWithDeepSeek(use_deepseek=False)
 
@@ -227,51 +222,6 @@ class TestGetApiKey:
         ):
             r = DeepSeekIntentRecognizer(api_key=None)
             assert r._get_api_key() == ""
-
-
-# --------------------------------------------------------------------------- #
-# _parse_response
-# --------------------------------------------------------------------------- #
-class TestParseResponse:
-    @pytest.fixture
-    def recognizer(self):
-        return DeepSeekIntentRecognizer(api_key="k")
-
-    def test_valid_json(self, recognizer):
-        content = '{"intent": "products", "confidence": 0.9, "slots": {}, "reasoning": "r"}'
-        out = recognizer._parse_response(content, "查产品")
-        assert out["intent"] == "products"
-        assert out["confidence"] == 0.9
-        assert out["source"] == "deepseek"
-
-    def test_confidence_clamped_to_one(self, recognizer):
-        content = '{"intent": "products", "confidence": 2.5, "slots": {}, "reasoning": ""}'
-        out = recognizer._parse_response(content, "查产品")
-        assert out["confidence"] == 1.0
-
-    def test_negation_intent_allowed(self, recognizer):
-        content = '{"intent": "negation", "confidence": 0.7, "slots": {}, "reasoning": ""}'
-        out = recognizer._parse_response(content, "不要")
-        assert out["intent"] == "negation"
-
-    def test_code_fence_then_regex_fallback(self, recognizer):
-        content = (
-            '```json\n{"intent": "greet", "confidence": 0.8, "slots": {}, "reasoning": ""}\n```'
-        )
-        out = recognizer._parse_response(content, "你好")
-        assert out["intent"] == "greet"
-        assert out["source"] == "deepseek"
-
-    def test_invalid_intent_falls_back(self, recognizer):
-        content = '{"intent": "NOT_REAL", "confidence": 0.9, "slots": {}, "reasoning": ""}'
-        out = recognizer._parse_response(content, "随便")
-        assert out["intent"] is None
-        assert out["confidence"] == 0.0
-
-    def test_non_json_falls_back(self, recognizer):
-        out = recognizer._parse_response("这不是 JSON", "随便")
-        assert out["intent"] is None
-        assert out["raw_response"] == "这不是 JSON"
 
 
 # --------------------------------------------------------------------------- #

@@ -16,9 +16,19 @@ if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
   VERSION="$(product_version)"
   echo "[warn] invalid VERSION='${1:-}', falling back to ${VERSION}" >&2
 fi
+if [[ "${VERSION}" != "$(product_version)" ]]; then
+  echo "[err] installer version must match the checked-out VERSION.md" >&2
+  exit 1
+fi
 TOOLCHAIN_VERSION="$(printf '%s' "${VERSION}" | cut -d. -f1-3)"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
+checkout_sha="$(git -C "${ROOT}" rev-parse HEAD)"
+if [[ ! "${checkout_sha}" =~ ^[0-9a-f]{40}$ ]] || [[ -n "${XCAGI_BUILD_SHA:-}" && "${XCAGI_BUILD_SHA}" != "${checkout_sha}" ]]; then
+  echo "[err] installer build identity differs from checked-out Git HEAD" >&2
+  exit 1
+fi
+export XCAGI_BUILD_SHA="${checkout_sha}"
 if [ -z "${PYTHON:-}" ] && [ -x "${ROOT}/.venv/bin/python" ]; then
   export PYTHON="${ROOT}/.venv/bin/python"
 fi

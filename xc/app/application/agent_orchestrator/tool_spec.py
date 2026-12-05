@@ -502,7 +502,7 @@ def build_tool_specs_v2() -> dict[tuple[str, str], ToolActionSpecV2]:
                 cost_units=_cost_units(str(tool_id), normalized_action, risk),
                 timeout_seconds=int(action_meta.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
                 retry=dict(action_meta.get("retry") or DEFAULT_RETRY),
-                idempotent=bool(action_meta.get("idempotent", False)),
+                idempotent=action_meta.get("idempotent") is True,
                 read_only=(
                     action_meta.get("read_only") is True
                     or (

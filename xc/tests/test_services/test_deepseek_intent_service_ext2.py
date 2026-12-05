@@ -95,49 +95,6 @@ class TestGetApiKeyExtended:
             assert r._get_api_key() == ""
 
 
-class TestParseResponseExtended:
-    @pytest.fixture
-    def recognizer(self) -> DeepSeekIntentRecognizer:
-        return DeepSeekIntentRecognizer(api_key="k")
-
-    def test_parse_response_no_brace_in_code_fence(
-        self, recognizer: DeepSeekIntentRecognizer
-    ) -> None:
-        # Code fence with no { in any line - falls through to regex search
-        content = "```\nno json here\n```"
-        out = recognizer._parse_response(content, "msg")
-        assert out["intent"] is None
-
-    def test_parse_response_regex_fallback_succeeds(
-        self, recognizer: DeepSeekIntentRecognizer
-    ) -> None:
-        # Content that's not pure JSON but contains JSON
-        content = 'Some text {"intent": "greet", "confidence": 0.8, "slots": {}} more text'
-        out = recognizer._parse_response(content, "你好")
-        assert out["intent"] == "greet"
-        assert out["source"] == "deepseek"
-
-    def test_parse_response_regex_fallback_invalid_intent(
-        self, recognizer: DeepSeekIntentRecognizer
-    ) -> None:
-        content = 'Text {"intent": "INVALID_INTENT", "confidence": 0.8, "slots": {}}'
-        out = recognizer._parse_response(content, "msg")
-        assert out["intent"] is None
-
-    def test_parse_response_regex_fallback_value_error(
-        self, recognizer: DeepSeekIntentRecognizer
-    ) -> None:
-        # Confidence not a number → ValueError
-        content = 'Text {"intent": "greet", "confidence": "abc", "slots": {}}'
-        out = recognizer._parse_response(content, "msg")
-        assert out["intent"] is None
-
-    def test_parse_response_empty_content(self, recognizer: DeepSeekIntentRecognizer) -> None:
-        out = recognizer._parse_response("", "msg")
-        assert out["intent"] is None
-        assert out["raw_response"] == ""
-
-
 class TestNormalizeSlotsExtended:
     @pytest.fixture
     def recognizer(self) -> DeepSeekIntentRecognizer:

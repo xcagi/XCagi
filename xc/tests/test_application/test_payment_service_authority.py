@@ -1,33 +1,22 @@
-"""
-支付服务（收款分配 / 退款 / 冲销）测试（W1-05）
-
-覆盖 ``app/application/paymentservice.py``：
-- 收款过账 借现金(1001) / 贷应收(1122)
-- 写入租户安全 receivable 分配（unpaid/partial/paid/refunded）
-- 累计收款超应收被拒
-- 同单同金额重复收款幂等
-- 全额 → paid
-- refund/reversal 生成反向凭证并更新分配为 refunded
-- Decimal 安全金额比较与失败回滚
-
-用真实 sqlite :memory:，通过 patch 覆盖 ``accounting_services.get_db`` 与
-``paymentservice.get_db`` 指向同一内存库会话。
-"""
+"""收款、退款和冲销的权威服务：真实数据库与财务回执回归。"""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.application import paymentservice as psvc
+from app.application import payment_service as psvc
+from app.application.sales_app_service import SalesAppService
 from app.db.db_base import Base
-from app.db.models import Customer, JournalEntry, ReceivableAllocation, SalesOrder
+from app.db.models import Customer, JournalEntry, JournalEntryLine, ReceivableAllocation, SalesOrder
+from app.domain.shared_services import accounting_services as asvc
 from app.infrastructure.tenant_scope import tenant_scope
-from app.services import accounting_services as asvc
 
 
 @pytest.fixture(scope="function")
@@ -41,15 +30,21 @@ def db_session():
         yield db
     finally:
         db.close()
+        engine.dispose()
 
 
 @pytest.fixture(autouse=True)
 def _override_get_db(monkeypatch, db_session):
-    """把 accounting_services 与 paymentservice 的 get_db 指向同一内存库会话。"""
+    """模拟宿主会话边界：成功提交，异常回滚。"""
 
     @contextmanager
     def _get_db():
-        yield db_session
+        try:
+            yield db_session
+            db_session.commit()
+        except BaseException:
+            db_session.rollback()
+            raise
 
     monkeypatch.setattr(asvc, "get_db", _get_db)
     monkeypatch.setattr(psvc, "get_db", _get_db)
@@ -133,12 +128,12 @@ class TestPayment:
             # 超收被拒后不新增分配
             assert len(_allocations(db_session, order.id)) == 1
 
-    def test_same_order_same_amount_idempotent(self, db_session):
-        """同单同金额重复收款幂等：不重复生成分配。"""
+    def test_same_request_key_idempotent(self, db_session):
+        """同一请求键与载荷重复提交只产生一个分配。"""
         with tenant_scope(1):
             order = _make_order(db_session, Decimal("1000.00"))
-            first = psvc.payment(sales_order_id=order.id, amount=Decimal("400.00"))
-            second = psvc.payment(sales_order_id=order.id, amount=Decimal("400.00"))
+            first = psvc.payment(sales_order_id=order.id, amount=Decimal("400.00"), idempotency_key="payment-1")
+            second = psvc.payment(sales_order_id=order.id, amount=Decimal("400.00"), idempotency_key="payment-1")
             assert first["success"] is True
             assert second["success"] is True
             assert second.get("idempotent") is True
@@ -166,7 +161,7 @@ class TestPayment:
             result = psvc.payment(
                 sales_order_id=order.id,
                 amount=Decimal("400.00"),
-                partner_id=7,
+                partner_id=order.customer_id,
                 partner_name="租户客户",
             )
             assert result["success"] is True
@@ -182,7 +177,7 @@ class TestPayment:
             assert ("1122", 0.0, 400.0) in codes
             # 应收行绑定 partner
             recv_line = [ln for ln in entry.lines if ln.account_code == "1122"][0]
-            assert recv_line.partner_id == 7
+            assert recv_line.partner_id == order.customer_id
 
 
 class TestRefund:
@@ -215,15 +210,16 @@ class TestRefund:
         with tenant_scope(1):
             assert psvc.refund(allocation_id=999999)["success"] is False
 
-    def test_refund_already_refunded_rejected(self, db_session):
-        """重复退款被拒。"""
+    def test_refund_replay_has_original_receipt(self, db_session):
+        """重复退款回读原始凭证，不再次记账。"""
         with tenant_scope(1):
             order = _make_order(db_session, Decimal("1000.00"))
             paid = psvc.payment(sales_order_id=order.id, amount=Decimal("400.00"))
             psvc.refund(allocation_id=paid["data"]["id"])
             second = psvc.refund(allocation_id=paid["data"]["id"])
-            assert second["success"] is False
-            assert "不能重复冲销" in second["message"]
+            assert second["success"] is True and second["idempotent"] is True
+            assert len(_allocations(db_session, order.id)) == 2
+            assert db_session.query(JournalEntry).count() == 2
 
     def test_partial_refund_recomputes_state(self, db_session):
         """部分退款后订单状态正确回落。"""
@@ -257,6 +253,34 @@ class TestRefund:
 
 
 class TestDecimalSafety:
+    def test_registered_payment_preserves_decimal_input_and_retry_identity(self, db_session):
+        from app.application.facades.tools_facade import execute_registered_workflow_tool
+
+        with tenant_scope(1):
+            order = _make_order(db_session, Decimal("300.00"))
+            params = {"order_id": order.id, "idempotency_key": "exact-payment"}
+            invalid = "100.00000000000000001"
+            expected = psvc.payment(sales_order_id=order.id, amount=invalid)
+            assert expected["success"] is False
+
+            rejected = execute_registered_workflow_tool(
+                "sales", "payment", {**params, "amount": invalid}
+            )
+            assert rejected == expected
+            assert _allocations(db_session, order.id) == []
+            assert db_session.query(JournalEntry).count() == 0
+            assert order.paid_amount == Decimal("0.00")
+
+            valid = {**params, "amount": "100.01"}
+            paid = execute_registered_workflow_tool("sales", "payment", valid)
+            replay = execute_registered_workflow_tool("sales", "payment", valid)
+            assert paid["success"] and replay["success"] and replay["idempotent"]
+            assert replay["data"]["id"] == paid["data"]["id"]
+            assert len(_allocations(db_session, order.id)) == 1
+            assert db_session.query(JournalEntry).count() == 1
+            db_session.refresh(order)
+            assert order.paid_amount == Decimal("100.01")
+
     def test_decimal_precision_kept(self, db_session):
         """金额比较使用 Decimal，避免浮点误差。"""
         with tenant_scope(1):
@@ -288,3 +312,166 @@ class TestTenantIsolation:
             result = psvc.refund(allocation_id=alloc_id)
             assert result["success"] is False
             assert "分配不存在" in result["message"]
+
+
+def test_same_amount_without_key_creates_two_distinct_payments(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        first = psvc.payment(sales_order_id=order.id, amount="400.00")
+        second = psvc.payment(sales_order_id=order.id, amount="400.00")
+        assert first["success"] and second["success"]
+        assert first["data"]["id"] != second["data"]["id"]
+        assert len(_allocations(db_session, order.id)) == 2
+        db_session.refresh(order)
+        assert order.paid_amount == Decimal("800.00")
+
+
+def test_reused_key_with_changed_payload_is_rejected(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        assert psvc.payment(
+            sales_order_id=order.id, amount="400.00", idempotency_key="same-request"
+        )["success"]
+        result = psvc.payment(
+            sales_order_id=order.id, amount="300.00", idempotency_key="same-request"
+        )
+        assert result["success"] is False
+        assert result["code"] == "IDEMPOTENCY_CONFLICT"
+        assert len(_allocations(db_session, order.id)) == 1
+
+
+def test_partner_mismatch_is_rejected_without_posting(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        result = psvc.payment(
+            sales_order_id=order.id, amount="100.00", partner_id=order.customer_id + 1
+        )
+        assert result["success"] is False
+        assert result["code"] == "PAYMENT_PARTNER_MISMATCH"
+        assert _allocations(db_session, order.id) == []
+        assert db_session.query(JournalEntry).count() == 0
+
+
+def test_journal_failure_leaves_order_and_allocations_unchanged(db_session, monkeypatch):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        monkeypatch.setattr(
+            psvc, "create_journal_entry",
+            lambda *args, **kwargs: {"success": False, "message": "journal failed"},
+        )
+        result = psvc.payment(sales_order_id=order.id, amount="100.00")
+        assert result == {"success": False, "message": "journal failed"}
+        assert _allocations(db_session, order.id) == []
+        db_session.refresh(order)
+        assert order.paid_amount == Decimal("0")
+        assert order.payment_state == "unpaid"
+
+
+def test_refund_fails_closed_when_original_receipt_is_unverifiable(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        paid = psvc.payment(sales_order_id=order.id, amount="100.00")
+        assert paid["success"]
+        alloc = db_session.get(ReceivableAllocation, paid["data"]["id"])
+        alloc.line_id = None
+        db_session.commit()
+        result = psvc.refund(allocation_id=alloc.id)
+        assert result["success"] is False
+        assert result["code"] == "REFUND_RECEIPT_UNVERIFIED"
+        assert len(_allocations(db_session, order.id)) == 1
+        db_session.refresh(order)
+        assert order.paid_amount == Decimal("100.00")
+
+
+@pytest.mark.parametrize("amount", ["NaN", "Infinity", "0.001", "bad"])
+def test_invalid_amount_fails_before_database(amount):
+    assert psvc.payment(sales_order_id=1, amount=amount)["success"] is False
+
+
+def test_payment_value_and_line_lookup_contract():
+    assert psvc._to_decimal(None) == 0
+    assert psvc._to_decimal(2.5) == Decimal("2.5")
+    assert psvc._compute_status(Decimal("0"), Decimal("10")) == "unpaid"
+    assert psvc._compute_status(Decimal("2"), Decimal("10")) == "partial"
+    assert psvc._compute_status(Decimal("10"), Decimal("10")) == "paid"
+    assert psvc._find_line_id({}, "1122") is None
+    assert psvc._find_line_id({"lines": [{"account_code": "1122", "id": 8}]}, "1122") == 8
+
+
+def test_payment_uses_caller_owned_transaction(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("1000.00"))
+        order_id = order.id
+        result = psvc.payment(sales_order_id=order_id, amount="100.00", db=db_session)
+        assert result["success"]
+        db_session.rollback()
+        assert _allocations(db_session, order_id) == []
+        assert db_session.query(JournalEntry).count() == 0
+        db_session.refresh(order)
+        assert order.paid_amount == Decimal("0")
+
+
+@pytest.fixture
+def legacy_receipts(db_session):
+    # Load a snapshot independently of today's payment and refund writers.
+    sql = Path(__file__).parents[1] / "fixtures" / "legacy_sales_receipts.sql"
+    sqlite = db_session.connection().connection.driver_connection
+    sqlite.executescript(sql.read_text(encoding="utf-8"))
+    return SalesAppService()
+
+
+def test_customer_bound_legacy_receipt_remains_refundable(db_session, legacy_receipts):
+    with tenant_scope(1):
+        first = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
+        assert first["success"] and first["data"]["id"] != 1
+        order = db_session.get(SalesOrder, 1)
+        order.updated_at = datetime(2001, 1, 1)
+        db_session.commit()
+        retry = legacy_receipts.payment(1, "100.00", idempotency_key="new-installment")
+        db_session.refresh(order)
+        assert order.updated_at == datetime(2001, 1, 1)
+        assert retry["success"] and retry["idempotent"]
+        assert retry["data"]["id"] == first["data"]["id"]
+
+        reversal = legacy_receipts.refund(1)
+        replay = legacy_receipts.refund(1)
+        assert reversal["success"] and reversal["data"]["reversed_of_id"] == 1
+        assert replay["success"] and replay["idempotent"] and replay["data"]["id"] == 1
+        db_session.refresh(order)
+        assert order.updated_at > datetime(2001, 1, 1)
+        assert (order.paid_amount, order.payment_state) == (Decimal("100.00"), "partial")
+        assert len(_allocations(db_session, order.id)) == 3
+        assert db_session.query(JournalEntry).count() == 6  # Four fixture entries plus two new.
+
+
+@pytest.mark.parametrize(
+    ("order_id", "receipt_id"), [(2, 2), (3, 3)], ids=["unbound-payment", "unbound-reversal"]
+)
+def test_legacy_receipts_without_customer_evidence_preserve_ledger(
+    db_session, legacy_receipts, order_id, receipt_id
+):
+    def snapshot():
+        tables = (ReceivableAllocation, JournalEntry, JournalEntryLine)
+        return (
+            [db_session.execute(select(t.__table__).order_by(t.id)).all() for t in tables],
+            db_session.execute(
+                select(SalesOrder.__table__).where(
+                    SalesOrder.id == order_id
+                )
+            ).one(),
+        )
+
+    with tenant_scope(1):
+        order = db_session.get(SalesOrder, order_id)
+        order.updated_at = datetime(2001, 1, 1)
+        db_session.commit()
+        before = snapshot()
+        payment = legacy_receipts.payment(order_id, "100.00", idempotency_key="new-installment")
+        assert not payment["success"] and payment["code"] == "PAYMENT_RECEIPT_UNVERIFIED"
+        assert payment["retryable"] is False
+        assert snapshot() == before
+
+        refund = legacy_receipts.refund(receipt_id)
+        assert not refund["success"] and refund["code"] == "REFUND_RECEIPT_UNVERIFIED"
+        assert refund["retryable"] is False
+        assert snapshot() == before
