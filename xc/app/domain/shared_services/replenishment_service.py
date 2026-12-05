@@ -51,26 +51,19 @@ def suggest_replenishment(
     threshold_dec: Decimal | None = _dec(threshold) if threshold is not None else None
 
     with get_db() as db:
-        # 按产品聚合可用量（跨仓库/批次），LEFT JOIN 保留无台账记录的产品（可用量为 0）。
-        avail_rows = (
-            db.query(
-                Product.id.label("product_id"),
-                func.coalesce(func.sum(InventoryLedger.available_quantity), 0).label("available"),
-            )
+        # 同一查询读取启用状态、阈值与跨仓可用量，避免并发启用的产品被误判为零库存。
+        products = (
+            db.query(Product, func.coalesce(func.sum(InventoryLedger.available_quantity), 0))
             .outerjoin(InventoryLedger, InventoryLedger.product_id == Product.id)
             .filter(Product.is_active == 1)
             .group_by(Product.id)
+            .order_by(Product.name.asc())
             .all()
-        )
-        available: dict[int, Decimal] = {int(r.product_id): _dec(r.available) for r in avail_rows}
-
-        products = (
-            db.query(Product).filter(Product.is_active == 1).order_by(Product.name.asc()).all()
         )
 
         suggestions = []
-        for p in products:
-            current = available.get(int(p.id), _DEC0)
+        for p, available in products:
+            current = _dec(available)
             min_stock = _dec(p.min_stock)
             max_stock = _dec(p.max_stock)
 
