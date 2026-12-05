@@ -27,6 +27,7 @@ from typing import Any, cast
 
 from sqlalchemy import Table
 
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.events.events_base import NeuroEvent
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -129,7 +130,7 @@ def register_application_event_consumers(bus) -> int:
     """注册三个核心 app service 的真实消费者到总线。返回注册数量。"""
     count = 0
     for event_type, handler in _CONSUMERS:
-        bus.subscribe(event_type, handler)
+        subscribe_domain_consumer(bus, event_type, handler)
         count += 1
     logger.info(
         "[ApplicationConsumers] 已注册 %s 个核心 app service 消费者: %s",

@@ -234,6 +234,8 @@ jobs:
           tests/test_routes/test_agent_routes.py
           tests/test_routes/test_admin_employee_admission.py
           tests/test_routes/test_private_employee_admission.py
+          tests/test_application/test_memory_relation_policy.py
+          tests/neuro/test_finance_report_registration.py
           tests/test_domain
       - name: Run business scenarios and verify receipts
         run: |

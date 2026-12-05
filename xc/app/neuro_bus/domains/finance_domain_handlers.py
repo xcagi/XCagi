@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.neuro_bus.bus import get_neuro_bus
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -70,6 +71,7 @@ def _publish_event(
     event_type: str,
     payload: dict[str, Any],
     *,
+    bus=None,
     source: str = "FinanceServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -78,7 +80,8 @@ def _publish_event(
     from app.neuro_bus.bus import get_neuro_bus
 
     try:
-        bus = get_neuro_bus()
+        if bus is None:
+            bus = get_neuro_bus()
         event = NeuroEvent(
             event_type=event_type,
             payload=payload,
@@ -106,7 +109,7 @@ def _resolve_purchase_service_cls():
 # ---------------------------------------------------------------------------
 # Handler: finance.approval_requested → create_approval_request
 # ---------------------------------------------------------------------------
-async def handle_approval_requested(event: NeuroEvent) -> dict[str, Any]:
+async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
     """消费 ``finance.approval_requested``：调用 ApprovalService 创建审批单。
 
     流程：
@@ -166,7 +169,7 @@ async def handle_approval_requested(event: NeuroEvent) -> dict[str, Any]:
                 "error": str(exc),
                 "stage": "create_approval_request",
             },
-            source="FinanceServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -194,7 +197,7 @@ async def handle_approval_requested(event: NeuroEvent) -> dict[str, Any]:
             "plan_id": plan_id,
             "status": status_value or "pending",
         },
-        source="FinanceServiceDomain",
+        bus=bus,
     )
 
     logger.info(
@@ -216,7 +219,7 @@ async def handle_approval_requested(event: NeuroEvent) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Handler: finance.approval_completed → update_inbound_approval_status
 # ---------------------------------------------------------------------------
-async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
+async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
     """消费 ``finance.approval_completed``：根据 decision 更新入库单审批状态。
 
     流程：
@@ -252,7 +255,7 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
                 "error": f"unknown decision: {decision}",
                 "stage": "validate_decision",
             },
-            source="FinanceServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -274,7 +277,7 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
                 "error": f"PurchaseService import failed: {exc}",
                 "stage": "import",
             },
-            source="FinanceServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -298,7 +301,7 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
                 "error": str(exc),
                 "stage": "update_inbound",
             },
-            source="FinanceServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -323,7 +326,7 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
                 "error": error_msg,
                 "stage": "business",
             },
-            source="FinanceServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -344,7 +347,7 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
             "comment": comment,
             "status": result.get("status", decision),
         },
-        source="FinanceServiceDomain",
+        bus=bus,
     )
 
     logger.info(
@@ -369,18 +372,18 @@ async def handle_approval_completed(event: NeuroEvent) -> dict[str, Any]:
 class FinanceServiceDomainHandlers:
     """Finance 领域事件处理器（向后兼容类）"""
 
-    def __init__(self):
-        self.bus = get_neuro_bus()
+    def __init__(self, bus=None):
+        self.bus = get_neuro_bus() if bus is None else bus
 
     def register(self):
         """注册所有事件处理器"""
-        self.bus.subscribe("finance.approval_requested", handle_approval_requested)
-        self.bus.subscribe("finance.approval_completed", handle_approval_completed)
-        logger.info(
-            "[FinanceServiceDomain] 已注册 %d 个事件处理器",
-            len(self.bus._handlers.get("finance.approval_requested", []))
-            + len(self.bus._handlers.get("finance.approval_completed", [])),
+        subscribe_domain_consumer(
+            self.bus, "finance.approval_requested", handle_approval_requested, bind_bus=True
         )
+        subscribe_domain_consumer(
+            self.bus, "finance.approval_completed", handle_approval_completed, bind_bus=True
+        )
+        logger.info("[FinanceServiceDomain] 已注册事件处理器")
 
 
 _handlers: FinanceServiceDomainHandlers | None = None
@@ -396,6 +399,6 @@ def get_finance_handlers() -> FinanceServiceDomainHandlers:
 
 def register_finance_domain_handlers(bus):
     """注册所有 Finance 领域事件处理器到 NeuroBus"""
-    handlers = get_finance_handlers()
+    handlers = FinanceServiceDomainHandlers(bus)
     handlers.register()
     logger.info("[FinanceDomain] 所有事件处理器已注册")

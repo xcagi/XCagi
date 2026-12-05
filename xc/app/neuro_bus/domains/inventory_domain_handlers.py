@@ -10,6 +10,7 @@ from typing import Any
 
 from app.domain.neuro.neuro_uow import NeuroUnitOfWork
 from app.neuro_bus import bus as neuro_bus
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 from app.neuro_bus.events.inventory_events import (
     InventoryCheckCompletedEvent,
@@ -29,12 +30,14 @@ def _publish_event(
     event_type: str,
     payload: dict[str, Any],
     *,
+    bus=None,
     source: str = "InventoryServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
     """发布 NeuroBus 事件（失败只警告，不抛错）。"""
     try:
-        bus = neuro_bus.get_neuro_bus()
+        if bus is None:
+            bus = neuro_bus.get_neuro_bus()
         event = NeuroEvent(
             event_type=event_type,
             payload=payload,
@@ -57,7 +60,7 @@ def _resolve_purchase_service_cls():
     return _PurchaseService
 
 
-async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
+async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
     """处理 ``inventory.auto_inbound_requested`` 事件并创建入库单。"""
     payload = dict(event.payload or {})
     inbound_data = {
@@ -85,7 +88,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
                 "supplier_id": inbound_data.get("supplier_id"),
                 "error": str(exc),
             },
-            source="InventoryServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -104,7 +107,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
                 "supplier_id": inbound_data.get("supplier_id"),
                 "error": message,
             },
-            source="InventoryServiceDomain",
+            bus=bus,
             priority=EventPriority.HIGH,
         )
         return {
@@ -133,7 +136,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
             "invoice_no": payload.get("invoice_no"),
             "ocr_request_id": payload.get("ocr_request_id"),
         },
-        source="InventoryServiceDomain",
+        bus=bus,
         priority=EventPriority.HIGH,
     )
     _publish_event(
@@ -146,7 +149,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
             "total_amount": _coerce_float(total_amount),
             "items": payload.get("items", []),
         },
-        source="InventoryServiceDomain",
+        bus=bus,
     )
 
     return {
@@ -160,17 +163,24 @@ async def handle_auto_inbound_requested(event: NeuroEvent) -> dict[str, Any]:
 class InventoryServiceDomainHandlers:
     """InventoryService 领域事件处理器"""
 
-    def __init__(self):
-        self.bus = neuro_bus.get_neuro_bus()
+    def __init__(self, bus=None):
+        self.bus = neuro_bus.get_neuro_bus() if bus is None else bus
 
     def register(self):
         """注册所有事件处理器"""
-        self.bus.subscribe("inventory.stock_in", self.handle_stock_in)
-        self.bus.subscribe("inventory.stock_out", self.handle_stock_out)
-        self.bus.subscribe("inventory.transfer", self.handle_transfer)
-        self.bus.subscribe("inventory.auto_inbound_requested", handle_auto_inbound_requested)
-        self.bus.subscribe("inventory.check_completed", self.handle_check_completed)
-        logger.info("[InventoryServiceDomain] 已注册 {len(self.bus.subscribers)} 个事件处理器")
+        subscribe_domain_consumer(self.bus, "inventory.stock_in", self.handle_stock_in)
+        subscribe_domain_consumer(self.bus, "inventory.stock_out", self.handle_stock_out)
+        subscribe_domain_consumer(self.bus, "inventory.transfer", self.handle_transfer)
+        subscribe_domain_consumer(
+            self.bus,
+            "inventory.auto_inbound_requested",
+            handle_auto_inbound_requested,
+            bind_bus=True,
+        )
+        subscribe_domain_consumer(
+            self.bus, "inventory.check_completed", self.handle_check_completed
+        )
+        logger.info("[InventoryServiceDomain] 已注册事件处理器")
 
     async def handle_stock_in(self, event: NeuroEvent) -> dict[str, Any]:
         """处理 stock_in 事件"""
@@ -228,6 +238,6 @@ def get_inventory_handlers() -> InventoryServiceDomainHandlers:
 
 def register_inventory_domain_handlers(bus):
     """注册所有 Inventory 领域事件处理器到 NeuroBus"""
-    handlers = get_inventory_handlers()
+    handlers = InventoryServiceDomainHandlers(bus)
     handlers.register()
     logger.info("[InventoryDomain] 所有事件处理器已注册")

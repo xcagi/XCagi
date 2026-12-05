@@ -111,6 +111,35 @@ def test_vector_recall_reserves_slots_only_for_eligible_relations(monkeypatch, f
     assert [hit["metadata"]["source_memory_id"] for hit in hits] == expected
 
 
+@pytest.mark.parametrize("floor,expected", [(0.5, ["a", "b"]), (0.45, ["a", "c"])])
+def test_authority_fallback_applies_score_floor_before_reserving_relation_slot(
+    tmp_path, monkeypatch, floor, expected
+):
+    from app.application.excel_vector_app_service import HashEmbedder
+    from app.application.user_memory_vector_app_service import UserMemoryRagApplicationService
+    from app.domain.shared_services import user_memory_service as authority
+    from app.domain.user_memory.records import UserMemory
+    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+
+    owner = "personal-memory:v1:test"
+    records = [
+        fact("a", "Acme", "Alice"),
+        fact("b", "Acme", "Bruno"),
+        fact("c", "Alice", "Phoenix"),
+    ]
+    monkeypatch.setattr(authority.UserMemoryStore, "_instance", None)
+    monkeypatch.setattr(authority.UserMemoryService, "_instance", None)
+    monkeypatch.setattr(authority, "_user_memory_service", None)
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    authority.UserMemoryStore().save_memory(
+        owner, UserMemory(user_id=owner, memory_v2_records=records)
+    )
+    index = SQLiteUserMemoryVectorStore(str(tmp_path / "empty-index.sqlite"))
+    rag = UserMemoryRagApplicationService(vector_store=index, embedder=HashEmbedder())
+    hits = rag.query(owner, "Acme", top_k=2, min_score=floor)["hits"]
+    assert [hit["metadata"]["source_memory_id"] for hit in hits] == expected
+
+
 @pytest.mark.parametrize(
     "timestamp",
     ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"],
