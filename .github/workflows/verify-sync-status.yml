@@ -1,0 +1,72 @@
+name: Pinned sync status regression and physical readback
+on:
+  push:
+    branches: [verification/sync-status-c7e6e62e]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      TARGET_REVISION: c7e6e62e80217cf502ade0d225be297fbcfd7a5d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c7e6e62e80217cf502ade0d225be297fbcfd7a5d
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run the checked-out services and reopen original evidence
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_security/test_public_exception_boundaries.py::test_sync_failure_stays_visible_without_exposing_database_error tests/routes/test_xcmax_admin.py::TestSyncChanges tests/test_routes/test_xcmax_admin_ext3.py::TestSyncChanges tests/test_phase5_routes.py::test_xcmax_sync_changes_empty --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          uv run --no-sync python - invalid > "$RUNNER_TEMP/receipt/unavailable.json" <<'PY'
+          import asyncio,json,os,sys,tempfile
+          from pathlib import Path
+          
+          def read(valid):
+              with tempfile.TemporaryDirectory() as d:
+                  root=Path(d)/('data' if valid else 'unreadable')
+                  if not valid:root.write_text('test fixture: regular file, not a data directory')
+                  os.environ['XCAGI_DATA_DIR']=str(root)
+                  from app.fastapi_routes.xcmax_admin import sync_changes
+                  result=asyncio.run(sync_changes(0,10))
+                  status=getattr(result,'status_code',200)
+                  body=json.loads(result.body) if hasattr(result,'body') else result
+                  print(json.dumps({'status':status,'body':body},ensure_ascii=False))
+          if __name__=='__main__':read(sys.argv[1]=='valid')
+          PY
+          uv run --no-sync python - "$RUNNER_TEMP/receipt/sql.json" <<'PY'
+          from contextlib import closing
+          from pathlib import Path
+          import os,sys,json,sqlite3,asyncio,tempfile
+          with tempfile.TemporaryDirectory() as t:
+              os.environ['XCAGI_DATA_DIR']=t
+              from app.db import xcmax_sync as store
+              from app.fastapi_routes.xcmax_admin import sync_changes
+              db=store.SyncDb()
+              inserted=db.append_change(entity_type='inventory',entity_id='QA-168',operation='update',payload={'quantity':7},version=1,actor='local-check',enqueue_outbox=False)
+              received=asyncio.run(sync_changes(0,10))
+              again=asyncio.run(sync_changes(inserted,10))
+              with closing(sqlite3.connect(store._resolve_db_path().resolve().as_uri()+'?mode=ro',uri=True)) as reader:
+                  row=reader.execute('SELECT entity_id,payload_json FROM sync_changes WHERE id=?',(inserted,)).fetchone()
+              assert received['success'] and received['count']==1 and received['data'][0]['payload']==json.loads(row[1])=={'quantity':7}
+              assert row[0]==received['data'][0]['entity_id']=='QA-168' and again=={'success':True,'data':[],'count':0}
+              brief={'rows':1,'id':inserted,'quantity':7,'next_page':again,'source':'actual registered sync_changes and SyncDb; fresh sqlite3 mode=ro readback'}
+              Path(sys.argv[1]).write_text(json.dumps(brief,indent=2)+'\n')
+              print(brief)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sync-status-c7e6e62e
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
