@@ -383,3 +383,184 @@ def test_approval_dispatch_failure_rolls_back_run_and_original_queue(contract_cl
         assert approved.status_code == 200 and approved.json()["success"] is True
         assert env["queue"].get(run.run_id).execution_count == 1
         assert len(_product_models(env)) == 2
+
+
+def test_original_rejection_repairs_run_and_queue_after_rollback(contract_client, monkeypatch):
+    from app.application.agent_orchestrator.cross_module_chain import project_rejected_approval
+
+    env = contract_client
+    created = _post_task(env, "reject-fault", _models("REJECT")[:2])
+    run = env["runs"].get(created["data"]["run_id"])
+    with env["factory"].begin() as db:
+        original = db.get(env["approval_model"], _approval_id(created))
+        original.status = "rejected"
+        original.rejection_reason = "保留原始拒绝决定"
+    with monkeypatch.context() as patch:
+        patch.setattr(env["runs"], "save_if_unchanged_in_session", lambda *args: False)
+        assert project_rejected_approval(run).status == "waiting_user"
+    assert env["queue"].get(run.run_id).state == "waiting_approval"
+    _reopen(env)
+    rejected = project_rejected_approval(env["runs"].get(run.run_id))
+    assert rejected.status == "rejected" and rejected.error == "保留原始拒绝决定"
+    assert env["queue"].get(run.run_id).state == "rejected"
+    assert project_rejected_approval(rejected).to_dict() == rejected.to_dict()
+    assert _product_models(env) == []
+
+
+def test_expired_import_approval_closes_the_original_workspace_row(contract_client, monkeypatch):
+    env = contract_client
+    created = _post_task(env, "expired-import", _models("EXPIRE")[:2])
+    run_id = created["data"]["run_id"]
+    monkeypatch.setattr(env["queue"], "_approval_timeout_seconds", 0.000001)
+    response = env["client"].post(
+        f"/api/approval/requests/{_approval_id(created)}/approve", json={"opinion": "超时后提交"}
+    )
+    assert response.status_code == 409 and response.json()["success"] is False
+    _reopen(env)
+    with env["factory"]() as db:
+        row = db.get(env["approval_model"], _approval_id(created))
+        assert (row.status, row.rejection_reason) == ("rejected", "approval_timeout")
+        assert "agent_execution_claim" not in json.loads(row.business_data)
+    assert env["queue"].get(run_id).last_error_code == "approval_timeout"
+
+
+@pytest.mark.parametrize(
+    "damage", ["queue_failure", "policy_denied", "auth_changes", "worker_claim", "cancel_requested"]
+)
+def test_initial_import_registration_rolls_back_and_recovers_original_run(
+    contract_client, monkeypatch, damage
+):
+    from app.application.workflow.risk_gate import HybridRiskGate
+    from app.db.models.agent import AgentRunRecord
+    from app.domain.autonomy.risk_types import RiskDecision
+
+    env = contract_client
+    body = _task_body(env, "registration-fault")
+    endpoint = "/api/agent/tasks"
+
+    with monkeypatch.context() as fault:
+        if damage == "policy_denied":
+            fault.setattr(
+                HybridRiskGate,
+                "evaluate",
+                lambda *args, **kwargs: RiskDecision(
+                    requires_confirmation=False,
+                    reason="denied by enterprise review",
+                    denied_nodes=["write"],
+                ),
+            )
+        else:
+            write = env["queue"].enqueue_waiting_approval_in_session
+
+            def rollback_after_queue(db, *args, **kwargs):
+                write(db, *args, **kwargs)
+                db.flush()
+                raise OSError("queue failed after flush")
+
+            fault.setattr(env["queue"], "enqueue_waiting_approval_in_session", rollback_after_queue)
+        rejected = env["client"].post(endpoint, json=body)
+        assert rejected.status_code == 400, rejected.text
+        with env["factory"]() as db:
+            run_id = db.query(AgentRunRecord).one().run_id
+            assert db.query(env["approval_model"]).count() == 0
+        run = env["runs"].get(run_id)
+        assert not run.metadata.get("approval_request_id")
+        assert env["queue"].get(run_id) is None
+        assert _product_models(env) == []
+        assert not env["client"].get(f"/api/agent/runs/{run_id}").json().get("approval")
+    _reopen(env)
+    if damage in {"worker_claim", "cancel_requested", "auth_changes"}:
+        if damage == "worker_claim":
+            env["queue"].enqueue(run)
+            receipt = env["queue"].claim("original-worker", lease_seconds=60, run_id=run_id)
+        elif damage == "cancel_requested":
+            command = env["runs"].request_task_control(run_id, "cancel", requested_by=run.user_id)
+        else:
+            from app.db.models.permission import Role
+
+            with env["factory"].begin() as db:
+                role = db.query(Role).filter_by(name="admin").one()
+                role.permissions = [p for p in role.permissions if p.code != "elt.execute"]
+        before = env["runs"].get(run_id).to_dict()
+        denied = env["client"].post(endpoint, json=body)
+        assert 400 <= denied.status_code < 500, denied.text
+        assert env["runs"].get(run_id).to_dict() == before
+        if damage == "worker_claim":
+            assert env["queue"].get(run_id).to_dict() == receipt.to_dict()
+        if damage == "cancel_requested":
+            assert env["runs"].latest_task_control(run_id).to_dict() == command.to_dict()
+        with env["factory"]() as db:
+            assert db.query(env["approval_model"]).count() == 0
+        return
+    recovered = env["client"].post(endpoint, json=body)
+    assert recovered.status_code == 202, recovered.json().get("message")
+    assert recovered.json()["data"]["run_id"] == run_id
+    assert recovered.json()["deduplicated"] is True
+    assert env["queue"].get(run_id).state == "waiting_approval"
+    assert env["queue"].claim("other-worker", lease_seconds=60, run_id=run_id) is None
+    accepted_id = _approval_id(recovered.json())
+    assert _approval_id(env["client"].post(endpoint, json=body).json()) == accepted_id
+    with env["factory"]() as db:
+        assert db.query(env["approval_model"]).count() == 1
+    assert _product_models(env) == []
+
+
+@pytest.mark.parametrize("orphan", ["before_run", "before_queue", "rejected", "damaged_artifact"])
+def test_registration_reopens_historical_approval_and_artifact(
+    contract_client, monkeypatch, orphan
+):
+    from pathlib import Path
+
+    from app.application.agent_orchestrator import cross_module_chain
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    env = contract_client
+    body = _task_body(env, "historical-import-registration")
+    original = cross_module_chain.begin_cross_module_http
+    original_ledger = {}
+
+    def keep_admission(orchestrator, run, **kwargs):
+        with env["factory"]() as db:
+            row = db.get(AgentRunRecord, run.run_id)
+            original_ledger.update(status=row.status, payload_json=row.payload_json)
+        return original(orchestrator, run, **kwargs)
+
+    monkeypatch.setattr(cross_module_chain, "begin_cross_module_http", keep_admission)
+    created = env["client"].post("/api/agent/tasks", json=body)
+    assert created.status_code == 202, created.text
+    run_id = created.json()["data"]["run_id"]
+    approval_id = _approval_id(created.json())
+    run = env["runs"].get(run_id)
+    checkpoint = run.metadata["runtime_context"]["cross_module_checkpoint"]
+    artifact = Path(checkpoint["result_path"])
+    if orphan == "damaged_artifact":
+        artifact.write_bytes(b"damaged historical artifact")
+    artifact_bytes = artifact.read_bytes()
+    with env["factory"].begin() as db:
+        # Recreate the old commit boundary without changing the original approval row.
+        db.delete(db.get(AgentTaskExecutionRecord, run_id))
+        db.delete(db.get(TaskLifecycleRecord, ("agent", "1", run_id)))
+        if orphan != "before_queue":
+            row = db.get(AgentRunRecord, run_id)
+            row.status, row.payload_json = (
+                original_ledger["status"],
+                original_ledger["payload_json"],
+            )
+        if orphan == "rejected":
+            db.get(env["approval_model"], approval_id).status = "rejected"
+    _reopen(env)
+    resumed = env["client"].post("/api/agent/tasks", json=body)
+    if orphan in {"rejected", "damaged_artifact"}:
+        assert resumed.status_code == 400, resumed.text
+        assert env["queue"].get(run_id) is None
+    else:
+        assert resumed.status_code == 202, resumed.json().get("message")
+        assert _approval_id(resumed.json()) == approval_id
+        recovered = env["runs"].get(run_id)
+        assert recovered.metadata["approval_request_id"] == run.metadata["approval_request_id"]
+        assert recovered.metadata["runtime_context"]["cross_module_checkpoint"] == checkpoint
+        assert env["queue"].get(run_id).state == "waiting_approval"
+    assert artifact.read_bytes() == artifact_bytes
+    with env["factory"]() as db:
+        assert db.query(env["approval_model"]).count() == 1
+    assert _product_models(env) == []

@@ -238,6 +238,8 @@ def _action_direct_python_module(
     reasoning: dict[str, Any],
     task: str,
     workspace_root: str | None,
+    *,
+    pack_request: bool = False,
 ) -> dict[str, Any]:
     direct_cfg = (
         actions_cfg.get("direct_python")
@@ -251,8 +253,9 @@ def _action_direct_python_module(
     for key in ("file_path", "workspace_root", "user_request", "output_path"):
         if key in (reasoning or {}) and key not in payload:
             payload[key] = reasoning[key]
-    payload.setdefault("task", task)
-    payload.setdefault("workspace_root", str(workspace_root or os.getcwd()))
+    if not pack_request:
+        payload.setdefault("task", task)
+        payload.setdefault("workspace_root", str(workspace_root or os.getcwd()))
     module_path = pack_root / "backend" / "employees" / f"{module_name}.py"
     if not module_path.is_file():
         for py in (pack_root / "backend" / "employees").glob("*.py"):
@@ -277,9 +280,12 @@ def _action_direct_python_module(
     has_file = bool(str(payload.get("file_path") or payload.get("path") or "").strip())
     if is_generate and not has_file and str(payload.get("user_request") or "").strip():
         return _action_vendor_convert(pack_root, employee_id, payload, workspace_root)
-    ctx = _build_enriched_ctx(employee_id, payload["workspace_root"])
+    ctx = _build_enriched_ctx(
+        employee_id,
+        str(workspace_root or os.getcwd()) if pack_request else payload["workspace_root"],
+    )
     # 拦截 specialized handler：直接走专属工具调度，不调用员工 run()
-    if str(payload.get("handler") or "").strip() == "specialized":
+    if not pack_request and str(payload.get("handler") or "").strip() == "specialized":
         spec_out = _run_maybe_async(handle_specialized, employee_id, payload, ctx)
         if isinstance(spec_out, dict):
             return {
@@ -368,6 +374,7 @@ def _actions_fhd(
     pack_root: Path,
     workspace_root: str | None,
     *,
+    pack_request: bool = False,
     agent_tools: list[dict[str, Any]] | None = None,
     agent_gate: Any = None,
     runtime_context: dict[str, Any] | None = None,
@@ -380,7 +387,8 @@ def _actions_fhd(
     # before running its specialized primitive, even when its pack also has an agent.
     raw_input = reasoning.get("input") if isinstance(reasoning, dict) else None
     if (
-        ("agent" not in handlers or "_development_contract" in (runtime_context or {}))
+        not pack_request
+        and ("agent" not in handlers or "_development_contract" in (runtime_context or {}))
         and isinstance(raw_input, dict)
         and str(raw_input.get("handler") or "").strip() == "specialized"
     ):
@@ -436,7 +444,13 @@ def _actions_fhd(
                 outputs.append(
                     trust_error
                     or _action_direct_python_module(
-                        pack_root, employee_id, actions_cfg, reasoning, task, workspace_root
+                        pack_root,
+                        employee_id,
+                        actions_cfg,
+                        reasoning,
+                        task,
+                        workspace_root,
+                        **({"pack_request": True} if pack_request else {}),
                     )
                 )
         elif handler == "agent":
@@ -489,6 +503,7 @@ def execute_employee_task_local(
     session_id: str | None = None,
     runtime_context: dict[str, Any] | None = None,
     context_only: bool = False,
+    pack_entry: str | None = None,
 ) -> dict[str, Any]:
     """委托给 EmployeeAgent 执行本地 employee_pack，保持原返回契约。"""
     from contextlib import nullcontext
@@ -571,6 +586,16 @@ def execute_employee_task_local(
                 "input_schema": WORKBOOK_WRITE_INPUT,
             }
         reader = None
+    # Help and status return the bundled worker's metadata before opening any file.
+    if (
+        (reader or writer)
+        and not context_only
+        and pack_entry
+        and (input_data or {}).get("action") in ("help", "status", "说明")
+        and set(input_data or {}) == {"action"}
+    ):
+        reader = None
+        writer = False
     scoped_workbook = (
         context.get("source") == "xiaox_runtime"
         and employee_id in (WORKBOOK_READER, WORKBOOK_WRITER)
@@ -596,6 +621,7 @@ def execute_employee_task_local(
                 session_id=session_id,
                 runtime_context=context,
                 scoped_workbook=scoped_workbook,
+                **({"pack_entry": pack_entry} if pack_entry else {}),
             )
             if development:
                 return publish_development_result(result, context)

@@ -121,7 +121,11 @@ def reserve_approval_queue(db: Session, execution: AgentTaskExecutionRecord | No
         db.query(AgentTaskExecutionRecord)
         .filter_by(
             run_id=execution.run_id,
+            task_id=execution.task_id,
+            tenant_id=execution.tenant_id,
+            user_id=execution.user_id,
             state=execution.state,
+            updated_at=execution.updated_at,
             execution_count=execution.execution_count,
             lease_owner=execution.lease_owner,
             lease_expires_at=execution.lease_expires_at,
@@ -389,8 +393,12 @@ def approve_and_enqueue(
                 if db.get_bind() is not queue_db.get_bind():
                     raise ApprovalGrantStorageError("审批和任务队列必须使用同一数据库")
             execution = db.get(AgentTaskExecutionRecord, run_id, with_for_update=True)
+            # Expiry can hold this run while it waits for our queue lock.
             record = (
-                db.query(AgentRunRecord).filter_by(run_id=run_id).with_for_update().one_or_none()
+                db.query(AgentRunRecord)
+                .filter_by(run_id=run_id)
+                .with_for_update(nowait=True)
+                .one_or_none()
             )
             if record is None:
                 raise ApprovalGrantError("审批任务不存在")
@@ -403,6 +411,9 @@ def approve_and_enqueue(
                 "timed_out",
             }:
                 raise ApprovalGrantError("任务已结束，不能审批通过后执行")
+            # SQLite ignores FOR UPDATE. Fence the queue before reading its approver.
+            if not reserve_approval_queue(db, execution):
+                raise ApprovalGrantError("当前执行状态不能审批入队")
             book = SessionBook(db)
             tenant = str(execution.tenant_id or "") if execution is not None else ""
             body = book.get("agent", tenant, run_id)
@@ -410,8 +421,6 @@ def approve_and_enqueue(
             run = agent_run_from_dict(json.loads(old_payload))
             claims = _validate_signed_approval(run, token, principal_id, body)
             if not queue.expire_approval_if_due_in_session(db, execution, book, utc_now_iso()):
-                if not reserve_approval_queue(db, execution):
-                    raise ApprovalGrantError("当前执行状态不能审批入队")
                 jti = str(claims["jti"])
                 renew_approval_session(
                     run,

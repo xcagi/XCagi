@@ -55,9 +55,9 @@ def user_id_from_tool_request(request: Request, body: dict[str, Any]) -> str:
 
 
 def _authenticated_tool_body(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.fastapi_routes.domains.agent.route_support import (
         request_runtime_context,
-        without_runtime_identity,
     )
 
     trusted = request_runtime_context(request)
@@ -171,13 +171,13 @@ def run_tools_execute_agent(
     body: dict[str, Any],
     route_path: str,
 ) -> tuple[dict[str, Any], int]:
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.application.tools.registered_capabilities import (
         execute_registered_capability,
     )
     from app.fastapi_routes.domains.agent.route_support import (
         request_runtime_context,
-        without_runtime_identity,
     )
 
     trusted = request_runtime_context(request)

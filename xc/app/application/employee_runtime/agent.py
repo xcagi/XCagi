@@ -242,6 +242,7 @@ class EmployeeAgent:
         runtime_context: dict[str, Any] | None = None,
         on_event: Callable[[dict[str, Any]], Any] | None = None,
         scoped_workbook: bool = False,
+        pack_entry: str | None = None,
     ) -> dict[str, Any]:
         employee_id = self.employee_id
         t0 = time.perf_counter()
@@ -347,12 +348,38 @@ class EmployeeAgent:
                 )
                 return self._blocked_result(pack, task, handler_list, gate, t0)
 
+            if pack_entry:
+                # The mounted URL names one registered business script. Preserve
+                # its flat payload and handler choice after the original risk gate.
+                if (
+                    not isinstance(pack_entry, str)
+                    or not pack_entry.isidentifier()
+                    or not (pack_root / "backend" / "employees" / f"{pack_entry}.py").is_file()
+                ):
+                    return {"success": False, "error_code": "employee_pack_entry_unavailable"}
+                direct = actions_cfg.get("direct_python") or {}
+                selected = (
+                    payload.get("handler")
+                    if payload.get("handler") in handler_list
+                    else handler_list[0]
+                )
+                use_agent = (
+                    selected == "agent" and direct.get("implementation") != "employee_module"
+                )
+                handler_list = ["agent" if use_agent else "direct_python"]
+                actions_cfg = {
+                    **actions_cfg,
+                    "handlers": handler_list,
+                    "direct_python": {**direct, "module": pack_entry},
+                }
+                config = {**config, "actions": actions_cfg}
+
             from app.application.employee_runtime.task_continuity import (
                 continuity_requested,
                 maybe_continue_employee_task,
             )
 
-            if "assignments" in payload:
+            if not pack_entry and "assignments" in payload:
                 if (
                     not isinstance(payload["assignments"], list)
                     or scoped_workbook
@@ -375,7 +402,7 @@ class EmployeeAgent:
                     runtime_context=trusted_context,
                 )
 
-            if not scoped_workbook and continuity_requested(task, payload):
+            if not pack_entry and not scoped_workbook and continuity_requested(task, payload):
                 from app.application.employee_runtime.agent_runner import (
                     _xiaox_employee_tool_scope,
                 )
@@ -428,7 +455,8 @@ class EmployeeAgent:
                     return routed
 
             if (
-                not scoped_workbook
+                not pack_entry
+                and not scoped_workbook
                 and not is_interactive_chat_payload(payload)
                 and not is_collaboration_context_payload(payload)
             ):
@@ -538,13 +566,14 @@ class EmployeeAgent:
                 not reply_only
                 and handler_list == ["direct_python"]
                 and (
-                    bool(file_path_fast)
+                    bool(pack_entry)
+                    or bool(file_path_fast)
                     or is_deterministic_office_worker(employee_id, handler_list)
                 )
             )
             if direct_only:
                 reasoning: dict[str, Any] = {
-                    "input": dict(payload),
+                    "input": dict(input_data or {}) if pack_entry else dict(payload),
                     "reasoning": "",
                     "skipped_cognition": True,
                     **{
@@ -612,6 +641,7 @@ class EmployeeAgent:
                     pack_root,
                     workspace_root,
                     agent_tools=agent_tools,
+                    **({"pack_request": True} if pack_entry else {}),
                     agent_gate=agent_gate,
                     runtime_context=trusted_context,
                     on_event=on_event,
@@ -639,7 +669,8 @@ class EmployeeAgent:
                         employee_id,
                         task=task,
                         message=self._summarize(result),
-                        extra={"session_id": session_id, "duration_ms": duration_ms},
+                        extra={"duration_ms": duration_ms},
+                        runtime_context=trusted_context,
                     )
                 except RECOVERABLE_ERRORS:
                     logger.debug("publish task failed event skipped", exc_info=True)

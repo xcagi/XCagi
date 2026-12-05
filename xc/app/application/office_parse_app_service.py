@@ -42,58 +42,6 @@ def is_office_docking_file(filename: str) -> bool:
     return Path(str(filename or "")).suffix.lower() in OFFICE_UPLOAD_SUFFIXES
 
 
-async def run_office_read_employee(
-    employee_id: str,
-    *,
-    file_path: str,
-    workspace_root: str,
-    output_relpath: str | None = None,
-) -> dict[str, Any]:
-    """调用已加载 employee_pack 的 /run 语义（进程内 dispatch）。"""
-    from app.mod_sdk.mods_bus import import_mod_backend_py
-
-    mod_id = str(employee_id or "").strip()
-    if not mod_id:
-        raise ValueError("缺少 employee_id")
-
-    mod_path = ""
-    try:
-        from app.infrastructure.mods.registry import get_mod_registry
-
-        meta = get_mod_registry().get_mod_metadata(mod_id)
-        mod_path = str(getattr(meta, "mod_path", "") or "")
-    except RECOVERABLE_ERRORS:
-        logger.debug("office parse mod lookup failed", exc_info=True)
-
-    if not mod_path:
-        from pathlib import Path as _Path
-
-        guess = _Path(__file__).resolve().parents[2] / "mods" / "_employees" / mod_id
-        if guess.is_dir():
-            mod_path = str(guess)
-    if not mod_path:
-        raise RuntimeError(f"办公员工 Mod 未找到: {mod_id}")
-
-    payload: dict[str, Any] = {
-        "file_path": file_path,
-        "workspace_root": workspace_root,
-        "action": "convert",
-    }
-    if output_relpath:
-        payload["output_relpath"] = output_relpath
-
-    stem = mod_id.replace("-", "_")
-    blueprints = import_mod_backend_py(mod_path, mod_id, "blueprints")
-    dispatch = getattr(blueprints, "_dispatch_run", None) if blueprints else None
-    if not callable(dispatch):
-        raise RuntimeError(f"员工 Mod 缺少 dispatch: {mod_id}")
-    result = await dispatch(mod_id, mod_id, stem, payload)
-    if isinstance(result, dict) and result.get("success") is False:
-        raise RuntimeError(str(result.get("message") or result.get("error") or "员工执行失败"))
-    data = result.get("data") if isinstance(result, dict) else result
-    return data if isinstance(data, dict) else {"raw": data}
-
-
 def read_workspace_output_files(
     workspace_root: str,
     file_paths: list[str],

@@ -101,6 +101,28 @@ def approve(task, binding):
     )
 
 
+def test_postgres_signed_approval_releases_queue_when_run_is_locked(waiting_task):
+    from app.application.agent_orchestrator.approval_grant import ApprovalGrantStorageError
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    runs, queue, factory, run, binding, _ = waiting_task
+    with factory.begin() as expiry:
+        if expiry.get_bind().dialect.name != "postgresql":
+            pytest.skip("Requires independently locked PostgreSQL rows")
+        queue.enqueue_waiting_approval(run, approver="owner")
+        expiry.get(AgentRunRecord, run.run_id, with_for_update=True)
+        before = runs.get(run.run_id).to_dict()
+        with pytest.raises(ApprovalGrantStorageError) as rejected:
+            approve(waiting_task, binding)
+        assert rejected.value.__cause__.orig.sqlstate == "55P03"
+        parked = expiry.get(AgentTaskExecutionRecord, run.run_id, with_for_update={"nowait": True})
+        assert parked.state == "waiting_approval"
+        assert expiry.query(AgentApprovalConsumption).count() == 0
+        assert runs.get(run.run_id).to_dict() == before
+    assert approve(waiting_task, binding).status == "queued"
+    assert queue.get(run.run_id).state == "queued"
+
+
 def test_same_identity_session_renewal_commits_with_approval(waiting_task):
     runs, queue, factory, original, previous, _ = waiting_task
     replacement = {**previous, "session_row_id": 2}
@@ -250,11 +272,10 @@ def test_resume_cannot_replace_an_outstanding_worker_claim(waiting_task):
 
 
 def test_http_resume_renews_session_without_bypassing_approval(waiting_task, monkeypatch):
-    from types import SimpleNamespace
-
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from app.application.agent_orchestrator import AgentOrchestrator
     from app.fastapi_routes.domains.agent import route_support, routes
     from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 
@@ -270,10 +291,7 @@ def test_http_resume_renews_session_without_bypassing_approval(waiting_task, mon
     monkeypatch.setattr(
         routes,
         "AgentOrchestrator",
-        lambda: SimpleNamespace(
-            get_run=runs.get,
-            latest_task_control=runs.latest_task_control,
-        ),
+        lambda repository=runs: AgentOrchestrator(repository=repository),
     )
     app = FastAPI()
     app.include_router(routes.router)

@@ -1,304 +1,218 @@
-"""Shared employee dispatch; runtime files belong in writable application data."""
+"""Installed employee pack discovery and authenticated, synchronous task delivery."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
-from typing import Any, Dict, Optional
+from functools import partial
+from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter
-
-from app.mod_sdk.errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
-from app.utils.path_io.path_utils import get_app_data_dir
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 
 
-def build_employee_pack(mod_id: str, stem: str, label: str, backend_dir: str) -> Dict[str, Any]:
-    """Build employee routes; backend_dir locates bundled code when registry lookup fails."""
-    emp_id = mod_id
+def _execute_pack(work, *, pack_entry: str):
+    from app.application.employee_runtime.executor import execute_employee_task_local
+    from app.application.tools.workflow_spreadsheet_scope import employee_output_receipts
 
-    def _resolve_mod_path(mid: str) -> Optional[str]:
-        try:
-            from app.mod_sdk.host_services import get_mod_registry
-
-            meta = get_mod_registry().get_mod_metadata(mid)
-            mp = getattr(meta, "mod_path", "") or ""
-            if mp and os.path.isdir(mp):
-                return mp
-        except RECOVERABLE_ERRORS:
-            pass
-        here = backend_dir
-        guess = os.path.dirname(here)
-        return guess if os.path.isdir(guess) else None
-
-    def _load_employee_module(mid: str, emp_stem: str):
-        try:
-            from app.mod_sdk.mods_bus import import_mod_backend_py
-        except ImportError:
-            return None
-        mod_path = _resolve_mod_path(mid)
-        if not mod_path:
-            return None
-        try:
-            return import_mod_backend_py(mod_path, mid, f"employees/{emp_stem}")
-        except RECOVERABLE_ERRORS:
-            logger.exception("load employee module failed stem=%s", emp_stem)
-            return None
-
-    def _unified_err(msg: str, **meta):
-        return {
-            "success": False,
-            "data": {
-                "ok": False,
-                "summary": msg[:400],
-                "items": [],
-                "warnings": [],
-                "error": msg[:1000],
-                "meta": meta,
-            },
-            "error": msg[:500],
-        }
-
-    async def _dispatch_run(mid: str, eid: str, emp_stem: str, payload: Optional[Dict[str, Any]]):
-        module = _load_employee_module(mid, emp_stem)
-        if module is None or not hasattr(module, "run"):
-            return _unified_err(
-                "employee module not loaded：请确认 backend/employees 下存在对应 .py 并实现 async def run",
-                employee_id=eid,
-                stem=emp_stem,
-            )
-        ctx: Dict[str, Any] = {
-            "mod_id": mid,
-            "employee_id": eid,
-            "logger": logging.getLogger(f"mod.{mid}.emp.{eid}"),
-            "call_llm": None,
-            "http_get": None,
-            "http_post": None,
-            "secrets": None,
-        }
-        call_llm_available = False
-        try:
-            from app.mod_sdk.mod_employee_llm import mod_employee_complete
-
-            async def _call_llm(
-                messages, *, max_tokens=1024, temperature=0.2, response_format=None
-            ):
-                return await mod_employee_complete(
-                    messages,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    response_format=response_format,
-                )
-
-            ctx["call_llm"] = _call_llm
-            call_llm_available = True
-        except RECOVERABLE_ERRORS as _e:
-            logger.warning("mod_employee_complete 不可用，call_llm 将使用降级：%s", _e)
-        if not call_llm_available:
-
-            async def _call_llm_disabled(messages, **kwargs):
-                return {
-                    "ok": False,
-                    "content": "",
-                    "error": "宿主 LLM 服务不可用（mod_employee_complete 导入失败），请检查 API Key 与 mod_employee_llm 配置",
-                }
-
-            ctx["call_llm"] = _call_llm_disabled
-        try:
-            import httpx as _httpx
-
-            async def _http_get(url, *, headers=None, timeout=30):
-                try:
-                    async with _httpx.AsyncClient(timeout=float(timeout)) as _c:
-                        r = await _c.get(url, headers=headers or {})
-                        return {
-                            "ok": r.status_code < 400,
-                            "status": r.status_code,
-                            "text": r.text,
-                            "error": "",
-                        }
-                except RECOVERABLE_ERRORS as _e:
-                    return {"ok": False, "status": 0, "text": "", "error": str(_e)[:500]}
-
-            async def _http_post(url, *, json_body=None, data=None, headers=None, timeout=30):
-                try:
-                    async with _httpx.AsyncClient(timeout=float(timeout)) as _c:
-                        r = await _c.post(url, json=json_body, data=data, headers=headers or {})
-                        return {
-                            "ok": r.status_code < 400,
-                            "status": r.status_code,
-                            "text": r.text,
-                            "error": "",
-                        }
-                except RECOVERABLE_ERRORS as _e:
-                    return {"ok": False, "status": 0, "text": "", "error": str(_e)[:500]}
-
-            ctx["http_get"] = _http_get
-            ctx["http_post"] = _http_post
-        except ImportError:
-            logger.warning("httpx 不可用，http_get/http_post 使用降级")
-
-            async def _http_disabled(url, **kwargs):
-                return {
-                    "ok": False,
-                    "status": 0,
-                    "text": "",
-                    "error": "httpx 未安装，HTTP 请求不可用",
-                }
-
-            ctx["http_get"] = _http_disabled
-            ctx["http_post"] = _http_disabled
-        _workspace_root = os.environ.get("EMPLOYEE_WORKSPACE_ROOT", "") or os.path.abspath(
-            os.path.join(get_app_data_dir(), "mods", "_employees", "workspace")
+    result = execute_employee_task_local(
+        work.employee_id,
+        work.task,
+        work.payload,
+        user_id=work.user_id,
+        workspace_root=work.workspace_root,
+        runtime_context=work.runtime_context,
+        pack_entry=pack_entry,
+    )
+    if result.get("success") is True:
+        artifacts = employee_output_receipts(
+            work.employee_id, result, work.runtime_context, work.workspace_root
         )
-        os.makedirs(_workspace_root, exist_ok=True)
-        ctx["workspace_root"] = _workspace_root
+        if artifacts:
+            result["artifacts"] = artifacts
+    return result
 
-        def _guard(_p):
-            resolved = os.path.normpath(os.path.join(_workspace_root, _p))
-            if not resolved.startswith(
-                os.path.abspath(_workspace_root) + os.sep
-            ) and resolved != os.path.abspath(_workspace_root):
-                return None
-            return resolved
 
-        async def _read_workspace_file(path):
-            r = _guard(path)
-            if r is None:
-                return {"ok": False, "error": "路径越界"}
-            if not os.path.isfile(r):
-                return {"ok": False, "error": f"文件不存在: {path!r}"}
-            try:
-                txt = open(r, encoding="utf-8", errors="replace").read()
-                return {
-                    "ok": True,
-                    "path": path,
-                    "content": txt[:8000],
-                    "truncated": len(txt) > 8000,
-                    "total_chars": len(txt),
-                }
-            except OSError as e:
-                return {"ok": False, "error": str(e)[:300]}
+def _pack_response(receipt: dict[str, Any]) -> JSONResponse:
+    business = receipt.get("result")
+    business = business if isinstance(business, dict) else {}
+    outputs = business.get("outputs") if isinstance(business, dict) else None
+    native = None
+    if isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict):
+        native = outputs[0].get("output")
+    ok = receipt.get("success") is True
+    message = str(receipt.get("message") or receipt.get("error") or "")
+    if not isinstance(native, dict) or "ok" not in native:
+        native = {
+            "ok": ok,
+            "summary": message or str(business.get("summary") or ""),
+            "items": [native] if ok and isinstance(native, dict) else [],
+            "warnings": [],
+            "error": "" if ok else message,
+            "meta": {},
+        }
+    elif not ok and native.get("ok"):
+        native = {**native, "ok": False, "error": message or "员工任务尚未核验"}
+    fields = (
+        "run_id",
+        "agent_run_id",
+        "task_id",
+        "idempotency_key",
+        "execution_state",
+        "execution_status",
+        "approval_request_id",
+        "deduplicated",
+        "requires_reconciliation",
+        "retryable",
+        "error_code",
+        "artifacts",
+    )
+    body = {key: receipt[key] for key in fields if key in receipt}
+    body.update(success=ok, data=native)
+    if not ok:
+        body["error"] = native.get("error") or message
+    code = 200
+    if receipt.get("error_code") in {
+        "tool_identity_required",
+        "tool_permission_denied",
+        "employee_file_access_denied",
+        "employee_host_admin_required",
+    }:
+        code = 403
+    elif receipt.get("execution_state") in {
+        "unknown",
+        "running",
+        "queued",
+        "waiting_input",
+        "waiting_auth",
+        "waiting_user",
+        "waiting_approval",
+    }:
+        code = 202
+    return JSONResponse(body, status_code=code)
 
-        async def _write_workspace_file(path, content):
-            r = _guard(path)
-            if r is None:
-                return {"ok": False, "error": "路径越界"}
-            try:
-                os.makedirs(os.path.dirname(r) or ".", exist_ok=True)
-                open(r, "w", encoding="utf-8").write(content or "")
-                return {"ok": True, "path": path, "bytes_written": len((content or "").encode())}
-            except OSError as e:
-                return {"ok": False, "error": str(e)[:300]}
 
-        async def _list_workspace_dir(path="."):
-            r = _guard(path)
-            if r is None:
-                return {"ok": False, "error": "路径越界"}
-            if not os.path.isdir(r):
-                return {"ok": False, "error": f"目录不存在: {path!r}"}
-            skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
-            entries = []
-            for name in sorted(os.listdir(r))[:50]:
-                if name in skip:
-                    continue
-                full = os.path.join(r, name)
-                entries.append(
-                    {
-                        "name": name,
-                        "type": "dir" if os.path.isdir(full) else "file",
-                        "size": 0 if os.path.isdir(full) else os.path.getsize(full),
-                    }
-                )
-            return {"ok": True, "path": path, "entries": entries}
+def run_employee_pack_request(
+    request: Request, employee_id: str, stem: str, payload: dict[str, Any]
+):
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
+    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 
-        import subprocess as _sp
+    context = request_runtime_context(request)
+    from app.application.admin_control.employee_run import execute_admitted_employee
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.office_parse_app_service import EMPLOYEE_BY_SUFFIX
+    from app.domain.task_lifecycle.employee_work import EmployeeWork
+    from app.domain.workbook_write_contract import WORKBOOK_WRITER
+    from app.fastapi_routes.admin_control.employee_execution import _request_key
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.tenant_scope import owned_tenant_scope, tenant_scope
+    from app.mod_sdk.owner_workspace import owner_workspace
 
-        async def _run_sandboxed_python(code, timeout=10.0):
-            import re as _re
+    tenant = str(context.get("tenant_id") or "")
+    context["tenant_id"] = tenant
+    host_workspace = Path(context["workspace_root"])
+    actor = _bound_actor(context)
+    platform = actor.role == "admin" and actor.tier == "admin" and actor.tenant_id is None
+    workspace = (
+        host_workspace
+        if platform
+        else owner_workspace(employee_id, owner_id=f"{tenant}/{actor.id}").root
+    )
+    context["workspace_root"] = str(workspace)
+    if payload.get("workspace_root") and str(payload["workspace_root"]) not in {
+        str(host_workspace),
+        str(workspace),
+    }:
+        raise HTTPException(403, detail="员工工作区必须使用服务器配置")
+    inputs = without_runtime_identity(payload)
+    key = _request_key(inputs, request)
+    for field in (
+        "idempotency_key",
+        "turn_id",
+        "session_id",
+        "run_id",
+        "agent_run_id",
+        "task_id",
+        "runtime_context",
+        "_runtime_context",
+        "employee_id",
+        "pack_id",
+    ):
+        inputs.pop(field, None)
+    # File readers and the reviewed writer resolve uploads and prior artifact URLs
+    # inside their existing actor-bound tool. Other file paths belong to this workspace.
+    file_fields = ["output_relpath", "output_path", "template_relpath", "template_path"]
+    if employee_id not in {*EMPLOYEE_BY_SUFFIX.values(), WORKBOOK_WRITER}:
+        file_fields.extend(("file_path", "path", "excel_path"))
+    for field in file_fields:
+        raw = inputs.get(field)
+        if raw and not (workspace / str(raw)).resolve().is_relative_to(workspace.resolve()):
+            raise HTTPException(403, detail="文件不属于当前员工工作区")
+    task = str(
+        inputs.get("task") or inputs.get("user_request") or inputs.get("action") or employee_id
+    )
+    # Legacy clients send flat bodies. An exact repeat reads its original receipt.
+    key = key or "pack_" + canonical_hash([request.url.path, inputs])
+    work = EmployeeWork(
+        employee_id=employee_id,
+        task=task,
+        payload=inputs,
+        user_id=int(actor.id),
+        tenant_id=int(tenant) if tenant else 0,
+        session_id="",
+        workspace_root=str(workspace),
+        idempotency_key=key,
+        runtime_context=context,
+    )
+    try:
+        with owned_tenant_scope(int(tenant)) if tenant else tenant_scope(None):
+            receipt = execute_admitted_employee(
+                work, partial(_execute_pack, pack_entry=stem), source="employee_pack"
+            )
+    except UnifiedTaskConflictError:
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "task_idempotency_conflict",
+                "data": {"ok": False, "error": "原请求标识已绑定不同任务"},
+            },
+            status_code=409,
+        )
+    return _pack_response(receipt)
 
-            if _re.search(
-                r"\b(import\s+subprocess|import\s+socket|open\s*\(|__import__|exec\s*\(|eval\s*\()\b",
-                code,
-            ):
-                return {"ok": False, "error": "代码包含不允许的操作"}
-            try:
-                p = _sp.run(
-                    ["python", "-c", code],
-                    capture_output=True,
-                    text=True,
-                    timeout=float(timeout),
-                    env={
-                        k: v
-                        for k, v in os.environ.items()
-                        if k in ("PATH", "PYTHONPATH", "TEMP", "TMP")
-                    },
-                )
-                return {
-                    "ok": p.returncode == 0,
-                    "stdout": p.stdout[:2000],
-                    "stderr": p.stderr[:500],
-                    "returncode": p.returncode,
-                }
-            except _sp.TimeoutExpired:
-                return {"ok": False, "error": f"执行超时（{timeout:.0f}s）"}
-            except RECOVERABLE_ERRORS as e:
-                return {"ok": False, "error": str(e)[:300]}
 
-        ctx["read_workspace_file"] = _read_workspace_file
-        ctx["write_workspace_file"] = _write_workspace_file
-        ctx["list_workspace_dir"] = _list_workspace_dir
-        ctx["run_sandboxed_python"] = _run_sandboxed_python
-
-        try:
-            from modstore_server.mod_employee_agent_runner import build_agent_runner
-
-            ctx["agent_runner"] = build_agent_runner(ctx)
-        except RECOVERABLE_ERRORS as _ar_err:
-            logger.warning("agent_runner 不可用：%s", _ar_err)
-            ctx["agent_runner"] = None
-
-        try:
-            run_fn = module.run
-            out = run_fn(payload or {}, ctx)
-            if asyncio.iscoroutine(out):
-                out = await out
-            return {"success": True, "data": out}
-        except BOUNDARY_ERRORS as e:
-            logger.exception("employee run failed")
-            return _unified_err("employee run failed: " + str(e)[:300], employee_id=eid)
+def build_employee_pack(mod_id: str, stem: str, label: str, backend_dir: str) -> dict[str, Any]:
+    """Preserve the pack manifest's registration and discovery contract."""
 
     def register_fastapi_routes(app, mid: str) -> None:
         router = APIRouter(prefix=f"/api/mod/{mid}", tags=[f"emp-pack-{mid}"])
 
         @router.get("/employees")
         async def list_employees():
-            return {"success": True, "data": [{"id": emp_id, "label": label, "summary": ""}]}
+            return {"success": True, "data": [{"id": mod_id, "label": label, "summary": ""}]}
 
-        @router.get("/employees/" + emp_id + "/status")
+        @router.get("/employees/" + mod_id + "/status")
         async def emp_status():
-            return {"success": True, "data": {"employee_id": emp_id, "status": "ready"}}
+            return {"success": True, "data": {"employee_id": mod_id, "status": "ready"}}
 
-        @router.post("/employees/" + emp_id + "/run")
-        async def emp_run(payload: Dict[str, Any] | None = None):
-            return await _dispatch_run(mid, emp_id, stem, payload)
+        @router.post("/employees/" + mod_id + "/run")
+        def emp_run(request: Request, payload: dict[str, Any] | None = None):
+            return run_employee_pack_request(request, mod_id, stem, payload or {})
 
         app.include_router(router)
-        logger.info("employee_pack routes registered mod_id=%s emp=%s", mid, emp_id)
+        logger.info("employee_pack routes registered mod_id=%s emp=%s", mid, mod_id)
 
     def mod_init() -> None:
         logger.info("employee_pack backend init")
 
     return {
-        "EMPLOYEE_ID": emp_id,
+        "EMPLOYEE_ID": mod_id,
         "STEM": stem,
         "LABEL": label,
-        "_resolve_mod_path": _resolve_mod_path,
-        "_load_employee_module": _load_employee_module,
-        "_unified_err": _unified_err,
-        "_dispatch_run": _dispatch_run,
         "register_fastapi_routes": register_fastapi_routes,
         "mod_init": mod_init,
     }

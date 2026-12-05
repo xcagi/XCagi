@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.application.agent_orchestrator.runtime_context import without_runtime_identity
 from app.application.employee_runtime.task_continuity import ledger_path
 from app.application.tools.workflow_tools.dispatch import (
     execute_registered_workflow_tool,
@@ -13,7 +14,6 @@ from app.application.tools.workflow_tools.dispatch import (
 from app.fastapi_routes.domains.agent import agent_routes
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
-    without_runtime_identity,
 )
 from app.infrastructure.auth.agent_principal import (
     AgentPrincipal,
@@ -224,26 +224,16 @@ def test_planner_body_root_cannot_select_directory(roots, monkeypatch):
     assert "workspace_root" not in captured["args"]["params"]
 
 
-def test_trigger_payload_root_cannot_select_directory(roots, monkeypatch):
+def test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee(roots, monkeypatch):
     from app.application.employee_runtime.agent import EmployeeAgent
     from app.application.employee_runtime.triggers import _make_handler
+    from app.domain.employee.events import EVENT_TASK_FAILED
     from app.domain.employee.trigger_binding import TriggerBinding
 
-    server, outside = roots
-    captured = {}
-
-    def run(self, task, payload, **kwargs):
-        captured.update(kwargs)
-        return {"success": True}
-
-    monkeypatch.setattr(EmployeeAgent, "run", run)
-    monkeypatch.setattr(
-        "app.application.employee_runtime.metrics.record_employee_trigger",
-        lambda *a: None,
-    )
-    handler = _make_handler("clerk", TriggerBinding(employee_id="clerk"))
-    handler(SimpleNamespace(event_type="test", payload={"workspace_root": str(outside)}))
-    assert captured["workspace_root"] == str(server)
+    _, outside = roots
+    monkeypatch.setattr(EmployeeAgent, "run", lambda *args, **kwargs: pytest.fail("direct run"))
+    handler = _make_handler("clerk", TriggerBinding("clerk", (EVENT_TASK_FAILED,)))
+    handler(SimpleNamespace(event_type=EVENT_TASK_FAILED, payload={"workspace_root": str(outside)}))
 
 
 def test_body_only_root_is_removed_before_employee_continuity(roots, monkeypatch):

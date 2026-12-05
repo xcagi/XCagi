@@ -8,7 +8,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.application.employee_runtime import triggers as trig
-from app.domain.employee.events import EVENT_TASK_FAILED
+from app.domain.employee.events import (
+    EVENT_COVERAGE_MISSED,
+    EVENT_QUALITY_FAILED,
+    EVENT_TASK_FAILED,
+)
+from app.domain.employee.trigger_binding import TriggerBinding
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+BINDING = TriggerBinding("emp-a", (EVENT_TASK_FAILED, EVENT_QUALITY_FAILED, EVENT_COVERAGE_MISSED))
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +71,7 @@ def test_task_failed_handler_skips_own_failure_event():
             record_trigger,
         ),
     ):
-        trig._make_handler("emp-a", MagicMock())(event)
+        trig._make_handler("emp-a", BINDING)(event)
 
     employee_cls.assert_not_called()
     record_trigger.assert_not_called()
@@ -88,57 +96,175 @@ def test_task_failed_handler_skips_non_retryable_event():
             record_trigger,
         ),
     ):
-        trig._make_handler("emp-a", MagicMock())(event)
+        trig._make_handler("emp-a", BINDING)(event)
 
     employee_cls.assert_not_called()
     record_trigger.assert_not_called()
 
 
-def test_task_failed_handler_allows_distinct_retryable_origin():
-    employee = MagicMock()
-    employee.run.return_value = {"success": True}
-    employee_cls = MagicMock(return_value=employee)
-    record_trigger = MagicMock()
-    event = SimpleNamespace(
-        event_type=EVENT_TASK_FAILED,
-        payload={
-            "employee_id": "emp-a",
-            "origin_employee_id": "upstream-employee",
-            "retryable": True,
-            "task": "repair upstream failure",
+@pytest.mark.parametrize("event_type", BINDING.event_types)
+def test_bound_event_replays_original_agent_approval(monkeypatch, trusted_actor, event_type):
+    import importlib.util
+    from pathlib import Path
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.db.models.user import Session
+    from app.neuro_bus import application_neuro_bridge as bridge
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    actor = trusted_actor(user_id=17, tenant_id=7, role="admin")
+    other = trusted_actor(user_id=18, tenant_id=8, role="admin")
+    factory = actor.factory
+    repository = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    pack = {
+        "pack_id": "emp-a",
+        "manifest": {
+            "triggers": {"on_error": True, "on_quality_fail": True, "on_coverage_miss": True}
         },
+    }
+    monkeypatch.setattr(trig, "list_installed_pack_records", lambda: [pack])
+    monkeypatch.setattr(bridge, "_stack_on", lambda: True)
+    wire = []
+
+    def publish(kind, body, domain):
+        wire.append(NeuroEvent(kind, body))
+        return True
+
+    monkeypatch.setattr(bridge, "_publish", publish)
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "mods/bridge/xcagi-neuro-bus-bridge/backend/blueprints.py"
     )
+    spec = importlib.util.spec_from_file_location("neurobus_trigger_blueprints", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    app = FastAPI()
+    module.register_fastapi_routes(app, "xcagi-neuro-bus-bridge")
+    client = TestClient(app)
+    endpoint = "/api/mod/xcagi-neuro-bus-bridge/events/publish"
 
-    with (
-        patch("app.application.employee_runtime.agent.EmployeeAgent", employee_cls),
-        patch(
-            "app.application.employee_runtime.metrics.record_employee_trigger",
-            record_trigger,
-        ),
+    def submit(inputs, headers):
+        return client.post(
+            endpoint, json={"event_type": event_type, "payload": inputs}, headers=headers
+        )
+
+    payload = {
+        "employee_id": "emp-a",
+        "task": "repair upstream",
+        "tenant_id": 99,
+        "user_id": 987,
+        "approved_write": True,
+        "workspace_root": "/outside",
+    }
+    assert submit(payload, {}).status_code == 401
+    assert submit(payload, actor.headers).status_code == 200
+    original = wire[-1]
+    assert "_actor_authorization" not in original.payload
+    with factory() as db:
+        stored = db.query(NeuroEventLog).filter_by(source="employee_trigger").one().payload
+        for secret in (
+            actor.session_id,
+            actor.context["_actor_authorization"]["proof"],
+            "_actor_authorization",
+            "_credential_authorization",
+            "_mod_authorization",
+        ):
+            assert secret not in stored
+    handler = trig._make_handler("emp-a", BINDING)
+    handler(NeuroEvent(event_type, payload.copy()))
+    handler(NeuroEvent(event_type, {**payload, trig.EVENT_RECEIPT: 1}))
+    handler(NeuroEvent(event_type, {**original.payload, "task": "changed task"}))
+    pack["manifest"]["version"] = "changed"
+    handler(original)
+    del pack["manifest"]["version"]
+    with factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+    with patch(
+        "app.application.employee_runtime.agent.EmployeeAgent.run",
+        side_effect=AssertionError("direct trigger execution"),
     ):
-        trig._make_handler("emp-a", MagicMock())(event)
+        handler(original)
+        handler(NeuroEvent.from_dict(original.to_dict()))
+    with factory() as db:
+        assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
+        run = repository.get(db.query(AgentRunRecord.run_id).scalar())
+        assert run.status == "waiting_user" and run.user_id == "17" and not run.tool_calls
+        assert len(run.steps) == 1 and (run.steps[0].tool_id, run.steps[0].action) == (
+            "employee",
+            "execute",
+        )
+        context = run.metadata["runtime_context"]
+        assert str(context["tenant_id"]) == "7" and context["workspace_root"] != "/outside"
+        assert (
+            not {"tenant_id", "user_id", "approved_write", "workspace_root"}
+            & run.steps[0].params["input"].keys()
+        )
+    # A different publisher cannot select the first owner's source.
+    assert submit(original.payload, other.headers).status_code == 200
+    assert wire[-1].payload[trig.EVENT_RECEIPT] != original.payload[trig.EVENT_RECEIPT]
+    handler(wire[-1])
+    with factory() as db:
+        assert db.query(AgentRunRecord).count() == 2
+        assert {str(r.user_id) for r in db.query(AgentRunRecord)} == {"17", "18"}
+    assert submit(payload, actor.headers).status_code == 200
+    with factory.begin() as db:
+        db.delete(db.get(Session, actor.session_row_id))
+    handler(wire[-1])
+    handler(original)
+    with factory() as db:
+        assert db.query(AgentRunRecord).count() == 2
 
-    employee_cls.assert_called_once_with("emp-a")
-    employee.run.assert_called_once()
-    record_trigger.assert_called_once_with("emp-a", EVENT_TASK_FAILED)
 
+def test_trigger_rechecks_original_mod_and_requires_a_delegated_task(monkeypatch, trusted_actor):
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+    from app.neuro_bus.events.events_base import NeuroEvent
 
-def test_task_failed_handler_keeps_legacy_target_without_origin():
-    employee = MagicMock()
-    employee.run.return_value = {"success": True}
-    employee_cls = MagicMock(return_value=employee)
-    event = SimpleNamespace(
-        event_type=EVENT_TASK_FAILED,
-        payload={"employee_id": "emp-a", "task": "legacy upstream failure"},
+    actor = trusted_actor(user_id=13, tenant_id=7, role="admin", mod_id="private-trigger-mod")
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
     )
-
-    with (
-        patch("app.application.employee_runtime.agent.EmployeeAgent", employee_cls),
-        patch("app.application.employee_runtime.metrics.record_employee_trigger"),
-    ):
-        trig._make_handler("emp-a", MagicMock())(event)
-
-    employee.run.assert_called_once()
+    pack = {"pack_id": "emp-a", "manifest": {"triggers": {"on_error": True}}}
+    monkeypatch.setattr(trig, "list_installed_pack_records", lambda: [pack])
+    data = {"task": "verify failed import"}
+    denied = {**actor.context, "_credential_authorization": {"credential_id": "private-marker"}}
+    with pytest.raises(AgentModAuthorizationError):
+        trig.bind_employee_event(EVENT_TASK_FAILED, data, denied)
+    # An internal actor cannot silently upgrade a delegated callback to broad host scope.
+    without_parent = trig.bind_employee_event(
+        EVENT_TASK_FAILED, data, {**denied, "run_id": "missing"}
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: repository,
+    )
+    handle = trig._make_handler("emp-a", BINDING)
+    handle(NeuroEvent(EVENT_TASK_FAILED, without_parent))
+    first = trig.bind_employee_event(EVENT_TASK_FAILED, data, actor.context)
+    next_event = trig.bind_employee_event(EVENT_TASK_FAILED, data, actor.context)
+    handle(NeuroEvent(EVENT_TASK_FAILED, first))
+    with actor.factory.begin() as db:
+        assert db.query(AgentRunRecord).count() == 1
+        for row in db.query(NeuroEventLog).filter_by(source="employee_trigger"):
+            assert actor.session_id not in row.payload and "private-marker" not in row.payload
+        db.get(Session, actor.session_row_id).entitled_mod_ids_json = "[]"
+    handle(NeuroEvent(EVENT_TASK_FAILED, next_event))
+    with actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
 
 
 def test_publish_employee_task_failed_bus_unavailable():

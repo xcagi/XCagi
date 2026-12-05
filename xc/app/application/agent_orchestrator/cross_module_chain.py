@@ -6,8 +6,11 @@ and hashes. A tool ``success`` flag is not enough to mark the task complete.
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import json
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,7 +43,6 @@ from app.application.shipment_excel_elt_security import (
 from app.application.workflow.approval_policy import WorkflowApprovalPolicy
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 from app.db.models.elt import EltRun, EltRunRow, EltUpload
-from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
 from app.utils.logging.audit_logger import audit_log
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -406,47 +408,60 @@ def _approved_products(
 
 
 def reject_cross_module_task(run_id: str, reason: str) -> AgentRun | None:
-    """Persist rejection on the task and the queue. A rejected task cannot be claimed."""
+    """Project the original durable rejection, preserving completed work and active claims."""
+    import copy
+
+    from app.application.agent_orchestrator.approval_transaction import reserve_approval_queue
+    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
     from app.application.agent_orchestrator.task_execution_repository import (
         get_task_execution_repository,
     )
+    from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.workflow.approval_persistence_writes import original_import_approval
+    from app.db.models.agent import AgentTaskExecutionRecord
 
-    orchestrator = AgentOrchestrator()
-    run = orchestrator.get_run(str(run_id or ""))
-    if run is None:
-        return None
-    if run.status not in AGENT_TERMINAL_STATES:
-        run.status = "rejected"
-        run.error = str(reason or "审批已拒绝")[:500]
-        run.add_event("approval.rejected", run.error, {"run_id": run.run_id})
-        orchestrator.save_run(run)
+    runs = get_agent_run_repository()
+    previous = runs.get(run_id)
+    if previous is None or previous.status not in {
+        "waiting_user",
+        "waiting_approval",
+        "queued",
+        "rejected",
+    }:
+        return previous
     queue = get_task_execution_repository()
-    current = queue.get(run.run_id)
-    if current is not None and current.state not in AGENT_TERMINAL_STATES:
-        queue.transition(run.run_id, "rejected", error_code="approval_rejected")
-    return orchestrator.get_run(run.run_id) or run
+    if assert_shared_task_storage(runs, queue) is None:
+        return previous
+    with runs.transaction() as db:
+        approval = original_import_approval(db, previous)
+        if approval is None or approval.status != "rejected":
+            return previous
+        row = db.get(AgentTaskExecutionRecord, run_id)
+        if row is not None:
+            if not _same_execution_run(previous, row):
+                return previous
+            if row.state != "rejected" and (
+                not reserve_approval_queue(db, row)
+                or queue._transition(run_id, "rejected", error_code="approval_rejected", session=db)
+                is None
+            ):
+                return previous
+        if previous.status != "rejected":
+            run = copy.deepcopy(previous)
+            run.status = "rejected"
+            run.error = str(approval.rejection_reason or reason or "审批已拒绝")[:500]
+            run.add_event("approval.rejected", run.error, {"run_id": run.run_id})
+            if not runs.save_if_unchanged_in_session(db, run, previous):
+                db.rollback()
+    return runs.get(run_id)
 
 
 def project_rejected_approval(run: AgentRun) -> AgentRun:
-    """Restart reads the approval row. A rejected request cannot stay waiting_user."""
-    if str(run.status or "") not in {"waiting_user", "waiting_approval", "queued"}:
+    """Repair the original control receipt on a restart read."""
+    if not run.metadata.get("approval_request_db_id"):
         return run
-    db_id = run.metadata.get("approval_request_db_id")
-    if not db_id:
-        return run
-    from app.db.models.approval import ApprovalRequest
-    from app.db.session import get_db, get_host_db
-
-    context = run.metadata.get("runtime_context") or {}
-    session = get_host_db if isinstance(context.get("cross_module_checkpoint"), dict) else get_db
-    with session() as db:
-        row = db.get(ApprovalRequest, int(db_id))
-        status = "" if row is None else str(row.status or "")
-        reason = "" if row is None else str(row.rejection_reason or "")
-    if status != "rejected":
-        return run
-    stored = reject_cross_module_task(run.run_id, reason or "审批已拒绝")
-    return stored or run
+    return reject_cross_module_task(run.run_id, "") or run
 
 
 def is_cross_module_client_task(request: dict[str, Any]) -> bool:
@@ -534,9 +549,9 @@ def create_cross_module_task(**request: Any) -> UnifiedTaskResult:
 
 
 def _create_cross_module_task(**request: Any) -> UnifiedTaskResult:
+    from app.application.workflow.approval_service import ApprovalPersistenceError
     from app.db.session import get_db
 
-    selected = is_cross_module_client_task(request)
     context = request.get("runtime_context") or {}
     orchestrator = request["orchestrator"]
     existing = orchestrator.get_task(
@@ -544,18 +559,55 @@ def _create_cross_module_task(**request: Any) -> UnifiedTaskResult:
         task_id=request["task_id"],
         tenant_id=context.get("tenant_id", ""),
     )
-    if selected and existing is None:
+    if existing is None:
         try:
             with get_db() as db:
                 _owned_elt_preview(db, request["params"], context)
         except EltError as exc:
             raise UnifiedTaskError("ELT 预演不属于当前账号或内容已经变化，请重新核对") from exc
     result = create_unified_task(**request)
-    if selected and not result.deduplicated:
-        begin_cross_module_http(
-            orchestrator, result.run, params=request["params"], runtime_context=context
+    run = result.run
+    if (
+        is_cross_module_client_task({**request, "message": run.message})
+        and run.status in {"queued", "waiting_user"}
+        and not run.tool_calls
+        and not any(step.attempt_count for step in run.steps)
+    ):
+        from app.application.agent_orchestrator.task_execution_repository import (
+            get_task_execution_repository,
         )
-        result = UnifiedTaskResult(run=orchestrator.get_run(result.run.run_id) or result.run)
+
+        queue = get_task_execution_repository()
+        execution = queue.get(run.run_id)
+        if execution is not None and not run.metadata.get("approval_request_id"):
+            # The first run read can precede another process's atomic registration.
+            from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+
+            current = orchestrator.get_run(run.run_id)
+            if (
+                current
+                and current.metadata.get("approval_request_id")
+                and _same_execution_run(current, execution)
+            ):
+                return UnifiedTaskResult(run=current, deduplicated=True)
+            raise UnifiedTaskError("原执行已有队列回执，不能另建审批")
+        if execution is None:
+            try:
+                begin_cross_module_http(
+                    orchestrator, run, params=request["params"], runtime_context=context
+                )
+            except ApprovalPersistenceError as exc:
+                # A competing registration can win the version check.
+                current = orchestrator.get_run(run.run_id)
+                if not (
+                    current
+                    and current.metadata.get("approval_request_id")
+                    and queue.get(run.run_id)
+                ):
+                    raise UnifiedTaskError("原任务审批未完成登记，请核对后重试") from exc
+            result = UnifiedTaskResult(
+                run=orchestrator.get_run(run.run_id) or run, deduplicated=result.deduplicated
+            )
     return result
 
 
@@ -639,13 +691,11 @@ def begin_cross_module_http(
     except (ValueError, OSError, EltError) as exc:
         raise UnifiedTaskError("业务文件不可访问或不属于当前账号，请重新上传") from exc
     original_hash = hashlib.sha256(source_body).hexdigest()
-    store_spreadsheet(run.run_id, source_body, name=source.name)
     if not cleaned.get("qualifying"):
-        raise RuntimeError("没有可导入的合格行，已停止写入")
+        raise UnifiedTaskError("没有可导入的合格行，已停止写入")
     result_path = artifact_path(run.run_id, "cross_module_import")
-    files = write_result_workbook(result_path, cleaned)
+    previous = copy.deepcopy(run)
     checkpoint = {
-        "trace_id": uuid.uuid4().hex,
         "task_id": str(context.get("task_id") or ""),
         "run_id": run.run_id,
         "user_id": user_text,
@@ -653,9 +703,6 @@ def begin_cross_module_http(
         "session_id": str(context.get("session_id") or context.get("conversation_id") or ""),
         "source_path": str(source),
         "original_sha256": original_hash,
-        "result_path": files["result_path"],
-        "result_sha256": files["sha256"],
-        "anomaly_csv": files["anomaly_csv"],
         "qualifying": [dict(row["data"]) for row in cleaned["qualifying"]],
         "anomaly_count": len(cleaned["anomalies"]),
         "elt_params": dict(params),
@@ -665,8 +712,6 @@ def begin_cross_module_http(
     )
     node_params = dict(params)
     checkpoint["approval_fingerprint"] = _approval_fingerprint(checkpoint, node_params)
-    context["cross_module_http"] = True
-    context["cross_module_checkpoint"] = checkpoint
     plan = PlanGraph(
         plan_id="plan-approve-" + checkpoint["task_id"],
         intent=str(run.message or ""),
@@ -683,58 +728,134 @@ def begin_cross_module_http(
         ],
         risk_level="high",
     )
-    from app.application.workflow.approval_service import get_approval_service
-
-    approval = get_approval_service()
-    gate = WorkflowApprovalPolicy(
-        approval_service=approval,
-        require_persistence=True,
-    )
-    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
-
-    # Approval and task ledgers remain in the host authority; business data stays in the Mod.
-    approval_scope = set_request_active_mod_id("")
-    try:
-        with tenant_scope(int(tenant_text)):
-            decision = gate.evaluate_plan(plan, runtime_context=context)
-            request_id = decision.approval_request_ids[0] if decision.approval_request_ids else ""
-            if not request_id:
-                created = approval.create_approval_request(
-                    plan.plan_id,
-                    plan.nodes[0],
-                    runtime_context=context,
-                    plan=plan,
-                    require_persistence=True,
-                )
-                request_id = created.request_id
-            metadata = approval.get_request_metadata(request_id) or {}
-    finally:
-        reset_request_active_mod_id(approval_scope)
-    if not metadata.get("id"):
-        raise RuntimeError("审批请求未能持久化，已阻止数据库写入")
-    run.metadata["runtime_context"] = context
-    run.metadata["trace_id"] = checkpoint["trace_id"]
-    run.metadata["approval_request_id"] = request_id
-    run.metadata["approval_request_db_id"] = int(metadata["id"])
-    run.metadata["approval_loaded_from_storage"] = False
-    # waiting_user is the existing person-wait alias of canonical waiting_approval.
-    run.status = "waiting_user"
-    run.add_event(
-        "task.queued",
-        "任务已写入持久队列，等待审批后由调度器认领",
-        {"priority": 1, "queue": "agent_task_executions"},
-    )
-    orchestrator.save_run(run)
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_execution_repository import (
         get_task_execution_repository,
     )
-
-    get_task_execution_repository().enqueue_waiting_approval(
-        run,
-        requested_by=_QUEUE_OWNER,
-        priority=1,
-        approver=user_text,
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
     )
+    from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
+    from app.application.workflow.approval_persistence import SNAPSHOT_KEY
+    from app.application.workflow.approval_service import (
+        get_approval_service,
+    )
+    from app.db.models.agent import AgentTaskCommandRecord, AgentTaskExecutionRecord
+    from app.db.models.approval import ApprovalRequest
+    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
+
+    runs, queue = orchestrator._repo, get_task_execution_repository()
+    if not isinstance(runs, SQLAlchemyAgentRunRepository) or not isinstance(
+        queue, SQLAlchemyTaskExecutionRepository
+    ):
+        raise UnifiedTaskError("跨模块审批需要同一持久化任务账本和队列")
+
+    @contextmanager
+    def register(db, request, snapshot_context):
+        if db.get_bind() is not assert_shared_task_storage(runs, queue):
+            raise UnifiedTaskError("审批与执行记录不属于同一数据库")
+        # Reserve this version before writing its review files or approval.
+        if not runs.save_if_unchanged_in_session(db, previous, previous, skip_unchanged=True):
+            raise UnifiedTaskError("原任务已变化，请重新核对")
+        if db.get(AgentTaskExecutionRecord, run.run_id) is not None or (
+            db.query(AgentTaskCommandRecord)
+            .filter_by(run_id=run.run_id, status="requested")
+            .filter(AgentTaskCommandRecord.action.in_(("pause", "cancel")))
+            .first()
+            is not None
+        ):
+            raise UnifiedTaskError("当前执行或控制命令不能重新登记审批")
+        # Older builds could persist an approval before linking it to the run.
+        matches = []
+        outstanding = (
+            db.query(ApprovalRequest)
+            .filter_by(
+                tenant_id=int(tenant_text),
+                applicant_id=int(user_text),
+                business_type="workflow_tool",
+            )
+            .filter(ApprovalRequest.business_data.contains(run.run_id, autoescape=True))
+        )
+        for row in outstanding:
+            data = json.loads(row.business_data or "{}")
+            saved_context = (data.get(SNAPSHOT_KEY) or {}).get("runtime_context") or {}
+            saved = saved_context.get("cross_module_checkpoint") or {}
+            if saved.get("run_id") == run.run_id:
+                matches.append((row, saved))
+        bound = previous.metadata.get("approval_request_id")
+        if len(matches) > 1 or (bound and not matches):
+            raise UnifiedTaskError("原任务审批记录不唯一或不可读取")
+        if matches:
+            row, saved = matches[0]
+            if (
+                row.status != "pending"
+                or (bound and bound != row.request_no)
+                or any(saved.get(key) != value for key, value in checkpoint.items())
+                or saved.get("result_path") != str(result_path)
+                or saved.get("anomaly_csv")
+                != str(result_path.with_name(result_path.stem + "-anomalies.csv"))
+                or not result_path.with_name(result_path.stem + "-anomalies.csv").is_file()
+                or not result_path.is_file()
+                or _sha256(result_path) != saved.get("result_sha256")
+            ):
+                raise UnifiedTaskError("原审批或产物已变化，请重新核对")
+            request.request_id = str(row.request_no)
+            checkpoint.update(saved)
+        else:
+            if bound or (previous.metadata.get("runtime_context") or {}).get(
+                "cross_module_checkpoint"
+            ):
+                raise UnifiedTaskError("缺少原审批，不能另建审批单")
+            store_spreadsheet(run.run_id, source_body, name=source.name)
+            files = write_result_workbook(result_path, cleaned)
+            checkpoint.update(
+                trace_id=uuid.uuid4().hex,
+                result_path=files["result_path"],
+                result_sha256=files["sha256"],
+                anomaly_csv=files["anomaly_csv"],
+            )
+        snapshot_context.update(cross_module_http=True, cross_module_checkpoint=checkpoint)
+
+        def park(metadata):
+            run.metadata.update(
+                runtime_context=snapshot_context,
+                trace_id=checkpoint["trace_id"],
+                approval_request_id=metadata["request_no"],
+                approval_request_db_id=int(metadata["id"]),
+                approval_loaded_from_storage=bool(matches),
+            )
+            run.status = "waiting_user"
+            if not bound:
+                run.add_event(
+                    "task.queued",
+                    "任务已写入持久队列，等待审批后由调度器认领",
+                    {"priority": 1, "queue": "agent_task_executions"},
+                )
+            if not runs.save_if_unchanged_in_session(db, run, previous):
+                raise UnifiedTaskError("原任务已变化，请重新核对")
+            queue.enqueue_waiting_approval_in_session(
+                db, run, requested_by=_QUEUE_OWNER, priority=1, approver=user_text, require_new=True
+            )
+
+        yield park
+
+    approval_scope = set_request_active_mod_id("")
+    try:
+        with tenant_scope(int(tenant_text)):
+            gate = WorkflowApprovalPolicy(
+                approval_service=get_approval_service(), require_persistence=True
+            )
+            decision = gate.evaluate_plan(
+                plan, runtime_context=context, require_review=True, registration=register
+            )
+            if (
+                decision.any_rejected
+                or not decision.pending_approval
+                or len(decision.approval_request_ids) != 1
+            ):
+                raise UnifiedTaskError("审批策略拒绝该导入，未登记执行")
+    finally:
+        reset_request_active_mod_id(approval_scope)
     _audit(
         "client.task_started",
         checkpoint["trace_id"],

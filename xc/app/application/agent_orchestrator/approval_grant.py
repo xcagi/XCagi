@@ -375,7 +375,15 @@ def _action_claims(run: AgentRun, step: AgentStep, principal_id: str) -> dict[st
 
 
 def waiting_step(run: AgentRun) -> AgentStep | None:
-    return next((step for step in run.steps if step.status == "waiting_user"), None)
+    step = next((step for step in run.steps if step.status == "waiting_user"), None)
+    if step is not None and step.tool_id == "elt_import" and run.metadata.get("task_request"):
+        from app.application.agent_orchestrator.cross_module_chain import (
+            is_cross_module_client_task,
+        )
+
+        if is_cross_module_client_task({**run.metadata["task_request"], "message": run.message}):
+            return None  # This original import requires its durable Approval Workspace decision.
+    return step
 
 
 def issue_approval_grant(

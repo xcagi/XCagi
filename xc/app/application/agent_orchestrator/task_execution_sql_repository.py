@@ -131,6 +131,12 @@ def expire_sql_approvals(
                 if not runs.save_if_unchanged_in_session(db, updated, parent):
                     expiry.rollback()
                     continue
+                if parent.metadata.get("approval_request_db_id"):
+                    from app.application.workflow.approval_persistence_writes import (
+                        expire_parked_import_approval,
+                    )
+
+                    expire_parked_import_approval(db, parent, at=current)
             body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
             remember(
                 body,
@@ -315,10 +321,13 @@ class SQLAlchemyTaskExecutionRepository:
         requested_by: str = "",
         priority: int = 100,
         approver: str = "",
+        require_new: bool = False,
     ) -> None:
         """Park the original run in the caller's admission transaction."""
         now = utc_now_iso()
-        self.enqueue_in_session(db, run, requested_by=requested_by, priority=priority)
+        self.enqueue_in_session(
+            db, run, requested_by=requested_by, priority=priority, require_new=require_new
+        )
         db.flush()
         from app.db.models.agent import AgentTaskExecutionRecord
         from app.domain.task_lifecycle.adapters import execution_transition_allowed
