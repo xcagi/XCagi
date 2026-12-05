@@ -21,6 +21,7 @@ from langchain_core.messages import trim_messages
 from app.domain.conversation.message_visibility import EMPLOYEE_MEMORY_SOURCE, is_employee_memory
 from app.domain.employee.memory_scope import MemoryScope
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.runtime_integrity import clear_runtime_issue, record_runtime_issue
 
 logger = logging.getLogger(__name__)
 
@@ -150,8 +151,10 @@ class EmployeeMemoryManager:
                 tenant_id=str(self.scope.tenant_id),
                 employee_id=self.scope.employee_id,
             )
-        except RECOVERABLE_ERRORS:
-            logger.debug("short-term recall skipped (session=%s)", sid, exc_info=True)
+            clear_runtime_issue("employee_memory.short_recall")
+        except RECOVERABLE_ERRORS as exc:
+            record_runtime_issue("employee_memory.short_recall", "EMPLOYEE_MEMORY_SHORT_RECALL_UNAVAILABLE")
+            logger.warning("employee memory short_recall unavailable (%s)", type(exc).__name__)
             return []
         out: list[dict[str, str]] = []
         for row in rows or []:
@@ -229,7 +232,9 @@ class EmployeeMemoryManager:
             )
             res = rag.query(index_ns, query_text, top_k=top_k)
             if not res.get("success"):
+                record_runtime_issue("employee_memory.long_recall", "EMPLOYEE_MEMORY_LONG_RECALL_UNAVAILABLE")
                 return "", []
+            clear_runtime_issue("employee_memory.long_recall")
             hits = res.get("hits") or []
             if not hits:
                 return "", []
@@ -238,8 +243,9 @@ class EmployeeMemoryManager:
                 + rag.format_for_prompt(index_ns, query_text, hits)
             )
             return prompt, hits
-        except RECOVERABLE_ERRORS:
-            logger.debug("long-term recall skipped", exc_info=True)
+        except RECOVERABLE_ERRORS as exc:
+            record_runtime_issue("employee_memory.long_recall", "EMPLOYEE_MEMORY_LONG_RECALL_UNAVAILABLE")
+            logger.warning("employee memory long_recall unavailable (%s)", type(exc).__name__)
             return "", []
 
     # ---- remember ----
@@ -284,8 +290,10 @@ class EmployeeMemoryManager:
                 summary=str(summary or ""),
                 metadata=meta,
             )
-        except RECOVERABLE_ERRORS:
-            logger.debug("short-term remember skipped", exc_info=True)
+            clear_runtime_issue("employee_memory.short_write")
+        except RECOVERABLE_ERRORS as exc:
+            record_runtime_issue("employee_memory.short_write", "EMPLOYEE_MEMORY_SHORT_WRITE_UNAVAILABLE")
+            logger.warning("employee memory short_write unavailable (%s)", type(exc).__name__)
 
     def _remember_long_term(self, task: str, summary: str, *, user_id: Any, success: bool) -> None:
         index_ns = self.scope.long_term_index(user_id)
@@ -314,9 +322,14 @@ class EmployeeMemoryManager:
                     "ts": datetime.now(UTC).isoformat(),
                 },
             )
-            get_user_memory_vector_ingest_app_service().ingest_chunks(index_ns, [chunk])
-        except RECOVERABLE_ERRORS:
-            logger.debug("long-term remember skipped", exc_info=True)
+            written = get_user_memory_vector_ingest_app_service().ingest_chunks(index_ns, [chunk])
+            if not written.get("success") or not written.get("written"):
+                record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
+                return
+            clear_runtime_issue("employee_memory.long_write")
+        except RECOVERABLE_ERRORS as exc:
+            record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
+            logger.warning("employee memory long_write unavailable (%s)", type(exc).__name__)
 
     def _metadata(self, user_id: Any) -> dict[str, Any]:
         return {

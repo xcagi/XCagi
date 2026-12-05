@@ -12,7 +12,7 @@ from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_pending_state,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
     from app.application.employee_runtime.scheduler import EmployeeCronJob
@@ -46,7 +46,29 @@ def _manual_session_context(
     tenant = getattr(user, "tenant_id", None) if user is not None else None
     if user is None or int(user.id) != int(user_id) or tenant is None:
         return context
-    return {**context, "user_id": int(user.id), "tenant_id": int(tenant), "session_id": identifier}
+    if context.get("tenant_id") is not None and str(context["tenant_id"]) != str(tenant):
+        return context
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        bind_agent_actor_scope,
+        bind_agent_mod_scope,
+    )
+
+    mod_id = str(context.get("mod_id") or context.get("active_mod_id") or "")
+    try:
+        binding = bind_agent_actor_scope(
+            session_id=identifier, user_id=str(user.id),
+            execution_tenant_id=str(tenant), mod_id=mod_id,
+        )
+        bound = {**context, "user_id": int(user.id), "tenant_id": int(tenant),
+                 "session_id": identifier, "_actor_authorization": binding}
+        if mod_id:
+            bound["_mod_authorization"] = bind_agent_mod_scope(
+                session_id=identifier, user_id=str(user.id), mod_id=mod_id,
+            )
+        return bound
+    except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
+        return context
 
 
 def _execute_job_task(
@@ -74,19 +96,36 @@ def _execute_job_task(
 
     context = dict(runtime_context or {})
     if source == "manual" and (
-        str(context.get("user_id") or "") != str(user_id) or not context.get("tenant_id")
+        str(context.get("user_id") or "") != str(user_id)
+        or not context.get("tenant_id")
+        or not isinstance(context.get("_actor_authorization"), dict)
     ):
         context = _manual_session_context(session_id, user_id, context)
     if source != "manual":
         from app.application.tenant_workspace_prefs import workspace_life_identity
+        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
 
+        reason = "life_actor_unavailable"
         try:
-            # Clock triggers are not autonomy; never borrow identity from input_data.
-            identity = workspace_life_identity(user_id)
-            if identity is None or identity["tenant_id"] is None:
-                raise ValueError("scheduled_enterprise_actor_missing")
-        except RECOVERABLE_ERRORS as exc:
-            error = f"定时任务的原账号无法核验，任务尚未开始：{exc}"
+            from app.application.employee_runtime.scheduler_canonical import renew_registered_context
+
+            if not user_id:
+                raise ValueError(reason)
+            reason = "scheduled_actor_reauthorization_required"
+
+            context = renew_registered_context(context)
+            if validate_actor_context(context) is not None:
+                raise ValueError("scheduled_actor_reauthorization_required")
+            # Management employees use their original actor scope, not enterprise Life identity.
+            if not automatic_employee_runtime_enabled():
+                reason = "life_actor_unavailable"
+                identity = workspace_life_identity(user_id)
+                if identity is None or str(identity["tenant_id"]) != str(context.get("tenant_id")):
+                    raise ValueError("scheduled_enterprise_actor_missing")
+        except RECOVERABLE_ERRORS:
+            logger.warning("employee cron actor unavailable job_id=%s", job.job_id, exc_info=True)
+            error = f"定时任务的原账号无法核验，任务尚未开始：{reason}"
             return _admission_refusal(
                 error,
                 error_code="scheduled_actor_unavailable",
@@ -131,6 +170,7 @@ def _execute_job_task(
             scheduled_for=scheduled_for,
             repository=repository,
             queue=queue,
+            automatic=source == "cron",
         )
         return (
             bool(result["success"]),
@@ -270,6 +310,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
     from app.application.employee_runtime.scheduler_canonical import (
         read_occurrence,
         registered_contexts,
+        renew_registered_context,
     )
 
     # Once SQL admission has been deferred, keep its identity across daily boundaries.
@@ -296,6 +337,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
                 unaccounted += len(contexts) - index
                 break
         try:
+            context = renew_registered_context(context)
             original = read_occurrence(job, context, repository)
             if _covers_slot(original, slot):
                 receipt = original
@@ -316,9 +358,9 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             receipts.append(receipt)
             if not _covers_slot(receipt, slot):
                 unaccounted += 1
-        except (UnifiedTaskConflictError, *RECOVERABLE_ERRORS):
+        except BOUNDARY_ERRORS:
             unaccounted += 1
-            logger.warning("employee cron scoped admission unavailable job_id=%s", job.job_id)
+            logger.exception("employee cron scoped admission unavailable job_id=%s", job.job_id)
 
     # A durable run for the requested slot, not business success, accounts for
     # admission. Failed discovery, blocked prior runs and dependency waits retain
@@ -353,6 +395,9 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             and all(row.get("success") is True for row in receipts)
         ),
         "admission_complete": active and not discovery_failed and not unaccounted,
+        "admitted": active and bool(receipts) and not discovery_failed and not unaccounted,
+        **({"error_code": "employee_cron_registration_required"}
+           if not contexts and not discovery_failed else {}),
         "job": snapshot,
         "registered_scopes": len(contexts),
         "unaccounted_scopes": unaccounted,
@@ -402,8 +447,12 @@ def run_employee_cron_job(
             if key in _facade()._jobs
         ]
         if job.next_run_at is None:
-            job.next_run_at = _facade()._next_daily_run(
+            job.next_run_at = _facade()._initial_daily_run(
                 datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
+            )
+        if source == "manual":
+            job.next_run_at = _facade()._manual_daily_slot(
+                job, datetime.now(ZoneInfo(job.timezone or "UTC"))
             )
     if source == "cron" and runtime_context is None:
         return _automatic_tick(job, configured, original_due, get_agent_run_repository(), dependencies)
