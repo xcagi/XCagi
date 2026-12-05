@@ -13,6 +13,7 @@ from app.application import tenant_workspace_prefs as prefs
 from app.domain.identity import autonomy_facts
 from app.domain.identity import certification as cert
 from scripts.dev.autonomy_operating_gate import _issue_certificate
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 NOW = datetime(2026, 12, 5, 16, tzinfo=UTC)
 BINDING = {
@@ -230,3 +231,77 @@ def test_existing_autonomy_gate_consumes_host_verified_level(monkeypatch):
     prefs.enforce_autonomy_for_actor(1, required_level=4)
     with pytest.raises(ValueError, match="independent_certification_insufficient"):
         prefs.enforce_autonomy_for_actor(1, required_level=5)
+
+
+def test_signed_receipt_is_bound_to_real_host_life_and_rechecked_on_admission(
+    issued, trusted_actor, tmp_path, monkeypatch
+):
+    from app import build_identity
+    from app.db.models.tenant import Tenant
+
+    owner = trusted_actor(tenant_id=93)
+    other = trusted_actor(tenant_id=94)
+    with owner.factory.begin() as db:
+        db.add_all([
+            Tenant(id=93, code="cert-a", owner_user_id=owner.user_id,
+                   plan_id="saas-permanent-standard"),
+            Tenant(id=94, code="cert-b", owner_user_id=other.user_id,
+                   plan_id="saas-permanent-standard"),
+        ])
+    for tenant in (93, 94):
+        prefs.patch_workspace_prefs(
+            f"tenant:{tenant}", {prefs.ENTERPRISE_LEVEL_KEY: 6}
+        )
+    identity = prefs.workspace_life_identity(owner.user_id)
+    _, public, private, report = issued
+    report["provenance"].update(cert.validate_scope(identity))
+    now = datetime.now(UTC)
+    raw = _issue_certificate(report, private_key_path=private, now=now, valid_hours=24)
+    path = tmp_path / "scoped.json"
+    status = tmp_path / "scoped.json.status.json"
+    path.write_bytes(raw)
+    status.write_bytes(_status(raw, private, now=now))
+    monkeypatch.setenv("XCAGI_INDEPENDENT_AUTONOMY_CERTIFICATE_PATH", str(path))
+    monkeypatch.setattr(cert, "TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM", (public,))
+    monkeypatch.setattr(build_identity, "verified_autonomy_deployment_binding", lambda: BINDING)
+    # Real host identity, preferences, subscription and admission; only the
+    # independently supplied public key/deployment fact are isolated fixtures.
+    prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
+    with pytest.raises(ValueError, match="independent_certification_insufficient"):
+        prefs.enforce_autonomy_for_actor(owner.user_id, required_level=5)
+    with pytest.raises(ValueError, match="independent_certification_missing"):
+        prefs.enforce_autonomy_for_actor(other.user_id, required_level=4)
+    status.write_bytes(_status(raw, private, now=now, state="revoked"))
+    with pytest.raises(ValueError, match="independent_certification_missing"):
+        prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
+
+
+def test_status_from_another_even_trusted_auditor_cannot_validate_receipt(issued, tmp_path):
+    raw, public, _, _ = issued
+    key = Ed25519PrivateKey.generate()
+    private = tmp_path / "other.pem"
+    private.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    other = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    assert cert.verify_certificate(
+        raw, binding=SCOPED_BINDING, public_keys=(public, other), now=NOW,
+        revocation_raw=_status(raw, private),
+    ) is None
+
+
+def test_certificate_expiry_and_v1_schema_rejected_even_with_independent_signature(issued):
+    raw, public, private, _ = issued
+    payload = json.loads(raw)["payload"]
+    with pytest.raises(ValueError, match="not currently valid"):
+        cert.validate_payload(payload, binding=SCOPED_BINDING, now=NOW + timedelta(hours=24))
+    payload["schema"] = "xcagi.independent-autonomy/v1"
+    for field in SCOPE:
+        payload.pop(field)
+    key = serialization.load_pem_private_key(private.read_bytes(), password=None)
+    signature = base64.b64encode(key.sign(cert.canonical_payload(payload))).decode()
+    old_raw = json.dumps({"payload": payload, "signature": signature}).encode()
+    assert _verify(old_raw, public, private) is None
