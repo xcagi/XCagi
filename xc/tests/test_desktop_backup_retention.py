@@ -146,3 +146,39 @@ def test_same_second_backups_preserve_versions_and_retention(tmp_path, monkeypat
     cleanup_local_backups(dirs["backups"], keep=1)
     assert before.exists() and weekly.exists() and not after.exists()
     assert hashlib.sha256(before.read_bytes()).hexdigest() == receipt["expectedDatabaseSha256"]
+
+
+@pytest.mark.parametrize(
+    "marker_bytes",
+    [b"null", b"[]", b"true", b'"bad"', b"{", b'{"databaseBackupPath": []}', b"\xff"],
+)
+def test_cleanup_preserves_recovery_points_when_rollback_marker_invalid(tmp_path, marker_bytes):
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    older = _backup(backups, "xcagi-1.0.0-20260701000000.db", age_days=10)
+    newest = _backup(backups, "xcagi-1.0.1-20260702000000.db")
+    marker = tmp_path / "rollback-marker.json"
+    marker.write_bytes(marker_bytes)
+
+    assert cleanup_local_backups(backups, keep=1) == []
+    assert older.exists() and newest.exists()
+    assert marker.read_bytes() == marker_bytes
+
+    marker.unlink()
+    assert cleanup_local_backups(backups, keep=1) == [older]
+    assert newest.exists()
+
+
+def test_backup_succeeds_without_pruning_when_rollback_marker_is_invalid(tmp_path):
+    dirs = ensure_desktop_dirs(tmp_path)
+    _database(dirs["data"] / "xcagi.db")
+    older = _backup(dirs["backups"], "xcagi-1.0.0-20260701000000.db", age_days=10)
+    (dirs["root"] / "rollback-marker.json").write_text("[]", encoding="utf-8")
+
+    result = backup_database(tmp_path, version="1.0.1")
+
+    assert result is not None and result.exists()
+    assert older.exists()
+    with sqlite3.connect(result) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("SELECT count(*) FROM proof").fetchone() == (1,)
