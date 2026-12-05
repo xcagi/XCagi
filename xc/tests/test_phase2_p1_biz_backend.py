@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from fastapi.responses import JSONResponse
 
-from app.ai_engines.deepseek.intent_service import INTENT_DESCRIPTIONS, _IntentRecognitionCache
+from app.ai_engines.deepseek.intent_service import INTENT_DESCRIPTIONS
 from app.application import aibiz_web_terminal_service as aibiz_mod
 from app.application.rbac_app_service import RbacAppService, get_rbac_app_service
 from app.domain.shared_services.deepseek_intent_service import _make_intent_cache_key, cn_to_number
@@ -29,6 +29,7 @@ from app.infrastructure.llm.providers.openai_compatible_provider import OpenAICo
 from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
 from app.infrastructure.rag.rag_service import RagService, is_rag_enabled
 from app.infrastructure.repositories.product_repository_impl import SQLAlchemyProductRepository
+from app.utils.performance.cache_manager import LRUTTLCache
 from tests.fixtures.backend_ci_isolation import isolated_login_host_db
 
 # ---------------------------------------------------------------------------
@@ -262,7 +263,7 @@ def test_intent_descriptions_has_shipment() -> None:
 
 
 def test_deepseek_intent_cache_ttl() -> None:
-    cache = _IntentRecognitionCache(max_size=2, ttl_seconds=0)
+    cache = LRUTTLCache(max_size=2, ttl_seconds=0)
     cache.set("hi", {"intent": "greet"})
     assert cache.get("hi") is None
 

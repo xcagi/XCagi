@@ -102,7 +102,7 @@ def _load_intent_runtime_rules() -> None:
 _load_intent_runtime_rules()
 
 
-_INTENT_PIPELINE_VERSION = "v3-semantic-2"
+_INTENT_PIPELINE_VERSION = "v4-scoped-results"
 
 
 def _make_intent_cache_key(message: Any) -> str:

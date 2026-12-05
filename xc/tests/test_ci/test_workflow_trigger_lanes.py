@@ -19,7 +19,11 @@ def workflow(source):
 
 def test_root_engineering_checks_cover_every_pr_and_main_push():
     doc = workflow(".github/workflows/engineering-checks.yml")
-    assert doc["on"] == {"pull_request": "", "push": {"branches": ["main"]}}
+    assert doc["on"] == {
+        "pull_request": "",
+        "push": {"branches": ["main"]},
+        "workflow_dispatch": "",
+    }
     assert doc["permissions"] == {"contents": "read"}
     for name in ("source-of-truth", "runtime-contracts", "web-builds"):
         job = doc["jobs"][name]
@@ -27,6 +31,43 @@ def test_root_engineering_checks_cover_every_pr_and_main_push():
         checkout = job["steps"][0]
         assert checkout["uses"].startswith("actions/checkout@")
         assert checkout["with"]["persist-credentials"] == "false"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"skipped": "1"},
+        {"errors": "1"},
+        {"failures": "1"},
+        {"tests": "0"},
+        {"name": "another-sha"},
+    ],
+)
+def test_root_neurobus_workflow_requires_an_executed_same_commit_receipt(tmp_path, change):
+    job = workflow(".github/workflows/engineering-checks.yml")["jobs"]["runtime-contracts"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    gate = steps["Verify NeuroBus delivery and recovery on Redis"]
+    assert gate["env"]["XCAGI_NEUROBUS_TEST_REDIS_URL"].endswith(
+        "${{ job.services.redis.ports[6379] }}/15"
+    )
+    assert not gate.get("continue-on-error") and not gate.get("if")
+    report = tmp_path / "neurobus-redis-results.xml"
+    receipt = steps["Preserve the Redis test receipt"]
+    assert receipt["if"] == "always()" and receipt["with"]["if-no-files-found"] == "error"
+    assert receipt["with"]["path"] == "${{ runner.temp }}/" + report.name
+    sha = "a" * 40
+    node = ET.Element("testsuites")
+    attributes = {"tests": "30", "skipped": "0", "errors": "0", "failures": "0", "name": sha}
+    ET.SubElement(node, "testsuite", {**attributes, **change})
+    ET.ElementTree(node).write(report)
+    verifier = gate["run"].rsplit("<<'PYTHON'\n", 1)[1].split("\nPYTHON")[0]
+    result = subprocess.run(
+        [sys.executable, "-c", verifier],
+        env={**os.environ, "GITHUB_SHA": sha, "RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+    )
+    assert (result.returncode == 0) == (not change)
 
 
 def test_changelog_cancels_only_earlier_runs_of_the_same_pr():

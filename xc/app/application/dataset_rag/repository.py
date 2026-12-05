@@ -26,6 +26,46 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
+def load_dataset_rows(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """Read the historical row format used by feedback, query gaps and API keys."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    datasets = raw.get("datasets") if isinstance(raw, dict) else None
+    if not isinstance(datasets, dict):
+        return {}
+    return {
+        dataset_id: [row for row in rows if isinstance(row, dict)]
+        for dataset_id, rows in datasets.items()
+        if isinstance(rows, list)
+    }
+
+
+def make_dataset_row_room(rows: list[dict[str, Any]], tenant_id: str, limit: int) -> bool:
+    """Keep the dataset bound without evicting another tenant or an unowned row."""
+    excess = len(rows) + 1 - limit
+    if excess <= 0:
+        return True
+    if not tenant_id:
+        return False
+    owned = [i for i, row in enumerate(rows) if row.get("tenant_id") == tenant_id]
+    if len(owned) < excess:
+        return False
+    for index in reversed(owned[:excess]):
+        del rows[index]
+    return True
+
+
+def write_dataset_snapshot(path: Path, datasets: dict[str, Any]) -> None:
+    """Replace the snapshot under the caller's store lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    payload = {"version": 1, "datasets": datasets}
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(path)
+
+
 def _dataset_lock_budget() -> float | None:
     check_invocation_deadline()
     remaining = remaining_invocation_seconds(math.inf)
@@ -172,25 +212,19 @@ class DatasetRepository:
             logger.exception("dataset snapshot persist after load failed; keeping loaded state")
 
     def _persist_locked(self) -> None:
-        payload = {
-            "version": 1,
-            "datasets": {
-                dataset_id: {
-                    "dataset_id": state.dataset_id,
-                    "documents": {
-                        doc_id: doc.to_dict() for doc_id, doc in sorted(state.documents.items())
-                    },
-                    "chunks": [_chunk_to_dict(chunk) for chunk in state.chunks],
-                    "index": dict(state.index or {}),
-                    "rebuild_jobs": {
-                        job_id: job.to_dict() for job_id, job in sorted(state.rebuild_jobs.items())
-                    },
-                }
-                for dataset_id, state in sorted(self.datasets.items())
-            },
+        datasets = {
+            dataset_id: {
+                "dataset_id": state.dataset_id,
+                "documents": {
+                    doc_id: doc.to_dict() for doc_id, doc in sorted(state.documents.items())
+                },
+                "chunks": [_chunk_to_dict(chunk) for chunk in state.chunks],
+                "index": dict(state.index or {}),
+                "rebuild_jobs": {
+                    job_id: job.to_dict() for job_id, job in sorted(state.rebuild_jobs.items())
+                },
+            }
+            for dataset_id, state in sorted(self.datasets.items())
         }
-        self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.storage_path.with_suffix(self.storage_path.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(self.storage_path)
+        write_dataset_snapshot(self.storage_path, datasets)
         self.lock.revision = self.lock.revision_now()

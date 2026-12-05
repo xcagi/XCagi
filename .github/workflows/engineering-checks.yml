@@ -2,6 +2,7 @@ name: XCagi engineering checks
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -29,6 +30,11 @@ jobs:
   runtime-contracts:
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -75,6 +81,76 @@ jobs:
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_db
+      - name: Verify NeuroBus delivery and recovery on Redis
+        env:
+          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv run --no-sync python - <<'PYTHON'
+          import os
+          import redis
+          with redis.Redis.from_url(os.environ["XCAGI_NEUROBUS_TEST_REDIS_URL"]) as client:
+              assert client.ping()
+              version = client.info("server")["redis_version"]
+              assert tuple(map(int, version.split(".")[:2])) >= (6, 2), version
+              print("Redis server version:", version)
+          PYTHON
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
+            tests/test_neurobus_streams_lifecycle.py \
+            tests/test_neuro_bus/test_redis_streams.py \
+            tests/test_neuro_bus/test_redis_streams_multiprocess.py \
+            tests/test_neuro_bus/test_durable_admission.py \
+            tests/test_neuro_bus/test_durable_admission_process_exit.py \
+            tests/test_neuro_bus/test_delivery_outcomes.py \
+            tests/test_neuro_bus/test_retry_budget_contract.py \
+            tests/test_neuro_bus/test_dead_letter_durable_storage.py \
+            tests/test_neuro_bus/test_dead_letter_replay_publish_contract.py \
+            tests/test_neuro_bus/test_dead_letter_queue_cov.py \
+            tests/test_neuro_bus/test_dead_letter_queue_maintenance.py \
+            tests/test_neuro_bus/test_dead_letter_queue_coverage.py \
+            --junitxml="$RUNNER_TEMP/neurobus-redis-results.xml"
+          uv run --no-sync python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          report = Path(os.environ["RUNNER_TEMP"]) / "neurobus-redis-results.xml"
+          suite, = ElementTree.parse(report).findall("./testsuite")
+          assert suite.get("name") == os.environ["GITHUB_SHA"]
+          assert int(suite.attrib["tests"]) >= 25
+          assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
+          PYTHON
+      - name: Preserve the Redis test receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neurobus-redis-real-results-${{ github.sha }}
+          path: ${{ runner.temp }}/neurobus-redis-results.xml
+          if-no-files-found: error
+      - name: Run the approved workbook through LibreOffice Calc
+        run: |
+          if ! command -v soffice >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends libreoffice-calc
+          fi
+          soffice --version
+          uv run --no-sync pytest -q \
+            tests/test_application/test_xiaox_workbook_receipt_recovery.py::test_real_calc_is_used_by_existing_approved_writer_and_qc \
+            --junitxml="$RUNNER_TEMP/workbook-recalculation.xml"
+          uv run --no-sync python - <<'PYTHON'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          import os
+          case, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "workbook-recalculation.xml").findall(".//testcase")
+          assert case.get("name") == "test_real_calc_is_used_by_existing_approved_writer_and_qc"
+          assert all(case.find(tag) is None for tag in ("error", "failure", "skipped"))
+          PYTHON
+      - name: Preserve the workbook test receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbook-recalculation-${{ github.sha }}
+          path: ${{ runner.temp }}/workbook-recalculation.xml
+          if-no-files-found: error
       - name: Verify product employee archives
         env:
           PYTHONPATH: packages/xcagi_common
@@ -89,6 +165,11 @@ jobs:
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_intent.py
           tests/test_application/test_planner_compat_offline_boundary.py
+          tests/test_application/test_knowledge_query_gaps.py
+          tests/test_application/test_knowledge_feedback.py
+          tests/test_application/test_knowledge_api_keys.py
+          tests/test_ai_engines/test_intent_engines_unit.py::test_history_dependent_intents_do_not_share_the_public_message_cache
+          tests/test_services/test_deepseek_intent_service.py
           tests/test_infrastructure/test_user_memory_vector_store.py
           tests/test_infrastructure/test_semantic_chunker.py
           tests/test_product_skus.py

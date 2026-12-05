@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from unittest.mock import MagicMock, patch
 
@@ -12,9 +13,10 @@ from app.ai_engines.deepseek.intent_service import (
     INTENT_DESCRIPTIONS,
     SLOT_DEFINITIONS,
     DeepseekIntentClassifier,
-    _IntentRecognitionCache,
 )
 from app.ai_engines.rasa.nlu_service import RasaNLUService, reset_rasa_nlu_service
+from app.domain.shared_services.deepseek_intent_service import _make_intent_cache_key
+from app.utils.performance.cache_manager import LRUTTLCache, cache_key
 
 try:
     from app.ai_engines.bert.intent_service import (
@@ -59,24 +61,24 @@ class TestBertIntentClassifier:
 
 class TestDeepseekIntentCache:
     def test_get_miss(self):
-        cache = _IntentRecognitionCache(max_size=10, ttl_seconds=60)
+        cache = LRUTTLCache(max_size=10, ttl_seconds=60)
         assert cache.get("hello") is None
 
     def test_set_and_get_hit(self):
-        cache = _IntentRecognitionCache()
-        cache.set("Hello", {"intent": "greet", "confidence": 0.9})
-        hit = cache.get("  hello  ")
+        cache = LRUTTLCache()
+        cache.set(_make_intent_cache_key("Hello"), {"intent": "greet", "confidence": 0.9})
+        hit = cache.get(_make_intent_cache_key("  hello  "))
         assert hit is not None
         assert hit["intent"] == "greet"
 
     def test_ttl_expiry(self):
-        cache = _IntentRecognitionCache(ttl_seconds=0)
+        cache = LRUTTLCache(ttl_seconds=0)
         cache.set("x", {"intent": "greet"})
         time.sleep(0.01)
         assert cache.get("x") is None
 
     def test_evicts_oldest_at_capacity(self):
-        cache = _IntentRecognitionCache(max_size=2)
+        cache = LRUTTLCache(max_size=2)
         cache.set("a", {"intent": "a"})
         cache.set("b", {"intent": "b"})
         cache.set("c", {"intent": "c"})
@@ -84,7 +86,7 @@ class TestDeepseekIntentCache:
         assert cache.get("c") is not None
 
     def test_clear(self):
-        cache = _IntentRecognitionCache()
+        cache = LRUTTLCache()
         cache.set("a", {"intent": "x"})
         cache.clear()
         assert cache.get("a") is None
@@ -121,7 +123,7 @@ class TestDeepseekIntentClassifier:
             mock_cache.get.return_value = {"intent": "greet", "confidence": 0.99}
             out = await clf.recognize("hi")
         assert out["intent"] == "greet"
-        mock_cache.get.assert_called_once_with("hi")
+        mock_cache.get.assert_called_once_with(cache_key("deepseek-classifier:v1", "hi"))
 
     @pytest.mark.asyncio
     async def test_recognize_api_failure_returns_unk(self):
@@ -198,3 +200,41 @@ class TestRasaNLUService:
         name, conf = svc.get_intent_with_confidence("x")
         assert name is None
         assert conf == 0.0
+
+
+@pytest.mark.parametrize("use_domain_recognizer", [True, False], ids=["domain", "engine"])
+@pytest.mark.asyncio
+async def test_history_dependent_intents_do_not_share_the_public_message_cache(
+    monkeypatch, use_domain_recognizer
+):
+    from unittest.mock import AsyncMock
+
+    from app.ai_engines.deepseek import intent_service as engine
+    from app.domain.shared_services import deepseek_intent_service as domain
+
+    module = domain if use_domain_recognizer else engine
+    recognizer = (
+        domain.DeepSeekIntentRecognizer()
+        if use_domain_recognizer
+        else engine.DeepseekIntentClassifier()
+    )
+    cache = LRUTTLCache()
+    monkeypatch.setattr(module, "_intent_recognition_cache", cache)
+    targets = ["customers", "products", "help"]
+    responses = [
+        {"choices": [{"message": {"content": json.dumps({"intent": target, "slots": {}})}}]}
+        for target in targets
+    ]
+    with patch(
+        "app.infrastructure.llm.invoke.chat_completion_openai_format",
+        new=AsyncMock(side_effect=responses),
+    ) as model:
+        text = "继续"
+        first = await recognizer.recognize(text, [{"role": "user", "content": "客户列表"}])
+        second = await recognizer.recognize(text, [{"role": "user", "content": "商品列表"}])
+        assert len(cache) == 0
+        plain = await recognizer.recognize(text)
+        replay = await recognizer.recognize(text)
+    assert [first["intent"], second["intent"], plain["intent"]] == targets
+    assert replay == plain
+    assert model.await_count == 3

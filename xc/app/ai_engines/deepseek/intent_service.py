@@ -9,55 +9,14 @@ DeepSeek 意图识别服务 v2
 原始模块位于 app/services/deepseek_intent_service.py
 """
 
-import hashlib
 import logging
-import os
-import time
-from collections import OrderedDict
 from typing import Any, cast
 
+from app.domain.shared_services.intent_slot_helpers import SLOT_DEFINITIONS, intent_messages
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.performance.cache_manager import get_intent_deepseek_cache
+from app.utils.performance.cache_manager import cache_key, get_intent_deepseek_cache
 
 logger = logging.getLogger(__name__)
-
-
-class _IntentRecognitionCache:
-    def __init__(self, max_size: int = 500, ttl_seconds: int = 300):
-        self._cache: OrderedDict = OrderedDict()
-        self._timestamps: dict[str, float] = {}
-        self._max_size = max_size
-        self._ttl = ttl_seconds
-
-    def _make_key(self, message: str) -> str:
-        return hashlib.md5(message.strip().lower().encode(), usedforsecurity=False).hexdigest()
-
-    def get(self, message: str) -> dict[str, Any] | None:
-        key = self._make_key(message)
-        if key not in self._cache:
-            return None
-        if time.time() - self._timestamps.get(key, 0) > self._ttl:
-            del self._cache[key]
-            del self._timestamps[key]
-            return None
-        self._cache.move_to_end(key)
-        return cast("dict[str, Any] | None", self._cache[key])
-
-    def set(self, message: str, result: dict[str, Any]) -> None:
-        key = self._make_key(message)
-        if key in self._cache:
-            self._cache.move_to_end(key)
-        else:
-            if len(self._cache) >= self._max_size:
-                oldest_key = next(iter(self._cache))
-                del self._cache[oldest_key]
-                del self._timestamps[oldest_key]
-        self._cache[key] = result
-        self._timestamps[key] = time.time()
-
-    def clear(self) -> None:
-        self._cache.clear()
-        self._timestamps.clear()
 
 
 _intent_recognition_cache = get_intent_deepseek_cache()
@@ -94,18 +53,6 @@ INTENT_DESCRIPTIONS = {
     "customer_supplement": "补充客户信息、添加联系人",
 }
 
-SLOT_DEFINITIONS = {
-    "unit_name": "购买单位、销售客户（如：七彩乐园、侯雪梅）",
-    "model_number": "产品编号、型号（如：9803、2025）",
-    "tin_spec": "产品规格、桶规格（如：28、20）",
-    "quantity_tins": "产品数量、桶数（如：1桶、3桶、5桶）",
-    "contact_person": "联系人姓名（如：向总、张经理）",
-    "contact_phone": "联系电话、手机号",
-    "contact_address": "联系地址",
-    "order_no": "订单编号",
-    "keyword": "搜索关键词",
-}
-
 
 class DeepseekIntentClassifier:
     def __init__(
@@ -122,27 +69,9 @@ class DeepseekIntentClassifier:
         self._client = None
 
     def _get_api_key(self) -> str:
-        if self.api_key:
-            return self.api_key
-        key = os.environ.get("DEEPSEEK_API_KEY", "")
-        if not key:
-            try:
-                from app.utils.path_io.path_utils import get_resource_path
+        from app.domain.shared_services.deepseek_intent_service import get_deepseek_api_key
 
-                config_path = get_resource_path("config", "deepseek_config.py")
-                if config_path and os.path.exists(config_path):
-                    import importlib.util
-
-                    spec = importlib.util.spec_from_file_location(
-                        "xcagi_deepseek_config", config_path
-                    )
-                    if spec and spec.loader:
-                        config_module = importlib.util.module_from_spec(spec)
-                        spec.loader.exec_module(config_module)
-                        key = getattr(config_module, "DEEPSEEK_API_KEY", "") or ""
-            except RECOVERABLE_ERRORS:
-                pass
-        return key
+        return self.api_key or get_deepseek_api_key()
 
     def load_model(self) -> bool:
         return True
@@ -150,45 +79,19 @@ class DeepseekIntentClassifier:
     async def recognize(
         self, message: str, context: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
-        cached = _intent_recognition_cache.get(message)
+        key = None if context else cache_key("deepseek-classifier:v1", message)
+        cached = _intent_recognition_cache.get(key) if key else None
         if cached:
             return cast("dict[str, Any]", cached)
 
-        intent_list = "\n".join([f"- {k}: {v}" for k, v in INTENT_DESCRIPTIONS.items()])
-        slot_list = "\n".join([f"- {k}: {v}" for k, v in SLOT_DEFINITIONS.items()])
-
-        system_prompt = f"""你是一个业务助手意图分类器。根据用户消息，识别意图和提取关键信息。
-
-可选意图：
-{intent_list}
-
-槽位定义：
-{slot_list}
-
-分析要求：
-1. 识别主意图（intent）
-2. 提取所有提到的槽位信息（slots）
-3. 如果是否定指令（不要、别），intent为negation，slots为空
-4. 数量词需要标注真实数值
-
-回复格式（严格JSON）：
-{{"intent": "意图ID", "confidence": 0.0-1.0, "slots": {{"槽位名": "槽位值", ...}}, "reasoning": "简短分析"}}"""
-
-        user_message = message
-        if context:
-            history = "\n".join([f"{m['role']}: {m['content']}" for m in context[-3:]])
-            user_message = f"对话历史：\n{history}\n\n当前消息：{message}"
-
+        messages = intent_messages(message, context, INTENT_DESCRIPTIONS, SLOT_DEFINITIONS)
         from app.infrastructure.llm.invoke import chat_completion_openai_format
 
         last_error = None
         for attempt in range(self.max_retries):
             try:
                 result_data = await chat_completion_openai_format(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_message},
-                    ],
+                    messages,
                     temperature=0.1,
                     max_tokens=300,
                     profile="intent",
@@ -210,7 +113,8 @@ class DeepseekIntentClassifier:
 
                 result = json.loads(content)
                 result["source"] = "deepseek"
-                _intent_recognition_cache.set(message, result)
+                if key:
+                    _intent_recognition_cache.set(key, result)
                 return cast("dict[str, Any]", result)
 
             except RECOVERABLE_ERRORS as e:

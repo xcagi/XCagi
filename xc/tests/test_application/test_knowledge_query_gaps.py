@@ -9,7 +9,12 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from app.application.dataset_rag.models import DatasetAccessContext
+from app.application.dataset_rag.query_gaps import DatasetQueryGapStore
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
 
 _POLICY = "退货政策：签收后七天内可以申请无理由退货，审核通过后原路退回。" * 6
@@ -82,14 +87,16 @@ def test_gaps_are_tenant_scoped_and_clearable(tmp_path) -> None:
     service = _service(tmp_path)
     _seed(service)
     _query(service, "报价单模板", tenant="t1")
-    _query(service, "发票模板", tenant="t2")
+    _query(service, "  报价单模板  ", tenant="t2")
+    _query(service, "报价单模板", tenant="t2")
+    service = _service(tmp_path)
 
     t1 = service.query_gaps("kb-policy", access_context=_ctx("t1"))
     t2 = service.query_gaps("kb-policy", access_context=_ctx("t2"))
     cleared = service.clear_query_gaps("kb-policy", access_context=_ctx("t1"))
 
-    assert [row["query"] for row in t1["gaps"]] == ["报价单模板"]
-    assert [row["query"] for row in t2["gaps"]] == ["发票模板"]
+    assert [(row["tenant_id"], row["count"]) for row in t1["gaps"]] == [("t1", 1)]
+    assert [(row["tenant_id"], row["count"]) for row in t2["gaps"]] == [("t2", 2)]
     assert cleared["removed"] == 1
     assert service.query_gaps("kb-policy", access_context=_ctx("t1"))["total"] == 0
     assert service.query_gaps("kb-policy", access_context=_ctx("t2"))["total"] == 1
@@ -106,3 +113,54 @@ def test_gap_permissions(tmp_path) -> None:
     assert denied_read["error_code"] == "dataset_permission_denied"
     assert denied_clear["success"] is False
     assert denied_clear["error_code"] == "dataset_permission_denied"
+
+
+def test_historical_gap_rows_survive_an_interrupted_update_and_retry(tmp_path):
+    path = tmp_path / "dataset_query_gaps.json"
+    legacy = {"key": "faq", "query": "FAQ", "count": 4, "custom_field": "历史记录"}
+    original = {"datasets": {"kb": [legacy, None], "malformed": 27}}
+    path.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+    before = path.read_bytes()
+    store = DatasetQueryGapStore(path)
+    assert store.list(dataset_id="kb", tenant_id="t1") == []
+    assert store.list(dataset_id="kb") == [legacy]
+
+    # Occupying the temporary file path makes the write fail before replacement.
+    temporary = path.with_suffix(".json.tmp")
+    temporary.mkdir()
+    with pytest.raises(OSError):
+        store.record(dataset_id="kb", tenant_id="t1", query="FAQ")
+    assert path.read_bytes() == before
+    temporary.rmdir()
+    store.record(dataset_id="kb", tenant_id="t1", query="FAQ")
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["version"] == 1 and list(stored["datasets"]) == ["kb"]
+    assert stored["datasets"]["kb"][0] == legacy
+    tenant_rows = DatasetQueryGapStore(path).list(dataset_id="kb", tenant_id="t1")
+    assert [row["count"] for row in tenant_rows] == [1]
+    assert not temporary.exists()
+
+
+def test_full_gap_store_rolls_only_the_writing_tenants_oldest_row(tmp_path, monkeypatch):
+    from app.application.dataset_rag import query_gaps
+
+    monkeypatch.setattr(query_gaps, "_MAX_ROWS_PER_DATASET", 3)
+    store = DatasetQueryGapStore(tmp_path / "gaps.json")
+    legacy = {"key": "legacy", "query": "legacy", "count": 7}
+    store.path.write_text(
+        json.dumps({"datasets": {"kb": [legacy], "unowned": [{**legacy, "tenant_id": ""}] * 3}})
+    )
+    for tenant, query in (("a", "first"), ("b", "first"), ("b", "next"), ("b", "NEXT")):
+        store.record(dataset_id="kb", tenant_id=tenant, query=query)
+    before = store.path.read_bytes()
+    store.record(dataset_id="kb", tenant_id="c", query="new")
+    store.record(dataset_id="kb", tenant_id="", query="legacy")
+    store.record(dataset_id="unowned", tenant_id="", query="new")
+    assert store.path.read_bytes() == before
+    assert store.list(dataset_id="kb", tenant_id="a")[0]["query"] == "first"
+    assert [(r["query"], r["count"]) for r in store.list(dataset_id="kb", tenant_id="b")] == [
+        ("next", 2)
+    ]
+    assert store.clear(dataset_id="kb", tenant_id="b") == 1
+    assert store.list(dataset_id="kb")[0] == legacy

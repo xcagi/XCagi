@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier, _IntentRecognitionCache
+from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
 from app.ai_engines.rasa.nlu_service import RasaNLUService
 from app.domain.context.session_context import (
     _sanitize_untrusted_context_line,
@@ -21,6 +21,7 @@ from app.domain.shared_services.kitten_report.chart_data_service import ChartDat
 from app.domain.shared_services.kitten_report.save_service import AnalysisSaveService
 from app.infrastructure.rag.semantic_chunker import SemanticChunker
 from app.infrastructure.repositories.product_repository_impl import SQLAlchemyProductRepository
+from app.utils.performance.cache_manager import LRUTTLCache
 
 # ---------------------------------------------------------------------------
 # conversation context helpers
@@ -197,7 +198,7 @@ def test_semantic_chunker_with_embedder() -> None:
 
 
 def test_deepseek_intent_cache_lru_eviction() -> None:
-    cache = _IntentRecognitionCache(max_size=2, ttl_seconds=3600)
+    cache = LRUTTLCache(max_size=2, ttl_seconds=3600)
     cache.set("a", {"intent": "x"})
     cache.set("b", {"intent": "y"})
     cache.set("c", {"intent": "z"})
