@@ -130,6 +130,10 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
+      - name: Verify traditional file transfers preserve overlapping sources
+        run: >-
+          uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py
+          -k 'transfer_overlap_preserves_workspace or transfer_same_file_symlink_preserves_original or TestMoveResponse or TestCopyResponse'
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
