@@ -613,6 +613,57 @@ def stability_report(
     }
 
 
+def _issue_certificate(
+    report: dict, *, private_key_path: Path, now: datetime, valid_hours: int
+) -> bytes:
+    """Sign only the independently recomputed gate result in the audit environment."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    from app.domain.identity.certification import (
+        SCHEMA,
+        canonical_payload,
+        validate_payload,
+    )
+
+    highest = report.get("highest_certifiable_level")
+    if highest not in LEVELS or not all(
+        report["levels"].get(level) == "PASS"
+        for level in LEVELS
+        if int(level[1:]) <= int(highest[1:])
+    ):
+        raise ValueError("No independently certifiable level")
+    provenance = report["provenance"]
+    if type(valid_hours) is not int or not 1 <= valid_hours <= 30 * 24:
+        raise ValueError("Certificate validity must be between 1 and 720 hours")
+    payload = {
+        "schema": SCHEMA,
+        "source_sha": report["source_sha"],
+        **{
+            key: provenance[key]
+            for key in (
+                "release_artifact_sha256",
+                "deployment_receipt_sha256",
+                "manifest_sha256",
+                "auditor_source_sha",
+                "ci_run_id",
+                "ci_run_attempt",
+            )
+        },
+        "level": int(highest[1:]),
+        "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=valid_hours)).isoformat(),
+    }
+    validate_payload(payload, binding=payload, now=now)
+    key = load_pem_private_key(_read_regular(private_key_path, 16_384), password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("Independent certificate issuer requires an Ed25519 key")
+    signature = base64.b64encode(key.sign(canonical_payload(payload))).decode("ascii")
+    return (json.dumps({"payload": payload, "signature": signature}, sort_keys=True) + "\n").encode()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
@@ -626,7 +677,21 @@ def main() -> int:
     parser.add_argument("--ci-run-id", type=int)
     parser.add_argument("--ci-run-attempt", type=int)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--certificate-private-key", type=Path)
+    parser.add_argument("--certificate-valid-hours", type=int, default=24)
     args = parser.parse_args()
+    if args.certificate or args.certificate_private_key:
+        if (
+            args.profile != "autonomy"
+            or args.certificate is None
+            or args.certificate_private_key is None
+            or args.ci_run_id is None
+            or args.ci_run_attempt is None
+            or args.certificate.resolve() in {args.report.resolve(), args.certificate_private_key.resolve()}
+            or args.report.resolve() == args.certificate_private_key.resolve()
+        ):
+            parser.error("Certificate issuance requires autonomy profile, distinct output/key paths and CI run ID/attempt")
     key = os.environ.get("XCAGI_INDEPENDENT_AUDIT_HMAC_KEY", "").encode("utf-8")
     report = evaluate(
         args.evidence_dir,
@@ -658,7 +723,24 @@ def main() -> int:
             ensure_ascii=False,
         )
     )
-    return 0 if report["levels"][args.target_level] == "PASS" else 1
+    if report["levels"][args.target_level] != "PASS":
+        return 1
+    if args.certificate is not None:
+        try:
+            raw = _issue_certificate(
+                report,
+                private_key_path=args.certificate_private_key,
+                now=datetime.now(UTC),
+                valid_hours=args.certificate_valid_hours,
+            )
+            # Never replace an existing receipt: publication belongs to the protected
+            # deployment operator, not to a failed or repeated gate invocation.
+            with args.certificate.open("xb") as stream:
+                stream.write(raw)
+        except (OSError, ValueError, TypeError, KeyError, ImportError, RuntimeError) as exc:
+            print(f"Independent certificate issuance blocked: {exc}", file=sys.stderr)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
