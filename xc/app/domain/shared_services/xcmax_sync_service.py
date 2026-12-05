@@ -184,13 +184,21 @@ def push_outbox(
                 method="POST",
             )
             with _open_sync_request(opener, req, timeout=10) as resp:
-                resp.read(4096)
+                receipt = json.loads(resp.read(64 * 1024))
+            # HTTP transport success is not a durable inbox acknowledgement.
+            if (
+                not isinstance(receipt, dict)
+                or receipt.get("success") is not True
+                or type(receipt.get("received")) is not int
+                or receipt["received"] != 1
+            ):
+                raise ValueError("remote inbox acknowledgement missing")
             db.mark_outbox_sent(outbox_id)
             sent += 1
         except urllib.error.HTTPError as exc:
             err_msg = f"HTTP {exc.code}: {exc.reason}"
             logger.warning("outbox push item %s failed: %s", outbox_id, err_msg)
-            db.mark_outbox_failed(outbox_id, err_msg, retry=exc.code >= 500)
+            db.mark_outbox_failed(outbox_id, err_msg, retry=exc.code >= 500 or exc.code in {408, 429})
             failed += 1
         except RECOVERABLE_ERRORS as exc:
             err_msg = str(exc)

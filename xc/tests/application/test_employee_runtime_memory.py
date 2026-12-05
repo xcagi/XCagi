@@ -95,3 +95,25 @@ class TestEmployeeMemoryManager:
         mgr = EmployeeMemoryManager(scope)
         ctx = mgr.recall("t", session_id="")
         assert ctx.short_term_messages == []
+
+
+def test_vector_failure_is_reported_and_healthy_read_clears_it():
+    from app.runtime_integrity import clear_runtime_issue, runtime_integrity_snapshot
+
+    key = "employee_memory.long_recall"
+    scope = MemoryScope(employee_id="emp-health", tenant_id=1, short_term_enabled=False)
+    mgr = EmployeeMemoryManager(scope)
+    rag = MagicMock()
+    rag.query.return_value = {"success": False}
+    try:
+        with patch(
+            "app.application.user_memory_vector_app_service.UserMemoryRagApplicationService",
+            return_value=rag,
+        ):
+            assert not mgr.recall("task", user_id=7).has_content
+            assert key in runtime_integrity_snapshot()["components"]
+            rag.query.return_value = {"success": True, "hits": []}
+            assert not mgr.recall("task", user_id=7).has_content
+            assert key not in runtime_integrity_snapshot()["components"]
+    finally:
+        clear_runtime_issue(key)

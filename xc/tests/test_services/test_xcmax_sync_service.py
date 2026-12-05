@@ -203,7 +203,7 @@ class TestPushOutbox:
             },
         ]
         mock_resp = MagicMock()
-        mock_resp.read.return_value = b"ok"
+        mock_resp.read.return_value = b'{"success": true, "received": 1}'
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
@@ -315,7 +315,7 @@ class TestPushOutbox:
             },
         ]
         mock_resp = MagicMock()
-        mock_resp.read.return_value = b"ok"
+        mock_resp.read.return_value = b'{"success": true, "received": 1}'
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
@@ -674,3 +674,60 @@ class TestApplyWorkflowEmployee:
     def test_skips_when_employee_id_empty(self):
         applier = _ENTITY_APPLIERS.get("workflow_employee")
         applier({"payload": {}, "entity_id": "", "operation": "sync"})
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_push_transient_http_status_keeps_original_outbox_pending(status):
+    import urllib.error
+
+    db = MagicMock()
+    db.get_pending_outbox.return_value = [
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"}
+    ]
+    opener = _mock_http_opener(side_effect=urllib.error.HTTPError("url", status, "retry", {}, None))
+    with _shared_scope_push_0(opener, db):
+        result = push_outbox()
+    assert result["sent"] == 0
+    db.mark_outbox_failed.assert_called_once_with(1, f"HTTP {status}: retry", retry=True)
+    db.mark_outbox_sent.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [b'{"success": false, "received": 1}', b'{"success": true, "received": 0}', b"not json"])
+def test_push_rejects_missing_durable_acknowledgement(body):
+    db = MagicMock()
+    db.get_pending_outbox.return_value = [
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"}
+    ]
+    response = MagicMock()
+    response.read.return_value = body
+    response.__enter__ = lambda self: self
+    response.__exit__ = MagicMock(return_value=False)
+    with _shared_scope_push_0(_mock_http_opener(response), db):
+        result = push_outbox()
+    assert result["sent"] == 0 and result["failed"] == 1
+    db.mark_outbox_sent.assert_not_called()
+    assert db.mark_outbox_failed.call_args.kwargs["retry"] is True
+
+
+def test_outbox_retry_does_not_starve_unrelated_entity_or_overtake_same_entity(tmp_path, monkeypatch):
+    from app.db.xcmax_sync import SyncDb
+
+    monkeypatch.setattr("app.db.xcmax_sync._db_path", tmp_path / "sync.db")
+    db = SyncDb()
+    for i in range(200):
+        db.append_change("personnel", str(i), "insert", {"v": 1})
+    for row in db.get_pending_outbox(limit=200):
+        db.mark_outbox_failed(row["id"], "temporarily unavailable", retry=True)
+    db.append_change("personnel", "0", "update", {"v": 2})
+    db.append_change("personnel", "new", "insert", {"v": 1})
+    next_row = db.get_pending_outbox(limit=1)[0]
+    assert next_row["entity_id"] == "new"
+    rows = db.get_pending_outbox(limit=500)
+    assert not any(row["entity_id"] == "0" and row["operation"] == "update" for row in rows)
+    first = next(row for row in rows if row["entity_id"] == "0")
+    db.mark_outbox_sent(first["id"])
+    db.mark_outbox_failed(first["id"], "late failure", retry=True)
+    assert any(
+        row["entity_id"] == "0" and row["operation"] == "update"
+        for row in db.get_pending_outbox(limit=500)
+    )
