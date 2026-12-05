@@ -1,422 +1,195 @@
-name: XCagi engineering checks
-
+name: Pinned standalone backend regression
 on:
-  pull_request:
   workflow_dispatch:
-  push:
-    branches: [main]
-
 permissions:
   contents: read
-
+concurrency:
+  group: qa-full-backend-0bd29ba8
+  cancel-in-progress: false
+env:
+  BACKEND_SOURCE_SHA: 0bd29ba8deb1b3145c88a92a53b011f8ab036b21
+  BACKEND_SHARD_TOTAL: "16"
+  BACKEND_TIMINGS_FILE: metrics/backend_test_timings.json
+defaults:
+  run:
+    working-directory: xc
+    shell: bash
 jobs:
-  source-of-truth:
+  plan:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/full-backend-0bd29ba8-20261206'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: xc
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ env.BACKEND_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python -m pip install 'PyYAML==6.0.3'
-      - run: python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
-      - run: python scripts/dev/docs_ssot_lint.py --strict
-  mod-ecosystem:
+          python-version: "3.12"
+      - id: plan
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          python scripts/ci/backend_shards.py plan --total "$BACKEND_SHARD_TOTAL"
+  tests:
+    needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: xc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Check out the pinned store contract
-        uses: actions/checkout@v4
-        with:
-          repository: xcagi/XCMAX
-          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
-          path: sibling-xcmax
-          persist-credentials: false
-          sparse-checkout: |
-            成都修茈科技有限公司/MODstore_deploy/modstore_server
-            成都修茈科技有限公司/MODstore_deploy/modman
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: xc/frontend/package-lock.json
-      - name: Install the locked employee frontend compiler
-        run: npm ci --no-audit --no-fund
-        working-directory: xc/frontend
-      - name: Verify Mod store and rollback controls
-        run: npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
-        working-directory: xc/frontend
-      - name: Use the current host packager at the store build path
-        run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
-      - name: Verify signed Mod lifecycle and store receipts
-        env:
-          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
-        run: >-
-          uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
-          tests/release_gate/test_wave2_scaffold.py
-          tests/test_dev/test_build_mod.py
-          tests/test_infrastructure/test_mod_install_receipts.py
-          tests/test_infrastructure/test_mod_runtime_lifecycle.py
-          tests/test_infrastructure/test_mod_bundle_lifecycle.py
-          tests/test_deep_mods/test_mod_http_uninstall.py
-          tests/test_deep_mods/test_mod_rollback.py
-          tests/test_deep_mods/test_mod_uninstall_authorization.py
-          tests/test_application/test_mod_update_discovery.py
-          tests/test_application/test_mod_delivery_receipt_outbox.py
-          tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
-          tests/test_application/test_mod_store_sibling_contract.py
-          tests/test_deep_mods/test_private_employee_delivery.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mod-ecosystem-junit
-          path: ${{ runner.temp }}/mod-ecosystem.xml
-          if-no-files-found: warn
-  runtime-contracts:
-    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     services:
       redis:
         image: redis:7-alpine
-        ports:
-          - 6379/tcp
-        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 8
       postgres:
         image: pgvector/pgvector:pg16
+        ports: ["5432:5432"]
         env:
-          POSTGRES_USER: xcagi_ci
-          POSTGRES_PASSWORD: local_ci_only
-          POSTGRES_DB: xcagi_migration_test
-        ports:
-          - 5432/tcp
-        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: xc
+          POSTGRES_USER: agent_test
+          POSTGRES_PASSWORD: test-fixture
+          POSTGRES_DB: agent_test
+        options: --health-cmd "pg_isready -U agent_test" --health-interval 10s --health-timeout 5s --health-retries 8
+    env:
+      BACKEND_SHARD_INDEX: ${{ matrix.shard }}
+      XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
+      XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
+      ELT_TEST_POSTGRES_URL: postgresql+psycopg://agent_test:test-fixture@127.0.0.1:5432/agent_test
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.BACKEND_SOURCE_SHA }}
           persist-credentials: false
+      - name: Freeze test and workflow identities
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/shard-evidence"
+          printf '%s\n' "$BACKEND_SOURCE_SHA" > "$RUNNER_TEMP/shard-evidence/source-sha.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/shard-evidence/workflow-sha.txt"
+      - uses: actions/checkout@v4
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          persist-credentials: false
+          path: sibling-xcmax
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/modstore_server
+            成都修茈科技有限公司/MODstore_deploy/modman
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Verify every product-owned authority including SQLite schema parity
-        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
-      - name: Verify desktop model manifest and download recovery
-        run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
-      - name: Verify desktop backup failure preserves recovery points
-        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py::test_failed_backup_keeps_expired_recovery_point_until_new_snapshot
-      - name: Verify desktop migration CLI backup gate
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
-          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
-          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
-          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_io_failure_keeps_existing_snapshot
-      - name: Verify traditional file transfers preserve overlapping sources
-        run: >-
-          uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py
-          -k 'transfer_overlap_preserves_workspace or transfer_same_file_symlink_preserves_original or TestMoveResponse or TestCopyResponse'
-      - name: Check that the standalone product test suite collects
-        run: |
-          if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
-            tail -n 50 "$RUNNER_TEMP/test-collection.log"
-            exit 1
-          fi
-          tail -n 2 "$RUNNER_TEMP/test-collection.log"
-      - name: Verify PostgreSQL history and transactional recovery
-        env:
-          PGPORT: ${{ job.services.postgres.ports[5432] }}
-          PGUSER: xcagi_ci
-          PGPASSWORD: local_ci_only
-          PGHOST: 127.0.0.1
-          XCMAX_MIGRATION_TEST_ONLY: '1'
-        run: |
-          createdb xcagi_agent_test
-          export DATABASE_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_migration_test"
-          uv run --no-sync python scripts/dev/verify_pg_history_upgrade.py
-          unset DATABASE_URL
-          export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
-          export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
-          uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
-      - name: Verify NeuroBus delivery and recovery on Redis
-        env:
-          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          uv run --no-sync python - <<'PYTHON'
-          import os
-          import redis
-          with redis.Redis.from_url(os.environ["XCAGI_NEUROBUS_TEST_REDIS_URL"]) as client:
-              assert client.ping()
-              version = client.info("server")["redis_version"]
-              assert tuple(map(int, version.split(".")[:2])) >= (6, 2), version
-              print("Redis server version:", version)
-          PYTHON
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
-            tests/test_neurobus_streams_lifecycle.py \
-            tests/test_neuro_bus/test_redis_streams.py \
-            tests/test_neuro_bus/test_redis_streams_multiprocess.py \
-            tests/test_neuro_bus/test_durable_admission.py \
-            tests/test_neuro_bus/test_durable_admission_process_exit.py \
-            tests/test_neuro_bus/test_delivery_outcomes.py \
-            tests/test_neuro_bus/test_retry_budget_contract.py \
-            tests/test_neuro_bus/test_dead_letter_durable_storage.py \
-            tests/test_neuro_bus/test_dead_letter_replay_publish_contract.py \
-            tests/test_neuro_bus/test_dead_letter_queue_cov.py \
-            tests/test_neuro_bus/test_dead_letter_queue_maintenance.py \
-            tests/test_neuro_bus/test_dead_letter_queue_coverage.py \
-            --junitxml="$RUNNER_TEMP/neurobus-redis-results.xml"
-          uv run --no-sync python - <<'PYTHON'
-          import os
-          from pathlib import Path
-          from xml.etree import ElementTree
-          report = Path(os.environ["RUNNER_TEMP"]) / "neurobus-redis-results.xml"
-          suite, = ElementTree.parse(report).findall("./testsuite")
-          assert suite.get("name") == os.environ["GITHUB_SHA"]
-          assert int(suite.attrib["tests"]) >= 25
-          assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
-          PYTHON
-      - name: Preserve the Redis test receipt
-        if: always()
-        uses: actions/upload-artifact@v4
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
         with:
-          name: neurobus-redis-real-results-${{ github.sha }}
-          path: ${{ runner.temp }}/neurobus-redis-results.xml
-          if-no-files-found: error
-      - name: Run the approved workbook through LibreOffice Calc
+          enable-cache: true
+          cache-dependency-glob: xc/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Install frozen backend, browser and frontend fixtures
         run: |
-          if ! command -v soffice >/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y --no-install-recommends libreoffice-calc
-          fi
-          soffice --version
-          uv run --no-sync pytest -q \
-            tests/test_application/test_xiaox_workbook_receipt_recovery.py::test_real_calc_is_used_by_existing_approved_writer_and_qc \
-            --junitxml="$RUNNER_TEMP/workbook-recalculation.xml"
-          uv run --no-sync python - <<'PYTHON'
-          from pathlib import Path
-          from xml.etree import ElementTree
-          import os
-          case, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "workbook-recalculation.xml").findall(".//testcase")
-          assert case.get("name") == "test_real_calc_is_used_by_existing_approved_writer_and_qc"
-          assert all(case.find(tag) is None for tag in ("error", "failure", "skipped"))
-          PYTHON
-      - name: Preserve the workbook test receipt
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: workbook-recalculation-${{ github.sha }}
-          path: ${{ runner.temp }}/workbook-recalculation.xml
-          if-no-files-found: error
-      - name: Verify proactive delivery and scheduler reliability
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_application/test_scheduler_cov.py
-          tests/test_application/test_proactive_service.py
-          tests/test_application/test_skill_registry.py
-          tests/test_user_memory_recall.py
-          tests/test_application/test_task_complexity_runtime.py
-          --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
-      - name: Preserve proactive runtime regression receipt
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: proactive-runtime-regression-${{ github.sha }}
-          path: ${{ runner.temp }}/proactive-runtime-regression.xml
-          if-no-files-found: warn
-      - name: Verify independent autonomy receipt and existing identity gates
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_application/test_independent_autonomy_certification.py
-          tests/test_packaged_build_identity.py
-          tests/release_gate/test_release_identity_transaction.py
-          tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
-          tests/test_routes/test_workspace_prefs_routes.py
-          tests/test_scripts/test_autonomy_operating_gate.py
-          tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
-          tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingCloseGap
-          tests/test_routes/test_xcmax_admin_ext2.py::TestRemoteDutyHealth
-      - name: Verify product employee archives
+          uv sync --frozen --extra server-api --extra dev --extra browser
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          .venv/bin/python -m playwright install --with-deps chromium
+          (cd frontend && bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund)
+          ln -s "$PWD" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
+      - name: Install the project's checksummed local resilience fixtures
+        run: |
+          curl --fail --location --retry 3 https://github.com/grafana/k6/releases/download/v0.54.0/k6-v0.54.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/k6.tar.gz"
+          printf '%s  %s\n' c7f03434854f837b6790ee81572e4b0f955241974c79a43cbb9f8d0fef069589 "$RUNNER_TEMP/k6.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/k6.tar.gz" -C "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://github.com/Shopify/toxiproxy/releases/download/v2.12.0/toxiproxy-server-linux-amd64 -o "$RUNNER_TEMP/toxiproxy-server"
+          printf '%s  %s\n' 556d891134a3c582dc1e1a3f7335fd55142e5965769855a00b944e13e48302fc "$RUNNER_TEMP/toxiproxy-server" | sha256sum -c -
+          sudo install -m 755 "$RUNNER_TEMP/k6-v0.54.0-linux-amd64/k6" "$RUNNER_TEMP/toxiproxy-server" /usr/local/bin/
+      - name: Execute every module allocated to this shard
         env:
-          PYTHONPATH: packages/xcagi_common
-        run: uv run --no-sync pytest -q packages/xcagi_common/tests
-      - name: Verify execution, diagnostics and task persistence
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_windows_controls.py
-          tests/test_computer_use_desktop.py
-          tests/test_computer_use_visual_grounding.py
-          tests/test_computer_use_reapproval.py
-          tests/test_computer_use_service.py
-          tests/test_computer_use_agent.py
-          tests/test_dev/test_push_preflight.py
-          tests/test_dev/test_regenerate_requirements_lock.py
-          tests/test_dev/test_version_sync.py
-          tests/test_dev/test_version_single_source.py
-          tests/release_gate/test_para_nightly_release.py
-          tests/test_dev/test_release_inventory_contract.py
-          tests/test_application/test_xiaox_account_configuration.py
-          tests/test_application/test_xiaox_model_routing.py
-          tests/test_services/test_conversation_intent.py
-          tests/test_application/test_planner_compat_offline_boundary.py
-          tests/test_application/test_knowledge_query_gaps.py
-          tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
-          tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
-          tests/test_application/test_dataset_rag_cov.py::TestPersistenceRoundTrip
-          tests/test_application/test_knowledge_export_import.py
-          tests/test_application/test_knowledge_feedback.py
-          tests/test_application/test_knowledge_api_keys.py
-          tests/test_ai_engines/test_intent_engines_unit.py::test_history_dependent_intents_do_not_share_the_public_message_cache
-          tests/test_services/test_deepseek_intent_service.py
-          tests/test_infrastructure/test_user_memory_vector_store.py
-          tests/test_infrastructure/test_semantic_chunker.py
-          tests/test_product_skus.py
-          tests/test_mod_sdk/test_frozen_dynamic_import_coverage.py
-          tests/test_routes/test_employee_directory_scope.py
-          tests/test_attendance/test_account_isolation_routes.py
-          tests/test_attendance/test_upgrade_owner_constraints.py
-          tests/test_routes/test_attendance_industry_management.py
-          tests/test_scripts/test_structure_gates.py
-          tests/test_dev/test_ssot_plugins.py::test_ci_workflows_adapter_run_check
-          tests/test_dev/test_ssot_plugins.py::test_ci_workflow_rejects_missing_entry_trigger_or_jobs
-          tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files
-          tests/test_services/test_xcmax_sync_dal_boundary.py
-          tests/test_im_sync.py
-          tests/test_routes/test_mobile_sync_ai_changes.py
-          tests/test_routes/test_mobile_component_boundaries.py
-          tests/test_ci/test_workflow_trigger_lanes.py
-          tests/test_ci/test_workflow_gate_contracts.py
-          tests/test_ci/test_business_contract_evidence.py
-          tests/test_dev/test_evidence_asset_materialization.py
-          tests/test_dev/test_base_login_evidence_redaction.py
-          tests/test_ci/test_browser_workflow_evidence.py
-          tests/test_ci/test_frontend_workflow_deduplication.py
-          tests/release_gate/test_upgrade_rollback_evidence.py
-          tests/test_application/test_run_trace_quality.py
-          tests/test_application/test_loop_observation.py
-          tests/test_application/test_terminal_metric_persistence.py
-          tests/test_application/test_xiaox_goal_source_evidence.py
-          tests/test_application/test_verified_result_feedback.py::test_disabled_memory_writeback_is_observable_and_respects_capture
-          tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
-          tests/test_application/test_agent_run_diagnostics.py
-          tests/test_application/test_agent_diagnostic_evidence.py
-          tests/test_application/test_task_execution_repository.py
-          tests/test_application/test_chat_stream_replay.py::test_local_replay_expires_without_new_writes
-          tests/test_application/test_chat_stream_replay.py::test_local_unknown_reads_do_not_create_replay_state
-          tests/test_application/test_chat_stream_replay.py::test_local_expiry_preserves_running_producer
-          tests/test_application/test_chat_stream_replay.py::test_redis_claim_does_not_accumulate_local_timestamps
-          tests/test_application/test_worker_repository.py::test_late_worker_cleanup_keeps_replacement_heartbeat
-          tests/test_application/test_task_dispatcher.py::test_stop_drains_original_worker_lease_without_claiming_new_work
-          tests/test_application/test_subtask_contract_admission.py
-          tests/test_application/test_subtask_contract_group_dispatch.py
-          tests/test_routes/test_im_group_employee_authority.py
-          tests/test_routes/test_mobile_employee_authority.py
-          tests/test_application/test_plan_live_preflight.py
-          tests/test_application/test_xiaox_gateway.py::test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity
-          tests/test_application/test_xiaox_gateway.py::test_parent_queue_rollback_removes_audit_and_allows_same_object_retry
-          tests/test_application/test_xiaox_gateway.py::test_gateway_admission_preserves_orphaned_original_execution
-          tests/test_application/test_workflow_plan_store.py
-          tests/test_application/test_plan_revision_storage.py
-          tests/test_application/test_continuity_canonical.py
-          tests/test_application/test_core_execution_reliability.py
-          tests/test_application/test_cross_module_execution_contracts.py
-          tests/application/test_employee_runtime_triggers_unit.py
-          tests/test_application/test_employee_pack_http_admission.py
-          tests/test_top_architect_blueprints.py
-          tests/test_core_workflow_mod.py
-          tests/test_routes/test_agent_workspace_authority.py::test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee
-          tests/test_application/test_approval_transaction.py
-          tests/test_application/test_approval_session_renewal.py
-          tests/test_application/test_verification_recovery.py
-          tests/test_application/test_cross_module_recovery_faults.py
-          tests/test_application/test_queue_approval_expiry.py
-          tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
-          tests/test_routes/test_agent_routes.py
-          tests/test_routes/test_admin_employee_admission.py
-          tests/test_routes/test_private_employee_admission.py
-          tests/test_application/test_memory_relation_policy.py
-          tests/test_application/test_memory_v2_agent_routes.py::test_memory_readback_survives_service_restart_without_initializing_or_writing
-          tests/test_application/test_memory_v2_agent_routes.py::test_memory_noop_confirmation_deduplication_and_delete_keep_original_record
-          tests/neuro/test_finance_report_registration.py
-          tests/test_domain
-      - name: Verify governed knowledge routes and persisted approvals
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_openapi_consistency.py::test_published_knowledge_contract_uses_dataset_endpoints
-          tests/test_routes/test_route_golden.py
-          tests/test_routes/test_catalog_knowledge_route_owners.py
-          tests/test_routes/test_knowledge_v1.py
-          tests/test_routes/test_knowledge_persistence_processes.py
-          tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
-          tests/test_application/test_dataset_rag_agent_routes.py
-      - name: Verify intent, model selection and planning contracts
-        run: >-
-          uv run --no-sync pytest -q
-          tests/test_routes/test_ai_chat_helpers.py
-          tests/benchmarks/test_ai_title_routing.py
-          tests/test_routes/test_ai_chat.py
-          tests/test_mod_sdk/test_compat_facades.py
-          tests/test_phase54_routes.py
-          tests/test_services/test_bert_intent_service.py
-          tests/test_engines/test_bert_intent_cov.py
-          tests/test_ai_engines/test_intent_engines_unit.py
-          tests/test_services/test_deepseek_intent_service_structured.py
-          tests/test_infrastructure/test_structured_output.py
-          tests/test_application/test_xiaox_model_routing.py
-          tests/test_application/test_planner_component_boundaries.py
-          tests/langgraph_absorption/test_langgraph_runtime_contract.py
-          tests/test_application/test_registered_capabilities.py
-          tests/neuro/test_intent_conscious_processor_path.py
-          tests/test_neuro_plan.py
-          tests/test_services/test_unified_intent_recognizer.py
-      - name: Run business scenarios and verify receipts
+          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
+          REQUIRE_RESILIENCE_TOOLS: "1"
+          COVERAGE_FILE: ${{ runner.temp }}/shard-evidence/.coverage.full
         run: |
-          uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"
-          uv run --no-sync pytest -q "@$RUNNER_TEMP/business-nodes" --junitxml="$RUNNER_TEMP/business-evidence/full.xml"
-          uv run --no-sync python scripts/dev/check_business_contract_evidence.py ci-gate --backend ran --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --shards "$RUNNER_TEMP/business-evidence" --evidence-out "$RUNNER_TEMP/business-evidence/scenarios.json"
+          export BACKEND_SHARD_MANIFEST="$RUNNER_TEMP/shard-evidence/full.json"
+          export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+          result=0
+          python -m pytest tests/ -q -p scripts.ci.backend_shards --cov --cov-branch --cov-fail-under=0 --cov-report= --junitxml="$RUNNER_TEMP/shard-evidence/full.xml" || result=$?
+          python -c 'from pathlib import Path; import os; from scripts.ci.backend_shards import seal; seal(Path(os.environ["RUNNER_TEMP"]) / "shard-evidence", modes=("full",))'
+          exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: business-contract-evidence
-          path: ${{ runner.temp }}/business-evidence/
-          if-no-files-found: warn
-  web-builds:
+          name: qa-full-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    if: always()
+    needs: [plan, tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.BACKEND_SOURCE_SHA }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: xc/frontend/package-lock.json
-      - run: npm ci --no-audit --no-fund
-        working-directory: xc/frontend
-      - run: npm run tokens:check && npm run build:strict
-        working-directory: xc/frontend
-      - run: npm run build
-        working-directory: xc/admin-console
-      - run: npm run build
-        working-directory: xc/sunbird-console
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: qa-full-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/shards
+      - name: Record received test counts even when a shard fails
+        run: |
+          python - <<'PYREPORT'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          counts = Counter()
+          files = sorted((root / 'shards').glob('*/full.xml'))
+          for file in files:
+              for suite in ElementTree.parse(file).iter('testsuite'):
+                  counts.update({key: int(suite.attrib.get(key, 0)) for key in ('tests', 'failures', 'errors', 'skipped')})
+          (root / 'full-backend-received.json').write_text(json.dumps({
+              'source_sha': os.environ['BACKEND_SOURCE_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'],
+              'expected_shards': int(os.environ['BACKEND_SHARD_TOTAL']), 'received_junit': len(files),
+              'junit_counts': counts,
+          }, indent=2))
+          PYREPORT
+      - name: Verify shard union and report actual outcomes
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.ci.backend_shards import configured_total, identity, verify
+          root = Path(os.environ["RUNNER_TEMP"])
+          prefix = f"qa-full-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-"
+          result = verify(root / "shards", configured_total(), "full", identity(), prefix)
+          assert result["measurement"] == "full" and result["collected"] > 0
+          assert result["outcomes"].get("passed", 0) > 0
+          receipt = {**identity(), **result}
+          (root / "full-backend-summary.json").write_text(json.dumps(receipt, indent=2))
+          print(json.dumps(receipt, indent=2))
+          PY
+          test "$PLAN_RESULT" = success && test "$TESTS_RESULT" = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-full-backend-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/full-backend-received.json
+            ${{ runner.temp }}/full-backend-summary.json
+          if-no-files-found: error
+          retention-days: 7
