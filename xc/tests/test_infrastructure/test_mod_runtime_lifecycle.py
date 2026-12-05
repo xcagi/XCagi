@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -95,6 +98,85 @@ def test_unload_and_reload_deliver_manifest_hook_once_per_active_owner(runtime):
     assert manager.load_mod("audit")
     hooks.trigger("change", calls)
     assert calls == ["host", "report", "audit"]
+
+
+def test_mod_unloaded_by_an_earlier_hook_is_skipped_in_the_same_delivery(runtime):
+    root, manager = runtime
+    hooks = get_hook_manager()
+    seen = []
+    hooks.subscribe("change", lambda: manager.unload_mod("listener"))
+    directory = _package(root, "listener", hooks={"change": "events.receive"})
+    backend = directory / "backend"
+    backend.mkdir()
+    (backend / "events.py").write_text(
+        "def receive(): raise AssertionError('unloaded hook ran')\n", encoding="utf-8"
+    )
+    assert manager.load_mod("listener")
+    hooks.subscribe("change", lambda: seen.append("active"))
+
+    hooks.trigger("change")
+    assert seen == ["active"]
+
+
+def test_unsubscribe_then_register_same_callable_does_not_revive_old_delivery():
+    hooks = HookManager()
+    seen = []
+    started, finish = Event(), Event()
+
+    def in_flight():
+        started.set()
+        assert finish.wait(5)
+        seen.append("finished")
+
+    def receiver():
+        seen.append("receiver")
+
+    hooks.subscribe("change", in_flight, mod_id="first")
+    hooks.subscribe("change", receiver, mod_id="second")
+
+    def replace():
+        hooks.unsubscribe_mod("first")
+        hooks.unsubscribe("change", receiver)
+        hooks.subscribe("change", receiver, mod_id="second")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        delivery = pool.submit(hooks.trigger, "change")
+        try:
+            assert started.wait(5)
+            pool.submit(replace).result(timeout=5)
+        finally:
+            finish.set()
+        delivery.result(timeout=5)
+    assert seen == ["finished"]
+    hooks.trigger("change")
+    assert seen == ["finished", "receiver"]
+
+
+def test_unnamed_callable_failures_keep_later_duplicate_host_subscriptions(caplog):
+    hooks = HookManager()
+    seen = []
+
+    class FailingHandler:
+        def __call__(self):
+            raise OSError("temporary hook failure")
+
+    failing = FailingHandler()
+    hooks.subscribe("change", partial(failing))
+    hooks.subscribe("change", failing)
+
+    def healthy():
+        seen.append("ok")
+
+    hooks.subscribe("change", healthy)
+    hooks.subscribe("change", healthy)
+    hooks.trigger("change")
+    assert seen == ["ok", "ok"]
+    assert hooks.list_subscribers("change") == ["partial", "FailingHandler", "healthy", "healthy"]
+    assert "partial" in caplog.text and "FailingHandler" in caplog.text
+    hooks.unsubscribe("change", healthy)
+    assert hooks.list_subscribers("change")[-1:] == ["healthy"]
+    hooks.trigger("change")
+    assert seen == ["ok", "ok", "ok"]
 
 
 @pytest.mark.parametrize("fail", [True, False])

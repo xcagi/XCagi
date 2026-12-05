@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 /**
  * mods.ts store 增强测试
  * 覆盖：readEntitledModIdsFromAuthPayload、initialize、fetchMods、setActiveModId、
@@ -643,6 +644,48 @@ describe('mods store – fetchModsOnce', () => {
     expect(store.loadError).toBe('something went wrong')
   })
 
+  it.each([true, false])('discards an older account listing after decoding (disabled = %s)', async (disabled) => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const store = useModsStore()
+    const body = Promise.withResolvers<unknown>()
+    const reading = Promise.withResolvers<void>()
+    updateProductReadAccountScope({ tenantId: 1 })
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: () => { reading.resolve(); return body.promise } })
+    const first = store.fetchMods()
+    await reading.promise
+    updateProductReadAccountScope({ tenantId: 2 })
+    mockApiFetch.mockResolvedValueOnce(makeModsResponse(sampleMods))
+    await store.fetchMods({ skipEntitledApply: true })
+    expect(store.mods).toEqual(sampleMods)
+    body.resolve({ success: true, data: [], mods_disabled: disabled })
+    await expect(first).resolves.toEqual({ ok: false })
+    expect(store.mods).toEqual(sampleMods)
+    expect(store.loadError).toBeNull()
+    expect(mockApiFetch.mock.calls.filter(([path]) => path === '/api/mods/')).toHaveLength(2)
+  })
+
+  it('keeps the newer initialization in flight and applies its own options', async () => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const store = useModsStore()
+    const firstResponse = Promise.withResolvers<unknown>()
+    const secondResponse = Promise.withResolvers<unknown>()
+    mockApiFetch.mockReturnValueOnce(firstResponse.promise).mockReturnValueOnce(secondResponse.promise)
+    updateProductReadAccountScope({ tenantId: 1 })
+    const first = store.initialize(true, { accountUsername: 'first', entitledModIds: [] })
+    updateProductReadAccountScope({ tenantId: 2 })
+    const second = store.initialize(true, { accountUsername: 'second', entitledModIds: ['attendance-industry'] })
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+    firstResponse.resolve(makeModsResponse([], { mods_disabled: true }))
+    await first
+    const joined = store.initialize()
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+    secondResponse.resolve(makeModsResponse(sampleMods))
+    await Promise.all([second, joined])
+    expect(store.entitledModIds).toEqual(['attendance-industry'])
+    expect(store.mods).toEqual(sampleMods)
+    expect(store.activeModId).toBe('attendance-industry')
+  })
+
   it('clears loadError on successful fetch', async () => {
     const store = useModsStore()
     store.loadError = 'previous error'
@@ -718,6 +761,59 @@ describe('mods store – fetchModRoutes', () => {
     expect(retire).toHaveBeenCalledWith(expect.anything())
   })
 
+  const entry = {
+    mod_id: 'init-proof',
+    routes_path: '',
+    runtime: {
+      mod_id: 'init-proof',
+      package_version: '1.0.0',
+      package_sha256: 'a'.repeat(64),
+      owner_scope: 'tenant:1',
+      sdk_version: 1,
+      entry_url: '/verified.js',
+      routes: [{ path: '/mod/init-proof/home', name: 'runtime-init-proof-0', title: 'Test MOD' }],
+      requires_restart: false,
+      runtime_status: 'running',
+    },
+  } satisfies import('@/router/registerModRoutes').ModRouteApiEntry
+
+  it.each([false, true])('applies a server disable only to its originating account (switch = %s)', async (switchAccount) => {
+    const { default: router } = await import('@/router')
+    const { productReadAccountEpoch, updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const { registerModRoutes } = await import('@/router/registerModRoutes')
+    const actual = await vi.importActual<typeof import('@/router/registerModRoutes')>('@/router/registerModRoutes')
+    const register = vi.mocked(registerModRoutes)
+    register.mockClear()
+    const routeName = entry.runtime.routes[0].name
+    const store = useModsStore()
+    try {
+      updateProductReadAccountScope({ tenantId: 1 })
+      mockApiFetch.mockResolvedValueOnce(makeModsResponse([], { mods_disabled: true }))
+      await actual.registerModRoutes(router, [entry], { reconcileRuntime: true })
+      expect(router.hasRoute(routeName)).toBe(true)
+
+      // Interleave the account change after initialize's first guard, at the async router handoff.
+      register.mockImplementationOnce(async (target, entries, options) => {
+        if (switchAccount) {
+          updateProductReadAccountScope({ tenantId: 2 })
+          await actual.registerModRoutes(router, [{ ...entry, runtime: { ...entry.runtime, owner_scope: 'tenant:2' } }], {
+            reconcileRuntime: true,
+          })
+        }
+        await actual.registerModRoutes(target, entries, options)
+      })
+      await store.initialize(true)
+      expect(register).toHaveBeenCalled()
+      expect(router.hasRoute(routeName)).toBe(switchAccount)
+      expect(store.loadedAccountEpoch === productReadAccountEpoch.value).toBe(!switchAccount)
+      expect(router.hasRoute('host-home')).toBe(true)
+    } finally {
+      updateProductReadAccountScope()
+      actual.retireStaleRuntimeRoutes(router)
+      register.mockClear()
+    }
+  })
+
   it('initializes real runtime routes, preserves on network loss, and retires on session change or revoke', async () => {
     const { default: router } = await import('@/router')
     const { invalidateEnterpriseSessionCache } = await import('@/utils/authSessionCache')
@@ -727,21 +823,7 @@ describe('mods store – fetchModRoutes', () => {
     const fetchRoutes = vi.mocked(fetchModRoutesPayloadShared)
     const register = vi.mocked(registerModRoutes)
     const retire = vi.mocked(retireStaleRuntimeRoutes)
-    const entry = {
-      mod_id: 'init-proof',
-      routes_path: '',
-      runtime: {
-        mod_id: 'init-proof',
-        package_version: '1.0.0',
-        package_sha256: 'a'.repeat(64),
-        owner_scope: 'tenant:1',
-        sdk_version: 1,
-        entry_url: '/verified.js',
-        routes: [{ path: '/mod/init-proof/home', name: 'runtime-init-proof-0', title: 'Test MOD' }],
-        requires_restart: false,
-        runtime_status: 'running',
-      },
-    } satisfies import('@/router/registerModRoutes').ModRouteApiEntry
+
     const warn = vi.spyOn(console, 'warn')
     const routeName = 'runtime-init-proof-0'
     try {
@@ -1014,6 +1096,22 @@ describe('mods store – applyEntitledActiveMod', () => {
     store.mods = sampleMods as never[]
     await store.applyEntitledActiveMod([])
     // Should not change activeModId from default
+  })
+
+  it('preserves a new account selection when an older entitlement read finishes', async () => {
+    const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const { bootstrapHostConfig } = await import('@/stores/hostConfig')
+    const ready = Promise.withResolvers<void>()
+    vi.mocked(bootstrapHostConfig).mockImplementationOnce(() => ready.promise)
+    const store = useModsStore()
+    store.mods = sampleMods as never[]
+    updateProductReadAccountScope({ tenantId: 1 })
+    const first = store.applyEntitledActiveMod(['attendance-industry'], { force: true })
+    updateProductReadAccountScope({ tenantId: 2 })
+    store.setActiveModId('mod-from-second-account')
+    ready.resolve()
+    await first
+    expect(store.activeModId).toBe('mod-from-second-account')
   })
 
   it('sets active mod based on entitled mod ids with force', async () => {

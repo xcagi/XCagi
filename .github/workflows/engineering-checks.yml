@@ -61,7 +61,11 @@ jobs:
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
       - name: Verify Mod store and rollback controls
-        run: npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
+        run: >-
+          npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
+          src/stores/mods.phase1.test.ts src/stores/mods.phase2.test.ts src/stores/mods.coverage.test.ts
+          src/router/registerModRoutes.test.ts src/router/registerModRoutes.runtime.test.ts
+          src/utils/modRoutesSharedFetch.test.ts src/utils/modLoadingStatusShared.test.ts
         working-directory: xc/frontend
       - name: Use the current host packager at the store build path
         run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
@@ -160,8 +164,12 @@ jobs:
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
+          uv run --no-sync pytest -q \
+            tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
+            tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
+            tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
             tests/application/test_employee_result_verifier.py \
             tests/application/test_employee_runtime_metrics.py \
             tests/test_infrastructure/test_excel_query_pipeline.py
@@ -176,6 +184,7 @@ jobs:
           prefix = "test_pending_debit_refund_reconciliation_preserves_original_key"
           names = {case.attrib["name"] for case in suite.findall("testcase")}
           for backend in ("sqlite", "postgres"):
+              assert f"test_handoff_recovery_fences_a_parent_cancelled_after_its_read[{backend}]" in names
               for uncertain_effect in (False, True):
                   assert f"{prefix}[{backend}-{uncertain_effect}]" in names
           PY
@@ -266,6 +275,7 @@ jobs:
           tests/test_application/test_task_complexity_runtime.py
           tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
           tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
+          tests/test_application/test_employee_handoff_durability.py::test_startup_recovers_original_read_under_registered_bridge
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
@@ -295,6 +305,10 @@ jobs:
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
+          tests/test_application/test_task_cost_budget.py
+          tests/test_application/test_xiaox_model_gateway.py::test_budget_denies_before_network_or_wallet_debit
+          tests/test_application/test_goal_verification_budget.py::test_corrupt_review_reserve_cannot_offset_model_charge
+          tests/test_scripts/test_task_benchmark_assertions.py
           tests/test_windows_controls.py
           tests/test_computer_use_desktop.py
           tests/test_computer_use_visual_grounding.py
@@ -349,7 +363,11 @@ jobs:
           tests/test_application/test_loop_observation.py
           tests/test_application/test_terminal_metric_persistence.py
           tests/test_application/test_xiaox_goal_source_evidence.py
-          tests/test_application/test_verified_result_feedback.py::test_disabled_memory_writeback_is_observable_and_respects_capture
+          tests/test_application/test_verified_result_feedback.py
+          tests/test_application/test_agent_runtime_pipeline.py
+          tests/test_application/test_terminal_memory_recall.py
+          tests/test_application/test_terminal_memory_recovery.py
+          tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once
           tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
           tests/test_application/test_agent_run_diagnostics.py
           tests/test_application/test_agent_diagnostic_evidence.py
@@ -389,6 +407,7 @@ jobs:
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
           tests/test_routes/test_agent_routes.py
+          tests/test_application/test_workflow_state_update.py
           tests/test_routes/test_admin_employee_admission.py
           tests/test_routes/test_private_employee_admission.py
           tests/test_application/test_memory_relation_policy.py
@@ -406,6 +425,7 @@ jobs:
           tests/test_routes/test_knowledge_persistence_processes.py
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
+          tests/test_application/test_partial_empty_withdraw.py
       - name: Verify intent, model selection and planning contracts
         run: >-
           uv run --no-sync pytest -q

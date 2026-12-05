@@ -4,6 +4,7 @@
  */
 import type { Ref } from 'vue'
 import type { ModInfo } from '@/types/modInfo'
+import { captureAuthSession } from '@/utils/authSessionCache'
 import { apiFetch, DEFAULT_MOD_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { CLIENT_PRIMARY_ERP_MOD_ID, isSelectableExtensionModId } from '@/constants/genericModPack'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
@@ -86,7 +87,9 @@ export function useModsActiveSelection(deps: ModsActiveSelectionDeps) {
     const entitled = entitledModIds.value
     if (!entitled.length) return
 
+    const sessionCurrent = captureAuthSession()
     await bootstrapHostConfig()
+    if (!sessionCurrent()) return
     const primaryErp = String(clientModPolicies.value?.client_primary_erp_mod_id || CLIENT_PRIMARY_ERP_MOD_ID).trim()
 
     const force = Boolean(options?.force)
@@ -127,12 +130,14 @@ export function useModsActiveSelection(deps: ModsActiveSelectionDeps) {
       // 已经有用户选定的 active mod，server 行业以它为准，不再反向覆盖
       return
     }
+    const sessionCurrent = captureAuthSession()
     try {
       const response = await apiFetch('/api/system/industry', {
         timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS,
       })
       if (!response.ok) return
       const payload = await response.json()
+      if (!sessionCurrent()) return
       const serverId = payload?.success && payload?.data?.id != null ? String(payload.data.id).trim() : ''
       if (!serverId) return
       const picked = pickModMatchingIndustry(mods.value, serverId, '')

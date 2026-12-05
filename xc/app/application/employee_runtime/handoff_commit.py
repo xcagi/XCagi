@@ -272,7 +272,7 @@ def _parent_run(
             if run is not None and _same_parent(run, identity, bindings):
                 return run, None
     # Stable bridge for an existing continuity task; save() maintains AgentTask's mapping.
-    run_id = "handoff_parent_" + canonical_hash([identity, bindings])
+    run_id = _bridge_run_id(identity, bindings)
     run = repository.get(run_id)
     if run is not None:
         return (
@@ -296,6 +296,40 @@ def _parent_run(
     run.metadata["runtime_context"]["root_run_id"] = run.run_id
     apply_task_context(run, run.metadata["runtime_context"])
     return run, None
+
+
+def _bridge_run_id(identity: dict, bindings: dict) -> str:
+    return "handoff_parent_" + canonical_hash([identity, bindings])
+
+
+def is_handoff_bridge(run: AgentRun) -> bool:
+    """Identify the run that hosts the legacy task's children and has no work of its own."""
+    ctx = run.metadata.get("runtime_context")
+    if (
+        not run.run_id.startswith("handoff_parent_")
+        or not isinstance(ctx, dict)
+        or ctx.get("source") != "employee_continuity"
+        or ctx.get("task_type") != "employee"
+        or ctx.get("root_run_id") != run.run_id
+        or run.plan_id
+        or run.steps
+        or run.tool_calls
+        or run.metadata.get("plan")
+        or run.error
+        or run.final_output
+    ):
+        return False
+    identity, rejection = _handoff_identity_ids({}, ctx)
+    if rejection is not None or identity is None or not ctx.get("workspace_path"):
+        return False
+    bindings = {
+        key: ctx[key]
+        for key in ("workspace_path", "workspace_id", "_actor_authorization", "_mod_authorization")
+        if ctx.get(key) is not None
+    }
+    return run.run_id == _bridge_run_id(identity, bindings) and _same_parent(
+        run, identity, bindings
+    )
 
 
 def _same_parent(run: AgentRun, identity: dict[str, str], bindings: dict[str, Any]) -> bool:

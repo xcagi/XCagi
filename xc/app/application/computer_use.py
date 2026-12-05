@@ -11,6 +11,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
@@ -72,6 +73,10 @@ def _metadata(value: Any) -> Any:
     return value
 
 
+class _UnreadableEffect(ValueError):
+    """A stored effect cannot be treated as a new request."""
+
+
 class ComputerUseService:
     def __init__(self, root: Path | None = None) -> None:
         if root is None:
@@ -84,13 +89,29 @@ class ComputerUseService:
         return self.root / owner / f"{kind}-{_fingerprint(identifier)}.json"
 
     @staticmethod
-    def _read(path: Path) -> dict[str, Any]:
-        if not path.exists():
+    def _read(path: Path, *, allow_empty: bool = True) -> dict[str, Any]:
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return {}
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(value, dict):
+        value = json.loads(raw)
+        if not isinstance(value, dict) or (not value and not allow_empty):
             raise ValueError("invalid computer-use receipt")
         return value
+
+    def _read_effect(self, path: Path) -> dict[str, Any]:
+        try:
+            record = self._read(path, allow_empty=False)
+            fingerprint = record.get("fingerprint")
+            if record and (
+                not isinstance(fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                or record.get("state") not in ("running", "finished")
+            ):
+                raise ValueError("invalid effect envelope")
+            return record
+        except (OSError, ValueError, RecursionError) as exc:
+            raise _UnreadableEffect from exc
 
     @staticmethod
     def _write(path: Path, value: dict[str, Any]) -> None:
@@ -231,6 +252,10 @@ class ComputerUseService:
                         return observation
                     return self._save_observation(owner, observation, params.get("grounding_query"))
             return self._execute(params, context, owner)
+        except _UnreadableEffect:
+            return _failure(
+                "computer_outcome_unknown", "原动作回执无法读取，须核对原执行", uncertain=True
+            )
         except PermissionError:
             return _failure("computer_permission_denied", "Computer Use 的本机授权或任务审批未通过")
         except Timeout:
@@ -274,7 +299,7 @@ class ComputerUseService:
             or not 1 <= len(request_id) <= 128
         ):
             raise ValueError("request_id required")
-        record = self._read(self._path(owner, "effect", request_id))
+        record = self._read_effect(self._path(owner, "effect", request_id))
         if not record:
             return _failure("computer_receipt_not_found", "当前账号没有此执行回执")
         if action == "computer_stop" and record.get("state") == "running":
@@ -286,7 +311,14 @@ class ComputerUseService:
                 "stopped": False,
             }
         result = record.get("result")
-        if not isinstance(result, dict):
+        if (
+            record.get("state") != "finished"
+            or not isinstance(result, dict)
+            or type(result.get("success")) is not bool
+            or result.get("request_id") != request_id
+            or (record.get("run_id") and result.get("run_id") != record["run_id"])
+            or (result["success"] and result.get("verified") is not True)
+        ):
             result = _failure(
                 "computer_outcome_unknown",
                 "执行中或终态未回写；请核对原执行，禁止自动重放",
@@ -328,7 +360,7 @@ class ComputerUseService:
             FileLock(str(path) + ".lock", timeout=0),
             FileLock(str(self.root / lock_name), timeout=0),
         ):
-            prior = self._read(path)
+            prior = self._read_effect(path)
             if prior:
                 if prior.get("fingerprint") != fingerprint:
                     return _failure(

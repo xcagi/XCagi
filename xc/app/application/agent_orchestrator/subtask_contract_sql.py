@@ -8,6 +8,7 @@ from app.application.agent_orchestrator.subtask_contracts import (
     CONTRACT_KEY,
     check_subtask_execution,
     prepare_subtask_contract,
+    recorded_budget_units,
     unaccounted_child_budget,
     validate_subtask_binding,
 )
@@ -208,8 +209,8 @@ def _budget_preflight(parent: Any, run: Any, read: Any) -> None:
                 "subtask_budget_reservation_changed", "原生调用预算预留与合同不一致"
             )
     allocated = (
-        int(parent.metadata.get("ai_cost_units_total") or 0)
-        + int(parent.metadata.get("reserved_cost_units") or 0)
+        recorded_budget_units(parent.metadata, "ai_cost_units_total")
+        + recorded_budget_units(parent.metadata, "reserved_cost_units")
         + unaccounted_child_budget(parent, read)
     )
     # The matching native reservation is already in the parent's original counter.

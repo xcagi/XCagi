@@ -407,8 +407,10 @@ def test_pending_send_converges_on_original_run_without_resending(approved, monk
         "app.application.agent_runtime.pipeline.agent_runtime_hooks_enabled", lambda: True
     )
     monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.remember_run_outcome",
-        lambda **kwargs: feedback.append(kwargs) or True,
+        "app.application.agent_runtime.pipeline.record_run_outcome",
+        lambda **kwargs: (
+            feedback.append(kwargs) or {"remembered": False, "memory_status": "pending"}
+        ),
     )
     repository = get_agent_run_repository()
     step.attempt_count = 1

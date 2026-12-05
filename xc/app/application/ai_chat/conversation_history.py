@@ -623,7 +623,11 @@ def retry_stored_chat_turn(
 
 
 def authorized_memory_context(
-    user_id: str, context: dict[str, Any], *, write: bool = False
+    user_id: str,
+    context: dict[str, Any],
+    *,
+    write: bool = False,
+    raise_on_unavailable: bool = False,
 ) -> tuple[str, dict[str, Any] | None] | None:
     """Validate a live actor and return its stable cross-session memory namespace.
 
@@ -640,9 +644,9 @@ def authorized_memory_context(
         agent_dataset_access_context,
         validate_actor_context,
     )
-    from app.utils.operational_errors import RECOVERABLE_ERRORS
+    from app.utils.operational_errors import INFRA_TRANSIENT, RECOVERABLE_ERRORS
 
-    if validate_actor_context(context) is not None:
+    if validate_actor_context(context, raise_on_unavailable=raise_on_unavailable) is not None:
         return None
     owner = durable_user_id(context.get("user_id"))
     if (
@@ -667,7 +671,9 @@ def authorized_memory_context(
         ) + RECOVERABLE_ERRORS
         try:
             principal = agent_dataset_access_context(context)
-        except access_errors:
+        except access_errors as exc:
+            if raise_on_unavailable and isinstance(exc, INFRA_TRANSIENT):
+                raise
             return None
         required = "dataset.write" if write else "dataset.read"
         if principal.is_admin or required in principal.permissions:

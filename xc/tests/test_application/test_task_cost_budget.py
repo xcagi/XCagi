@@ -44,6 +44,46 @@ def test_persisted_invalid_budget_also_refuses_before_refresh():
     assert run.metadata["ai_cost_budget_invalid_fields"] == ["ai_cost_budget_units"]
 
 
+@pytest.mark.parametrize("retained", [True, ["budget_units", {}], [False], "broken"])
+def test_invalid_persisted_diagnostics_refuse_admission_before_and_after_refresh(retained):
+    key = "ai_cost_budget_invalid_fields"
+    run = SimpleNamespace(metadata={"ai_cost_budget_units": 10, key: retained})
+    for _ in range(2):
+        denial = budget_exceeded_payload(run)
+        assert denial["error_code"] == "ai_cost_budget_invalid"
+        assert key in denial["invalid_fields"]
+        refresh_ai_budget_metadata(run)
+    assert run.metadata["ai_cost_budget_remaining_units"] == 0
+
+
+@pytest.mark.parametrize("value", [None, False, -1, 1.5, "unknown", float("inf")])
+def test_invalid_spend_preserves_original_value_until_reconciled(value):
+    run = SimpleNamespace(metadata={"ai_cost_budget_units": 5, "ai_cost_units_total": value})
+    refresh_ai_budget_metadata(run)
+    assert run.metadata["ai_cost_budget_exceeded"] is True
+    assert run.metadata["ai_cost_budget_remaining_units"] == 0
+    assert run.metadata["ai_cost_units_total"] is value
+    denial = budget_exceeded_payload(run)
+    assert denial["error_code"] == "ai_cost_budget_invalid"
+    assert denial["invalid_fields"] == ["ai_cost_units_total"]
+    assert denial["current_units"] is None and denial["projected_units"] is None
+    run.metadata["ai_cost_units_total"] = "3"
+    refresh_ai_budget_metadata(run)
+    assert run.metadata["ai_cost_budget_exceeded"] is False
+    assert budget_exceeded_payload(run, additional_cost_units=2) is None
+
+
+@pytest.mark.parametrize("value", [None, False, -1, 1.5, "unknown", float("inf")])
+def test_invalid_reservation_cannot_be_admitted_as_free(value):
+    run = SimpleNamespace(metadata={"ai_cost_budget_units": 3})
+    denial = budget_exceeded_payload(run, additional_cost_units=value)
+    assert denial["error_code"] == "ai_cost_budget_invalid"
+    assert denial["invalid_fields"] == ["additional_cost_units"]
+    assert denial["current_units"] == 0
+    assert denial["additional_cost_units"] is None and denial["projected_units"] is None
+    assert budget_exceeded_payload(run, additional_cost_units=3) is None
+
+
 def test_all_cost_constraints_tighten_the_persisted_budget_without_resetting_usage():
     assert extract_ai_cost_budget_units({}, {"ai_cost_budget_units": None}) is None
     assert (

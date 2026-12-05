@@ -7,16 +7,20 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import business_write_guard as guard
+from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import (
     SQLAlchemyAgentRunRepository,
 )
-from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
+from app.application.agent_orchestrator.task_execution_sql_repository import (
+    SQLAlchemyTaskExecutionRepository,
+)
 from app.application.agent_orchestrator.worker_repository import (
     ClaimedRunRepository,
     WorkerLeaseLost,
 )
 from app.db.db_base import Base
-from app.db.models.agent import AgentTaskExecutionRecord
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
 
 @pytest.fixture
@@ -31,28 +35,20 @@ def claim_db(tmp_path, monkeypatch):
     for bind in (engine, mod):
         with bind.begin() as db:
             db.execute(text("CREATE TABLE effects (value INTEGER)"))
-    with factory.begin() as db:
-        db.add(
-            AgentTaskExecutionRecord(
-                run_id="run",
-                task_id="task",
-                user_id="user",
-                state="claimed",
-                available_at="",
-                created_at="",
-                updated_at="",
-                lease_owner="owner",
-                lease_expires_at="2999-01-01T00:00:00+00:00",
-                execution_count=1,
-            )
-        )
-    execution = AgentTaskExecution(run_id="run", task_id="task", user_id="user", execution_count=1)
+    repository = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory, auto_create=False)
+    run = AgentRun(
+        user_id="user",
+        message="worker write guard",
+        run_id="run",
+        metadata={"task_context": {"task_id": "task"}},
+    )
+    _, created = repository.create_task_run(run, queue=queue)
+    assert created
+    execution = queue.claim("owner", run_id=run.run_id, lease_seconds=120)
+    assert execution is not None and execution.task_id == "task"
     try:
-        yield (
-            SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False),
-            execution,
-            mod,
-        )
+        yield repository, execution, mod
     finally:
         engine.dispose()
         mod.dispose()
@@ -78,6 +74,27 @@ def test_stale_claim_prevents_business_effects(claim_db, separate, change):
             with guard.worker_write_guard(business):
                 business.execute(text("INSERT INTO effects VALUES (1)"))
     for sessions in (factory, repository._session_factory):
+        with sessions() as db:
+            assert db.execute(text("SELECT COUNT(*) FROM effects")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_claim_without_original_run_refuses_before_writing(claim_db, separate):
+    repository, execution, mod = claim_db
+    with repository.transaction() as db:
+        db.delete(db.get(AgentRunRecord, execution.run_id))
+
+    factory = sessionmaker(bind=mod) if separate else repository._session_factory
+    with (
+        guard.worker_claim_scope(repository, execution, "owner"),
+        pytest.raises(SubtaskContractError) as rejected,
+        factory.begin() as business,
+        guard.worker_write_guard(business),
+    ):
+        business.execute(text("INSERT INTO effects VALUES (1)"))
+
+    assert rejected.value.code == "subtask_run_unavailable"
+    for sessions in (repository._session_factory, sessionmaker(bind=mod)):
         with sessions() as db:
             assert db.execute(text("SELECT COUNT(*) FROM effects")).scalar_one() == 0
 

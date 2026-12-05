@@ -76,16 +76,26 @@ def _run(state, task):
 
 
 def test_three_level_refinement_executes_original_sql_children_once(
-    dynamic_chat_runtime, local_tools, monkeypatch
+    dynamic_chat_runtime, local_tools, monkeypatch, tmp_path
 ):
     from app.application.agent_orchestrator.approval_consumption_repository import (
         SQLAlchemyApprovalConsumptionRepository,
     )
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_task_context import scoped_personal_memory_id
     from app.db.models.purchase_unit import PurchaseUnit
     from app.infrastructure.tenant_scope import tenant_scope
     from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
+    from tests.test_application.test_terminal_memory_recall import _open_memory_stores
 
     state = dynamic_chat_runtime
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    monkeypatch.setenv("FHD_EMBEDDING_MODE", "hash")
+    memory = _open_memory_stores(monkeypatch, tmp_path)
+    owner = scoped_personal_memory_id(state.actor.context)
     monkeypatch.setattr(
         "app.application.customer_app_service.get_customers_session", state.actor.factory
     )
@@ -166,12 +176,14 @@ def test_three_level_refinement_executes_original_sql_children_once(
             )
             assert receipt["success"] is True and receipt["verified"] is True, receipt
             receipts.append(receipt)
+            before_replay = memory.list_memories(owner)
             # A new adapter/repository instance reads the original SQL claim and receipt.
             repository = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
             reopened = XiaoxToolBridge(
                 XiaoxBindingStore(repository), AgentOrchestrator(repository=repository)
             )
             replays.append(reopened.invoke(state.token, "execute_action", arguments))
+            assert memory.list_memories(owner) == before_replay
         return f"已创建并核对客户 {names[0]} 和 {names[1]}。"
 
     def independent_fixture_review(prompt):
@@ -211,8 +223,16 @@ def test_three_level_refinement_executes_original_sql_children_once(
         parent.metadata["runtime_goal_verification_task"]["hierarchy_digest"] == snapshot["digest"]
     )
     assert len(calls) == 2 and len(state.repository.list_recent()) == 3
+    candidates = memory.list_memories(owner)
+    assert len(candidates) == 2
+    assert {row["status"] for row in candidates} == {"pending"}
+    by_child = {row["evidence"][0]["run_sha256"]: row["memory_id"] for row in candidates}
+    assert set(by_child) == {canonical_hash(row["child_run_id"]) for row in calls.values()}
     for row in calls.values():
         child = state.repository.get(row["child_run_id"])
+        assert (
+            child.metadata["memory_feedback"]["memory_id"] == by_child[canonical_hash(child.run_id)]
+        )
         assert len(child.steps) == 1 and len(child.tool_calls) == 1
         assert child.tool_calls[0].metadata["verification"]["accepted"] is True
     pending_events = [

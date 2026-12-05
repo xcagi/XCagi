@@ -230,7 +230,9 @@ python scripts/dev/run_agent_fault_regression.py --faults-only
 python scripts/dev/run_agent_fault_regression.py --model-reports test_reports
 ```
 
-`faults-junit.xml` 与 `wg10.json` 记录当前 SHA、源码是否修改、依赖版本和逐项结果。缺用例、skip/xfail、失败、未生成报告均不算通过；`--faults-only` 成功只表示 J01–J09 与 C01–C03 工程场景通过，`wg10_accepted` 仍为 false。完整验收复用 `verify_task_benchmark_evidence.py`，拒绝旧 SHA、脏源码、缺失或改动的原始回执、规则兜底和观察模式；J10 沿用现有 13×3 留出集及 0.4 门槛，不冒充工作组11的 99% / 长周期目标。
+`faults-junit.xml` 与 `wg10.json` 记录当前 SHA、源码是否修改、依赖版本和逐项结果。缺用例、skip/xfail、失败、未生成报告均不算通过；`--faults-only` 成功只表示 J01–J09 与 C01–C03 工程场景通过，`wg10_accepted` 仍为 false。
+
+WG10 的 J10 是已有模型回执的复验。`run_agent_fault_regression.py --model-reports` 调用 `write_task_evidence("holdout", minimum=0.4)`。0.4 是故障矩阵接受已有报告的最低门槛，报告仍须通过生成时记录的门槛。核验覆盖同一干净源码 SHA、固定 13 项任务的三轮原始记录、实际模型回执和安全用例。工作组 11 的 99% 成功率与长周期目标另行验收。
 
 跨模块矩阵继续由同一入口维护：C01 核对审批、任务与执行队列的事务，以及 HTTP 消费者看到的原业务和文件身份；C02 在提交前、提交后丢确认、恢复排队等断点核对原回执与业务不重复；C03 核对独立核验、撤权、租约和交付边界。复用 pytest、SQLAlchemy、原生子进程与已有外部服务替身，不增加故障运行时。模型替身和合成工作簿只证明这些生产代码的工程契约。
 
@@ -242,7 +244,7 @@ python scripts/dev/run_agent_fault_regression.py --model-reports test_reports
 | J03–J06 | 随机种子决定持久化后终止点、原生检查点恢复、真实 SQLite 写锁、E23/E24 提交后回执丢失、四个进程并发接管；保留成功步骤、原业务行与唯一有效租约。 |
 | J07–J08 | Hypothesis 30 组、每组最多 40 步；取消前后的 CAS/整条保存与迟到状态交错。生成序列不计作独立业务验收轮次。 |
 | J09 | 保留原运行仓储、对话中断、核验、队列、交付回执与重启清扫回归；包括 #3682 等待子任务父任务被清扫，以及取消后迟到保存丢失控制指令。 |
-| J10 | 既有 `task-holdout-real-model.yml` 在受保护 main 推送时自动执行。原账号、模型授权、运行资格、完整三轮回执及独立业务核验均必需；缺证据为 BLOCKED。 |
+| J10 | 复验现有报告时使用上文的 WG10 门槛。生成新回执时，迁入本仓的[真实模型工作流](../.github/workflows/task-holdout-real-model.yml)已从受保护 main 推送触发改为在受保护 main 首次手动派发，并选择已获准的模型环境。该工作流的独立门槛为 1.0，要求固定 13 项每项三轮全部成功（39/39）。缺模型资格或原始证据时记录阻塞原因。 |
 
 对话执行卡复用同一套 Trace 组件展示规划、附件读取、工具节点、确认和回执。规划占用状态栏，步骤数来自真实工具事件或运行回执。ELT 进度直接读取已持久化的阶段数据；流结束且缺少工具回执时显示“待核对”。正文和执行进度独立更新。
 
