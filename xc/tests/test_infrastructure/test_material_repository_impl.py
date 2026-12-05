@@ -305,12 +305,14 @@ class TestFindLowStock:
         assert result == []
 
     def test_db_error(self, repo):
-        with patch(
-            "app.infrastructure.repositories.material_repository_impl.get_db",
-            side_effect=_db_error("fail"),
+        with (
+            patch(
+                "app.infrastructure.repositories.material_repository_impl.get_db",
+                side_effect=_db_error("fail"),
+            ),
+            pytest.raises(OperationalError),
         ):
-            result = repo.find_low_stock()
-        assert result == []
+            repo.find_low_stock()
 
 
 class TestExportToExcel:

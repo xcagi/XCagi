@@ -162,6 +162,7 @@ def _original_handoff(task, body, receipt, context, workspace, *, source="") -> 
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_background import task_execution_context
     from app.application.employee_runtime import handoff_commit as handoff
+    from app.application.employee_runtime.handoff_identity import load_identity_card
 
     repository = handoff.get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository) or not isinstance(receipt, dict):
@@ -210,8 +211,8 @@ def _original_handoff(task, body, receipt, context, workspace, *, source="") -> 
     tool, action, params = delegated
     if tool == "employee":
         raise Unavailable("result_verifier_unavailable")
-    target = str(body.get("target") or "")
-    card, error = handoff._employee_card(str(workspace), target)
+    target = str(body.get("target") or "").strip()
+    card, error = load_identity_card(workspace, target)
     if error or card is None or card["tenant_id"] != task["tenant_id"]:
         raise Unavailable("employee_original_scope_changed")
     current_bindings = {
@@ -227,6 +228,7 @@ def _original_handoff(task, body, receipt, context, workspace, *, source="") -> 
         handoff._task_grant(task, source),
         tool_id=tool,
         action=action,
+        params=params,
         tenant_id=task["tenant_id"],
         user_id=task["user_id"],
         task_id=task["task_id"],
@@ -236,9 +238,7 @@ def _original_handoff(task, body, receipt, context, workspace, *, source="") -> 
     if denial:
         raise Unavailable("result_read_permission_unavailable")
     request = {
-        "idempotency_key": str(
-            body.get("idempotency_key") or context.get("idempotency_key") or ""
-        ).strip(),
+        "idempotency_key": handoff.handoff_operation_key(body, context, identity, target),
         "identity": identity,
         "bindings": bindings,
         "parent_run_id": parent.run_id,
