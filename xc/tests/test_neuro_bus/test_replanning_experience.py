@@ -295,6 +295,44 @@ def test_native_original_decision_is_durable_unknown_context_not_processor_credi
     )
 
 
+def test_legacy_acknowledged_feedback_recovers_missing_events_once(native_source):
+    store, run, factory = native_source
+    feedback = service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
+    (sample,) = store.replanning_samples(feedback["scope"])
+    ids = {sample["event_id"], feedback["event_id"]}
+    with factory.begin() as db:
+        # Retain the two exact legacy keys and the old source ACK, but no projections.
+        events = db.query(NeuroEventLog).filter(NeuroEventLog.correlation_id.in_(ids))
+        assert events.delete(synchronize_session=False) == 2
+        keys = db.query(TaskLifecycleIdempotency).filter(
+            TaskLifecycleIdempotency.module == storage.MODULE,
+            TaskLifecycleIdempotency.idem_key.in_(ids),
+        )
+        assert keys.count() == 2
+        ack = db.query(TaskLifecycleIdempotency).filter_by(
+            tenant_id=run.user_id, idem_key=run.run_id, task_id=run.run_id
+        ).one()
+        ack.module = storage.SOURCE_MODULE
+        postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres:
+        # The ordinary bounded reconciler must pick up this previously acknowledged run.
+        assert service.reconcile_verified_run_feedback(limit=1)["observed"] == 1
+    else:
+        service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
+    assert service.reconcile_verified_run_feedback(limit=1)["observed"] == 0
+    assert not service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)[
+        "replanning_inserted"
+    ]
+    with factory() as db:
+        readback = list(
+            db.scalars(select(NeuroEventLog).where(NeuroEventLog.correlation_id.in_(ids)))
+        )
+        assert len(readback) == 2 and {event.correlation_id for event in readback} == ids
+        assert all(json.loads(event.payload)["trace_id"] == run.run_id for event in readback)
+    (restored,) = store.replanning_samples(feedback["scope"])
+    assert restored["event_id"] == sample["event_id"] and not restored["eligible"]
+
+
 def test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocable(
     native_source, monkeypatch
 ):

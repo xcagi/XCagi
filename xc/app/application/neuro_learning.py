@@ -51,6 +51,14 @@ def _run_source_adapter():
     return TypeAdapter(AgentRun)
 
 
+def _feedback_ack_module(db) -> str:
+    # Older PostgreSQL ACKs could predate missing event projections. Replay original runs
+    # once through the bounded reconciler; complete projections retain their original IDs.
+    if db.get_bind().dialect.name == "postgresql":
+        return "neuro.learning.source.pg.v2"
+    return SOURCE_MODULE
+
+
 def _source_key(record: AgentRunRecord) -> str:
     return record.run_id
 
@@ -548,11 +556,12 @@ def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> d
     replanning = _record_replanning_outcomes(
         store, db, run, extra, verified=verified, failed=failed
     )
+    ack_module = _feedback_ack_module(db)
     insert_once(
         db,
         TaskLifecycleIdempotency,
         {
-            "module": SOURCE_MODULE,
+            "module": ack_module,
             "tenant_id": record.user_id,
             "idem_key": _source_key(record),
             "fingerprint": record.updated_at,
@@ -562,7 +571,7 @@ def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> d
     db.execute(
         update(TaskLifecycleIdempotency)
         .where(
-            TaskLifecycleIdempotency.module == SOURCE_MODULE,
+            TaskLifecycleIdempotency.module == ack_module,
             TaskLifecycleIdempotency.tenant_id == record.user_id,
             TaskLifecycleIdempotency.idem_key == _source_key(record),
             TaskLifecycleIdempotency.fingerprint < record.updated_at,
@@ -788,7 +797,7 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
         )
         acknowledged = exists(
             select(TaskLifecycleIdempotency.idem_key).where(
-                TaskLifecycleIdempotency.module == SOURCE_MODULE,
+                TaskLifecycleIdempotency.module == _feedback_ack_module(db),
                 TaskLifecycleIdempotency.tenant_id == AgentRunRecord.user_id,
                 TaskLifecycleIdempotency.idem_key == AgentRunRecord.run_id,
                 TaskLifecycleIdempotency.fingerprint == AgentRunRecord.updated_at,
