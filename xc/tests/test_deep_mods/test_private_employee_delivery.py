@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import os
 import uuid
 from pathlib import Path
 
@@ -19,7 +21,12 @@ def employee_delivery(tmp_path, monkeypatch, mod_accounts):
     from app.infrastructure.mods import mod_manager, trusted_keys
 
     repo = Path(__file__).resolve().parents[3]
-    monkeypatch.syspath_prepend(str(repo / "成都修茈科技有限公司/MODstore_deploy"))
+    store = Path(
+        os.environ.get(
+            "XCAGI_MODSTORE_CONTRACT_ROOT", repo / "成都修茈科技有限公司/MODstore_deploy"
+        )
+    )
+    monkeypatch.syspath_prepend(str(store))
     from modstore_server import mod_scaffold_runner
     from modstore_server.customer_delivery_build import prepare_private_artifact
 
@@ -132,6 +139,7 @@ def employee_delivery(tmp_path, monkeypatch, mod_accounts):
 
 
 def test_signed_employee_executes_business_and_refuses_other_owner(employee_delivery, mod_accounts):
+    from app.db.bootstrap.seeding import seed_rbac
     from app.infrastructure.mods.employee_registry import get_employee_registry
     from app.infrastructure.mods.install_receipts import read_verified_install
     from app.mod_sdk.owner_workspace import owner_workspace
@@ -140,6 +148,13 @@ def test_signed_employee_executes_business_and_refuses_other_owner(employee_deli
     mid = data["record"]["id"]
     client = data["client"]
     body = {"lines": [{"hours": 2, "rate": 10}, {"hours": 3, "rate": 20}], "owner_id": "tenant:2"}
+    response = client.post(
+        f"/api/mod/{mid}/employee/run", json=body, headers={"x-session-id": "mod-session-1"}
+    )
+    # Installation alone grants no employee execution right. Bootstrap the same
+    # ordinary roles a real host uses, then retry as the original enterprise user.
+    assert response.status_code == 403
+    seed_rbac(mod_accounts.engine, logger=logging.getLogger(__name__))
     response = client.post(
         f"/api/mod/{mid}/employee/run", json=body, headers={"x-session-id": "mod-session-1"}
     )
