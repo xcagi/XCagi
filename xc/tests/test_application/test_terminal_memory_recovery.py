@@ -27,6 +27,7 @@ from tests.test_application.test_terminal_memory_recall import _context, _open_m
         ("authority", "retry"),
         ("authority", "revoked"),
         ("conversation", "retry"),
+        ("legacy_conversation", "retry"),
         ("memory", "revoked"),
         ("memory", "capture_disabled"),
         ("memory", "hooks_disabled"),
@@ -70,6 +71,16 @@ def test_restart_redelivers_only_recorded_terminal_failures(
             unavailable_store.setattr(
                 "app.infrastructure.auth.agent_mod_scope._bound_actor", failed_authority_read
             )
+        elif unavailable == "legacy_conversation":
+            from app.application.agent_runtime import pipeline
+
+            capture = pipeline.record_run_outcome
+
+            def legacy_delivery(**kwargs):
+                # A previously acknowledged candidate and a lost transcript acknowledgement.
+                return {**capture(**kwargs), "conversation_status": "unavailable"}
+
+            unavailable_store.setattr(pipeline, "record_run_outcome", legacy_delivery)
         else:
             unavailable_store.setattr(ConversationService, "save_turn", outage)
         RunKnowledge(repo).remember_run_outcome_for(original)
@@ -81,6 +92,14 @@ def test_restart_redelivers_only_recorded_terminal_failures(
         assert not service.list_memories(scoped_personal_memory_id(context))
         with actor.factory() as db:
             assert db.query(AIConversation).filter_by(session_id="failed-operation").count() == 0
+    elif unavailable == "legacy_conversation":
+        with monkeypatch.context() as unavailable_store:
+            unavailable_store.setattr(ConversationService, "save_turn", outage)
+            reconcile_unavailable_terminal_memory(repository=repo, cursor={}, stopped=lambda: False)
+        deferred = repo.get(run.run_id).metadata["memory_feedback"]
+        assert deferred["conversation_status"] == "unavailable"
+        assert deferred["memory_status"] == "pending"
+        assert deferred["memory_id"] == receipt["memory_id"]
     else:
         assert receipt[f"{unavailable}_status"] == "unavailable"
     if after_restart == "revoked":
@@ -144,10 +163,10 @@ def test_restart_redelivers_only_recorded_terminal_failures(
     assert "memory_feedback" not in restarted.get(historical.run_id).metadata
 
 
-@pytest.mark.parametrize("retry", [False, True], ids=["late-delivery", "after-restart"])
+@pytest.mark.parametrize("outage", [None, "memory", "conversation"])
 @pytest.mark.parametrize("withdraw", [False, True], ids=["current-revision", "withdrawn-turn"])
 def test_terminal_memory_honors_conversation_revision(
-    monkeypatch, tmp_path, trusted_actor, retry, withdraw
+    monkeypatch, tmp_path, trusted_actor, outage, withdraw
 ):
     from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
     from app.application.task_conversation_store import TaskConversationStore
@@ -177,17 +196,24 @@ def test_terminal_memory_honors_conversation_revision(
     )
     saved = repo.save(run)
     assert saved.metadata["runtime_context"]["_conversation_revision"] == 0
-    if retry:
+    if outage:
 
         def offline(*args, **kwargs):
             raise TimeoutError("memory storage temporarily offline")
 
-        with monkeypatch.context() as offline_memory:
-            offline_memory.setattr(service, "propose_memory_candidate", offline)
+        with monkeypatch.context() as unavailable:
+            if outage == "memory":
+                unavailable.setattr(service, "propose_memory_candidate", offline)
+            else:
+                unavailable.setattr(ConversationService, "save_turn", offline)
             RunKnowledge(repo).remember_run_outcome_for(saved)
         repo.save(saved)
-        assert saved.metadata["memory_feedback"]["conversation_status"] == "written"
-        assert saved.metadata["memory_feedback"]["memory_status"] == "unavailable"
+        original = saved.metadata["memory_feedback"]
+        assert original["conversation_status"] == (
+            "written" if outage == "memory" else "unavailable"
+        )
+        assert original["memory_status"] == "unavailable"
+        assert service.list_memories(scoped_personal_memory_id(context)) == []
     history = TaskConversationStore()
     if withdraw:
         assert (
@@ -199,7 +225,7 @@ def test_terminal_memory_honors_conversation_revision(
             )
             >= 1
         )
-    if retry:
+    if outage:
         restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         assert (
             reconcile_unavailable_terminal_memory(
@@ -208,6 +234,13 @@ def test_terminal_memory_honors_conversation_revision(
             == 1
         )
         saved = restarted.get(run.run_id)
+        assert saved.metadata["memory_feedback"]["feedback_id"] == original["feedback_id"]
+        assert (
+            reconcile_unavailable_terminal_memory(
+                repository=restarted, cursor={}, stopped=lambda: False
+            )
+            == 0
+        )
     else:
         RunKnowledge(repo).remember_run_outcome_for(saved)
     receipt = saved.metadata["memory_feedback"]

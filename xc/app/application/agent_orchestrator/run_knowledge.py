@@ -449,6 +449,15 @@ class RunKnowledge:
             feedback = {**metadata, **receipt}
             if (
                 retry
+                and receipt.get("reason") == "conversation_write_unconfirmed"
+                and previous.get("memory_status") in {"pending", "active", "rejected", "withdrawn"}
+            ):
+                # Older deliveries could already have an independent memory acknowledgement.
+                for key in ("memory_status", "memory_id", "remembered"):
+                    if key in previous:
+                        feedback[key] = previous[key]
+            if (
+                retry
                 and previous.get("conversation_status") == "written"
                 and feedback["conversation_status"] in {"skipped", "unavailable"}
             ):

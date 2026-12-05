@@ -342,8 +342,14 @@ def record_run_outcome(
                 "reason": "conversation_binding_denied",
             }
         except (SQLAlchemyError, *RECOVERABLE_ERRORS):
-            receipt["conversation_status"] = "unavailable"
             logger.debug("Terminal conversation receipt unavailable", exc_info=True)
+            # Until save_turn checks the original revision, this turn may have been withdrawn.
+            return {
+                **receipt,
+                "conversation_status": "unavailable",
+                "memory_status": "unavailable",
+                "reason": "conversation_write_unconfirmed",
+            }
 
     try:
         if (
