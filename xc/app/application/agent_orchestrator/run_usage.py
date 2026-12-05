@@ -13,6 +13,13 @@ from app.application.agent_orchestrator.runtime_dependencies import RuntimeDepen
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+_BLOCKED_BILLING_ERRORS = {
+    "insufficient_balance": "AI tool wallet balance insufficient",
+    "market_debit_failed": "AI tool market wallet debit failed",
+    "market_debit_pending": "AI tool market wallet debit pending reconciliation",
+}
+
+
 class RunUsageLedger:
     def __init__(self, dependencies: RuntimeDependencies) -> None:
         self.dependencies = dependencies
@@ -21,8 +28,19 @@ class RunUsageLedger:
         if tool_call.cost_units <= 0:
             tool_call.metadata["usage_ledger"] = {"status": "not_required", "cost_units": 0}
             return True
-        if isinstance(tool_call.metadata.get("usage_ledger"), dict):
-            return True
+        ledger = tool_call.metadata.get("usage_ledger")
+        if isinstance(ledger, dict):
+            billing_status = str(tool_call.metadata.get("billing_status") or "")
+            if (
+                ledger.get("status") == "recorded"
+                and billing_status not in _BLOCKED_BILLING_ERRORS
+            ):
+                return True
+            run.status = "failed"
+            run.error = _BLOCKED_BILLING_ERRORS.get(
+                billing_status, "AI tool usage ledger unavailable"
+            )
+            return False
         try:
             from app.infrastructure.billing.model_usage import record_tool_usage
 
@@ -48,6 +66,8 @@ class RunUsageLedger:
         except RECOVERABLE_ERRORS as exc:
             tool_call.metadata["usage_ledger"] = {"status": "failed", "message": str(exc)}
             run.metadata["tool_usage_ledger_status"] = "failed"
+            run.status = "failed"
+            run.error = "AI tool usage ledger unavailable"
             run.add_event(
                 "billing.record_failed",
                 "工具调用用量账本写入失败",
@@ -59,7 +79,7 @@ class RunUsageLedger:
                     "error": str(exc),
                 },
             )
-            return True
+            return False
         tool_call.metadata["usage_ledger"] = {
             "usage_id": entry.get("usage_id"),
             "usage_key": entry.get("usage_key"),
@@ -99,9 +119,9 @@ class RunUsageLedger:
             run.error = "AI tool wallet balance insufficient"
             run.add_event("billing.insufficient_balance", run.error, event_payload)
             return False
-        if billing_status == "market_debit_failed":
+        if billing_status in {"market_debit_failed", "market_debit_pending"}:
             run.status = "failed"
-            run.error = "AI tool market wallet debit failed"
+            run.error = _BLOCKED_BILLING_ERRORS[billing_status]
             run.add_event("billing.debit_failed", run.error, event_payload)
             return False
         run.add_event("billing.recorded", "工具调用用量已写入 AI 账本", event_payload)
