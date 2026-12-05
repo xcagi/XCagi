@@ -98,3 +98,41 @@ async def test_schedule_skipped_when_fast_start_disabled(monkeypatch):
     app = FastAPI()
     await mod.schedule_deferred_heavy_startup(app)
     assert not hasattr(app.state, "deferred_startup_task")
+
+
+@pytest.mark.asyncio
+async def test_deferred_failure_is_visible_at_shutdown():
+    import asyncio
+    from app.runtime_integrity import runtime_integrity_snapshot
+
+    mod = _load_deferred_startup()
+    app = FastAPI()
+
+    async def failed():
+        raise RuntimeError("failed startup")
+
+    app.state.deferred_startup_task = asyncio.create_task(failed())
+    await asyncio.sleep(0)
+    await mod.cancel_deferred_heavy_startup(app)
+    assert runtime_integrity_snapshot(app)["status"] == "unhealthy"
+
+
+@pytest.mark.asyncio
+async def test_deferred_failure_is_observed_as_required_runtime_failure(monkeypatch):
+    from app.runtime_integrity import runtime_integrity_snapshot
+
+    mod = _load_deferred_startup()
+    monkeypatch.setenv("XCAGI_DESKTOP_FAST_START", "1")
+    app = FastAPI()
+
+    async def fail(_app):
+        raise RuntimeError("startup fault")
+
+    monkeypatch.setattr(mod, "_deferred_heavy_startup", fail)
+    await mod.schedule_deferred_heavy_startup(app)
+    assert runtime_integrity_snapshot(app)["status"] == "unhealthy"
+    await app.state.deferred_startup_task
+    state = runtime_integrity_snapshot(app)
+    assert state["status"] == "unhealthy"
+    assert any(item["component"] == "deferred_startup" for item in state["blockers"])
+

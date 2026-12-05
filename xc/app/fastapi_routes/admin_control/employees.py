@@ -72,6 +72,24 @@ class LocalEmployees:
         tenant_id = trusted_tenant(meta)
         if tenant_id is None:
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
+        registration = body.get("schedule_enabled")
+        if "schedule_enabled" in body:
+            if type(registration) is not bool:
+                return JSONResponse({"success": False, "message": "schedule_enabled 必须是布尔值"}, status_code=400)
+            if any(key in body for key in ("task", "input_data", "workspace_root")):
+                return JSONResponse({"success": False, "message": "定时登记不接受单次任务参数"}, status_code=400)
+            from app.application.employee_runtime.scheduler import set_employee_cron_registration
+
+            with owned_tenant_scope(tenant_id):
+                result = set_employee_cron_registration(
+                    job_id, enabled=registration,
+                    runtime_context=_trusted_context(request, int(user.id), tenant_id),
+                )
+            if result.get("error_code") == "unknown_employee_cron_job":
+                return JSONResponse(result, status_code=404)
+            if not result.get("success"):
+                return JSONResponse(result, status_code=409)
+            return result
         raw_input = body.get("input_data")
         if raw_input is not None and not isinstance(raw_input, dict):
             return JSONResponse(

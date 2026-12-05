@@ -130,6 +130,24 @@ def latest_plan() -> dict[str, Any] | None:
     return latest
 
 
+def validate_plan_request(
+    goal: str | None = None,
+    *,
+    critique: str | None = None,
+    quarter: str | None = None,
+    use_llm: bool = True,
+    persist: bool = True,
+) -> None:
+    if any(
+        value is not None and not isinstance(value, str) for value in (goal, critique, quarter)
+    ):
+        raise ValueError("goal, critique and quarter must be strings or null")
+    if quarter is not None and not re.fullmatch(r"[0-9]{4}-Q[1-4]", quarter):
+        raise ValueError("quarter must use YYYY-Q1 through YYYY-Q4")
+    if type(use_llm) is not bool or type(persist) is not bool:
+        raise ValueError("use_llm and persist must be booleans")
+
+
 async def build_quarterly_plan(
     goal: str | None = None,
     *,
@@ -139,6 +157,9 @@ async def build_quarterly_plan(
     persist: bool = True,
 ) -> dict[str, Any]:
     """主入口：分解「这个季度做哪三个功能」。"""
+    validate_plan_request(
+        goal, critique=critique, quarter=quarter, use_llm=use_llm, persist=persist
+    )
     ctx = gather_planning_context()
     q = quarter or current_quarter()
     goal_text = (goal or "").strip() or (
@@ -183,6 +204,7 @@ def build_quarterly_plan_sync(
     persist: bool = True,
 ) -> dict[str, Any]:
     """无事件循环时的同步启发式入口（脚本/CI）。"""
+    validate_plan_request(goal, critique=critique, quarter=quarter, persist=persist)
     ctx = gather_planning_context()
     plan = heuristic_quarterly_plan(
         goal or "本季度推进 LLM 战略规划与自治软约束化",

@@ -110,6 +110,7 @@ class ProactiveService:
         tenant_id: str,
         senders: list[Sender] | None = None,
         clock: Callable[[], float] = time.time,
+        channel_ids: list[str] | None = None,
     ) -> None:
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise ValueError("主动提醒需要明确租户")
@@ -120,14 +121,19 @@ class ProactiveService:
         self._clock = clock
         # Channel identity is independent of sender order. Ambiguous names must
         # be explicitly configured as distinct IDs, never silently share receipts.
-        self._channels = [
-            str(getattr(sender, "proactive_channel_id", None) or getattr(sender, "__name__", "channel"))
+        self._channels = list(channel_ids) if channel_ids is not None else [
+            ("in_app_sender" if sender is in_app_sender else
+             str(getattr(sender, "proactive_channel_id", None) or getattr(sender, "__name__", "channel")))
             for sender in self._senders
         ]
-        if len(set(self._channels)) != len(self._channels) or any(
-            not name or ":" in name for name in self._channels
+        if (
+            len(self._channels) != len(self._senders)
+            or any(not isinstance(name, str) or not name.strip() or ":" in name for name in self._channels)
+            or len(set(self._channels)) != len(self._channels)
+            or any(sender is in_app_sender and name != "in_app_sender"
+                   for name, sender in zip(self._channels, self._senders, strict=True))
         ):
-            raise ValueError("主动提醒渠道需要唯一且稳定的标识")
+            raise ValueError("主动提醒渠道需要唯一、稳定的 channel_ids；站内发送使用 in_app_sender")
 
     def publish(self, event: ProactiveEvent) -> dict[str, Any]:
         """Persist once per recipient scope, then retry only unfinished channels."""
@@ -238,6 +244,13 @@ class ProactiveService:
         # Read old index-based receipts by their logical identity, not the
         # position of today's sender list. Unknown delivery always fences replay.
         suffix = channel.removeprefix("v2:")
+        name, separator, recipient = suffix.partition(":")
+        hashed = "v2:" + hashlib.sha256(name.encode()).hexdigest() + separator + recipient
+        older = db.execute(
+            "SELECT status FROM deliveries WHERE event_id=? AND channel=?", (event_id, hashed)
+        ).fetchone()
+        if older:
+            return str(older[0])
         legacy = {
             str(status)
             for key, status in db.execute(
@@ -300,13 +313,14 @@ class ProactiveService:
             self._root / ".publish.lock", blocking=True, timeout=5, reject_symlink=True
         ):
             with closing(sqlite3.connect(path)) as db:
+                hashed = "v2:" + hashlib.sha256(b"in_app_sender").hexdigest()
                 rows = db.execute(
                     "SELECT id, payload FROM events WHERE EXISTS "
                     "(SELECT 1 FROM json_each(events.payload, '$.user_ids') WHERE value=?) "
                     "AND EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id=events.id "
-                    "AND (d.channel=? OR d.channel LIKE ? OR d.channel LIKE ?) "
+                    "AND (d.channel IN (?, ?, ?) OR d.channel LIKE ? OR d.channel LIKE ?) "
                     "AND d.status IN ('skipped','failed')) ORDER BY at, rowid",
-                    (user_id, channel, f"%:in_app_sender:{user_id}", "%:in_app_sender"),
+                    (user_id, channel, hashed, f"{hashed}:{user_id}", f"%:in_app_sender:{user_id}", "%:in_app_sender"),
                 )
                 for event_id, raw in rows:
                     aggregate = self._delivery_status(db, event_id, "v2:in_app_sender")

@@ -111,10 +111,6 @@ def generate_monthly_finance_summary(
                 }
                 summary["total_inbound_count"] += count
                 summary["total_inbound_amount"] += amount
-                if status == "approved":
-                    summary["total_approved_count"] += count
-                elif status == "rejected":
-                    summary["total_rejected_count"] += count
 
             # 审批汇总
             approval_query = db.query(
@@ -128,7 +124,12 @@ def generate_monthly_finance_summary(
                 approval_query = approval_query.filter(ApprovalRequest.tenant_id == tenant_id)
             approval_count = 0
             for status, count in approval_query.group_by(ApprovalRequest.status).all():
-                approval_count += int(count or 0)
+                count = int(count or 0)
+                approval_count += count
+                if status == "approved":
+                    summary["total_approved_count"] += count
+                elif status == "rejected":
+                    summary["total_rejected_count"] += count
             summary["total_approval_count"] = approval_count
 
             # 财务交易汇总

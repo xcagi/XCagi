@@ -630,7 +630,7 @@ def test_canonical_cron_terminal_read_unlocks_without_starting_next_occurrence(c
     same = case.invoke()["result"]
     assert same["run_id"] == first["run_id"]
     scheduler._jobs["daily-orchestrator"].next_run_at += timedelta(days=1)
-    following = case.invoke()["result"]
+    following = case.invoke(source="cron")["result"]
     assert following["run_id"] != first["run_id"]
     assert following["task_id"] == first["task_id"]
     with case.actor.factory() as db:
@@ -785,7 +785,7 @@ def test_cron_terminal_label_cannot_hide_unresolved_original_evidence(canonical_
             body["effects"] = ["unconfirmed-original-effect"]
             book.put("agent", str(case.actor.tenant_id), first["run_id"], body)
     scheduler._jobs["daily-orchestrator"].next_run_at += timedelta(days=1)
-    replay = case.invoke()["result"]
+    replay = case.invoke(source="cron")["result"]
     assert replay["run_id"] == first["run_id"] and replay["deduplicated"] is True
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 1
@@ -928,7 +928,7 @@ def test_automatic_cron_waits_for_scheduled_dependency(canonical_cron, monkeypat
     dependency = copy.deepcopy(job)
     dependency.job_id = dependency.employee_id = "prerequisite"
     scheduler._jobs[dependency.job_id] = dependency
-    job.depends_on = [dependency.job_id]
+    job.schedule_depends_on = [dependency.job_id]
     old = {**original, "scheduled_for": "2000-01-01T00:00:00+00:00"}
     monkeypatch.setattr(
         scheduler_canonical,
@@ -1020,3 +1020,156 @@ def test_dependency_receipt_from_last_night_unblocks_early_morning_job(monkeypat
 
     receipt["scheduled_for"] = "2025-12-31T23:00:00+00:00"
     assert not scheduler_execution._dependencies_ready([upstream], context, repository, downstream_slot)
+def test_restart_recovers_today_slot_without_consuming_future_manual_slot():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Shanghai")
+    before = datetime(2026, 12, 6, 7, 0, tzinfo=tz)
+    after = before.replace(hour=9)
+    due = scheduler._initial_daily_run(after, 8, 0)
+    assert due == after.replace(hour=8)
+    job = scheduler.EmployeeCronJob("job", "employee", "task", "daily", 8, 0, tz.key, True, due)
+    assert scheduler._manual_daily_slot(job, before).day == 5
+    assert scheduler._manual_daily_slot(job, after) == due
+
+
+def test_cron_scope_counts_are_durable(canonical_cron):
+    case = canonical_cron
+    original = case.invoke()["result"]
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["runs_total"] == 1
+    assert listed["success_count"] == listed["failure_count"] == 0
+    assert listed["result"]["run_id"] == original["run_id"]
+    assert listed["registration_required"] is False
+
+
+def test_unregistered_cron_is_visible(canonical_cron):
+    case = canonical_cron
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["registration_required"] is True
+    result = scheduler.run_employee_cron_job("daily-orchestrator", source="cron")
+    assert result["error_code"] == "employee_cron_registration_required"
+
+
+def test_explicit_cron_registration_without_run_and_revocation(canonical_cron, monkeypatch):
+    from datetime import datetime, timedelta
+    from app.application.employee_runtime import scheduler_execution
+    from app.db.models.agent import AgentRunRecord
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    registered = scheduler.set_employee_cron_registration(
+        job.job_id, enabled=True, runtime_context=case.actor.context,
+    )
+    assert registered["success"], registered
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["registration_enabled"] is True and not listed["registration_required"]
+    # Move the clock past enrollment to the next real daily slot.
+    job.next_run_at += timedelta(days=1)
+    due = job.next_run_at
+
+    class AtDue(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return due.astimezone(tz)
+
+    monkeypatch.setattr(scheduler_execution, "datetime", AtDue)
+    tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert tick["registered_scopes"] == 1 and tick["admitted"], tick
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
+    assert scheduler.set_employee_cron_registration(
+        job.job_id, enabled=False, runtime_context=case.actor.context,
+    )["success"]
+    tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert tick["registered_scopes"] == 0
+
+
+def test_cron_renewal_requires_sealed_original_and_matching_live_account(canonical_cron):
+    import copy
+    from datetime import timedelta
+    from app.application.employee_runtime.scheduler_canonical import renew_registered_context
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+    from app.utils.time import utc_now_naive
+
+    case = canonical_cron
+    old = case.actor.context
+    with case.actor.factory.begin() as db:
+        row = db.get(Session, old["_actor_authorization"]["session_row_id"])
+        row.expires_at = utc_now_naive() - timedelta(days=1)
+    fresh = case.create_actor(user_id=case.actor.user_id, role="admin")
+    renewed = renew_registered_context(old)
+    assert renewed["_actor_authorization"]["session_row_id"] == fresh.context["_actor_authorization"]["session_row_id"]
+    assert validate_actor_context(renewed) is None
+    invalid = copy.deepcopy(old)
+    invalid["_actor_authorization"]["proof"] = "invalid"
+    assert renew_registered_context(invalid) == invalid
+
+
+def test_registration_conflict_keeps_error_details_in_server_log(canonical_cron, monkeypatch, caplog):
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime import scheduler_canonical
+
+    def reject(*args, **kwargs):
+        raise UnifiedTaskConflictError("internal registration details")
+
+    monkeypatch.setattr(scheduler_canonical, "set_registration", reject)
+    result = scheduler.set_employee_cron_registration(
+        "daily-orchestrator", enabled=True, runtime_context=canonical_cron.actor.context,
+    )
+    assert result["success"] is False and result["error_code"] == "employee_cron_scope_conflict"
+    assert "internal registration details" not in str(result)
+    assert "internal registration details" in caplog.text
+
+
+def test_registration_generation_fences_new_occurrence(canonical_cron):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts, set_registration, submit_occurrence,
+    )
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    job.next_run_at = datetime.now(UTC) + timedelta(days=1)
+    context = case.actor.context
+    kwargs = dict(
+        task=job.task, payload={}, context=context, scheduled_for=job.next_run_at,
+        repository=case.repository, queue=case.queue, automatic=True,
+    )
+    assert registered_contexts(job, case.repository) == []
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, **kwargs)
+    set_registration(job, context, repository=case.repository, enabled=True)
+    generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    set_registration(job, context, repository=case.repository, enabled=False)
+    assert registered_contexts(job, case.repository) == []
+    set_registration(job, context, repository=case.repository, enabled=True)
+    new_generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    assert new_generation != generation
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, registration_generation=generation, **kwargs)
+    result = submit_occurrence(job, registration_generation=new_generation, **kwargs)
+    assert result["execution_state"] == "waiting_approval"
+    assert case.queue.get(result["run_id"]).state == "waiting_approval"
+
+
+def test_manifest_collaboration_is_not_a_cron_dependency():
+    from zoneinfo import ZoneInfo
+
+    manifest = {
+        "depends_on": ["collaboration-only"],
+        "employee_config_v2": {
+            "metadata": {"schedule": {"enabled": True, "hour": 0, "depends_on": ["upstream"]}}
+        },
+    }
+    job = scheduler._job_from_manifest("worker", manifest, ZoneInfo("UTC"))
+    assert job.hour == 0
+    assert job.depends_on == ["collaboration-only"]
+    assert job.schedule_depends_on == ["upstream"]
+
