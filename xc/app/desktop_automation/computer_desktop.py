@@ -38,6 +38,12 @@ _FIELDS = {
 }
 
 
+def _same_observation(left: dict, right: dict, *, pixels: bool = True) -> bool:
+    """One coordinate-space contract; preconditions also require the original image."""
+    fields = (*_SPACE_FIELDS, "sha256") if pixels else _SPACE_FIELDS
+    return all(left[key] == right[key] for key in fields)
+
+
 class _DesktopError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -282,7 +288,7 @@ class PyAutoGuiComputer:
                         }
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
-                if any(latest[k] != observation[k] for k in (*_SPACE_FIELDS, "sha256")):
+                if not _same_observation(latest, observation):
                     return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
             return observation
         except _DesktopError as exc:
@@ -483,7 +489,7 @@ class PyAutoGuiComputer:
             if any(_uses_clipboard(step) for step in steps):
                 self._clipboard_text()
             before, _image = self._capture(gui)
-            if any(before[key] != expected[key] for key in (*_SPACE_FIELDS, "sha256")):
+            if not _same_observation(before, expected):
                 return _failed(
                     "stale_observation",
                     "屏幕已经变化，请重新观察后规划",
@@ -511,7 +517,7 @@ class PyAutoGuiComputer:
                             return False
                         gui.failSafeCheck()
                         latest, _ = self._capture(gui)
-                        if any(latest[key] != expected[key] for key in (*_SPACE_FIELDS, "sha256")):
+                        if not _same_observation(latest, expected):
                             return False
                         if cancelled():
                             return False
@@ -542,7 +548,7 @@ class PyAutoGuiComputer:
                     "cancelled", "桌面操作已停止", status="cancelled", completed=completed
                 )
             after, image = self._capture(gui)
-            if any(after[key] != expected[key] for key in _SPACE_FIELDS):
+            if not _same_observation(after, expected, pixels=False):
                 return _failed(
                     "coordinate_space_changed",
                     "执行后屏幕坐标空间发生变化",
