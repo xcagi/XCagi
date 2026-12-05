@@ -79,6 +79,7 @@ jobs:
                       httpd.allow_readback=True
                       assert service().read_dispatch_receipt(user_id=core.actor.user_id+999,request_id=rid,task_id='') is None
                       by_id=service().read_dispatch_receipt(user_id=core.actor.user_id,request_id=rid,task_id=''); assert by_id['dispatch']['task_id']=='task-original', by_id
+                      c=run.tool_calls[0]; st=run.steps[0]; print('SOURCE_SHAPE',json.dumps({'run':run.status,'step':st.status,'call':c.status,'output':{k:(v if k not in ('external_receipt','data','reconciliation_evidence') else sorted(v.keys()) if isinstance(v,dict) else type(v).__name__) for k,v in c.output.items()},'recovery':run.metadata.get('recovery'),'reserved':run.metadata.get('reserved_cost_units'),'non_retryable':run.metadata.get('non_retryable'),'verification':c.metadata.get('verification')},default=str))
                       result=reverify_run(core.repo,run.run_id,runtime_context=ctx,require_stopped_queue=True)
                       original=json.loads(peer_record.read_text());assert original['task']['result']['sha256']==hashlib.sha256(source.read_bytes()).hexdigest()
                       assert calls.count(('POST','/api/tasks'))==1
@@ -88,7 +89,7 @@ jobs:
                       httpd.shutdown();thread.join(timeout=5)
           PY
           git diff --quiet
-          uv run --no-sync pytest -q tests/test_application/test_para_loopback_external_probe.py --junitxml="$RUNNER_TEMP/para-readback/probe.xml"
+          uv run --no-sync pytest -s -q tests/test_application/test_para_loopback_external_probe.py --junitxml="$RUNNER_TEMP/para-readback/probe.xml"
           python -c 'import json,os; from pathlib import Path
           from urllib.parse import unquote; d=json.loads(Path(os.environ["PARA_AUDIT_OUTPUT"]).read_text()); print("PARA_PROOF",json.dumps(d,separators=(",",":")))'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
