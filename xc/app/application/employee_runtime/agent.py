@@ -669,7 +669,13 @@ class EmployeeAgent:
                         employee_id,
                         task=task,
                         message=self._summarize(result),
-                        extra={"duration_ms": duration_ms},
+                        extra={
+                            "duration_ms": duration_ms,
+                            # A failed remediation is evidence for escalation, not
+                            # a new unbounded chain of employee repair events.
+                            "retryable": trusted_context.get("source") != "employee_trigger"
+                            and not trusted_context.get("_employee_trigger_policy"),
+                        },
                         runtime_context=trusted_context,
                     )
                 except RECOVERABLE_ERRORS:
