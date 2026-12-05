@@ -1,0 +1,117 @@
+"""Read-only desktop grounding, never input or task authority.
+
+UFO text filtering adapted from microsoft/UFO control_filter.py (MIT).
+Agent S text-box center and coordinate scaling adapted from
+simular-ai/Agent-S gui_agents/s3/agents/grounding.py (Apache-2.0).
+See xc/third_party/gui-grounding/ for pinned sources and licenses.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from typing import Any
+
+
+def validate_query(query: Any) -> str:
+    if (
+        not isinstance(query, str)
+        or not 1 <= len(query.strip()) <= 128
+        or len(query) > 128
+        or any(ord(c) < 32 or ord(c) == 127 for c in query)
+    ):
+        raise ValueError("grounding_query requires 1–128 printable characters")
+    return query.strip()
+
+
+def _normalized(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def native_candidates(controls: list[dict], query: str) -> list[dict]:
+    """UFO keyword filter adapted to existing bounded observations."""
+    target = _normalized(validate_query(query))
+    # Adapted from BasicControlFilter.plans_to_keywords / TextControlFilter.
+    keywords = [
+        word
+        for word in target.replace("'", "").strip(".").split()
+        if word.isalpha() or bool(re.fullmatch(r"[\u4e00-\u9fa5]+", word))
+    ]
+    exact, related = [], []
+    for item in controls:
+        if not item.get("enabled"):
+            continue
+        label = item.get("name")
+        if not isinstance(label, str) or not label.strip():
+            continue
+        name = _normalized(label)
+        if target == name:
+            exact.append(item)
+        elif any(word in name or name in word for word in keywords):
+            related.append(item)
+    return exact or related
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def text_candidates(
+    blocks: list[dict], query: str, *, image_size: tuple[int, int], input_size: tuple[int, int]
+) -> list[dict]:
+    """Agent S text-box center and resize, with strict confidence and bounds checks."""
+    target = _normalized(validate_query(query))
+    width, height = image_size
+    input_width, input_height = input_size
+    if min(width, height, input_width, input_height) < 1:
+        raise ValueError("invalid grounding coordinate space")
+    matches = []
+    for block in blocks:
+        text = block.get("text")
+        if not isinstance(text, str) or _normalized(text) != target:
+            continue
+        score = block.get("confidence")
+        values = [block.get(k) for k in ("left", "top", "width", "height")]
+        candidate: dict[str, Any] = {"valid": False}
+        if _finite(score) and 0.85 <= score <= 1 and all(_finite(v) for v in values):
+            left, top, w, h = values
+            if w > 0 and h > 0 and 0 <= left < left + w <= width and 0 <= top < top + h <= height:
+                # Agent S generate_text_coords / resize_coordinates.
+                x = round((left + w / 2) * input_width / width)
+                y = round((top + h / 2) * input_height / height)
+                if 0 <= x < input_width and 0 <= y < input_height:
+                    candidate = {"valid": True, "x": x, "y": y, "confidence": score}
+        # Even low-confidence duplicate text must prevent a unique suggestion.
+        matches.append(candidate)
+    return matches
+
+
+def ground_text(image: Any, query: str, input_size: tuple[int, int]) -> dict:
+    """Reuse existing local RapidOCR; do not send the screen to a new service."""
+    from app.infrastructure.document_parsing.ocr import ocr_array_blocks, ocr_available
+
+    if not ocr_available():
+        return {"source": "local_ocr", "status": "unavailable"}
+    import numpy as np
+
+    frame = image.copy()
+    frame.thumbnail((2400, 2400))
+    blocks = ocr_array_blocks(np.array(frame.convert("RGB")))
+    candidates = text_candidates(blocks, query, image_size=frame.size, input_size=input_size)
+    if len(candidates) != 1:
+        return {
+            "source": "local_ocr",
+            "status": "ambiguous" if candidates else "no_reliable_match",
+            "match_count": len(candidates),
+        }
+    if not candidates[0]["valid"]:
+        return {"source": "local_ocr", "status": "unreliable", "match_count": 1}
+    point = candidates[0]
+    return {
+        "source": "local_ocr",
+        "status": "candidate",
+        "match_count": 1,
+        "candidate": {"x": point["x"], "y": point["y"], "confidence": point["confidence"]},
+        "coordinate_space": "input",
+    }

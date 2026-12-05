@@ -1121,6 +1121,12 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
             "type": "boolean",
             "description": "可选。Windows 桌面可同时观察前台窗口的 UI Automation 控件。",
         },
+        "grounding_query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "可选。只读控件文字定位，优先 UIA，找不到时尝试本机 OCR；返回候选，不执行点击。仍须审批原 snapshot_id 上的动作。",
+        },
     },
     "additionalProperties": False,
 }

@@ -209,12 +209,16 @@ class ComputerUseService:
             if not enabled:
                 return _failure("computer_use_disabled", "Computer Use 未在本机启用")
             if action == "computer_observe":
-                if set(params) - {"include_controls"} or not isinstance(
+                if set(params) - {"include_controls", "grounding_query"} or not isinstance(
                     params.get("include_controls", False), bool
                 ):
                     return _failure(
-                        "computer_params_invalid", "桌面观察仅接受布尔值 include_controls"
+                        "computer_params_invalid", "桌面观察仅接受 include_controls 和 grounding_query"
                     )
+                if "grounding_query" in params:
+                    from app.desktop_automation.control_grounding import validate_query
+
+                    validate_query(params["grounding_query"])
                 self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with FileLock(str(self.root / "device.lock"), timeout=0):
                     observation = self._desktop().observe(**params)
