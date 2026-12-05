@@ -23,7 +23,7 @@ from app.fastapi_routes.xcagi_compat_chat_models import (
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .admission import AdmissionResult, ChatAdmission
+from .admission import ChatAdmission
 from .protocols import ChatTurn, Context, Payload
 from .runtime import ChatTurnExecutor
 
@@ -44,22 +44,55 @@ class FastPaths:
     business: BusinessAction
     kitten: Callable[[Context, str], Awaitable[tuple[Context, Payload]]]
 
+    async def prepare_online(
+        self, request: Request, body: XcagiCompatChatBody, context: Context
+    ) -> tuple[Context, Payload]:
+        from app.application.ai_chat.chat_evidence import prepare_chat_evidence
+        from app.infrastructure.llm.model_admission import model_rate_limit_scope
+
+        context = await asyncio.to_thread(prepare_chat_evidence, request, context, body.message)
+        context.setdefault(
+            "conversation_id",
+            context.get("session_id")
+            or body.user_id
+            or context.get("local_user_id")
+            or context.get("actor_id")
+            or "default",
+        )
+        context.pop("_chat_evidence_prepared_marker", None)
+        body.context = context
+        if not context.get("kitten_analyzer"):
+            return context, {}
+        with model_rate_limit_scope(context):
+            body.context, attachments = await self.kitten(context, body.message)
+        return body.context, attachments
+
+
+@dataclass(frozen=True)
+class OfflineReply:
+    payload: Payload
+    context: Context
+    replayed: bool = False
+
 
 def offline_turn(
-    request: Request,
-    turn: ChatTurn,
-    admission: ChatAdmission,
-    business: Callable[..., Payload | None],
-    *,
-    admitted: AdmissionResult | None = None,
-) -> Payload:
-    """Allow only explicitly classified local reads; never fall back to a legacy writer."""
-    from app.application.agent_runtime.chat import offline_unavailable_payload
+    request: Request, turn: ChatTurn, admission: ChatAdmission, business: BusinessAction
+) -> OfflineReply:
+    from app.application.ai_chat.dialogue_memory import prepare_chat_turn
 
-    admitted = admitted if admitted is not None else admission.check(request, turn)
+    # A cached reply can include business data. Authorize every read, including replay.
+    admitted = admission.check(request, turn)
     if admitted.payload is not None:
-        return admitted.payload
+        context = admitted.context_update if admitted.context_update is not None else turn.context
+        return OfflineReply(admitted.payload, context)
+    cached = prepare_chat_turn(turn.message, turn.context)
+    if cached is not None:
+        return OfflineReply(cached, turn.context, replayed=True)
+    return OfflineReply(_local_response(request, turn, business), turn.context)
 
+
+def _local_response(request: Request, turn: ChatTurn, business: BusinessAction) -> Payload:
+    from app.application.agent_runtime.chat import offline_unavailable_payload
     from app.domain.app_pure.chat_business_safety import classify_business_chat_intent
 
     intent = classify_business_chat_intent(turn.message)
@@ -113,7 +146,6 @@ class CompatChatApplication:
 
     async def single(self, request: Request, body: XcagiCompatChatBody) -> Payload:
         context = self.admission.context(request, body.context, body.message)
-        from app.infrastructure.llm.model_admission import model_rate_limit_scope
 
         self.assert_access(request)
         context = self.admission.with_tier(context, self.resolve_tier(request))
@@ -122,47 +154,11 @@ class CompatChatApplication:
 
         if is_offline(body.mode):
             turn = ChatTurn(body, body.message, context, "compat_chat_offline")
-            # Reauthorize before reading an old cached reply: revoked credentials
-            # must not disclose a prior business result via the replay fast path.
-            admitted = self.admission.check(request, turn)
-            if admitted.payload is not None:
-                scoped = admitted.context_update if admitted.context_update is not None else context
-                return self._attach(
-                    admitted.payload,
-                    ChatTurn(body, body.message, scoped, turn.channel),
-                )
-            from app.application.ai_chat.dialogue_memory import prepare_chat_turn
-
-            prepared = prepare_chat_turn(body.message, context)
-            if prepared is not None:
-                return self._attach(prepared, turn)
+            result = offline_turn(request, turn, self.admission, self.fast_paths.business)
             return self._attach(
-                offline_turn(
-                    request, turn, self.admission, self.fast_paths.business, admitted=admitted
-                ),
-                turn,
+                result.payload, ChatTurn(body, body.message, result.context, turn.channel)
             )
-        from app.application.ai_chat.chat_evidence import (
-            prepare_chat_evidence,
-        )
-
-        context = await asyncio.to_thread(prepare_chat_evidence, request, context, body.message)
-        context.setdefault(
-            "conversation_id",
-            context.get("session_id")
-            or body.user_id
-            or context.get("local_user_id")
-            or context.get("actor_id")
-            or "default",
-        )
-        context.pop("_chat_evidence_prepared_marker", None)
-        body.context = context
-        if context.get("kitten_analyzer"):
-            with model_rate_limit_scope(context):
-                context, kitten_extra = await self.fast_paths.kitten(context, body.message)
-            body.context = context
-        else:
-            kitten_extra = {}
+        context, kitten_extra = await self.fast_paths.prepare_online(request, body, context)
         turn = ChatTurn(body, body.message, context, "compat_chat", kitten_extra or None)
         admitted = self.admission.check(request, turn)
         if admitted.payload is not None:

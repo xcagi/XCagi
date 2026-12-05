@@ -9,6 +9,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_agent_tool_acceptance_effects import (
     _approved_write,
     _ctx,
+    _expire_run_approval,
     _plan,
     _read_node,
     _rows,
@@ -49,7 +50,7 @@ def test_later_approval_cannot_complete_an_unexecuted_part(business, local_tools
             waiting.run_id, rejector=str(actor.user_id), reason="keep original customer"
         )
     else:
-        settled = orchestrator.note_approval_timeout(waiting.run_id)
+        settled = _expire_run_approval(repo, waiting)
     payload = settled.to_dict()
     assert payload["execution_status"] == "partial"
     assert payload["approval_status"] == ("rejected" if decision == "reject" else "expired")

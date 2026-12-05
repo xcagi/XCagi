@@ -705,6 +705,7 @@ RUNTIME_PRIVATE_KEYS = frozenset(
 
 
 def trusted_runtime_context(raw: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
@@ -762,6 +763,10 @@ def trusted_runtime_context(raw: dict[str, Any]) -> tuple[dict[str, Any], str]:
         "runtime_employee_catalogue_bound",
     ):
         context.pop(key, None)
+    if (level := workspace_execution_level(context)) is None:
+        context.pop("execution_autonomy_level", None)
+    else:
+        context["execution_autonomy_level"] = level
     if "desktop_navigation" in context:
         from app.infrastructure.xiaox.tools import desktop_navigation_items
 

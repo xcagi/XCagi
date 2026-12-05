@@ -252,6 +252,7 @@ def publish_task_run(
     risk: str,
     idempotent: bool,
     runtime_context: dict[str, Any] | None = None,
+    dispatch_ready: bool = False,
 ) -> UnifiedTaskResult:
     """Atomically publish the complete existing task/run before any tool executes."""
     if run.error == "execution_idempotency_conflict":
@@ -291,7 +292,14 @@ def publish_task_run(
         "risk": risk,
         "idempotent": idempotent,
     }
-    run, created = orchestrator.create_task_run(run)
+    if dispatch_ready and run.status == "queued":
+        from app.application.agent_orchestrator.task_execution_repository import (
+            get_task_execution_repository,
+        )
+
+        run, created = orchestrator.create_task_run(run, queue=get_task_execution_repository())
+    else:
+        run, created = orchestrator.create_task_run(run)
     if not created:
         _assert_reused_run_scope(
             run,
@@ -316,6 +324,7 @@ def create_unified_task(
     params: dict[str, Any],
     runtime_context: dict[str, Any] | None = None,
     approval_preview: str = "",
+    dispatch_ready: bool = False,
 ) -> UnifiedTaskResult:
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id or len(normalized_task_id) > 160 or "/" in normalized_task_id:
@@ -439,6 +448,7 @@ def create_unified_task(
         risk=spec.risk,
         idempotent=spec.idempotent,
         runtime_context=context,
+        dispatch_ready=dispatch_ready,
     )
 
 

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from starlette.requests import Request
 
-from app.application.planner_compat_service import (
+from app.application.ai_chat.compat.entry import (
     _derive_industry_from_session,
     _request_session_candidates,
     _summarize_context_for_log,

@@ -378,6 +378,24 @@ def workspace_intelligence_level(prefs: dict[str, Any]) -> int | None:
     return level
 
 
+def workspace_execution_level(context: dict[str, Any]) -> int | None:
+    """Read the bound tenant's current choice, preserving any stricter L1/L2 task limit."""
+    prior = context.get("execution_autonomy_level")
+    limit = prior if type(prior) is int and prior in (1, 2) else None
+    tenant = str(context.get("tenant_id") or "")
+    binding = context.get("_actor_authorization") or {}
+    if (
+        not tenant
+        or tenant != binding.get("tenant_id")
+        or tenant != binding.get("execution_tenant_id")
+    ):
+        return limit
+    selected = workspace_intelligence_level(get_workspace_prefs(f"tenant:{tenant}", strict=True))
+    if limit is None:
+        return selected
+    return limit if selected is None else min(selected, limit)
+
+
 def workspace_model_choice(prefs: dict[str, Any]) -> tuple[str, str, str] | None:
     value = prefs.get(ENTERPRISE_MODEL_KEY)
     if value is None:

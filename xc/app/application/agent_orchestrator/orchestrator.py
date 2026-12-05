@@ -455,10 +455,12 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 if not admitted:
                     return replay(published)
                 run = published
-            if auto_execute:
-                self._execute_with_durable_lease(
-                    run, runtime_context=dict(run.metadata.get("runtime_context") or {})
-                )
+            if not auto_execute:
+                # The published receipt may already have been claimed by another worker.
+                return run
+            self._execute_with_durable_lease(
+                run, runtime_context=dict(run.metadata.get("runtime_context") or {})
+            )
             return checkpoint(run)
         except BOUNDARY_ERRORS:
             logger.exception("agent run from plan failed")
@@ -842,23 +844,6 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         stored = cast("AgentRun", self._repo.get(run_id))
         self._release_browser_run_resources(stored)
         return stored
-
-    def note_approval_timeout(self, run_id: str) -> AgentRun | None:
-        """An expired approval window does not approve or execute the step."""
-        run = self._repo.get(run_id)
-        if run is None or run.status != "waiting_user":
-            return cast("AgentRun | None", run)
-        run.metadata["approval_timeout"] = {
-            "auto_approved": False,
-            "at": utc_now_iso(),
-            "task_id": run.run_id,
-        }
-        run.add_event(
-            "approval.timed_out",
-            "审批超时，未自动执行",
-            dict(run.metadata["approval_timeout"]),
-        )
-        return cast("AgentRun | None", self._repo.save(run))
 
     def start_employee_handoff(
         self,

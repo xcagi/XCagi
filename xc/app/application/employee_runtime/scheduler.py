@@ -27,10 +27,6 @@ logger = logging.getLogger(__name__)
 # 告警钩子签名：(job_id, error_message, job_dict) -> None
 AlertHook = Callable[[str, str, dict[str, Any]], None]
 
-# 重试退避基数（秒），实际退避 = _RETRY_BASE_SECONDS * (2 ** retry_count)
-_RETRY_BASE_SECONDS = 60
-
-
 def _truthy(raw: Any, *, default: bool) -> bool:
     if raw is None:
         return default
@@ -63,33 +59,6 @@ def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
     if candidate <= now:
         candidate += timedelta(days=1)
     return candidate
-
-
-def _retry_backoff_seconds(retry_count: int) -> float:
-    """指数退避：第 1 次重试 60s，第 2 次 120s，第 3 次 240s ..."""
-    return float(_RETRY_BASE_SECONDS * (2 ** max(0, retry_count)))
-
-
-def _result_error(value: Any) -> str:
-    """Extract a nested executor error without serializing potentially large output."""
-    if not isinstance(value, dict):
-        return ""
-    for key in ("error", "cognition_error", "message"):
-        text = str(value.get(key) or "").strip()
-        if text:
-            return text[:800]
-    nested = value.get("result")
-    if isinstance(nested, dict):
-        text = _result_error(nested)
-        if text:
-            return text
-    outputs = value.get("outputs")
-    if isinstance(outputs, list):
-        for output in outputs:
-            text = _result_error(output)
-            if text:
-                return text
-    return ""
 
 
 def _is_non_retryable_configuration_error(error: str) -> bool:

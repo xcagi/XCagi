@@ -3029,7 +3029,7 @@ def test_local_save_failure_releases_only_own_locks_and_can_retry(
 ):
     import os
 
-    from app.legacy.routes import document_templates_compat
+    from app.application import document_template_operations
 
     client, body = review_store.client, sample()
     item = client.post(
@@ -3074,7 +3074,7 @@ def test_local_save_failure_releases_only_own_locks_and_can_retry(
     calls = []
     with monkeypatch.context() as m:
         m.setattr(
-            document_templates_compat,
+            document_template_operations,
             "run_archive_template_create",
             lambda *a, **kw: calls.append("called"),
         )
@@ -3180,7 +3180,7 @@ def test_failed_save_does_not_unlock_another_review_owner(review_store):
 
 
 def test_unknown_legacy_commit_outcome_is_not_replayed(review_store, monkeypatch):
-    from app.legacy.routes import document_templates_compat
+    from app.application import document_template_operations
 
     client = TestClient(
         review_store.client.app, raise_server_exceptions=False, cookies=review_store.client.cookies
@@ -3204,14 +3204,14 @@ def test_unknown_legacy_commit_outcome_is_not_replayed(review_store, monkeypatch
         "selections": "[]",
         "name": "未知回执",
     }
-    actual = document_templates_compat.run_archive_template_create
+    actual = document_template_operations.run_archive_template_create
 
     def lost_receipt(payload):
         result, code = actual(payload)
         assert result["success"] and code == 200
         raise RuntimeError("synthetic receipt loss")
 
-    monkeypatch.setattr(document_templates_compat, "run_archive_template_create", lost_receipt)
+    monkeypatch.setattr(document_template_operations, "run_archive_template_create", lost_receipt)
     assert client.post("/api/templates/reviewed-excel/save", data=data).status_code == 500
     assert client.post("/api/templates/reviewed-excel/save", data=data).status_code == 409
     history = client.get(f"/api/templates/reviewed-excel/reviews/{preview['review_id']}").json()
@@ -5604,9 +5604,9 @@ def test_model_document_to_template_library_roundtrip(review_store, monkeypatch)
         _classification_run,
     )
     from app.infrastructure.tenant_scope import tenant_scope
-    from app.legacy.routes import document_templates_compat
+    from app.application import document_template_operations
 
-    actual_create = document_templates_compat.run_archive_template_create
+    actual_create = document_template_operations.run_archive_template_create
 
     def attempt_concurrent_classification(payload):
         with tenant_scope(1), sessionmaker(bind=review_store.engine)() as db:
@@ -5620,7 +5620,7 @@ def test_model_document_to_template_library_roundtrip(review_store, monkeypatch)
         return actual_create(payload)
 
     monkeypatch.setattr(
-        document_templates_compat, "run_archive_template_create", attempt_concurrent_classification
+        document_template_operations, "run_archive_template_create", attempt_concurrent_classification
     )
     saved = client.post("/api/templates/reviewed-excel/save", data=save_data)
     assert saved.status_code == 200, saved.text
@@ -5650,7 +5650,7 @@ def test_model_document_to_template_library_roundtrip(review_store, monkeypatch)
         assert result["success"] and code == 200
         raise RuntimeError("synthetic receipt loss")
 
-    monkeypatch.setattr(document_templates_compat, "run_archive_template_create", lost_receipt)
+    monkeypatch.setattr(document_template_operations, "run_archive_template_create", lost_receipt)
     retry_data = {
         "review_id": second["review_id"],
         "proposal_version": second["proposal"]["version"],

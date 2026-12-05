@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.fastapi_routes import register_all_routes
 from app.fastapi_routes.registry import RouteMount, RouteRegistry, detect_app_route_conflicts
-from app.legacy.routes.openapi_route_compat import iter_effective_routes
+from app.http.route_inventory import iter_effective_routes
 
 
 @pytest.fixture
@@ -154,7 +154,8 @@ def test_registry_preserves_root_slash_under_mount_prefix():
         assert client.get("/api").json() == "plain"
 
 
-def test_deferred_diagnostics_run_after_spa_reorder(monkeypatch, caplog):
+@pytest.mark.parametrize(("skip_legacy", "expected"), [("0", "full"), ("1", "essential")])
+def test_deferred_diagnostics_run_after_spa_reorder(monkeypatch, caplog, skip_legacy, expected):
     import app.fastapi_routes as routes
     from app.fastapi_routes.spa_fallback import register_spa_history_fallback
 
@@ -172,11 +173,14 @@ def test_deferred_diagnostics_run_after_spa_reorder(monkeypatch, caplog):
         "register_neuro_routes",
         "register_neuro_migration_routes",
         "register_lan_routes",
-        "register_essential_compat_routes",
-        "register_legacy_compat_routes",
     ):
         monkeypatch.setattr(routes, stage, lambda app: None)
+    selected = []
+    monkeypatch.setenv("XCAGI_SKIP_LEGACY_COMPAT_ROUTES", skip_legacy)
+    monkeypatch.setattr(routes, "register_essential_compat_routes", lambda app: selected.append("essential"))
+    monkeypatch.setattr(routes, "register_legacy_compat_routes", lambda app: selected.append("full"))
     routes.register_deferred_routes(application)
+    assert selected == [expected]
     assert "Route shadow:" not in caplog.text
     with TestClient(application) as client:
         assert client.get("/api/late").json() == {"ok": True}

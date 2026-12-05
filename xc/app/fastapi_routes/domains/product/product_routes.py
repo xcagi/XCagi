@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.fastapi_routes.tools_execute import _capability_http_receipt
+from app.fastapi_routes.xcagi_compat_product_actions import submit_product_action
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import (
@@ -32,28 +33,9 @@ def _svc():
     return get_products_service()
 
 
-def _products_agent_user_id(request: Request, payload: dict[str, Any]) -> str:
-    from app.fastapi_routes.tools_execute import user_id_from_tool_request
-
-    return user_id_from_tool_request(request, payload)
-
-
-def _run_products_agent(
-    *, request: Request, action: str, params: dict[str, Any], route_path: str
-) -> dict[str, Any]:
-    from app.fastapi_routes.tools_execute import run_tools_execute_agent
-
-    payload, _ = run_tools_execute_agent(
-        request=request,
-        body={"tool_id": "products", "action": action, "params": dict(params)},
-        route_path=route_path,
-    )
-    return payload
-
-
 @router.delete("/api/products/{product_id}")
 def products_delete(request: Request, product_id: int):
-    result = _run_products_agent(
+    result, _ = submit_product_action(
         request=request,
         action="delete",
         params={"id": product_id},
@@ -101,7 +83,7 @@ async def products_import_price_list_template(
     except RECOVERABLE_ERRORS:
         logger.exception("price list template staging failed")
         return JSONResponse({"success": False, "message": "模板输入保存失败"}, status_code=500)
-    result = _run_products_agent(
+    result, _ = submit_product_action(
         request=request,
         action="import_price_list_template",
         params=params,
@@ -164,7 +146,7 @@ def products_batch(request: Request, body: dict = Body(default_factory=dict)):
         return JSONResponse(
             {"success": False, "message": "products 必须为非空数组"}, status_code=400
         )
-    result = _run_products_agent(
+    result, _ = submit_product_action(
         request=request,
         action="batch_create",
         params={"products": products},
@@ -173,35 +155,15 @@ def products_batch(request: Request, body: dict = Body(default_factory=dict)):
     return JSONResponse(*_capability_http_receipt(result))
 
 
+@router.patch("/api/products/{product_id}", name="products_patch")
+@router.put("/api/products/{product_id}", name="products_put")
 @router.post("/api/products/{product_id}")
 def products_update_post(
     request: Request,
     product_id: int,
     body: dict = Body(default_factory=dict),
 ):
-    result = _run_products_agent(
-        request=request,
-        action="update",
-        params={"id": product_id, **dict(body or {})},
-        route_path="/api/products/{product_id}",
-    )
-    return JSONResponse(*_capability_http_receipt(result))
-
-
-@router.put("/api/products/{product_id}")
-def products_put(request: Request, product_id: int, body: dict = Body(default_factory=dict)):
-    result = _run_products_agent(
-        request=request,
-        action="update",
-        params={"id": product_id, **dict(body or {})},
-        route_path="/api/products/{product_id}",
-    )
-    return JSONResponse(*_capability_http_receipt(result))
-
-
-@router.patch("/api/products/{product_id}")
-def products_patch(request: Request, product_id: int, body: dict = Body(default_factory=dict)):
-    result = _run_products_agent(
+    result, _ = submit_product_action(
         request=request,
         action="update",
         params={"id": product_id, **dict(body or {})},

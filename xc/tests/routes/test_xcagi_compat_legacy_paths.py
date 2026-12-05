@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.legacy.routes.openapi_route_compat import iter_effective_routes
+from app.http.route_inventory import iter_effective_routes
 from app.legacy.routes.xcagi_compat import router
 
 

@@ -649,18 +649,18 @@ def test_attendance_refusal_retains_model_audit_and_unknown_calls(
 
 
 def test_unknown_template_commit_receipt_cannot_replay_intake(intake_store, monkeypatch):
-    from app.legacy.routes import document_templates_compat
+    from app.application import document_template_operations
 
     store = intake_store
     data, _, _ = prepare(store)
-    actual = document_templates_compat.run_archive_template_create
+    actual = document_template_operations.run_archive_template_create
 
     def lost_receipt(payload):
         result, code = actual(payload)
         assert result["success"] and code == 200
         raise RuntimeError("synthetic receipt loss")
 
-    monkeypatch.setattr(document_templates_compat, "run_archive_template_create", lost_receipt)
+    monkeypatch.setattr(document_template_operations, "run_archive_template_create", lost_receipt)
     client = TestClient(store.client.app, raise_server_exceptions=False)
     client.cookies.update(store.client.cookies)
     assert client.post(f"{BASE}/save", data=data).status_code == 500

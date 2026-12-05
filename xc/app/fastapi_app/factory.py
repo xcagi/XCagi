@@ -223,7 +223,7 @@ def _create_fastapi_app(
     # registered. Runtime slash aliases stay available, while duplicate schema
     # entries are hidden and every documented operation receives complete
     # tags, description and a 2xx response schema.
-    from app.legacy.routes.openapi_route_compat import hide_trailing_slash_openapi_duplicates
+    from app.http.route_inventory import hide_trailing_slash_openapi_duplicates
 
     hide_trailing_slash_openapi_duplicates(app)
     install_openapi_enrichment(app)

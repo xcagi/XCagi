@@ -35,7 +35,7 @@ DOMAIN_TO_DIR: dict[str, str] = {
     "static": "app/fastapi_routes/domains/static/",
     "system": "app/fastapi_routes/domains/system/",
     "template": "app/fastapi_routes/domains/template/",
-    "workflow": "app/fastapi_routes/domains/workflow/",
+    "workflow": "app/fastapi_routes/",
     "db": "app/fastapi_routes/domains/db/",
 }
 
@@ -107,7 +107,7 @@ LEGACY_ROUTE_REGISTRY: tuple[LegacyRoute, ...] = (
     _doc("static", "app.fastapi_routes.domains.static.static_routes", "静态资源"),
     _doc("system", "app.fastapi_routes.domains.system.system_routes", "系统/管理"),
     _doc("template", "app.fastapi_routes.domains.template.template_routes", "模板"),
-    _doc("workflow", "app.fastapi_routes.domains.workflow.workflow_routes", "工作流/审批"),
+    _doc("workflow", "app.fastapi_routes.approval", "审批请求、审批流与工具规则"),
     _doc("db", "app.fastapi_routes.domains.db.db_base", "DB 查询/写入（base 入口）"),
 )
 

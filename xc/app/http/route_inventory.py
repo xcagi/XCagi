@@ -212,16 +212,3 @@ def hide_trailing_slash_openapi_duplicates(app: FastAPI) -> int:
         app.openapi_schema = None
         logger.debug("Hid %s trailing-slash route(s) from OpenAPI schema", hidden)
     return hidden
-
-
-def include_router_with_slash_compat(
-    app: FastAPI,
-    router: Any,
-    *,
-    hide_slash_in_schema: bool = True,
-    **kwargs: Any,
-) -> None:
-    """``include_router`` 并在挂载后自动隐藏尾斜杠重复项的 schema。"""
-    app.include_router(router, **kwargs)
-    if hide_slash_in_schema:
-        hide_trailing_slash_openapi_duplicates(app)

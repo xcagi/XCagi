@@ -17,7 +17,7 @@ from app.fastapi_routes.domains.customer import customer_routes
 from app.fastapi_routes.domains.product import product_routes
 from app.infrastructure.auth import business_scope_gate
 from app.legacy.routes import legacy_compat
-from app.legacy.routes.openapi_route_compat import iter_effective_routes
+from app.http.route_inventory import iter_effective_routes
 from app.legacy.routes.product import compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -67,7 +67,9 @@ def test_product_paths_mount_once_and_dispatch_without_a_second_api(
         "filename": exported.name,
     }
     monkeypatch.setattr(product_routes, "_svc", lambda: service)
-    monkeypatch.setattr(product_routes, "_run_products_agent", lambda **_kwargs: {"success": True})
+    monkeypatch.setattr(
+        product_routes, "submit_product_action", lambda **_kwargs: ({"success": True}, 200)
+    )
     monkeypatch.setattr("app.utils.path_io.path_utils.get_data_dir", lambda: str(tmp_path))
     monkeypatch.setattr(
         "app.infrastructure.auth.db_token.verify_db_read_token_header", lambda _r: None

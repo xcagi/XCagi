@@ -371,35 +371,11 @@ def update_template(template_id: int, data: dict[str, Any] = Body(default_factor
 
 
 def delete_template(template_id: int):
-    try:
-        from app.db.session import get_db
-        from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
+    from app.application.document_template_operations import deactivate_template_row
 
-        tenant_sql, tenant_bind = templates_tenant_where_sql()
-        with get_db() as db:
-            result = db.execute(
-                text(f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql})"),
-                {"id": template_id, **tenant_bind},
-            )
-            if not result.fetchone():
-                return JSONResponse({"success": False, "message": "模板不存在"}, status_code=404)
-            db.execute(
-                text(
-                    f"UPDATE templates SET is_active = 0, updated_at = :updated_at "
-                    f"WHERE id = :id AND ({tenant_sql})"
-                ),
-                {"id": template_id, "updated_at": datetime.now(), **tenant_bind},
-            )
-            db.execute(
-                text(
-                    """
-                    INSERT INTO template_usage_log (template_id, action, result)
-                    VALUES (:template_id, 'delete', :result)
-                """
-                ),
-                {"template_id": template_id, "result": "删除模板"},
-            )
-            db.commit()
+    try:
+        if not deactivate_template_row(template_id, allow_unassigned=True, log_usage=True):
+            return JSONResponse({"success": False, "message": "模板不存在"}, status_code=404)
         return JSONResponse({"success": True, "message": "模板删除成功"})
     except RECOVERABLE_ERRORS:
         logger.exception("删除模板失败")

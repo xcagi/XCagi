@@ -358,7 +358,9 @@ def test_actual_retry_resume_and_background_recovery_refuse_unverified_interrupt
     with pytest.raises(ValueError, match="人工核对"):
         runner.resume_run(paused_expected.run_id, requested_by=paused_expected.user_id)
     with pytest.raises(ValueError, match="人工核对"):
-        runner.stage_resume_run(paused_expected.run_id, requested_by=paused_expected.user_id)
+        runner.resume_run(
+            paused_expected.run_id, requested_by=paused_expected.user_id, execution_queue=object()
+        )
     assert attempts == []
     assert repo.get(expected.run_id).final_output["receipt"] == expected.final_output["receipt"]
 

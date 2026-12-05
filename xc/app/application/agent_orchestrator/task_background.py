@@ -155,6 +155,20 @@ class BackgroundTaskExecutionMixin:
         }
         run.add_event("task.queued", "已补充信息，任务等待继续执行")
         if queue is not None:
+            from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+            from app.application.agent_orchestrator.task_execution_repository import (
+                InMemoryTaskExecutionRepository,
+            )
+
+            if isinstance(self._repo, InMemoryAgentRunRepository):
+                if (
+                    parent_snapshot is not None
+                    or not isinstance(queue, InMemoryTaskExecutionRepository)
+                    or not self._repo.save_if_unchanged(run, previous, queue=queue)
+                ):
+                    return None
+                return self._repo.get(run_id)
+
             from app.application.agent_orchestrator.run_sql_repository import (
                 SQLAlchemyAgentRunRepository,
             )
@@ -258,61 +272,6 @@ class BackgroundTaskExecutionMixin:
             approval_claims=approval_claims,
         )
         return cast("AgentRun | None", self._repo.save(run))
-
-    def stage_resume_run(
-        self,
-        run_id: str,
-        *,
-        requested_by: str = "",
-        runtime_context: dict[str, Any] | None = None,
-        authenticated_binding: dict[str, Any] | None = None,
-        authenticated_actor_binding: dict[str, Any] | None = None,
-    ) -> AgentRun | None:
-        run = self._repo.get(run_id)
-        if run is None or run.status != "paused":
-            return cast("AgentRun | None", run)
-        if requires_retry_reconciliation(run):
-            raise ValueError("任务执行结果尚需人工核对，不能恢复执行")
-        from app.application.agent_orchestrator.session_renewal import (
-            renew_approval_session,
-        )
-
-        renew_approval_session(
-            run,
-            principal_id=requested_by,
-            authenticated_binding=authenticated_binding,
-            authenticated_actor_binding=authenticated_actor_binding,
-            operation="resume",
-        )
-        control = run.metadata.get("control")
-        resume_status = str(control.get("resume_status") or "") if isinstance(control, dict) else ""
-        context = merge_runtime_context(run, runtime_context)
-        command = self._repo.request_task_control(run_id, "resume", requested_by=requested_by)
-        run.metadata["runtime_context"] = context
-        run.metadata["control"] = {
-            "state": "queued",
-            "requested_by": requested_by,
-            "command_id": command.command_id,
-        }
-        needs_approval = resume_status == "waiting_user" or any(
-            step.status == "waiting_user" for step in run.steps
-        )
-        run.status = "waiting_user" if needs_approval else "queued"
-        if run.status == "queued":
-            run.metadata["dispatch"] = {
-                "state": "queued",
-                "approved_step_id": "",
-                "requested_by": requested_by,
-                "queued_at": utc_now_iso(),
-            }
-        run.add_event(
-            "run.resumed",
-            "Agent run 已恢复并等待后台执行",
-            {"requested_by": requested_by, "command_id": command.command_id},
-        )
-        stored = self._repo.save(run)
-        self._repo.mark_task_control(command.command_id, "applied", applied_at=utc_now_iso())
-        return cast("AgentRun | None", stored)
 
     def execute_dispatched_run(
         self,

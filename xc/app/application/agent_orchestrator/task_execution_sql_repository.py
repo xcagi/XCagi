@@ -6,8 +6,7 @@ import random
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -19,6 +18,7 @@ from app.application.agent_orchestrator.task_execution_models import (
     _approval_timeout_run,
     _deadline,
     _same_execution_run,
+    approval_deadline_elapsed,
 )
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.adapters import (
@@ -29,8 +29,19 @@ from app.domain.task_lifecycle.adapters import (
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+if TYPE_CHECKING:
+    from app.db.models.agent import AgentTaskExecutionRecord
 
-def expire_sql_approvals(db: Session, book: Any, current: str, *, timeout_seconds: float) -> None:
+
+def expire_sql_approvals(
+    db: Session,
+    book: Any,
+    current: str,
+    *,
+    timeout_seconds: float,
+    candidate: AgentTaskExecutionRecord | None = None,
+) -> bool:
+    """Settle elapsed approvals, or fence a late decision if a concurrent write wins."""
     from sqlalchemy import inspect
 
     from app.application.agent_orchestrator.run_record_mapping import _record_to_run
@@ -40,12 +51,16 @@ def expire_sql_approvals(db: Session, book: Any, current: str, *, timeout_second
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import remember
 
-    moment = datetime.fromisoformat(current.replace("Z", "+00:00"))
     has_runs: bool | None = None
+    elapsed = False
     rows = (
-        db.query(AgentTaskExecutionRecord)
-        .filter(AgentTaskExecutionRecord.state.in_(tuple(APPROVAL_STATES)))
-        .all()
+        [candidate]
+        if candidate is not None
+        else (
+            db.query(AgentTaskExecutionRecord)
+            .filter(AgentTaskExecutionRecord.state.in_(tuple(APPROVAL_STATES)))
+            .all()
+        )
     )
     connection = db.connection()
     if connection.dialect.name == "sqlite" and not getattr(
@@ -58,11 +73,9 @@ def expire_sql_approvals(db: Session, book: Any, current: str, *, timeout_second
     for record in rows:
         body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
         started = str(body.get("approval_requested_at") or record.updated_at or "")
-        if not started:
+        if not approval_deadline_elapsed(started, current, timeout_seconds):
             continue
-        age = (moment - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
-        if age < timeout_seconds:
-            continue
+        elapsed = True
         # Xiaox parents park on delegated receipts, clarification or a
         # paused turn. Their child approval owns the human deadline. Read
         # the original run so rows persisted before this fix are safe too.
@@ -128,6 +141,8 @@ def expire_sql_approvals(db: Session, book: Any, current: str, *, timeout_second
                 actor="",
             )
             book.put("agent", str(record.tenant_id or ""), str(record.run_id), body)
+
+    return elapsed
 
 
 class SQLAlchemyTaskExecutionRepository:
@@ -636,12 +651,12 @@ class SQLAlchemyTaskExecutionRepository:
             from app.db.models.agent import AgentTaskExecutionRecord
             from app.domain.task_lifecycle.adapters import execution_transition_allowed
 
-            existing = (
-                db.query(AgentTaskExecutionRecord)
-                .filter(AgentTaskExecutionRecord.run_id == str(run_id or ""))
-                .with_for_update()
-                .one_or_none()
-            )
+            query = db.query(AgentTaskExecutionRecord).filter_by(run_id=str(run_id or ""))
+            # Approval expiry locks run before queue. The conditional transition
+            # below fences the approval decision against concurrent queue changes.
+            if approval_actor is None:
+                query = query.with_for_update()
+            existing = query.one_or_none()
             from app.domain.task_lifecycle.control import (
                 SessionBook,
                 TaskLifecycleError,
@@ -668,6 +683,8 @@ class SQLAlchemyTaskExecutionRepository:
                     return None
                 if not approval_actor_allowed(body, approval_actor):
                     raise TaskLifecycleError("无权审批该任务")
+                if self.expire_approval_if_due_in_session(db, existing, book, now):
+                    return None
             requested = canonical_execution_state(state)
             if not execution_transition_allowed(str(existing.state), requested):
                 return None
@@ -853,6 +870,23 @@ class SQLAlchemyTaskExecutionRepository:
             record = db.get(AgentTaskExecutionRecord, str(run_id or ""))
             tenant = str(record.tenant_id or "") if record is not None else ""
             return SessionBook(db).get("agent", tenant, str(run_id or ""))
+
+    def expire_approval_if_due_in_session(
+        self, db: Session, record: AgentTaskExecutionRecord | None, book: Any, current: str
+    ) -> bool:
+        if record is None:
+            return False
+        if record.state in APPROVAL_STATES:
+            return expire_sql_approvals(
+                db, book, current, timeout_seconds=self._approval_timeout_seconds, candidate=record
+            )
+        # Older suspended runs may still carry a review window. Keep their
+        # existing pause or block, while refusing an overdue approval.
+        if record.state in {"paused", "blocked"}:
+            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
+            started = str(body.get("approval_requested_at") or record.updated_at or "")
+            return approval_deadline_elapsed(started, current, self._approval_timeout_seconds)
+        return False
 
     def _expire_approvals(self, db: Session, book: Any, current: str) -> None:
         expire_sql_approvals(db, book, current, timeout_seconds=self._approval_timeout_seconds)

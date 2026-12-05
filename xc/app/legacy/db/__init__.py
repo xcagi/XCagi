@@ -1,1 +1,0 @@
-"""Legacy database compatibility helpers."""

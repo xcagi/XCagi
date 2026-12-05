@@ -937,7 +937,7 @@ def test_capabilities_import_without_importing_public_adapter():
             "[importlib.import_module(prefix+'market_llm.'+name) for name in "
             "('protocols','authentication','catalog','multimodal','responses','routing',"
             "'completions','streaming','account_queries')]; "
-            "importlib.import_module('app.legacy.market_llm.openai_compat'); assert 'app.domain.shared_services.conversation.modstore_adapter' not in sys.modules",
+            "assert 'app.domain.shared_services.conversation.modstore_adapter' not in sys.modules",
         ],
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True,

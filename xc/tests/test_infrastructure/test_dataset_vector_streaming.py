@@ -11,7 +11,7 @@ from app.infrastructure.rag.dataset_vector_index import (
     _row_to_chunk,
 )
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
-from app.utils.vector_similarity import cosine_similarity
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 
 def chunks(count, dimensions=64):

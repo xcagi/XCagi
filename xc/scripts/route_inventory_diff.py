@@ -36,7 +36,7 @@ def _norm_path(p: str) -> str:
 
 
 def _fastapi_route_pairs(app) -> set[tuple[str, str]]:
-    from app.legacy.routes.openapi_route_compat import iter_effective_routes
+    from app.http.route_inventory import iter_effective_routes
     from app.utils.openapi_path import normalize_path_template
 
     return {

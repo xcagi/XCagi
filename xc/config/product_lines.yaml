@@ -61,7 +61,7 @@ lines:
     priority: P1
     role: 商业化线
     paths:
-      - 成都修茈科技有限公司/
+      - 成都修茈科技有限公司/MODstore_deploy/
     capability_domains:
       - mods
       - pay

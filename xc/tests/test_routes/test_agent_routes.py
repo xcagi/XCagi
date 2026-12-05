@@ -1527,6 +1527,98 @@ def test_get_agent_run_returns_404_for_missing_run() -> None:
     assert events_response.json()["success"] is False
 
 
+@pytest.mark.parametrize("durable", [True, False])
+def test_auto_admitted_http_task_and_queue_are_atomic(tmp_path, durable):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    engine = None
+    if durable:
+        engine = create_engine(f"sqlite:///{tmp_path / 'auto-task.db'}")
+        factory = sessionmaker(bind=engine)
+        runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+        set_agent_run_repository_for_tests(runs)
+        set_task_execution_repository_for_tests(queue)
+    else:
+        runs = get_agent_run_repository()
+        queue = get_task_execution_repository()
+    body = {
+        "task_id": "read-orders",
+        "tool_id": "products",
+        "action": "query",
+        "params": {"keyword": "5003"},
+        "runtime_context": {"chat_approval_mode": "auto"},
+    }
+    client = _client()
+    write = "enqueue_in_session" if durable else "enqueue"
+    enqueue = getattr(queue, write)
+
+    def interrupt(*args, **kwargs):
+        enqueue(*args, **kwargs)
+        if durable:
+            args[0].flush()
+        raise OSError("queue write interrupted")
+
+    try:
+        with patch.object(queue, write, interrupt):
+            failed = client.post("/api/agent/tasks", json=body)
+        assert failed.status_code == 500, failed.text
+        assert runs.list_recent(user_id="u1") == []
+        assert runs.get_task(user_id="u1", task_id="read-orders", tenant_id="") is None
+        assert queue.claim("unused", lease_seconds=30) is None
+
+        accepted = client.post("/api/agent/tasks", json=body)
+        assert accepted.status_code == 202, accepted.text
+        run_id = accepted.json()["data"]["run_id"]
+        replay = client.post("/api/agent/tasks", json=body)
+        assert replay.json()["deduplicated"] and replay.json()["data"]["run_id"] == run_id
+        claim = queue.claim("auto-worker", lease_seconds=30)
+        assert claim is not None and claim.run_id == run_id
+        assert queue.claim("other-worker", lease_seconds=30) is None
+
+        manual = client.post(
+            "/api/agent/tasks", json={**body, "task_id": "manual", "runtime_context": {}}
+        )
+        assert manual.status_code == 202 and manual.json()["data"]["status"] == "waiting_user"
+        assert queue.claim("manual-worker", lease_seconds=30) is None
+
+        # A pre-migration queued run has no worker receipt. Replaying the HTTP
+        # submission must keep its identity and ask to reconcile the old work.
+        from app.application.agent_orchestrator.unified_task import create_unified_task
+        from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
+
+        legacy_context = authenticated_runtime_context(
+            body["runtime_context"], AgentPrincipal(user_id="u1")
+        )
+        historical = create_unified_task(
+            orchestrator=AgentOrchestrator(),
+            user_id="u1",
+            task_id="old-auto-task",
+            title="",
+            message="",
+            tool_id=body["tool_id"],
+            action=body["action"],
+            params=body["params"],
+            runtime_context=legacy_context,
+        ).run
+        original = runs.get(historical.run_id).to_dict()
+        old = client.post("/api/agent/tasks", json={**body, "task_id": "old-auto-task"})
+        assert old.status_code == 409, old.text
+        assert old.json()["run_id"] == historical.run_id
+        assert old.json()["reconciliation_required"] is True
+        assert runs.get(historical.run_id).to_dict() == original
+        assert queue.get(historical.run_id) is None
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
 def test_unified_task_requires_approval_and_deduplicates_execution(
     local_tools, trusted_actor, monkeypatch
 ) -> None:
@@ -2198,7 +2290,7 @@ def test_task_control_command_survives_process_local_control_reset() -> None:
     assert persisted.status == "paused"
 
 
-def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
+def _start_clarification_run():
     from app.application.workflow.clarification_node import build_clarify_node
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
@@ -2224,7 +2316,11 @@ def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
             ),
         ],
     )
-    run = AgentOrchestrator().start_run_from_plan(user_id="u1", message="新增产品", plan=plan)
+    return AgentOrchestrator().start_run_from_plan(user_id="u1", message="新增产品", plan=plan)
+
+
+def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
+    run = _start_clarification_run()
     step_id = run.steps[0].step_id
     url = f"/api/agent/runs/{run.run_id}/clarification"
     original = get_agent_run_repository().get(run.run_id).to_dict()
@@ -2252,6 +2348,77 @@ def test_clarification_answer_is_bound_validated_and_does_not_approve_write():
     assert resumed.status == "waiting_user"
     repeated = _client().post(url, json={"step_id": step_id, "parameters": {"unit_name": "客户乙"}})
     assert repeated.status_code == 400
+
+
+@pytest.mark.parametrize("durable", [True, False])
+@pytest.mark.parametrize("prior_execution", [False, True])
+def test_clarification_answer_rolls_back_with_queue_and_retries_on_original_run(
+    tmp_path, durable, prior_execution
+):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    engine = None
+    if durable:
+        engine = create_engine(f"sqlite:///{tmp_path / 'clarification.db'}")
+        factory = sessionmaker(bind=engine)
+        runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+        set_agent_run_repository_for_tests(runs)
+        set_task_execution_repository_for_tests(queue)
+    else:
+        runs = get_agent_run_repository()
+        queue = get_task_execution_repository()
+    try:
+        run = _start_clarification_run()
+        original = runs.get(run.run_id).to_dict()
+        url = f"/api/agent/runs/{run.run_id}/clarification"
+        answer = {"step_id": run.steps[0].step_id, "parameters": {"unit_name": "客户甲"}}
+        client = _client()
+        if prior_execution:
+            queue.enqueue(run, requested_by="u1")
+            claim = queue.claim("prior-worker", lease_seconds=60)
+            assert claim is not None
+            assert client.post(url, json=answer).status_code == 409
+            assert runs.get(run.run_id).to_dict() == original
+            queue.finish(
+                run.run_id, "prior-worker", "waiting_input", execution_count=claim.execution_count
+            )
+        prior_row = queue.get(run.run_id)
+        prior_history = queue.lifecycle(run.run_id)
+        write = "enqueue_in_session" if durable else "enqueue"
+        enqueue = getattr(queue, write)
+
+        def interrupt_after_write(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            if durable:
+                args[0].flush()
+            raise OSError("queue write interrupted")
+
+        with patch.object(queue, write, interrupt_after_write):
+            assert client.post(url, json=answer).status_code == 500
+        assert runs.get(run.run_id).to_dict() == original
+        assert queue.get(run.run_id) == prior_row
+        assert queue.lifecycle(run.run_id) == prior_history
+
+        assert client.post(url, json=answer).status_code == 202
+        assert runs.get(run.run_id).steps[1].params == {"unit_name": "客户甲"}
+        claim = queue.claim("clarification-worker", lease_seconds=30)
+        assert (
+            claim is not None
+            and claim.run_id == run.run_id
+            and claim.execution_count == 1 + int(prior_execution)
+        )
+        assert client.post(url, json=answer).status_code == 400
+        assert queue.claim("duplicate-worker", lease_seconds=30) is None
+    finally:
+        if engine is not None:
+            engine.dispose()
 
 
 def test_exported_spreadsheet_download_checks_owner_and_file_content(

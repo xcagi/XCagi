@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fastapi import APIRouter, FastAPI, WebSocket
 
-from app.legacy.routes.openapi_route_compat import (
+from app.http.route_inventory import (
     iter_effective_routes,
     remove_superseded_host_aliases,
 )

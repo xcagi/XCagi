@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any, Protocol, cast
 
 from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
@@ -136,22 +137,50 @@ class InMemoryAgentRunRepository:
         self, run: AgentRun, *, initial_only: bool = True, queue: Any = None
     ) -> tuple[AgentRun, bool]:
         """Publish once; False admits an exact attempt/child under its existing task."""
-        with self._lock:
-            if not initial_only:
-                current = self._runs.get(run.run_id)
-                return (
-                    (copy.deepcopy(current), False)
-                    if current is not None
-                    else (self._save(run), True)
-                )
+        if queue is not None:
+            from app.application.agent_orchestrator.task_execution_repository import (
+                InMemoryTaskExecutionRepository,
+            )
+
+            if not isinstance(queue, InMemoryTaskExecutionRepository) or run.status != "queued":
+                raise ValueError("首次派发需要匹配的任务队列和已准入的原任务")
+        # Expiry also takes the queue lock before consulting the run ledger.
+        with queue._lock if queue is not None else nullcontext(), self._lock:
             key = self._task_key(tenant_id_of_run(run), run.user_id, task_id_of_run(run))
             task = self._tasks.get(key)
-            if task is not None:
+            if initial_only and task is not None:
                 current = self._runs.get(task.active_run_id)
                 if current is None:
                     raise ValueError("任务账本缺少执行记录")
                 return copy.deepcopy(current), False
-            return self._save(run), True
+            current = self._runs.get(run.run_id)
+            if current is not None and (not initial_only or queue is not None):
+                return copy.deepcopy(current), False
+            if queue is None:
+                return self._save(run), True
+            return self._publish_queued(run, queue, previous=None), True
+
+    def _publish_queued(self, run: AgentRun, queue: Any, *, previous: AgentRun | None) -> AgentRun:
+        # The caller holds the queue lock before the run lock, matching queue expiry.
+        key = self._task_key(tenant_id_of_run(run), run.user_id, task_id_of_run(run))
+        task = copy.deepcopy(self._tasks.get(key))
+        with queue.staged_execution(run, initial=previous is None):
+            try:
+                return self._save(
+                    run,
+                    allow_planning_replacement=previous is not None,
+                    require_requested_status=previous is not None,
+                )
+            except BaseException:
+                if previous is None:
+                    self._runs.pop(run.run_id, None)
+                else:
+                    self._runs[run.run_id] = previous
+                if task is None:
+                    self._tasks.pop(key, None)
+                else:
+                    self._tasks[key] = task
+                raise
 
     def save(self, run: AgentRun) -> AgentRun:
         return self._save(run)
@@ -238,8 +267,15 @@ class InMemoryAgentRunRepository:
             run, previous
         )
 
-    def _save_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
-        with self._lock:
+    def _save_if_unchanged(
+        self,
+        run: AgentRun,
+        previous: AgentRun,
+        *,
+        queue: Any = None,
+        resume_command: TaskControlCommand | None = None,
+    ) -> bool:
+        with queue._lock if queue is not None else nullcontext(), self._lock:
             current = self._runs.get(previous.run_id)
             if (
                 run.run_id != previous.run_id
@@ -247,14 +283,42 @@ class InMemoryAgentRunRepository:
                 or current.to_dict() != previous.to_dict()
             ):
                 return False
+            if resume_command is not None:
+                current_command = self.latest_task_control(run.run_id)
+                if (
+                    current_command
+                    and current_command.status == "requested"
+                    and current_command.action in {"pause", "cancel"}
+                ):
+                    raise LegacyTransitionError("原任务有待生效的暂停或取消指令")
             try:
-                self._save(run, allow_planning_replacement=True, require_requested_status=True)
+                if queue is None:
+                    self._save(run, allow_planning_replacement=True, require_requested_status=True)
+                else:
+                    self._publish_queued(run, queue, previous=current)
             except LegacyTransitionError:
+                if resume_command is not None:
+                    raise
                 return False
+            if resume_command is not None:
+                if current_command and current_command.status == "requested":
+                    self.mark_task_control(
+                        current_command.command_id,
+                        "superseded",
+                        applied_at=resume_command.applied_at,
+                    )
+                self._commands[resume_command.command_id] = resume_command
             return True
 
-    def save_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
-        return self._save_if_unchanged(run, previous)
+    def save_if_unchanged(
+        self,
+        run: AgentRun,
+        previous: AgentRun,
+        *,
+        queue: Any = None,
+        resume_command: TaskControlCommand | None = None,
+    ) -> bool:
+        return self._save_if_unchanged(run, previous, queue=queue, resume_command=resume_command)
 
     def commit_plan_revision(
         self,
@@ -527,6 +591,7 @@ class InMemoryAgentRunRepository:
     @staticmethod
     def _task_key(tenant_id: str, user_id: str, task_id: str) -> tuple[str, str, str]:
         return str(tenant_id or ""), str(user_id or ""), str(task_id or "")
+
 
 _agent_run_repository: AgentRunRepository | None = None
 _agent_run_repository_status: dict[str, str | bool] = {

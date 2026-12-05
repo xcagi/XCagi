@@ -5,6 +5,19 @@ from app.application.agent_orchestrator.run_models import AgentRun
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
+def _continuation(orchestrator, method):
+    if method != "queued_resume":
+        return getattr(orchestrator, method)
+    from functools import partial
+
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    queue = InMemoryTaskExecutionRepository(run_repository=orchestrator._repo)
+    return partial(orchestrator.resume_run, execution_queue=queue)
+
+
 @pytest.mark.parametrize("revision", [0, 7])
 def test_tool_runtime_preserves_authenticated_conversation_revision(trusted_actor, revision):
     from app.application.agent_runtime.gateway import _trusted_context
@@ -49,7 +62,7 @@ def test_revoked_actor_cannot_forward_conversation_revision(trusted_actor):
 
 @pytest.mark.parametrize(
     "method,status",
-    [("resume_run", "paused"), ("stage_resume_run", "paused"), ("retry_run", "failed")],
+    [("resume_run", "paused"), ("queued_resume", "paused"), ("retry_run", "failed")],
 )
 def test_continuation_rejects_tenant_change_before_state_or_command_writes(method, status):
     repository = InMemoryAgentRunRepository()
@@ -59,7 +72,7 @@ def test_continuation_rejects_tenant_change_before_state_or_command_writes(metho
     before = repository.get(run.run_id).to_dict()
     orchestrator = AgentOrchestrator(repository=repository)
     with pytest.raises(ValueError, match="租户"):
-        getattr(orchestrator, method)(run.run_id, runtime_context={"tenant_id": "2"})
+        _continuation(orchestrator, method)(run.run_id, runtime_context={"tenant_id": "2"})
     assert repository.get(run.run_id).to_dict() == before
     assert repository.latest_task_control(run.run_id) is None
     assert len(repository.list_recent()) == 1
@@ -69,7 +82,7 @@ def test_continuation_rejects_tenant_change_before_state_or_command_writes(metho
     "method,status",
     [
         ("resume_run", "paused"),
-        ("stage_resume_run", "paused"),
+        ("queued_resume", "paused"),
         ("retry_run", "failed"),
     ],
 )
@@ -98,7 +111,7 @@ def test_continuation_cannot_replace_or_invent_history_identity(
     repository.save(run)
     before = repository.get(run.run_id).to_dict()
     with pytest.raises(ValueError, match="会话"):
-        getattr(AgentOrchestrator(repository=repository), method)(
+        _continuation(AgentOrchestrator(repository=repository), method)(
             run.run_id,
             runtime_context={key: replacement},
         )
@@ -143,7 +156,7 @@ def test_internal_retry_cannot_replay_unreconciled_work(monkeypatch, metadata):
     assert len(repository.list_recent()) == 1
 
 
-@pytest.mark.parametrize("method", ["resume_run", "stage_resume_run"])
+@pytest.mark.parametrize("method", ["resume_run", "queued_resume"])
 def test_paused_unreconciled_run_cannot_resume(monkeypatch, method):
     from unittest.mock import Mock
 
@@ -156,7 +169,7 @@ def test_paused_unreconciled_run_cannot_resume(monkeypatch, method):
     execute = Mock()
     monkeypatch.setattr(orchestrator, "_execute_with_durable_lease", execute)
     with pytest.raises(ValueError, match="核对"):
-        getattr(orchestrator, method)(run.run_id, requested_by="owner")
+        _continuation(orchestrator, method)(run.run_id, requested_by="owner")
     execute.assert_not_called()
     assert repository.get(run.run_id).to_dict() == before
     assert repository.latest_task_control(run.run_id) is None

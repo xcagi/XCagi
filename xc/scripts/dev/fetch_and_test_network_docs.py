@@ -57,7 +57,7 @@ def main() -> int:
         print(f"{'ok' if ok else 'FAIL'} {name}")
 
     from app.application.shipment_excel_elt_app_service import preview_shipment_excel_elt
-    from app.legacy.routes.document_templates_compat import run_archive_template_analyze
+    from app.application.document_template_operations import run_archive_template_analyze
 
     rows = []
     for path in sorted(FIXTURE_DIR.glob("net_*.xlsx")):

@@ -100,7 +100,7 @@ globals().update(
     }
 )
 
-_m = importlib.import_module("app.application.planner_compat.protocols")
+_m = importlib.import_module("app.application.ai_chat.compat.protocols")
 globals().update(
     {
         k: getattr(_m, k)

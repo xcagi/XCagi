@@ -12,6 +12,7 @@
 import logging
 from typing import Any, cast
 
+from app.di.registry import get_service_registry
 from app.domain.shared_services.capability_proposal_recorder import record_capability_proposal
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -389,11 +390,9 @@ class IntentConfirmationService(NeuroEventPublisherMixin):
         merged.update(new_slots)
 
         if "unit_name" in merged:
-            from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit
-
-            resolved = resolve_purchase_unit(merged["unit_name"])
-            if resolved:
-                merged["unit_name"] = resolved.unit_name
+            resolved_name = get_service_registry().resolve_purchase_unit_name(merged["unit_name"])
+            if resolved_name is not None:
+                merged["unit_name"] = resolved_name
 
         return cast("dict[str, Any]", merged)
 

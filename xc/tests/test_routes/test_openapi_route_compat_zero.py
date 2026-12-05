@@ -1,16 +1,12 @@
-"""Tests for app.legacy.routes.openapi_route_compat."""
+"""Tests for app.http.route_inventory."""
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import MagicMock, patch
 
-import pytest
 from fastapi import FastAPI
 
-from app.legacy.routes.openapi_route_compat import (
+from app.http.route_inventory import (
     hide_trailing_slash_openapi_duplicates,
-    include_router_with_slash_compat,
     iter_effective_routes,
     remove_superseded_host_aliases,
 )
@@ -64,39 +60,6 @@ class TestHideTrailingSlashOpenapiDuplicates:
         result = hide_trailing_slash_openapi_duplicates(app)
         # Different qualnames, so should not hide
         assert result == 0
-
-
-class TestIncludeRouterWithSlashCompat:
-    """Tests for include_router_with_slash_compat."""
-
-    def test_includes_router(self) -> None:
-        from fastapi import APIRouter
-
-        app = FastAPI()
-        router = APIRouter()
-
-        @router.get("/hello")
-        def hello() -> dict[str, str]:
-            return {"hello": "world"}
-
-        include_router_with_slash_compat(app, router)
-        # Verify the route was included
-        routes = [r.path for r in iter_effective_routes(app.routes)]
-        assert "/hello" in routes
-
-    def test_includes_router_without_hiding(self) -> None:
-        from fastapi import APIRouter
-
-        app = FastAPI()
-        router = APIRouter()
-
-        @router.get("/simple")
-        def simple() -> dict[str, str]:
-            return {"simple": "true"}
-
-        include_router_with_slash_compat(app, router, hide_slash_in_schema=False)
-        routes = [r.path for r in iter_effective_routes(app.routes)]
-        assert "/simple" in routes
 
 
 def test_remove_superseded_host_aliases_from_nested_lazy_router() -> None:

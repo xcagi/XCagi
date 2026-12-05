@@ -501,7 +501,7 @@ class TestLabelTemplateGeneratorRouter:
 class TestDocumentTemplateRouter:
     def test_create(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create",
+            "app.application.document_template_operations.run_archive_template_create",
             return_value=({"success": True}, 201),
         ):
             result = _registered_router_document_template("create", {"name": "T1"}, {}, "admin", "")
@@ -510,7 +510,7 @@ class TestDocumentTemplateRouter:
 
     def test_update(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_update",
+            "app.application.document_template_operations.run_archive_template_update",
             return_value=({"success": True}, 200),
         ):
             result = _registered_router_document_template("update", {"id": 1}, {}, "admin", "")
@@ -518,7 +518,7 @@ class TestDocumentTemplateRouter:
 
     def test_delete(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+            "app.application.document_template_operations.run_archive_template_delete",
             return_value=({"success": True}, 200),
         ):
             result = _registered_router_document_template(
@@ -528,7 +528,7 @@ class TestDocumentTemplateRouter:
 
     def test_delete_with_base_dir(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+            "app.application.document_template_operations.run_archive_template_delete",
             return_value=({"success": False, "message": "err"}, 400),
         ) as mock:
             result = _registered_router_document_template(
@@ -560,7 +560,7 @@ class TestDocumentTemplateRouter:
                 ),
             ),
             patch(
-                "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+                "app.application.document_template_operations.run_archive_template_delete",
                 side_effect=delete_results,
             ) as delete,
         ):
@@ -576,7 +576,7 @@ class TestDocumentTemplateRouter:
 
     def test_none_status_code_defaults(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create",
+            "app.application.document_template_operations.run_archive_template_create",
             return_value=({"success": True}, None),
         ):
             result = _registered_router_document_template("create", {}, {}, "admin", "")
@@ -584,7 +584,7 @@ class TestDocumentTemplateRouter:
 
     def test_none_status_code_failure_defaults(self):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create",
+            "app.application.document_template_operations.run_archive_template_create",
             return_value=({"success": False}, None),
         ):
             result = _registered_router_document_template("create", {}, {}, "admin", "")

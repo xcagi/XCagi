@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from starlette.requests import Request
 
-from app.application.planner_compat.admission import ChatAdmission
-from app.application.planner_compat.application import CompatChatApplication, FastPaths
-from app.application.planner_compat.protocols import ChatBackends, ChatResponses, ChatTrace
-from app.application.planner_compat.runtime import ChatTurnExecutor, await_with_timeout
-from app.application.planner_compat.streaming import CompatStream
+from app.application.ai_chat.compat.admission import ChatAdmission
+from app.application.ai_chat.compat.application import CompatChatApplication, FastPaths
+from app.application.ai_chat.compat.protocols import ChatBackends, ChatResponses, ChatTrace
+from app.application.ai_chat.compat.runtime import ChatTurnExecutor, await_with_timeout
+from app.application.ai_chat.compat.streaming import CompatStream
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -288,10 +288,10 @@ def test_no_unreviewed_direct_legacy_business_or_offline_dispatch_callers():
 
     root = Path(__file__).resolve().parents[2] / "app"
     allowed = {
-        "try_handle_business_chat_action": {"application/planner_compat_service.py"},
+        "try_handle_business_chat_action": {"application/ai_chat/compat/entry.py"},
         "offline_turn": {
-            "application/planner_compat/application.py",
-            "application/planner_compat/streaming.py",
+            "application/ai_chat/compat/application.py",
+            "application/ai_chat/compat/streaming.py",
         },
     }
     callers = {name: set() for name in allowed}
@@ -310,18 +310,22 @@ def test_no_unreviewed_direct_legacy_business_or_offline_dispatch_callers():
 
 
 @pytest.mark.asyncio
-async def test_offline_saved_replay_requires_current_read_authorization(monkeypatch):
+@pytest.mark.parametrize("authorized", [False, True])
+async def test_offline_saved_replay_requires_current_read_authorization(monkeypatch, authorized):
     """A revoked raw-data token must block JSON and SSE before receipt replay."""
     business = Mock(side_effect=AssertionError("no offline business call after revocation"))
     admission, paths = _components(business)
     checks = []
 
-    def denied(_request, *, message, provided_token):
+    def authorize(_request, *, message, provided_token):
         checks.append((message, provided_token))
+        if authorized:
+            return True, None
         return False, {"token_name": "DB_READ_TOKEN", "message": "重新授权后查询"}
 
-    admission = replace(admission, authorize_read=denied, requires_read=lambda _m: True)
-    prepare = Mock(side_effect=AssertionError("must not read a cached result before auth"))
+    admission = replace(admission, authorize_read=authorize, requires_read=lambda _m: True)
+    cached = {"success": True, "response": "历史回执"}
+    prepare = Mock(return_value=cached)
     monkeypatch.setattr("app.application.ai_chat.dialogue_memory.prepare_chat_turn", prepare)
     trace = Mock(side_effect=lambda payload, **_kwargs: payload)
     executor = Mock()
@@ -348,11 +352,17 @@ async def test_offline_saved_replay_requires_current_read_authorization(monkeypa
     body = XcagiCompatChatBody(message="查询原始数据库", mode="offline")
     json_result = await app.single(Mock(), body)
     events = [json.loads(chunk) async for chunk in stream.run(Mock(), body)]
-    assert json_result["requires_token"] is True
-    assert json_result["token_name"] == "DB_READ_TOKEN"
-    assert events[-1]["result"] == json_result
     assert len(checks) == 2
-    prepare.assert_not_called()
+    if authorized:
+        assert json_result == cached
+        assert events == [{"type": "done", "result": cached}]
+        assert prepare.call_count == 2
+        trace.assert_not_called()
+    else:
+        assert json_result["requires_token"] is True
+        assert json_result["token_name"] == "DB_READ_TOKEN"
+        assert events[-1]["result"] == json_result
+        prepare.assert_not_called()
     business.assert_not_called()
     executor.execute.assert_not_called()
 
@@ -367,7 +377,8 @@ def test_offline_policy_has_no_retired_planner_module():
     )
 
     app = Path(__file__).resolve().parents[2] / "app"
-    assert not (app / "application/planner_compat/offline.py").exists()
+    assert not (app / "application/planner_compat").exists()
+    assert not (app / "application/planner_compat_service.py").exists()
     assert all(
         function.__module__ == "app.application.agent_runtime.chat"
         for function in (is_offline, offline_unavailable_payload, resolve_chat_mode)

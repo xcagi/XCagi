@@ -22,13 +22,14 @@ from app.db.bootstrap import locations, seeding
 from app.db.bootstrap.column_repairs import LegacyColumnRepairs
 from app.db.bootstrap.engine_selection import EngineSelection
 from app.db.bootstrap.im_migration import ensure_message_provenance
+from app.db.bootstrap.ingestion_tables import init_distillation_tables as init_distillation_tables
+from app.db.bootstrap.ingestion_tables import init_extract_logs_tables as init_extract_logs_tables
+from app.db.bootstrap.template_tables import TemplateTables
 from app.db.bootstrap.orm_tables import GroupName, OrmBootstrap, table_group
 from app.db.bootstrap.postgres_auth import PostgresAuthBootstrap
 from app.db.bootstrap.runtime import RuntimeBootstrap
 from app.db.db_base import Base
 from app.db.elt_bootstrap import ensure_sqlite_elt_bootstrap as ensure_sqlite_elt_bootstrap
-from app.legacy.db.bootstrap import legacy_tables
-from app.legacy.db.bootstrap.legacy_tables import TemplateTables
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import sqlite_conn
 from app.utils.path_io.path_utils import get_app_data_dir, get_base_dir, get_resource_path
@@ -151,14 +152,6 @@ def get_db_path(db_name: str = "products.db") -> str:
 
 def get_distillation_db_path() -> str:
     return get_db_path("distillation.db")
-
-
-def init_distillation_tables(engine: Engine) -> None:
-    legacy_tables.init_distillation_tables(engine)
-
-
-def init_extract_logs_tables(engine: Engine) -> None:
-    legacy_tables.init_extract_logs_tables(engine)
 
 
 def init_template_tables(db_path: str | None = None) -> None:

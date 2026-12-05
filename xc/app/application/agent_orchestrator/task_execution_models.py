@@ -130,11 +130,22 @@ def _approval_timeout_run(
     return updated
 
 
+def _parse_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def approval_deadline_elapsed(requested_at: str, current: str, timeout_seconds: float) -> bool:
+    """Apply the same inclusive deadline to stored timestamps and current UTC time."""
+    if not requested_at:
+        return False
+    return (
+        _parse_timestamp(current) - _parse_timestamp(requested_at)
+    ).total_seconds() >= timeout_seconds
+
+
 def _deadline(now: str, seconds: float) -> str:
-    parsed = datetime.fromisoformat(now.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return (parsed + timedelta(seconds=max(1.0, float(seconds)))).isoformat()
+    return (_parse_timestamp(now) + timedelta(seconds=max(1.0, float(seconds)))).isoformat()
 
 
 @dataclass

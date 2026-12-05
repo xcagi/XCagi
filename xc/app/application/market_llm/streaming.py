@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import replace
 from itertools import chain
+from typing import Any
 
 import httpx
 
@@ -14,6 +16,12 @@ from app.application.tool_execution_deadline import (
     remaining_invocation_seconds,
 )
 from app.infrastructure.chat_stream_lifetime import check_stream_active, owned_model_read
+from app.application.market_llm.responses import (
+    _normalize_stream_choice,
+    _platform_stream_payload_to_openai_chunk,
+    _to_openai_object,
+)
+from app.infrastructure.modstore_transport import safe_route_metadata
 
 from .completions import (
     _allows_failover,
@@ -67,7 +75,7 @@ async def _acompletion_payloads(response, sse_payloads):
         yield data
 
 
-from .protocols import ChatInput, Connection, Route, StreamPorts
+from .protocols import ChatInput, Connection, Messages, OpenAIPorts, Payload, Route, StreamPorts
 
 
 def stream_sync(
@@ -223,3 +231,51 @@ async def stream_async(
     if last_error is not None:
         raise last_error
     raise ValueError("平台流式聊天失败且无可用备用模型")
+
+
+def stream_openai_response(
+    ports: OpenAIPorts,
+    *,
+    messages: Messages,
+    model: str | None,
+    temperature: float,
+    max_tokens: int,
+    extra: Payload,
+) -> Iterator[Any]:
+    # Emit a valid role prelude while the provider is waiting for its first token.
+    yield _to_openai_object(
+        {
+            "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+            "model": model or ports.model_name,
+        }
+    )
+    if os.environ.get("XCAGI_MODSTORE_USE_NATIVE_STREAM", "").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        result = ports.complete(
+            messages=messages, temperature=temperature, max_tokens=max_tokens, model=model, **extra
+        )
+        choice = (result.get("choices") or [{}])[0]
+        yield _to_openai_object(
+            {
+                "choices": [_normalize_stream_choice(choice)],
+                "model": result.get("model"),
+                "route_metadata": safe_route_metadata(result),
+            }
+        )
+        return
+    source = ports.stream(
+        messages=messages, temperature=temperature, max_tokens=max_tokens, model=model, **extra
+    )
+    try:
+        for data in source:
+            chunk = _platform_stream_payload_to_openai_chunk(data)
+            if chunk is not None:
+                yield _to_openai_object(chunk)
+    finally:
+        close = getattr(source, "close", None)
+        if callable(close):
+            close()

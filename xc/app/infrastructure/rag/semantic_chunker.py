@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.vector_similarity import cosine_similarity
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 

@@ -3051,7 +3051,7 @@ async def reviewed_excel_save(
                         detail = "临时文件写入失败，模板未提交；临时副本需管理员清理"
                     raise HTTPException(status_code=503, detail=detail) from None
                 try:
-                    from app.legacy.routes.document_templates_compat import (
+                    from app.application.document_template_operations import (
                         run_archive_template_create,
                     )
 

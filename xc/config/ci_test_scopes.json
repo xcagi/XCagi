@@ -15,7 +15,6 @@
         "xc/app/application/group_chat/*",
         "xc/app/application/ai_group_chat_service.py",
         "xc/app/application/desktop_relay/*",
-        "xc/app/application/planner_compat*",
         "xc/app/application/attachment_evidence.py",
         "xc/app/application/capability_catalog.py",
         "xc/app/domain/task_lifecycle/*",

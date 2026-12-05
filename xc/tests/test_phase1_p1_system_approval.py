@@ -170,7 +170,7 @@ def test_templates_progress(mock_prog: MagicMock, system_client: TestClient) -> 
 @pytest.mark.parametrize("body", [{}, {"id": "   "}])
 def test_templates_delete_validation(system_client: TestClient, method: str, body: dict) -> None:
     with (
-        patch("app.legacy.routes.document_templates_compat.run_archive_template_delete") as delete,
+        patch("app.application.document_template_operations.run_archive_template_delete") as delete,
         patch("app.application.agent_orchestrator.AgentOrchestrator") as orchestrator,
     ):
         r = system_client.request(method, "/api/templates/delete", json=body)

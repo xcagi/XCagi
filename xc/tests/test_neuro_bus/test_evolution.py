@@ -47,7 +47,7 @@ from app.domain.neuro.evolution.runtime_self_fix import (
     get_runtime_self_fix,
     reset_runtime_self_fix,
 )
-from app.utils.vector_similarity import cosine_similarity
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 # ============================================================================
 # 辅助函数测试

@@ -56,7 +56,7 @@ def test_templates_create_route_executes_document_template_tool_through_agent(
             return_value=repo,
         ),
         patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create",
+            "app.application.document_template_operations.run_archive_template_create",
             return_value=(
                 {
                     "success": True,
@@ -109,7 +109,7 @@ def test_templates_update_route_executes_document_template_tool_through_agent(
             return_value=repo,
         ),
         patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_update",
+            "app.application.document_template_operations.run_archive_template_update",
             return_value=(
                 {
                     "success": True,
@@ -158,7 +158,7 @@ def test_templates_delete_route_executes_document_template_tool_through_agent(
             return_value=repo,
         ),
         patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+            "app.application.document_template_operations.run_archive_template_delete",
             return_value=(
                 {
                     "success": True,
