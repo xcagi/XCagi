@@ -189,7 +189,7 @@ class ProductApplicationService:
         """
         importer = getattr(self._products_service, "import_products_from_excel", None)
         if not callable(importer):
-            from app.services import get_product_import_service
+            from app.bootstrap import get_product_import_service
 
             importer = get_product_import_service().import_products_from_excel
         result = importer(file_path, unit_name)

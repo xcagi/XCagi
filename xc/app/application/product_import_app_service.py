@@ -8,8 +8,6 @@ from typing import Any, cast
 
 from app.domain.shared_services.product_import_service import ProductImportService
 
-# get_product_import_service is in services/__init__.py - use direct import to avoid circular deps during init
-
 
 class ProductImportApplicationService:
     """产品导入应用服务 - 负责产品导入相关的用例编排"""
@@ -19,7 +17,7 @@ class ProductImportApplicationService:
         product_import_service: ProductImportService | None = None,
     ):
         if product_import_service is None:
-            from app.services import get_product_import_service
+            from app.bootstrap import get_product_import_service
 
             product_import_service = get_product_import_service()
         self._product_import_service = product_import_service

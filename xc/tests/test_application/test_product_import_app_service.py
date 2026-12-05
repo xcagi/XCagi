@@ -27,7 +27,7 @@ class TestInit:
 
         mock_svc = MagicMock()
         with patch(
-            "app.services.get_product_import_service",
+            "app.bootstrap.get_product_import_service",
             return_value=mock_svc,
         ):
             app_svc = ProductImportApplicationService()
@@ -117,7 +117,7 @@ class TestSingletons:
         import app.application.product_import_app_service as mod
 
         mod._product_import_app_service = None
-        with patch("app.services.get_product_import_service", return_value=MagicMock()):
+        with patch("app.bootstrap.get_product_import_service", return_value=MagicMock()):
             from app.application.product_import_app_service import (
                 get_product_import_app_service,
             )
@@ -130,7 +130,7 @@ class TestSingletons:
         import app.application.product_import_app_service as mod
 
         mod._product_import_app_service = None
-        with patch("app.services.get_product_import_service", return_value=MagicMock()):
+        with patch("app.bootstrap.get_product_import_service", return_value=MagicMock()):
             from app.application.product_import_app_service import (
                 get_product_import_application_service,
             )
