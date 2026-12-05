@@ -7,6 +7,10 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional
 
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+from app.utils.operational_errors import RECOVERABLE_ERRORS
+
 if TYPE_CHECKING:
     from app.domain.product.ports import MaterialRepository
 
@@ -132,7 +136,10 @@ class MaterialApplicationService:
         }
 
     def get_low_stock_materials(self, threshold: float | None = None) -> dict[str, Any]:
-        materials = self._repository.find_low_stock(threshold)
+        try:
+            materials = self._repository.find_low_stock(threshold)
+        except (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS):
+            return {"success": False, "message": "原材料服务暂时不可用"}
         return {"success": True, "data": materials, "count": len(materials)}
 
     def get_material_statistics(self, category: str | None = None) -> dict[str, Any]:

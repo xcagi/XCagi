@@ -105,6 +105,41 @@
 
 原仓迁入后曾有 8 个测试模块收集报错。清退独立仓未使用的跨仓发布器、官网和静态分析结果后处理测试副本后，已在本轮集成树完整收集 55,645 个测试实例。保留的数据、媒体、浏览器、移动和权限契约改从现行入口执行。全量收集只验证测试可发现。领域套件 1,289 项通过；在真实 PostgreSQL 16.2 上启用双数据库用例，事务及数据库套件 601 项通过。Mod SDK、考勤和 Mod 用例 1,522 项通过，其中考勤工作簿与指定原仓提交的商店模板逐字比对。独立商店与官网使用指定来源的 8 份原文件复核账号契约与负控，21 项通过。源码构建、手动登记回滚声明、隔离数据库回归以及真机验收各用各自的证据签收。
 
+## 十五项工程能力的调用链与验收范围
+
+核查基线为 [xcagi/XCagi 主干 0bd29ba8](https://github.com/xcagi/XCagi/commit/0bd29ba8deb1b3145c88a92a53b011f8ab036b21)，仓库 ID 为 1484367460。下表中的文件路径均来自该提交。候选变更和测试回执列在表后，合入及主干复验须按实际提交另行记录。
+
+| 能力 | 入口、输入与结果 | 权限、状态与故障处理 | 可签收的证据和仍缺的结果 |
+|---|---|---|---|
+| 01 全仓理解 | [文件授权与同步入口](../../app/fastapi_routes/local_file_access.py)将授权目录交给[增量索引器](../../app/application/local_file_access/indexer.py)，按大小、修改时间和摘要更新文档。[代码核验员工](../../mods_admin/_employees/code-validator/backend/employees/code_validator.py)对传入的 Python 源码执行 AST 检查，返回行号与问题。 | 索引器重新核对设备、用户及租户授权，在 local-files 数据集与 SQL 文件记录中保存索引状态。撤权后清理已索引文档。[文件类型规则](../../app/application/local_file_access/paths.py)允许文档、Markdown、JSON 等，未包含 Python、TypeScript 或 Go 源文件。 | [文件增量、删除与类型过滤](../../tests/test_application/test_local_file_access.py)和[向量投影重建](../../tests/test_application/test_dataset_retrieval_consistency.py)的三个选定用例通过。尚缺跨文件符号解析、跨语言调用关系及跨仓增量索引进入真实任务的回执。 |
+| 02 推理与规划 | [复杂度评估](../../app/application/agent_runtime/task_complexity.py)接受任务事实与工具证据。[任务层级工具](../../app/infrastructure/xiaox/hierarchy_tools.py)把原目标拆为有依赖和版本的节点，核验方读取当前树与业务回执。 | 工具范围受原运行授权约束。树版本与调用记录保存在原运行元数据。未展开子目标和版本变化会阻止旧结论覆盖当前任务。 | [层级集成](../../tests/test_agent_runtime_hierarchy_integration.py)覆盖三层展开、两个数据库写入、重放及旧核验失效。该测试使用受控 SDK 决策和评审响应，复杂真实需求的正确规划率待测。 |
+| 03 通用 Agent 循环 | [任务网关](../../app/application/agent_runtime/gateway.py)把消息、主体、路由与预算绑定到原运行。[小X执行循环](../../app/application/agent_runtime/xiaox_runtime.py)读取工具回执与未完成节点，选择继续、等待、核验或结束。 | 宿主限制可用模型与工具，队列和 SQL 原运行保留阶段、预算和调用身份。[完成态分类](../../app/domain/task_lifecycle/agent_runtime_results.py)综合业务回执和原目标核验。无进展达到阈值后阻停。 | 层级集成的负控验证了模型连续宣称完成时仍停止并返回未完成。真实模型在多个任务分布上的成功率、用时与成本待验。 |
+| 04 上下文 | [对话历史读取](../../app/application/ai_chat/dialogue_memory.py)按会话身份读回原轮次。[目标准入](../../app/application/agent_runtime/goal_admission.py)将原请求、历史约束与所需证据冻结到运行。[窗口管理器](../../app/application/agent_orchestrator/context_window_manager.py)按模型预算处理消息、摘要和最近一轮。 | 会话键与持久主体绑定。摘要记录覆盖范围和原文指纹。过期指纹不能复用，最新输入或必需内容超出预算时返回明确错误。目标合同留在原运行。 | 层级集成验证 SQL 计划保留历史义务、最大树保留全部未完成节点 ID。尚需逐入口核对窗口管理器调用，复验跨会话压缩后目标、约束与证据均可恢复。 |
+| 05 技能与 Mod | [准入的技能召回](../../app/application/agent_runtime/goal_admission.py)按任务文本调用[技能规则加载器](../../app/application/skills/skill_registry.py)，将匹配内容写入目标资料。[Mod 生命周期](../../app/infrastructure/mods/management/lifecycle.py)管理已安装扩展的加载和卸载。 | 规则来自宿主配置的技能目录，进入上下文后仍受实际工具授权约束。安装包、安装回执和运行期订阅分别由原 Mod 设施维护，卸载时移除其订阅。 | [安装包生命周期用例](../../tests/test_infrastructure/test_mod_bundle_lifecycle.py)可定位。尚缺从独立验收任务生成技能、作为有版本的 Mod 发布，以及卸载后跨 worker 撤权的同链证据。 |
+| 06 Hooks 与事件 | [Mod 管理器](../../app/infrastructure/mods/mod_manager.py)注册扩展 Hook，[出货业务服务](../../app/application/shipment_app_service.py)触发业务事件。[Hook 管理器](../../app/infrastructure/mods/hooks.py)按事件分发回调。 | 注册上下文绑定 mod_id，订阅表属于当前进程。注册失败可按 Mod 取消订阅。原业务写入另经宿主权限与审批。NeuroBus 的持久交付与重试有单独的[跨进程测试](../../tests/test_neuro_bus/test_redis_streams_multiprocess.py)。 | 不能将进程内回调计为已持久投递。尚缺模型调用、文件修改、测试、审批、异常等各事件完整的拦截、落盘和故障补偿对照。 |
+| 07 MCP 与工具 | [SDK HTTP 入口](../../app/infrastructure/xiaox/mcp_server.py)将列举和调用交给受控工具桥。[工具规范](../../app/application/agent_orchestrator/tool_spec.py)合并[外部 MCP 注册表](../../app/application/tools/mcp/registry.py)发现的动作与模式，调用时复核配置。 | 私有端点校验当前运行令牌与受众。发现快照受配置摘要和有效期约束。业务调用沿原回执处理。已发出且结果未知时保留待对账状态。 | [MCP 回归](../../tests/test_application/test_mcp_tools.py)与 [SDK 端点回归](../../tests/test_application/test_xiaox_mcp_tools.py)覆盖禁用、模式约束、业务失败及令牌范围。#108 另验冷启动超时处理。GUI、Shell、API 间按成本和成功率动态选择仍待同任务对照。 |
+| 08 多员工协作 | [子任务合同登记](../../app/application/agent_orchestrator/subtask_contract_sql.py)在父运行事务中登记子任务身份、执行者、父子链接与预算。[原调度器](../../app/application/agent_orchestrator/task_dispatcher.py)按队列租约让 worker 执行。 | 父运行锁与版本、子合同摘要、任务身份及租约代际保护认领。待对账的业务效果会阻止交接重试。已登记子结果从原 SQL 运行读取。 | 三层任务集成验证同一合同内的子写入与回放。#97 修正同一进程的协调线程并发启停。千轮父子交接无误锁、多进程故障接管及独立岗位评审仍需分别计量。 |
+| 09 长期工程记忆 | [原目标召回](../../app/application/agent_runtime/goal_admission.py)以当前所有者与任务消息查询[用户记忆服务](../../app/application/user_memory_vector_app_service.py)，将获准命中、来源或不可用状态带回任务。 | 权威记忆记录与向量搜索投影分别保存。召回过程中复查主体。投影滞后时须以当前所有者、现行修订与删除状态约束回读。 | #107 验证向量命中全部低于分数下限时能回读同一所有者确认的事实，并在下一任务提示中观察到来源。[回归文件](../../tests/test_user_memory_recall.py)可定位。真实项目任务的收益、过期冲突治理和跨 Persy / 员工记忆的等价性待验。 |
+| 10 持久执行 | [持久运行仓储](../../app/application/agent_orchestrator/run_sql_repository.py)保存运行、步骤与回执。[启动对账](../../app/application/agent_orchestrator/stale_run_reconciler.py)根据原任务、租约、检查点与待决效果决定续排、等待核验或终止。 | 保留有效租约、原审批和已执行步骤。未知副作用须核对原回执。重排在既有队列中进行，核验失败不推断成功。 | [调度器回归](../../tests/test_application/test_task_dispatcher.py)覆盖停止派工后的续租和恢复。跨设备恢复、真实外部 API 提交后丢响应和长期重复副作用率仍待实证。 |
+| 11 自主软件工程 | [开发动作核验](../../app/application/agent_orchestrator/verification_development.py)将获批工作区、文件、Git 身份和原生 pytest/JUnit 绑定到回执。[工程 CI](../../../.github/workflows/engineering-checks.yml)在候选和主干运行已登记检查。 | 原 SQL 审批和冻结的测试配置约束开发动作。文件或收集范围变化须重新核对。PR、独立评审、合入和合入后的运行各有独立身份。 | 本轮 PR 由对话中的工程代理发起，变更及测试结果可从 GitHub 回查。尚无由部署中的 XCAGI 独立完成需求、修改、评审、合入直至客户签收的整链回执。 |
+| 12 安全与权限 | [工具准入](../../app/application/agent_orchestrator/tool_permission.py)依据当前主体、租户与动作检查权限。[审批事务](../../app/application/agent_orchestrator/approval_transaction.py)把决策绑定到原运行和步骤。 | 关键决策由程序执行。审批消费和原动作的 SQL 状态可回查。宿主对授权失效、身份冲突或不确定提交返回拒绝或待核验。 | [已注册能力的正负控](../../tests/test_application/test_registered_capabilities.py)包含过期主体、冲突请求、未知回执及阻止重复派工。全工具执行中撤权、恶意仓库指令与跨租户组合尚待端到端验证。 |
+| 13 自主学习 | [反馈消费者](../../app/neuro_bus/routing/learning_consumer.py)从原任务结果筛选样本，按根任务划分留出集，产生候选、评估及受审核的发布请求。 | [学习投影与检查点](../../app/infrastructure/neuro_learning.py)存于宿主 SQL，按范围和租约推进。[发布审批摘要](../../app/neuro_bus/routing/policy_release.py)限制晋级。基线的已审核摘要集合为空，晋级会被拒绝。退化或撤销触发条件可进入原回滚分支。 | #93 的 13×3 任务验收检查真实模型记录与原始试次，和路由策略训练的留出集用途不同。未取得生产审核晋级、真实留出集改善幅度或灰度业务收益。 |
+| 14 递归自改进 | [CI 自愈](../../../.github/workflows/fhd-ai-self-heal.yml)分析失败，将可处理事项送往[问题派工](../../../.github/workflows/fhd-ai-issue-implement.yml)及 [Para 工作流](../../../.github/workflows/fhd-para-github-worker.yml)。[候选发布器](../../scripts/autonomy/publish_para_candidate.py)核对运行、制品和摘要。 | 受保护引用、原任务授权与独立审核约束候选交付。运行和制品为 GitHub 原始记录。[升级回滚验收](../../../.github/workflows/fhd-upgrade-rollback-evidence.yml)另行读回指定证据，须使用实际授权的制品。 | 目前能定位到派工、候选和回滚验收设施。仍缺同一缺陷、同一制品的受控灰度、性能变化、回滚后恢复及业务复验记录。 |
+| 15 L4–L6 自治 | [宿主自治准入](../../app/application/tenant_workspace_prefs.py)从 SQL 生命身份、企业权益、目标等级和[独立认证核验](../../app/domain/identity/certification.py)决定是否允许请求。[WG 证据工作流](../../../.github/workflows/fhd-closure-evidence-report.yml)产出验收资料。 | #86 将租户、life_id、源码、发行件、部署摘要、有效期与独立签名的撤销状态纳入核验。证书或状态过期、撤销、身份不符均须拒绝。测试用信任键不具生产授级权。 | #86 有专项门禁与隔离签名正负控。仍需生产信任键、独立签发及撤销分发，以及符合 WG11/WG12 的长期运行、恢复和经营原件。本轮未签发任何自治等级。 |
+
+### 候选与独立复验记录
+
+| 候选 | 可追溯的验收范围 |
+|---|---|
+| [#113 Python 符号定位](https://github.com/xcagi/XCagi/pull/113) | 代码校验员工复用已解析的 AST，可按限定名返回传入源码中的声明类型、行范围和源文本摘要。集成入口为原员工 HTTP 路由。仓库级文件发现、跨语言解析和增量符号索引仍待接通。 |
+| [#93 真实模型留出验收](https://github.com/xcagi/XCagi/pull/93) | 将原 13 项任务的三轮验收接到根工作流，核对源码、数据集及原始记录。该 PR 记录的基线尝试中，39 次均返回 runtime_login_required，实际模型执行为 0 次。没有可计入成功率的真实模型结果。 |
+| [#97 调度器启停](https://github.com/xcagi/XCagi/pull/97) | 与远端候选 c125800e 同一文件树的本地检出中，三项新增回归在旧代码复现，在修复后与三项既有启停回归一同通过。扩大到 84 项后，78 项通过、5 项需要 PostgreSQL 服务、1 项超出原有 3 秒首次派工门槛。该超时也在原主干复现，候选在先运行一次实际步骤后复测通过。 |
+| [#107 确认记忆回读](https://github.com/xcagi/XCagi/pull/107) | 真实落盘的确认记忆和滞后的 SQLite 向量投影用于验证分数下限、删除与租户隔离。PR 登记七组共 63 项通过。此处验证提示构造函数取得已确认的原事实，未衡量任务成功率提升。 |
+| [#108 MCP 超时处理](https://github.com/xcagi/XCagi/pull/108) | 候选在独立 Python 进程验证原协程取消、仅调用一次、返回未知且须对账，处理超时未引入模型 SDK。MCP、模型异常分类及重试三组共 150 项通过、零跳过。未调用外部生产工具。 |
+| [#86 自治认证绑定](https://github.com/xcagi/XCagi/pull/86) | 已在候选上核对身份门禁[专项步骤](https://github.com/xcagi/XCagi/actions/runs/47558686774/job/145794700444)及隔离正负控。生产签发、有效撤销状态分发和真实运营结果另验。 |
+
+竞品盲测还需要冻结双方产品版本、模型、工具权限、预算、任务集和独立判分规则，并保留逐题的执行、恢复与成本记录。当前回执没有同口径 Claude Code 成绩。
+
 ## V3 四十项初始盘点
 
 基线 `xcagi/XCagi@0bd29ba8deb1b3145c88a92a53b011f8ab036b21`，仓库 ID `1484367460`。本节按 V3 编号索引。历史 V1 回执对应的是另一份 60 项清单，同号含义可能不同。V1 的 60 行中有 3 行写明有限范围核验、55 行部分完成、1 行记录代码缺口、1 行待外部验收。引用 V1 只用于定位证据与调用方，状态需在本轮 SHA 另行核实。
