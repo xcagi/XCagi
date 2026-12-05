@@ -85,12 +85,10 @@ def _ledger_path() -> Path:
     override = (os.environ.get("XCAGI_REFLECTION_LEDGER") or "").strip()
     if override:
         return Path(override)
-    return (
-        Path(__file__).resolve().parents[4]
-        / "resources"
-        / "routing_policies"
-        / "reflection_ledger.jsonl"
-    )
+    from app.neuro_bus.routing.policy_paths import writable_policies_dir
+
+    # Unlike a policy seed, personal execution history must never fall back to an app bundle.
+    return writable_policies_dir() / "reflection_ledger.jsonl"
 
 
 def is_reflectable(target: str) -> bool:

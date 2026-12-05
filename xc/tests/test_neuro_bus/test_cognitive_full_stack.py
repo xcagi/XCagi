@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -335,6 +336,76 @@ def test_only_executable_policy_updates_can_enter_the_write_journal(tmp_path, pr
         engine.advance(patch.patch_id, to_stage="promoted")
     assert not (tmp_path / "soft.json").exists()
     assert SelfReflectionEngine().get_patch(patch.patch_id).policy_write_state == ""
+
+
+def test_desktop_reflections_use_owner_data_and_ignore_packaged_history(tmp_path, monkeypatch):
+    from app.domain.neuro.evolution import self_reflection
+    from app.neuro_bus.routing import policy_paths
+
+    bundle = tmp_path / "application"
+    resources = bundle / "resources" / "routing_policies"
+    resources.mkdir(parents=True)
+    module = bundle / "app" / "domain" / "neuro" / "evolution" / "self_reflection.py"
+    monkeypatch.setattr(self_reflection, "__file__", str(module))
+    monkeypatch.setattr(policy_paths, "BUNDLED_POLICIES_DIR", resources)
+    legacy = resources / "reflection_ledger.jsonl"
+    monkeypatch.setenv("XCAGI_REFLECTION_LEDGER", str(legacy))
+    packaged = SelfReflectionEngine().critique_and_propose(target="routing_policy", critique="seed")
+    originals = {p.name: p.read_bytes() for p in resources.iterdir()}
+    monkeypatch.delenv("XCAGI_REFLECTION_LEDGER")
+    monkeypatch.delenv("XCAGI_ROUTING_POLICIES_DIR", raising=False)
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    data = tmp_path / "profile-a"
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(data))
+
+    assert SelfReflectionEngine().get_patch(packaged.patch_id) is None
+    assert not data.exists()
+
+    def start(name):
+        return SelfReflectionEngine().critique_and_propose(target="routing_policy", critique=name)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        patches = list(workers.map(start, ["first event", "second event"]))
+    ledger = data / "data" / "routing_policies" / legacy.name
+    ids = {p.patch_id for p in patches}
+    assert {json.loads(row)["patch_id"] for row in ledger.read_text().splitlines()} == ids
+    assert len(ids) == 2
+    assert SelfReflectionEngine().advance(patches[0].patch_id, to_stage="shadow").stage == "shadow"
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "profile-b"))
+    assert SelfReflectionEngine().get_patch(patches[0].patch_id) is None
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(data))
+    assert SelfReflectionEngine().get_patch(patches[0].patch_id).stage == "shadow"
+    assert {p.name: p.read_bytes() for p in resources.iterdir()} == originals
+    # An explicitly selected historical file is still readable without any automatic import.
+    monkeypatch.setenv("XCAGI_REFLECTION_LEDGER", str(legacy))
+    assert SelfReflectionEngine().get_patch(packaged.patch_id).critique == "seed"
+
+
+def test_existing_development_and_configured_reflection_ledgers_remain_in_place(
+    tmp_path, monkeypatch
+):
+    from app.domain.neuro.evolution import self_reflection
+    from app.neuro_bus.routing import policy_paths
+
+    bundle = tmp_path / "development"
+    policies = bundle / "resources" / "routing_policies"
+    module = bundle / "app" / "domain" / "neuro" / "evolution" / "self_reflection.py"
+    monkeypatch.setattr(self_reflection, "__file__", str(module))
+    monkeypatch.setattr(policy_paths, "BUNDLED_POLICIES_DIR", policies)
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
+    monkeypatch.delenv("XCAGI_ROUTING_POLICIES_DIR", raising=False)
+    ledger = policies / "reflection_ledger.jsonl"
+    monkeypatch.setenv("XCAGI_REFLECTION_LEDGER", str(ledger))
+    patch = SelfReflectionEngine().critique_and_propose(target="routing_policy", critique="legacy")
+    original = ledger.read_bytes()
+    monkeypatch.delenv("XCAGI_REFLECTION_LEDGER")
+    assert SelfReflectionEngine().get_patch(patch.patch_id).critique == "legacy"
+    monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "configured"))
+    found = SelfReflectionEngine().critique_and_propose(target="routing_policy", critique="new")
+    assert SelfReflectionEngine().get_patch(found.patch_id).critique == "new"
+    assert SelfReflectionEngine().get_patch(patch.patch_id) is None
+    assert ledger.read_bytes() == original
 
 
 def test_first_policy_write_preserves_bundle_seed(tmp_path, monkeypatch):

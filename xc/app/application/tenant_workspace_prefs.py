@@ -273,7 +273,7 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         return identity.model_dump(mode="json")
 
 
-def _host_verified_autonomy_level() -> int | None:
+def _host_verified_autonomy_level(identity: dict[str, Any]) -> int | None:
     """Read the independent receipt on each admission; absence/replacement fails closed."""
     import os
     from datetime import UTC, datetime
@@ -283,6 +283,7 @@ def _host_verified_autonomy_level() -> int | None:
     from app.domain.identity.certification import (
         MAX_RECEIPT_BYTES,
         TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM,
+        validate_scope,
         verify_certificate,
     )
 
@@ -290,22 +291,31 @@ def _host_verified_autonomy_level() -> int | None:
     if not configured or not TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM:
         return None
     try:
+        scope = validate_scope(identity)
         path = Path(configured)
-        if path.is_symlink() or not path.is_file():
-            return None
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_RECEIPT_BYTES + 1)
+
+        def read_receipt(receipt: Path) -> bytes:
+            if receipt.is_symlink() or not receipt.is_file():
+                raise ValueError("independent receipt unavailable")
+            with receipt.open("rb") as stream:
+                return stream.read(MAX_RECEIPT_BYTES + 1)
+
+        raw = read_receipt(path)
+        status = read_receipt(path.with_name(path.name + ".status.json"))
         return verify_certificate(
             raw,
-            binding=verified_autonomy_deployment_binding(),
+            binding={**verified_autonomy_deployment_binding(), **scope},
             public_keys=TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM,
             now=datetime.now(UTC),
+            revocation_raw=status,
         )
     except (OSError, ValueError, TypeError, UnicodeError, ImportError, RuntimeError):
         return None
 
 
-def enterprise_autonomy_facts(actor_id: int, prefs: dict[str, Any]) -> dict[str, Any]:
+def enterprise_autonomy_facts(
+    actor_id: int, prefs: dict[str, Any], expected_identity: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Company rights come from its owner; member memberships do not change them."""
     from app.application.tenant_subscription_app_service import subscription_status_for_user
     from app.db.session import get_host_db
@@ -316,7 +326,15 @@ def enterprise_autonomy_facts(actor_id: int, prefs: dict[str, Any]) -> dict[str,
         owner, tenant = _life_principal(db, actor_id)
         if owner is None or tenant is None:
             raise ValueError("life_enterprise_owner_unavailable")
-        owner_id = owner.id
+        owner_id, tenant_id = owner.id, tenant.id
+    identity = workspace_life_identity(actor_id)
+    if (
+        identity is None
+        or identity.get("owner_user_id") != owner_id
+        or identity.get("tenant_id") != tenant_id
+        or (expected_identity is not None and identity != expected_identity)
+    ):
+        raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
     license_state = subscription_status_for_user(owner_id)
     plan = plan_by_id(str(license_state.get("plan_id") or "")) or {}
     active = license_state.get("active") is True and (
@@ -331,7 +349,7 @@ def enterprise_autonomy_facts(actor_id: int, prefs: dict[str, Any]) -> dict[str,
         membership=None,
         enterprise_active=active,
         execution_level=workspace_intelligence_level(prefs),
-        verified_level=_host_verified_autonomy_level(),
+        verified_level=_host_verified_autonomy_level(identity),
     )
 
 
@@ -403,7 +421,7 @@ def enforce_autonomy_for_actor(
     ):
         raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
     prefs = get_workspace_prefs(f"tenant:{identity['tenant_id']}", strict=True)
-    facts = enterprise_autonomy_facts(actor_id, prefs)
+    facts = enterprise_autonomy_facts(actor_id, prefs, identity)
     if expected_scope is not None and workspace_life_identity(actor_id) != identity:
         raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
     if (facts["execution_autonomy_level"] or 0) < required_level:
