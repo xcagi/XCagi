@@ -859,3 +859,58 @@ def test_manifest_collaboration_is_not_a_cron_dependency():
     assert job.hour == 0
     assert job.depends_on == ["collaboration-only"]
     assert job.schedule_depends_on == ["upstream"]
+
+def test_explicit_cron_registration_does_not_execute_and_revocation_fences_first_run(
+    canonical_cron,
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler_canonical import (
+        register_scope, registered_contexts, submit_occurrence,
+    )
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    context = case.actor.context
+    assert registered_contexts(job, case.repository) == []
+    registered = register_scope(job, context, case.repository, enabled=True)
+    assert registered["registered"] and registered["execution_state"] == "not_started"
+    rows = registered_contexts(job, case.repository)
+    assert len(rows) == 1
+    generation = rows[0]["_cron_registration_generation"]
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == db.query(AgentTaskExecutionRecord).count() == 0
+    register_scope(job, context, case.repository, enabled=False)
+    assert registered_contexts(job, case.repository) == []
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(
+            job, task=job.task, payload={}, context=context,
+            scheduled_for=datetime.now(UTC) + timedelta(days=1),
+            repository=case.repository, queue=case.queue,
+            automatic=True, registration_generation=generation,
+        )
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+
+
+def test_first_cron_admission_with_explicit_registration(canonical_cron):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.employee_runtime.scheduler_canonical import (
+        register_scope, registered_contexts, submit_occurrence,
+    )
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    register_scope(job, case.actor.context, case.repository, enabled=True)
+    generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    result = submit_occurrence(
+        job, task=job.task, payload={}, context=case.actor.context,
+        scheduled_for=datetime.now(UTC) + timedelta(days=1),
+        repository=case.repository, queue=case.queue,
+        automatic=True, registration_generation=generation,
+    )
+    assert result["execution_state"] == "waiting_approval"
+    assert case.queue.get(result["run_id"]).state == "waiting_approval"

@@ -72,6 +72,8 @@ def _execute_job_task(
     from app.application.employee_runtime.scheduler_canonical import submit_occurrence
 
     context = dict(runtime_context or {})
+    registration_generation = str(context.pop("_cron_registration_generation", "") or "")
+    context.pop("_cron_registered_at", None)
     if source == "manual" and (
         str(context.get("user_id") or "") != str(user_id) or not context.get("tenant_id")
     ):
@@ -139,6 +141,8 @@ def _execute_job_task(
             scheduled_for=scheduled_for,
             repository=repository,
             queue=queue,
+            automatic=source == "cron",
+            registration_generation=registration_generation,
         )
         return (
             bool(result["success"]),
@@ -309,6 +313,8 @@ def run_employee_cron_job(
                 _scheduled_for=frozen,
             )
             for context in contexts
+            if not context.get("_cron_registered_at")
+            or frozen >= datetime.fromisoformat(context["_cron_registered_at"])
         ]
         deferred = any(
             (row.get("result") or {}).get("error_code") == "employee_cron_dependency_pending"
@@ -334,7 +340,7 @@ def run_employee_cron_job(
         return {
             "success": bool(results) and all(row["success"] for row in results),
             "job": configured.to_dict(),
-            "registered_scopes": len(results),
+            "registered_scopes": len(contexts),
             "error_code": "employee_cron_dependency_or_predecessor_pending" if deferred else (
                 "employee_cron_registration_required" if not contexts else ""
             ),

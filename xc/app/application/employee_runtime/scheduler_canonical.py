@@ -7,6 +7,9 @@ is the frozen scheduled occurrence; the shared dispatcher owns all execution.
 from __future__ import annotations
 
 import copy
+import json
+import logging
+import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +37,8 @@ if TYPE_CHECKING:
     from app.application.employee_runtime.scheduler import EmployeeCronJob
 
 SOURCE = "employee_cron"
+_REGISTRATION_PREFIX = "identity:cron:"
+logger = logging.getLogger(__name__)
 
 
 def _series_task_id(tenant: Any, owner: Any, job_id: str, employee_id: str) -> str:
@@ -44,6 +49,104 @@ def task_id(job: EmployeeCronJob, context: dict[str, Any]) -> str:
     return _series_task_id(
         context.get("tenant_id"), context.get("user_id"), job.job_id, job.employee_id
     )
+
+
+def _registration_key(job: EmployeeCronJob) -> str:
+    return "cron_registration:" + canonical_hash([job.job_id, job.employee_id])[:40]
+
+
+def _registration_owner(job: EmployeeCronJob, context: dict[str, Any]) -> str:
+    return _REGISTRATION_PREFIX + task_id(job, context)
+
+
+def _registration_row(db, job: EmployeeCronJob, context: dict[str, Any]):
+    from app.db.models import UserPreference
+
+    return db.query(UserPreference).filter_by(
+        user_id=_registration_owner(job, context), preference_key=_registration_key(job)
+    ).one_or_none()
+
+
+def _registration_payload(row) -> dict[str, Any]:
+    if row is None:
+        return {}
+    try:
+        value = json.loads(row.preference_value or "")
+    except (TypeError, ValueError):
+        return {"enabled": False}
+    return value if isinstance(value, dict) else {"enabled": False}
+
+
+def register_scope(
+    job: EmployeeCronJob,
+    context: dict[str, Any],
+    repository: SQLAlchemyAgentRunRepository,
+    *,
+    enabled: bool,
+) -> dict[str, Any]:
+    """Explicit opt-in/out in the reserved host preference table, without a run.
+
+    Persist a sealed session binding, not its login credential. Every occurrence
+    still validates the live binding and the employee tool authorization.
+    """
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.db.models import UserPreference
+    from app.domain.shared_services.user_preference_service import _lock_preference_write
+    from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
+
+    if type(enabled) is not bool or not context.get("tenant_id"):
+        raise UnifiedTaskConflictError("定时任务登记需要明确的账号与授权操作")
+    _assert_context(context)
+    scoped = {
+        field: copy.deepcopy(context[field])
+        for field in (
+            "user_id", "actor_id", "tenant_id", "workspace_root", "mod_id",
+            "active_mod_id", "_actor_authorization", "_mod_authorization",
+        )
+        if field in context
+    }
+    if enabled:
+        if not job.enabled or not automatic_employee_runtime_enabled():
+            raise UnifiedTaskConflictError("当前产品或定时配置不允许登记")
+        _assert_context(scoped)
+        denied = actor_tool_denial(
+            "employee", "execute", scoped,
+            {"employee_id": job.employee_id, "task": job.task, "input": {}},
+        )
+        if denied is not None:
+            raise UnifiedTaskConflictError(str(denied.get("message") or "员工动作未授权"))
+    owner, key = _registration_owner(job, context), _registration_key(job)
+    payload = {
+        "enabled": enabled,
+        "generation": uuid.uuid4().hex,
+        "registered_at": datetime.now(UTC).isoformat(),
+        "context": scoped if enabled else {},
+    }
+    with repository.transaction() as db:
+        _lock_preference_write(db, owner, key)
+        row = _registration_row(db, job, context)
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        if row is None:
+            db.add(UserPreference(user_id=owner, preference_key=key, preference_value=encoded))
+        else:
+            row.preference_value = encoded
+    return {
+        "success": True, "registered": enabled, "job_id": job.job_id,
+        "registered_at": payload["registered_at"], "execution_state": "not_started",
+    }
+
+
+def registration_status(
+    job: EmployeeCronJob, context: dict[str, Any], repository: SQLAlchemyAgentRunRepository
+) -> str:
+    """Expose enrollment facts without exposing sealed bindings or credentials."""
+    _assert_context(context)
+    with repository.transaction(read_only=True) as db:
+        row = _registration_row(db, job, context)
+        if row is not None:
+            payload = _registration_payload(row)
+            return "registered" if payload.get("enabled") is True else "disabled"
+    return "legacy" if _read_original(job, context, repository) is not None else "unregistered"
 
 
 def cron_task_correlation(run: AgentRun, context: dict[str, Any], plan: Any) -> bool:
@@ -262,6 +365,8 @@ def submit_occurrence(
     scheduled_for: datetime,
     repository: SQLAlchemyAgentRunRepository,
     queue: SQLAlchemyTaskExecutionRepository,
+    automatic: bool = False,
+    registration_generation: str = "",
 ) -> dict[str, Any]:
     """Atomically fence the preceding occurrence before publishing its successor."""
     from sqlalchemy.exc import OperationalError
@@ -283,7 +388,10 @@ def submit_occurrence(
         if child_result_state(observed) not in AGENT_TERMINAL_STATES:
             return receipt(observed, replay=True)
     try:
-        return _publish_occurrence(job, context, candidate, scheduled_for, repository, queue)
+        return _publish_occurrence(
+            job, context, candidate, scheduled_for, repository, queue,
+            automatic=automatic, registration_generation=registration_generation,
+        )
     except OperationalError as exc:
         if (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) == "55P03":
             raise UnifiedTaskConflictError("原定时任务正在变更，请读取原任务后再处理") from exc
@@ -308,6 +416,9 @@ def _publish_occurrence(
     scheduled_for: datetime,
     repository: SQLAlchemyAgentRunRepository,
     queue: SQLAlchemyTaskExecutionRepository,
+    *,
+    automatic: bool = False,
+    registration_generation: str = "",
 ) -> dict[str, Any]:
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
     from app.domain.task_lifecycle.control import SessionBook
@@ -324,6 +435,32 @@ def _publish_occurrence(
         )
         observed = query.one_or_none()
         original_id = str(observed.active_run_id or "") if observed is not None else ""
+        if automatic:
+            # Use the same host transaction and lock as enrollment writes.
+            # A revoked/stale enrollment cannot publish a new occurrence.
+            if dialect != "sqlite":
+                from app.domain.shared_services.user_preference_service import _lock_preference_write
+
+                _lock_preference_write(
+                    db, _registration_owner(job, context), _registration_key(job)
+                )
+            registered = _registration_row(db, job, context)
+            if registered is not None:
+                enrollment = _registration_payload(registered)
+                if (
+                    enrollment.get("enabled") is not True
+                    or not registration_generation
+                    or enrollment.get("generation") != registration_generation
+                    or not isinstance(enrollment.get("context"), dict)
+                    or any(
+                        context.get(field) != enrollment["context"].get(field)
+                        for field in ("_actor_authorization", "_mod_authorization")
+                    )
+                    or scheduled_for < datetime.fromisoformat(enrollment["registered_at"])
+                ):
+                    raise UnifiedTaskConflictError("定时登记已撤销或变化，请重新读取授权")
+            elif registration_generation or not original_id:
+                raise UnifiedTaskConflictError("首次自动执行需要账号明确登记")
         # Existing approval and worker transactions use different lock orders.
         # On PostgreSQL these bounded admission locks never wait on that graph;
         # contention rolls the whole attempt back, preserving the original run.
@@ -398,7 +535,8 @@ def _publish_occurrence(
 def registered_contexts(
     job: EmployeeCronJob, repository: SQLAlchemyAgentRunRepository
 ) -> list[dict[str, Any]]:
-    """Recover server-admitted owners, never an owner named in a pack manifest."""
+    """Merge explicit enrollments with legacy run-backed owners, never infer an owner."""
+    from app.db.models import UserPreference
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 
     with repository.transaction(read_only=True) as db:
@@ -407,7 +545,7 @@ def registered_contexts(
             .join(AgentTaskRecord, AgentTaskRecord.active_run_id == AgentRunRecord.run_id)
             .filter(AgentTaskRecord.source == SOURCE)
         )
-        contexts = []
+        contexts: dict[str, dict[str, Any]] = {}
         for record in records.yield_per(100):
             run = repository._record_to_run(record)
             if run is None:
@@ -417,5 +555,34 @@ def registered_contexts(
                 occurrence.get("job_id") == job.job_id
                 and occurrence.get("employee_id") == job.employee_id
             ):
-                contexts.append(copy.deepcopy(run.metadata["runtime_context"]))
-        return contexts
+                context = copy.deepcopy(run.metadata["runtime_context"])
+                contexts[task_id(job, context)] = context
+        registrations = db.query(UserPreference).filter(
+            UserPreference.preference_key == _registration_key(job),
+            UserPreference.user_id.startswith(_REGISTRATION_PREFIX),
+        )
+        for row in registrations.yield_per(100):
+            identifier = row.user_id[len(_REGISTRATION_PREFIX):]
+            # Explicit revocation (even a damaged row) suppresses legacy enrollment.
+            contexts.pop(identifier, None)
+            payload = _registration_payload(row)
+            context = payload.get("context")
+            if payload.get("enabled") is not True or not isinstance(context, dict):
+                continue
+            try:
+                if (
+                    task_id(job, context) != identifier
+                    or not isinstance(payload.get("generation"), str)
+                    or not payload["generation"]
+                    or datetime.fromisoformat(payload["registered_at"]).tzinfo is None
+                ):
+                    raise ValueError("invalid cron enrollment")
+            except (KeyError, TypeError, ValueError):
+                logger.warning("invalid cron enrollment ignored")
+                continue
+            contexts[identifier] = {
+                **context,
+                "_cron_registration_generation": payload["generation"],
+                "_cron_registered_at": payload["registered_at"],
+            }
+        return list(contexts.values())

@@ -249,7 +249,7 @@ def get_employee_cron_jobs(
         return [job.to_dict() for job in jobs]
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence
+    from app.application.employee_runtime.scheduler_canonical import read_occurrence, registration_status
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
     repository = get_agent_run_repository()
@@ -271,8 +271,33 @@ def get_employee_cron_jobs(
             )
             if pending:
                 job.next_run_at = None
-        result.append({**job.to_dict(), **({"result": original} if original is not None else {})})
+        result.append({
+            **job.to_dict(),
+            "registration": registration_status(job, runtime_context, repository),
+            **({"result": original} if original is not None else {}),
+        })
     return result
+
+
+def register_employee_cron_job(
+    job_id: str, *, enabled: bool, runtime_context: dict[str, Any]
+) -> dict[str, Any]:
+    import copy
+
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler_canonical import register_scope
+
+    with _lock:
+        _ensure_jobs_locked()
+        job = copy.deepcopy(_jobs.get(job_id))
+    if job is None:
+        raise UnifiedTaskConflictError("unknown employee cron job: " + job_id)
+    repository = get_agent_run_repository()
+    if not isinstance(repository, SQLAlchemyAgentRunRepository):
+        raise UnifiedTaskConflictError("定时任务登记需要统一 SQL 事实源")
+    return register_scope(job, runtime_context, repository, enabled=enabled)
 
 
 def get_employee_scheduler_status() -> dict[str, Any]:

@@ -104,6 +104,23 @@ class LocalEmployees:
             workspace_root=server_workspace,
         )
         task = str(body.get("task") or "").strip() or None
+        if "registration" in body:
+            from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+            from app.application.employee_runtime.scheduler import register_employee_cron_job
+
+            if type(body["registration"]) is not bool or set(body) != {"registration"}:
+                return JSONResponse(
+                    {"success": False, "message": "登记请求只接受 registration 布尔值"},
+                    status_code=400,
+                )
+            try:
+                with owned_tenant_scope(tenant_id):
+                    return register_employee_cron_job(
+                        job_id, enabled=body["registration"],
+                        runtime_context=_trusted_context(request, user_id, tenant_id),
+                    )
+            except UnifiedTaskConflictError as exc:
+                return JSONResponse({"success": False, "message": str(exc)}, status_code=409)
         with owned_tenant_scope(tenant_id):
             result = run_employee_cron_job(
                 job_id,

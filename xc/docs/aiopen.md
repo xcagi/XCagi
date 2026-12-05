@@ -352,3 +352,16 @@ export XCAGI_AIOPEN_INTERNAL_URL='http://127.0.0.1:5000'
 - 前端：`src/components/aiopen/AIOpenPanel.vue` ·
   `src/components/aiopen/VirtualCursorOverlay.vue` · `src/composables/useAiOpenCursor.ts`
 - 测试：`tests/test_aiopen.py`
+
+### 本机员工定时登记及补跑
+
+管理端既有本机 cron 执行接口可提交单字段 JSON `{"registration": true}`
+登记当前已登录、已获员工执行权限的账号，或提交 `{"registration": false}`
+撤销后续自动轮次。登记不执行员工、不创建审批、不借用其他账号；
+账号绑定失效后需重新登记，撤销不取消已进入原任务队列的业务。
+列表中的 `registration` 区分显式登记、停用、历史运行绑定和未登记。
+管理端启动最多补最近一个已经到期的轮次，未授权时间段不会回放；
+原 SQL 任务、审批、执行租约和未知副作用仍是唯一执行权威。
+员工协作关系 `depends_on` 与定时前置依赖不同；仅在 manifest
+`employee_config_v2.metadata.schedule.depends_on` 显式声明定时前置时，
+自动执行才会等待同账号、同日且不晚于本轮次的上游完成回执。
