@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from app.desktop_automation.control_grounding import normalized_text
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 _MAX_ELEMENTS = 160
@@ -191,6 +192,7 @@ def invoke_observed_button(
     automation_id: str,
     *,
     before_invoke: Callable[[], bool],
+    expected_name: str | None = None,
 ) -> bool:
     """Issue one native Invoke on a unique live button. The host owns approval and readback."""
     if sys.platform != "win32" or not _usable_id(automation_id):
@@ -202,20 +204,24 @@ def invoke_observed_button(
                 return False
             target = None
             for node in _elements(window):
-                if (
-                    node is not window.root
-                    and _button_id(node) == automation_id
-                ):
+                if node is not window.root and _button_id(node) == automation_id:
                     if target is not None:
                         return False
                     target = node
             if target is None:
                 return False
+
+            # click_text binds the visible label as well as the AutomationId. Re-read
+            # it on the actual element at the Invoke boundary (names may change).
+            def name_matches() -> bool:
+                return expected_name is None or normalized_text(target.name or "") == normalized_text(expected_name)
+
             pattern = window.invoke_pattern(target.element, "Invoke")
             if (
                 not _button_ready(window, target, automation_id)
                 or not before_invoke()
                 or not _button_ready(window, target, automation_id)
+                or not name_matches()
                 or not window.current()
             ):
                 return False

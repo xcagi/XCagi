@@ -1069,11 +1069,26 @@ class AgentToolExecutor:
             pending_execution_receipt(result, include_blocked=True)
             or bool(execution_result_wait_reason(result))
         )
+        no_input = None
+        if (
+            (step.tool_id, step.action) == ("desktop_automation", "computer_execute")
+            and result.get("error_code") == "stale_observation"
+            and not result_unknown
+            and not invocation_requires_reconciliation()
+        ):
+            from app.application.agent_orchestrator.verification_surface import (
+                attested_stale_desktop_result,
+            )
+
+            no_input = attested_stale_desktop_result(step, result, dict(runtime_context or {}))
+        if no_input is not None:
+            result = no_input
         if (
             invocation_requires_reconciliation()
             or result_unknown
             or (
-                not admitted_child
+                no_input is None
+                and not admitted_child
                 and not acknowledged_pending
                 and (
                     execution_result_requires_reconciliation(result)

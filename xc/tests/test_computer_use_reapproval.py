@@ -1,0 +1,174 @@
+"""Stale actions need host proof to enter the original run's plan-revision flow."""
+
+from __future__ import annotations
+
+import copy
+import time
+
+import pytest
+
+from app.application.agent_orchestrator.plan_revision import PlanRevision, goal_digest
+from app.application.agent_orchestrator.plan_revision_storage import prepare_plan_revision
+from app.application.agent_orchestrator.redecomposition import reserve_redecomposition_attempt
+from app.application.agent_orchestrator.verification_surface import attested_stale_desktop_result
+from app.application.computer_use import ComputerUseService
+from app.desktop_automation import computer_desktop
+from app.domain.task_lifecycle.results import execution_result_proven_not_executed
+from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
+from tests.fixtures.computer_use_runtime import request_desktop_effect
+from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
+from tests.test_computer_use_desktop import FakeGui
+
+
+@pytest.fixture
+def moved_target(agent_setup, monkeypatch, request):
+    agent, repo, actor = agent_setup
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    monkeypatch.setenv("DISPLAY", ":fixture")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    gui = FakeGui()
+    desktop = computer_desktop.PyAutoGuiComputer(gui=gui)
+    monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: desktop))
+    monkeypatch.setattr(computer_desktop, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(computer_desktop.windows_controls, "inspect_window_controls", lambda: None)
+    monkeypatch.setattr(computer_desktop.MacDriver, "accessibility_trusted", lambda _: True)
+    monkeypatch.setattr(
+        computer_desktop.control_grounding,
+        "ground_text",
+        lambda image, query, size: {
+            "source": "local_ocr",
+            "status": "candidate",
+            "coordinate_space": "input",
+            "candidate": {"x": 3 if image.getpixel((0, 0))[0] else 9, "y": 5},
+        },
+    )
+    if getattr(request, "param", None) == "uncertain_io":
+        from app.application.tool_execution_deadline import invocation_deadline
+
+        execute = desktop.execute
+
+        def uncertain_execute(*args, **kwargs):
+            with invocation_deadline(time.monotonic() + 60) as budget:
+                budget.uncertain.append({"kind": "http_transport_error", "method": "POST"})
+            return execute(*args, **kwargs)
+
+        monkeypatch.setattr(desktop, "execute", uncertain_execute)
+    service = ComputerUseService()
+    snapshot = service.invoke("computer_observe", {"grounding_query": "Record"}, actor)
+    params = {
+        "target": "desktop",
+        "request_id": "original",
+        "snapshot_id": snapshot["snapshot_id"],
+        "steps": [{"action": "click_text", "text": "Record"}],
+    }
+    waiting = request_desktop_effect(agent, actor, params)
+    gui.image.putpixel((0, 0), (0, 0, 0))
+    failed = agent.continue_run(
+        waiting.run_id, approved_by="first", approved_step_id=waiting.steps[0].step_id
+    )
+    assert not gui.calls and failed is not None
+    return agent, repo, actor, service, gui, failed
+
+
+def test_stale_grounded_click_revises_same_run_and_requires_distinct_approval(moved_target):
+    agent, repo, actor, _, gui, failed = moved_target
+    original = failed.steps[0]
+    assert execution_result_proven_not_executed(original.output)
+    assert original.output["retryable"] is False
+    assert (failed.metadata.get("recovery") or {}).get("state") != "manual_reconciliation_required"
+    refreshed = original.output["recovery"]["snapshot_id"]
+    params = {**original.params, "snapshot_id": refreshed, "request_id": "after-layout-change"}
+    revision = PlanRevision.model_validate(
+        {
+            "base_version": 0,
+            "goal_digest": goal_digest(failed),
+            "reason": "Target moved before input",
+            "replacements": {original.node_id: ["relocated_button"]},
+            "output_sources": {original.node_id: "relocated_button"},
+            "nodes": [
+                {
+                    "node_id": "relocated_button",
+                    "tool_id": "desktop_automation",
+                    "action": "computer_execute",
+                    "params": params,
+                    "risk": "high",
+                    "idempotent": False,
+                }
+            ],
+            "contracts": {
+                "relocated_button": {
+                    key: failed.metadata["plan"]["metadata"]["node_contracts"][original.node_id][
+                        key
+                    ]
+                    for key in ("goal_refs", "acceptance", "output_schema")
+                }
+            },
+        }
+    )
+    reserved = copy.deepcopy(failed)
+    reserve_redecomposition_attempt(
+        reserved,
+        attempt_id="relocate",
+        expected_version=0,
+        proposal=revision.model_dump(mode="json"),
+    )
+    assert repo.save_if_unchanged(reserved, failed)
+    reserved = repo.get(failed.run_id)
+    revised = prepare_plan_revision(reserved, revision)
+    assert repo.commit_plan_revision(revised, reserved)
+    waiting = agent.execute_dispatched_run(failed.run_id)
+    assert waiting and waiting.status == "waiting_user"
+    assert len(waiting.tool_calls) == 1 and not gui.calls
+    assert waiting.tool_calls[0].to_dict() == failed.tool_calls[0].to_dict()
+    new_step = waiting.steps[-1]
+    assert new_step.step_id != original.step_id and new_step.params == params
+    agent.continue_run(failed.run_id, approved_by="old", approved_step_id=original.step_id)
+    assert not gui.calls
+    executed = agent.continue_run(
+        failed.run_id, approved_by="reviewer", approved_step_id=new_step.step_id
+    )
+    assert executed and len(executed.tool_calls) == 2
+    assert [call[:2] for call in gui.calls] == [("click", (9, 5))]
+    # The real input has no business readback in this fixture. It must not get the no-effect exemption.
+    assert executed.metadata["recovery"]["state"] == "manual_reconciliation_required"
+
+
+def test_stale_shape_without_original_receipt_or_current_binding_never_proves_zero_input(
+    moved_target,
+):
+    _, _, actor, service, _, failed = moved_target
+    step, call = failed.steps[0], failed.tool_calls[0]
+    context = {**actor, "run_id": failed.run_id, "step_id": step.step_id, "call_id": call.call_id}
+    owner = service._owner(context)
+    path = service._path(owner, "effect", step.params["request_id"])
+    record = service._read(path)
+    raw = record["result"]
+    claimed_preview = {**raw, "recovery": {**raw["recovery"], "data_url": "untrusted-preview"}}
+    proof = attested_stale_desktop_result(step, claimed_preview, context)
+    assert proof and proof["recovery"] == raw["recovery"] and "data_url" not in proof["recovery"]
+    assert attested_stale_desktop_result(step, raw, {**context, "call_id": "another-call"}) is None
+    for tampered in (
+        {**raw, "may_have_executed": True},
+        {**raw, "reconciliation_required": True},
+        {**raw, "recovery": {**raw["recovery"], "snapshot_id": "other"}},
+    ):
+        assert attested_stale_desktop_result(step, tampered, context) is None
+    for mismatch in (
+        {},
+        {**record, "state": "running"},
+        {**record, "binding": {}},
+        {**record, "fingerprint": "other"},
+        {**record, "step_id": "other"},
+        {**record, "result": {**raw, "outcome": "unknown"}},
+    ):
+        service._write(path, mismatch)
+        assert attested_stale_desktop_result(step, raw, context) is None
+
+
+@pytest.mark.parametrize("moved_target", ["uncertain_io"], indirect=True)
+def test_unknown_transport_always_requires_reconciliation_even_with_stale_receipt(moved_target):
+    _, _, actor, service, gui, failed = moved_target
+    device_receipt = service.invoke("computer_result", {"request_id": "original"}, actor)
+    assert device_receipt["status"] == "stale_observation" and not gui.calls
+    assert not execution_result_proven_not_executed(failed.steps[0].output)
+    assert failed.metadata["recovery"]["state"] == "manual_reconciliation_required"
