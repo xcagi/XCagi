@@ -48,9 +48,3 @@ def read_sync_meta(key: str) -> dict[str, Any]:
     from app.domain.shared_services.xcmax_sync_service import _read_sync_meta
 
     return _read_sync_meta(key)
-
-
-def entity_appliers():
-    from app.domain.shared_services.xcmax_sync_service import _ENTITY_APPLIERS
-
-    return _ENTITY_APPLIERS

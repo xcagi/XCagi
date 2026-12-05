@@ -202,7 +202,7 @@ class SyncDb:
     def get_pending_inbox(self, limit: int = 200) -> list[dict[str, Any]]:
         with _get_conn() as conn:
             rows = conn.execute(
-                "SELECT id, entity_type, entity_id, operation, payload_json "
+                "SELECT id, entity_type, entity_id, operation, payload_json, origin_node "
                 "FROM sync_inbox WHERE status='pending' LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -264,7 +264,7 @@ class SyncDb:
                     str(item.get("entity_type") or ""),
                     str(item.get("entity_id") or ""),
                     str(item.get("operation") or "sync"),
-                    json.dumps(item.get("payload") or {}, ensure_ascii=False, default=str),
+                    json.dumps(item.get("payload", {}), ensure_ascii=False, default=str),
                     str(item.get("origin_node") or "remote"),
                     now,
                 )
@@ -395,6 +395,57 @@ class SyncDb:
                 (now,),
             )
             conn.commit()
+
+    @staticmethod
+    def list_conflicts(limit: int) -> list[dict[str, Any]]:
+        with _get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, entity_type, entity_id, operation, conflict_note, received_at "
+                "FROM sync_inbox WHERE status='conflict' ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def get_conflict(inbox_id: int) -> dict[str, Any] | None:
+        with _get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, entity_type, entity_id, operation, payload_json FROM sync_inbox "
+                "WHERE id=? AND status='conflict'",
+                (inbox_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    @staticmethod
+    def resolve_conflict(inbox_id: int, *, applied: bool) -> bool:
+        # Compare-and-set prevents concurrent decisions from overwriting each other.
+        with _lock, _get_conn() as conn:
+            cursor = conn.execute(
+                "UPDATE sync_inbox SET status=?, applied_at=? WHERE id=? AND status='conflict'",
+                (
+                    "applied" if applied else "skipped",
+                    datetime.now().isoformat(timespec="seconds") if applied else None,
+                    inbox_id,
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+
+    @staticmethod
+    def matches_local_change(row: dict[str, Any]) -> bool:
+        """Compare the original server-created receipt, including its revision metadata."""
+        with _get_conn() as conn:
+            candidates = conn.execute(
+                "SELECT c.payload_json FROM sync_changes c JOIN sync_outbox o ON o.change_id=c.id "
+                "WHERE c.entity_type=? AND c.entity_id=? AND c.operation=? AND c.origin_node='local' "
+                "AND o.entity_type=c.entity_type AND o.entity_id=c.entity_id AND o.operation=c.operation",
+                (row["entity_type"], row["entity_id"], row["operation"]),
+            )
+            payload = json.dumps(json.loads(row["payload_json"]), sort_keys=True)
+            return any(
+                json.dumps(json.loads(candidate[0]), sort_keys=True) == payload
+                for candidate in candidates
+            )
 
     def mark_inbox_applied(self, inbox_id: int) -> None:
         now = datetime.now().isoformat(timespec="seconds")

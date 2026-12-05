@@ -44,3 +44,29 @@ def test_cli_gate_runs_all_enabled(capsys):
     # gate 会真实调用 10 个脚本；只要不崩、返回 0 或 1 即可
     code = main(["gate"])
     assert code in (0, 1)
+
+
+def test_product_gate_runs_every_host_check_and_reports_external_owners(monkeypatch, capsys):
+    from scripts.dev import ssot_cli
+
+    registry = [
+        {"name": "runtime", "owner": "host"},
+        {"name": "new-domain", "owner": "new-team"},
+        {"name": "public-site", "owner": "marketing-site"},
+    ]
+    checked = []
+    monkeypatch.setattr(ssot_cli, "load_registry", lambda: registry)
+
+    def check(domain):
+        checked.append(domain["name"])
+        return int(domain["name"] == "new-domain"), domain["name"]
+
+    monkeypatch.setattr(ssot_cli, "_run_domain_check", check)
+    assert ssot_cli.main(["gate", "--product"]) == 1
+    assert checked == ["runtime", "new-domain"]
+    assert "public-site" in capsys.readouterr().out
+    assert ssot_cli.main(["gate", "--product", "runtime"]) == 2
+    assert checked == ["runtime", "new-domain"]
+    checked.clear()
+    assert ssot_cli.main(["gate"]) == 1
+    assert checked == ["runtime", "new-domain", "public-site"]

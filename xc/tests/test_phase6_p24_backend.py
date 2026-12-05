@@ -107,16 +107,6 @@ from app.services import session_service as session_service_mod
 # ---------------------------------------------------------------------------
 
 
-def _mock_db_ctx(mock_db: MagicMock):
-    """Return a context manager that yields *mock_db*."""
-
-    @classmethod
-    def _cm(_cls):
-        yield mock_db
-
-    return _cm()
-
-
 def _mock_get_db(mock_db: MagicMock):
     """Return a context manager yielding *mock_db* for patching app.db.get_db."""
     from contextlib import contextmanager
@@ -1211,168 +1201,12 @@ class TestXcmaxSyncApplyInbox:
 
 
 class TestXcmaxSyncEntityAppliers:
-    def test_apply_attendance_update_existing(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        mock_db = MagicMock()
-        obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = obj
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {
-                        "id": 1,
-                        "purchase_unit": "u",
-                        "product_name": "p",
-                        "status": "done",
-                    },
-                    "operation": "sync",
-                }
-            )
-        assert obj.status == "done"
 
-    def test_apply_attendance_insert_new(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {
-                        "purchase_unit": "u",
-                        "product_name": "p",
-                        "model_number": "m1",
-                    },
-                    "operation": "sync",
-                }
-            )
-        mock_db.add.assert_called_once()
-
-    def test_apply_attendance_missing_required_fields(self):
-        applier = _ENTITY_APPLIERS.get("attendance")
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"purchase_unit": "u"}, "operation": "sync"})
-        mock_db.add.assert_not_called()
-
-    def test_apply_approval_delete(self):
-        applier = _ENTITY_APPLIERS.get("approval")
-        mock_db = MagicMock()
-        obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = obj
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"id": 5}, "operation": "delete"})
-        mock_db.delete.assert_called_once_with(obj)
-
-    def test_apply_model_config_no_user_id(self):
-        applier = _ENTITY_APPLIERS.get("model_config")
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"llm_config": {}}, "operation": "sync"})
-        mock_db.query.assert_not_called()
-
-    def test_apply_model_config_db_error(self):
-        applier = _ENTITY_APPLIERS.get("model_config")
-        mock_db = MagicMock()
-        mock_db.query.side_effect = OSError("db down")
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier({"payload": {"user_id": 1, "llm_config": {}}, "operation": "sync"})
-
-    def test_apply_im_message_update_existing(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        mock_db = MagicMock()
-        obj = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = obj
-        conv = MagicMock()
-        mock_db.get.return_value = conv
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {
-                        "id": 1,
-                        "conversation_id": 2,
-                        "body": "updated",
-                        "sender_user_id": 3,
-                    },
-                    "operation": "insert",
-                    "entity_id": "1",
-                }
-            )
-        assert obj.body == "updated"
-
-    def test_apply_im_message_insert_new(self):
-        applier = _ENTITY_APPLIERS.get("im_message")
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.first.return_value = None
-        conv = MagicMock()
-        mock_db.get.return_value = conv
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {
-                        "conversation_id": 2,
-                        "body": "new",
-                        "sender_user_id": 3,
-                    },
-                    "operation": "insert",
-                }
-            )
-        mock_db.add.assert_called_once()
-
-    def test_apply_im_read_state_equal_ms_lower_read_keeps_stored(self, tmp_path: Path):
-        db_path = tmp_path / "sync.db"
-        from app.db.xcmax_sync import _ensure_schema
-
-        conn = sqlite3.connect(str(db_path))
-        _ensure_schema(conn)
-        conn.close()
-        with (
-            patch("app.db.xcmax_sync._resolve_db_path", return_value=db_path),
-            patch("app.db.xcmax_sync._db_path", None),
-        ):
-            from app.domain.shared_services.xcmax_sync_service import _write_sync_meta
-
-            _write_sync_meta(
-                "im_read_state:1:1",
-                {"updated_at_ms": 1000, "last_read_message_id": 50},
-            )
-
-        applier = _ENTITY_APPLIERS.get("im_read_state")
-        mock_db = MagicMock()
-        member = MagicMock()
-        member.last_read_message_id = 50
-        mock_db.execute.return_value.scalar_one_or_none.return_value = member
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {
-                        "conversation_id": 1,
-                        "user_id": 1,
-                        "last_read_message_id": 30,
-                        "meta": {"updated_at_ms": 1000},
-                    },
-                    "entity_id": "1:1",
-                }
-            )
-        # Equal timestamps and lower incoming read: keep existing stored value.
-        assert member.last_read_message_id == 50
 
     def test_apply_ecosystem_db_error(self):
         applier = _ENTITY_APPLIERS.get("ecosystem")
         with patch("app.db.xcmax_sync._resolve_db_path", side_effect=OSError("db down")):
             applier({"payload": {"enabled": True}, "entity_id": "eco1", "operation": "sync"})
-
-    def test_apply_print_job_success(self):
-        applier = _ENTITY_APPLIERS.get("print_job")
-        mock_db = MagicMock()
-        with patch("app.db.get_db", _mock_get_db(mock_db)):
-            applier(
-                {
-                    "payload": {"template": "tpl1", "status": "done"},
-                    "entity_id": "e1",
-                    "operation": "sync",
-                }
-            )
-        mock_db.execute.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

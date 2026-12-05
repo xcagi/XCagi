@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
 from unittest.mock import MagicMock, patch
@@ -75,7 +76,14 @@ def test_pending_inbox_keeps_limit_status_and_row_contract(db_path):
     rows = db.get_pending_inbox(limit=1)
     assert len(rows) == 1
     assert rows[0]["id"] == 2
-    assert set(rows[0]) == {"id", "entity_type", "entity_id", "operation", "payload_json"}
+    assert set(rows[0]) == {
+        "id",
+        "entity_type",
+        "entity_id",
+        "operation",
+        "payload_json",
+        "origin_node",
+    }
     assert db.get_pending_inbox(limit=0) == []
     assert len(db.get_pending_inbox()) == 2
 
@@ -86,3 +94,55 @@ def test_apply_inbox_delegates_pending_read(db_path):
     with patch.object(xcmax_sync, "SyncDb", return_value=db):
         assert service.apply_inbox(limit=7) == {"applied": 0, "conflicts": 0, "errors": 0}
     db.get_pending_inbox.assert_called_once_with(limit=7)
+
+
+@pytest.mark.parametrize("payload", [None, False, [], "", 0])
+def test_invalid_sync_payload_remains_available_for_review(db_path, payload):
+    db = xcmax_sync.SyncDb()
+    db.enqueue_inbox([{"entity_type": "personnel", "entity_id": "test", "payload": payload}])
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    assert json.loads(db.get_conflict(1)["payload_json"]) == payload
+
+
+def test_failed_domain_operation_preserves_original_sync_record(db_path, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    db = xcmax_sync.SyncDb()
+    db.enqueue_inbox(
+        [{"entity_type": "personnel", "entity_id": "one", "payload": {"name": "test"}}]
+    )
+
+    def reject(item):
+        raise IntegrityError("test statement", {}, ValueError("original reason"))
+
+    monkeypatch.setitem(service._ENTITY_APPLIERS, "personnel", reject)
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    row = db.get_conflict(1)
+    assert json.loads(row["payload_json"]) == {"name": "test"}
+    assert db.list_conflicts(1)[0]["conflict_note"] == "IntegrityError"
+    assert db.get_pending_inbox() == []
+
+
+@pytest.mark.parametrize(
+    "entity",
+    [
+        "attendance",
+        "approval",
+        "approval_flow",
+        "print_job",
+        "template",
+        "model_config",
+        "im_message",
+        "im_read_state",
+    ],
+)
+def test_legacy_sync_envelopes_require_authoritative_business_receipts(db_path, entity):
+    db = xcmax_sync.SyncDb()
+    assert entity not in service._ENTITY_APPLIERS
+    original = {"id": 17}
+    db.enqueue_inbox(
+        [{"entity_type": entity, "entity_id": "17", "operation": "update", "payload": original}]
+    )
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    assert json.loads(db.get_conflict(1)["payload_json"]) == original
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 0}

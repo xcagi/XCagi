@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from fastapi import Body, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app.application.admin_control.protocols import ErrorPolicy, SyncStore
+from app.application.admin_control.protocols import AdminGate, ErrorPolicy, SyncStore
 
 
 class Synchronization:
@@ -16,6 +16,7 @@ class Synchronization:
         self,
         *,
         errors: ErrorPolicy,
+        gate: AdminGate,
         store: Callable[[], SyncStore],
         poll_interval: Callable[[], float],
         remote_host: Callable[[], str],
@@ -23,6 +24,7 @@ class Synchronization:
         stream: Callable[[Request, int], AsyncIterator[str]],
     ) -> None:
         self._errors = errors
+        self._gate = gate
         self._store = store
         self._poll_interval = poll_interval
         self._remote_host = remote_host
@@ -154,36 +156,46 @@ class Synchronization:
             self._errors.logger.warning("sync_pull failed: %s", exc)
             return JSONResponse({"success": False, "message": "同步拉取失败"}, status_code=500)
 
-    async def list_conflicts(self, limit: int = Query(50, ge=1, le=500)):
+    async def list_conflicts(self, request: Request, limit: int = Query(50, ge=1, le=500)):
         """列出 inbox 中待处理的冲突条目。"""
+        denial = self._gate(request)
+        if denial is not None:
+            return denial
         try:
-            from app.application.admin_sync_app_service import list_admin_sync_conflicts
-
-            data = list_admin_sync_conflicts(limit=limit)
+            data = self._store().list_conflicts(limit=limit)
             return {"success": True, "data": data, "count": len(data)}
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync conflicts read failed: %s", exc)
-            return {"success": True, "data": [], "count": 0, "note": "同步冲突暂时无法读取"}
+            return JSONResponse(
+                {"success": False, "message": "同步冲突暂时无法读取"}, status_code=503
+            )
 
-    async def resolve_conflict(self, inbox_id: int, body: dict):
+    async def resolve_conflict(self, request: Request, inbox_id: int, body: dict):
         """手动解决指定冲突（action: 'apply' | 'skip'）。"""
-        action = str(body.get("action") or "skip").strip()
+        denial = self._gate(request)
+        if denial is not None:
+            return denial
+        action = body.get("action")
+        if action not in ("apply", "skip"):
+            return JSONResponse({"success": False, "message": "请选择处理动作"}, status_code=422)
         try:
             db = self._store()
+            row = db.get_conflict(inbox_id)
+            if row is None:
+                return JSONResponse(
+                    {"success": False, "message": "未找到待处理冲突"}, status_code=404
+                )
             if action == "apply":
-                from app.application.admin_sync_app_service import fetch_admin_inbox_row
-                from app.application.xcmax_sync_app import entity_appliers
+                from app.domain.shared_services.xcmax_sync_service import confirmed_local_receipt
 
-                row = fetch_admin_inbox_row(inbox_id)
-                if row:
-                    applier = entity_appliers().get(row["entity_type"])
-                    if applier:
-                        applier(row)
-                db.mark_inbox_applied(inbox_id)
-            else:
-                from app.application.admin_sync_app_service import mark_admin_inbox_skipped
-
-                mark_admin_inbox_skipped(inbox_id)
+                if not confirmed_local_receipt(db, row):
+                    return JSONResponse(
+                        {"success": False, "message": "缺少原业务回执，已保留冲突"}, status_code=409
+                    )
+            if not db.resolve_conflict(inbox_id, applied=action == "apply"):
+                return JSONResponse(
+                    {"success": False, "message": "冲突状态已变更"}, status_code=409
+                )
             return {"success": True, "inbox_id": inbox_id, "action": action}
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync conflict resolution failed: %s", exc)

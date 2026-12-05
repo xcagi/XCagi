@@ -103,12 +103,6 @@ def add_comment(*, post_id: int, user_id: int, author_name: str, body: str) -> i
     )
 
 
-def apply_inbox(*, limit: int) -> dict[str, Any]:
-    from app.application.xcmax_sync_app import apply_inbox as operation
-
-    return cast("dict[str, Any]", operation(limit=limit))
-
-
 def select_industry(user: object, industry_id: str, *, industry_mod_id: str = "") -> dict[str, Any]:
     from app.application.tenant_workspace_prefs import bind_selected_industry_for_user as operation
 

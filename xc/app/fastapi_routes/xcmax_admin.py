@@ -251,6 +251,7 @@ ops_staffing_install_local = _operations.ops_staffing_install_local
 ops_staffing_close_gap = _operations.ops_staffing_close_gap
 
 _synchronization = Synchronization(
+    gate=lambda request: _require_market_admin_session(request),
     store=open_sync_store,
     errors=_errors,
     poll_interval=lambda: SYNC_POLL_INTERVAL_S,

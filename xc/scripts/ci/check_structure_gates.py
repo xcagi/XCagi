@@ -188,29 +188,28 @@ def count_modstore_parts(repo: Path) -> list[Path]:
 
 
 def first_party_python_files(repo: Path) -> list[Path]:
-    """Respect Git ownership even when independently governed submodules are initialized.
-
-    The index, not .gitmodules names or checkout state, identifies gitlinks.
-    Submodule CI remains responsible for the source within those boundaries.
-    """
-    index = subprocess.check_output(
-        ["git", "-C", str(repo), "ls-files", "--stage", "-z"], stderr=subprocess.PIPE
+    """Count tracked and new first-party sources without descending into built artifacts or gitlinks."""
+    paths = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "*.py",
+        ],
+        stderr=subprocess.PIPE,
     )
-    submodules = set()
-    for entry in index.split(b"\0"):
-        metadata, separator, path = entry.partition(b"\t")
-        if separator and metadata.split()[0] == b"160000":
-            submodules.add(repo / os.fsdecode(path))
-    files = []
-    for current, directories, names in os.walk(repo):
-        directory = Path(current)
-        directories[:] = [
-            name
-            for name in directories
-            if name not in {".git", "node_modules"} and directory / name not in submodules
-        ]
-        files.extend(directory / name for name in names if name.endswith(".py"))
-    return sorted(files)
+    files = (repo / os.fsdecode(value) for value in paths.split(b"\0") if value)
+    return sorted(
+        path
+        for path in files
+        if path.is_file() and "node_modules" not in path.relative_to(repo).parts
+    )
 
 
 def count_py_gt_40kb(python_files: Iterable[Path]) -> tuple[list[Path], list[Path]]:
@@ -262,7 +261,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="XCMAX structure gates (draft, read-only)")
     ap.add_argument(
         "--repo",
-        default=os.environ.get("XCMAX_REPO", "/workspace/XCMAX"),
+        default=os.environ.get("XCMAX_REPO") or Path(__file__).resolve().parents[3],
         help="Path to XCMAX repo root",
     )
     ap.add_argument(

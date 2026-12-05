@@ -1318,8 +1318,6 @@ class TestNeuroBusUncoveredBranches:
 class TestXcmaxSyncServiceUncoveredBranches:
     """补充 XCmax 同步服务的异常与边界分支。"""
 
-    def test_payload_updated_at_ms_missing_meta(self):
-        assert sync_svc._payload_updated_at_ms({}) == 0
 
     def test_read_sync_meta_missing_key(self):
         with patch("sqlite3.connect") as mock_conn:
@@ -1438,85 +1436,6 @@ class TestXcmaxSyncServiceUncoveredBranches:
         item = {"payload": {}}
         sync_svc._apply_department(item)
 
-    def test_apply_attendance_delete(self):
-        item = {"payload": {"id": 1}, "operation": "delete"}
-        db = MagicMock()
-        db.query.return_value.filter.return_value.first.return_value = MagicMock()
-
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_attendance(item)
-
-        db.delete.assert_called_once()
-
-    def test_apply_attendance_missing_fields(self):
-        item = {"payload": {}, "operation": "insert"}
-        db = MagicMock()
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_attendance(item)
-        db.query.assert_not_called()
-
-    def test_apply_approval_missing_id(self):
-        item = {"payload": {}, "operation": "sync"}
-        db = MagicMock()
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_approval(item)
-        db.query.assert_not_called()
-
-    def test_apply_approval_flow_missing_flow_key(self):
-        item = {"payload": {}, "operation": "sync"}
-        db = MagicMock()
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_approval_flow(item)
-        db.query.assert_not_called()
-
-    def test_apply_template_delete(self):
-        item = {"payload": {"template_id": "t1"}, "operation": "delete", "entity_id": "t1"}
-        db = MagicMock()
-
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_template(item)
-
-        db.execute.assert_called_once()
-
-    def test_apply_model_config_missing_user_id(self):
-        item = {"payload": {}}
-        db = MagicMock()
-        with patch("app.db.get_db", return_value=_mock_db_ctx(db)):
-            sync_svc._apply_model_config(item)
-        db.query.assert_not_called()
-
-    def test_apply_im_message_delete_missing_id(self):
-        item = {"payload": {}, "operation": "delete"}
-        with patch("app.db.get_db") as mock_get_db:
-            sync_svc._apply_im_message(item)
-            mock_get_db.assert_not_called()
-
-    def test_apply_im_message_missing_conversation(self):
-        item = {"payload": {"body": "hi", "sender_user_id": 1}, "operation": "insert"}
-        with patch("app.db.get_db") as mock_get_db:
-            sync_svc._apply_im_message(item)
-            mock_get_db.assert_not_called()
-
-    def test_apply_im_read_state_equal_stored(self):
-        item = {
-            "payload": {
-                "conversation_id": 1,
-                "user_id": 2,
-                "last_read_message_id": 5,
-            },
-            "entity_id": "",
-        }
-        with (
-            patch.object(
-                sync_svc,
-                "_read_sync_meta",
-                return_value={"updated_at_ms": 10, "last_read_message_id": 5},
-            ),
-            patch.object(sync_svc, "_payload_updated_at_ms", return_value=10),
-        ):
-            with patch("app.db.get_db") as mock_get_db:
-                sync_svc._apply_im_read_state(item)
-                mock_get_db.assert_not_called()
 
     def test_apply_workflow_employee_delete(self):
         item = {"payload": {"employee_id": "e1"}, "operation": "delete", "entity_id": "e1"}
@@ -1546,8 +1465,9 @@ class TestXcmaxSyncServiceUncoveredBranches:
             result = sync_svc.apply_inbox()
 
         db.get_pending_inbox.assert_called_once_with(limit=200)
-        db.mark_inbox_applied.assert_called_once_with(1)
-        assert result == {"applied": 1, "conflicts": 0, "errors": 0}
+        db.mark_inbox_applied.assert_not_called()
+        db.mark_inbox_conflict.assert_called_once_with(1, "Unsupported sync entity")
+        assert result == {"applied": 0, "conflicts": 1, "errors": 1}
 
 
 # -----------------------------------------------------------------------------

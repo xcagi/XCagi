@@ -400,8 +400,9 @@ def test_mobile_sync_push(mock_apply, mock_sync_cls, mobile_ext_client: TestClie
             ]
         },
     )
-    assert r.status_code == 200
-    assert r.json()["data"]["written"] == 1
+    assert r.status_code == 403
+    mock_sync_cls.assert_not_called()
+    mock_apply.assert_not_called()
 
 
 @patch("app.db.xcmax_sync.SyncDb")

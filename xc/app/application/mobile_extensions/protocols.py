@@ -388,10 +388,6 @@ class AddCommentCall(Protocol):
     def __call__(self, *, post_id: int, user_id: int, author_name: str, body: str) -> int: ...
 
 
-class ApplyInboxCall(Protocol):
-    def __call__(self, *, limit: int) -> dict[str, Any]: ...
-
-
 class AuthHeaderCall(Protocol):
     def __call__(self, token: str) -> str: ...
 

@@ -891,10 +891,11 @@ class TestSyncPull:
 class TestListConflicts:
     """Cover list_conflicts route."""
 
+    @pytest.mark.usefixtures("sync_admin_session")
     @pytest.mark.asyncio
     async def test_success(self, client: TestClient):
         with patch(
-            "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+            "app.db.xcmax_sync.SyncDb.list_conflicts",
             return_value=[{"id": 1, "entity_type": "product"}],
         ):
             response = client.get("/api/xcmax/sync/conflicts")
@@ -903,21 +904,22 @@ class TestListConflicts:
         assert data["success"] is True
         assert data["count"] == 1
 
+    @pytest.mark.usefixtures("sync_admin_session")
     @pytest.mark.asyncio
-    async def test_error_returns_empty(self, client: TestClient):
+    async def test_read_error_returns_unavailable(self, client: TestClient):
         with (
             patch(
-                "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+                "app.db.xcmax_sync.SyncDb.list_conflicts",
                 side_effect=RuntimeError("conflict fail"),
             ),
             patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (RuntimeError,)),
         ):
             response = client.get("/api/xcmax/sync/conflicts")
-        assert response.status_code == 200
+        assert response.status_code == 503
         data = response.json()
-        assert data["success"] is True
-        assert data["count"] == 0
-        assert "note" in data
+        assert data["success"] is False
+        assert "count" not in data
+        assert data["message"]
 
 
 # ---------------------------------------------------------------------------

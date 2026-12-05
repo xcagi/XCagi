@@ -14,7 +14,7 @@ class MobileSyncResult {
 }
 
 /// 「同步」按钮：状态 → 推送 → 拉取（推进游标，只进不退）→ 冲突。
-/// App 暂无离线写入队列，推送 items 为空，但会让服务端应用待处理收件箱。
+/// App 暂无离线写入队列，推送空列表与服务端完成握手。
 /// 任一步失败抛出 `<步骤>失败：<原因>`，不推进游标。
 Future<MobileSyncResult> runMobileSync(MobileApiClient api) async {
   final generation = api.authGeneration;

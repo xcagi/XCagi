@@ -12,7 +12,12 @@ WORKFLOWS = Path(__file__).resolve().parents[4] / ".github" / "workflows"
 
 
 def check_drift() -> int:
-    for name in ("engineering-checks.yml", "fhd-changelog-gate.yml", "fhd-ci-mobile-flutter.yml"):
+    for name in (
+        "engineering-checks.yml",
+        "fhd-changelog-gate.yml",
+        "fhd-ci-mobile-flutter.yml",
+        "fhd-windows-backend-runtime.yml",
+    ):
         if not (WORKFLOWS / name).is_file():
             print(f"ci-workflows: missing {name}", file=sys.stderr)
             return 1

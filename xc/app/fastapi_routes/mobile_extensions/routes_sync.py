@@ -13,7 +13,6 @@ from app.application.mobile_extensions.protocols import (
     AiCircleEmployeeProfilesCall,
     AiCircleUserCall,
     AiConversationChangesCall,
-    ApplyInboxCall,
     ApprovalItemsCall,
     EnsureSyncSchemaCall,
     ListPostsCall,
@@ -53,7 +52,6 @@ class SyncRoutesPorts:
     mobile_sync_circle_posts: MobileSyncCirclePostsCall
     safe_mobile_sync_items: SafeMobileSyncItemsCall
     shipment_items: ShipmentItemsCall
-    apply_inbox: ApplyInboxCall
 
 
 class SyncRoutes:
@@ -180,32 +178,14 @@ class SyncRoutes:
                 return JSONResponse(
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
-            actor = getattr(user, "username", None) or f"user-{getattr(user, 'id', 0)}"
-            written = 0
-            try:
-                sync_db = ports.sync_database()
-                for item in body.items[:50]:
-                    sync_db.append_change(
-                        item.entity_type,
-                        item.entity_id,
-                        item.operation,
-                        item.payload,
-                        actor=actor,
-                        origin_node="mobile",
-                    )
-                    written += 1
-                apply_result: dict[str, Any] = {}
-                try:
-                    apply_result = ports.apply_inbox(limit=written + 50) or {}
-                except RECOVERABLE_ERRORS:
-                    apply_result = {"error": "同步结果应用失败"}
-                return format_mobile_response(data={"written": written, "apply": apply_result})
-            except RECOVERABLE_ERRORS as exc:
-                logger.warning("mobile_sync_push: %s", exc)
+            if body.items:
                 return JSONResponse(
-                    format_mobile_response(None, "同步服务暂不可用", success=False, code=500),
-                    status_code=500,
+                    format_mobile_response(
+                        None, "请通过对应业务接口提交并授权变更", success=False, code=403
+                    ),
+                    status_code=403,
                 )
+            return format_mobile_response(data={"written": 0, "apply": {}})
 
         self.mobile_sync_push = mobile_sync_push
 

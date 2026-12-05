@@ -48,6 +48,7 @@ def test_profile_database_failure_is_private_and_success_keeps_identity_mapping(
 
 def test_sync_failure_stays_visible_without_exposing_database_error():
     sync = Synchronization(
+        gate=lambda request: None,
         errors=ERRORS,
         store=_fail,
         poll_interval=lambda: 0,

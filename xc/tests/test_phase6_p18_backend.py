@@ -1504,34 +1504,7 @@ class TestMobileExtSyncRoutes:
             result = await ext_mod.mobile_sync_pull(body=body, user=mock_user)
         assert result.status_code == 500
 
-    @pytest.mark.asyncio
-    async def test_sync_push_success(self, ext_mod):
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.username = "tester"
-        body = ext_mod.SyncPushBody(
-            items=[ext_mod.SyncPushItem(entity_type="customer", entity_id="1")]
-        )
-        mock_sync = MagicMock()
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync),
-            patch("app.application.xcmax_sync_app.apply_inbox", return_value={"applied": 1}),
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=mock_user)
-        if hasattr(result, "body"):
-            data = json.loads(result.body)
-        else:
-            data = result
-        assert data.get("success") is True
 
-    @pytest.mark.asyncio
-    async def test_sync_push_error(self, ext_mod):
-        mock_user = MagicMock()
-        mock_user.id = 1
-        body = ext_mod.SyncPushBody(items=[])
-        with patch("app.db.xcmax_sync.SyncDb", side_effect=OSError("db fail")):
-            result = await ext_mod.mobile_sync_push(body=body, user=mock_user)
-        assert result.status_code == 500
 
     @pytest.mark.asyncio
     async def test_sync_ack_success(self, ext_mod):

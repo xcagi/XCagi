@@ -696,10 +696,11 @@ class TestSyncReceiveRoute:
 class TestSyncConflictsRoute:
     """Tests for GET /api/xcmax/sync/conflicts."""
 
+    @pytest.mark.usefixtures("sync_admin_session")
     def test_list_conflicts(self, client: TestClient):
         """Should return conflicts list."""
         with patch(
-            "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+            "app.db.xcmax_sync.SyncDb.list_conflicts",
             return_value=[{"id": 1, "entity_type": "product"}],
         ):
             response = client.get("/api/xcmax/sync/conflicts")
@@ -708,60 +709,17 @@ class TestSyncConflictsRoute:
             assert data["success"] is True
             assert data["count"] == 1
 
+    @pytest.mark.usefixtures("sync_admin_session")
     def test_list_conflicts_unavailable(self, client: TestClient):
-        """Should return empty list when service is unavailable."""
+        """Should report an unavailable conflict store."""
         with patch(
-            "app.domain.shared_services.admin_sync_service.list_sync_conflicts",
+            "app.db.xcmax_sync.SyncDb.list_conflicts",
             side_effect=ImportError("no module"),
         ):
             response = client.get("/api/xcmax/sync/conflicts")
-            assert response.status_code == 200
+            assert response.status_code == 503
             data = response.json()
-            assert data["count"] == 0
-
-
-class TestResolveConflictRoute:
-    """Tests for POST /api/xcmax/sync/conflicts/{inbox_id}/resolve."""
-
-    def test_resolve_conflict_apply(self, client: TestClient):
-        """Should apply conflict resolution."""
-        mock_db = MagicMock()
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch(
-                "app.domain.shared_services.admin_sync_service.fetch_inbox_row",
-                return_value={"entity_type": "product", "payload": "{}"},
-            ),
-            patch(
-                "app.application.xcmax_sync_app.entity_appliers",
-                return_value={},
-            ),
-        ):
-            response = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "apply"},
-            )
-            assert response.status_code == 200
-            data = response.json()
-            assert data["success"] is True
-            assert data["action"] == "apply"
-
-    def test_resolve_conflict_skip(self, client: TestClient):
-        """Should skip conflict resolution."""
-        mock_db = MagicMock()
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
-            patch(
-                "app.domain.shared_services.admin_sync_service.mark_inbox_skipped",
-            ),
-        ):
-            response = client.post(
-                "/api/xcmax/sync/conflicts/1/resolve",
-                json={"action": "skip"},
-            )
-            assert response.status_code == 200
-            data = response.json()
-            assert data["action"] == "skip"
+            assert "count" not in data
 
 
 # ---------------------------------------------------------------------------

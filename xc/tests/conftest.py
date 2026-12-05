@@ -584,3 +584,16 @@ def _isolate_employee_list_directory(request, monkeypatch):
 
     monkeypatch.setattr(employee_directory, "build_employee_directory", build_directory)
     yield
+
+
+@pytest.fixture
+def sync_admin_session(monkeypatch):
+    """Use the existing admin gate with a verified test session for sync route units."""
+    monkeypatch.setattr(
+        "app.fastapi_routes.domains.misc.helpers._session_id_from_request",
+        lambda request: "sync-admin-test",
+    )
+    monkeypatch.setattr(
+        "app.application.session_account_meta.load_session_account_meta",
+        lambda sid: {"account_kind": "admin", "market_is_admin": True},
+    )

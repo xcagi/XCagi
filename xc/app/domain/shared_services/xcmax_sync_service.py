@@ -33,6 +33,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from sqlalchemy.exc import DataError, IntegrityError
+
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -86,11 +88,6 @@ def utc_now_ms() -> int:
     from datetime import UTC, datetime
 
     return int(datetime.now(UTC).timestamp() * 1000)
-
-
-def _payload_updated_at_ms(payload: dict[str, Any]) -> int:
-    meta = payload.get("meta") or {}
-    return int(meta.get("updated_at_ms") or 0)
 
 
 def _read_sync_meta(key: str) -> dict[str, Any]:
@@ -265,15 +262,7 @@ _extended_appliers = importlib.import_module(
 )
 _apply_personnel = _basic_appliers._apply_personnel
 _apply_department = _basic_appliers._apply_department
-_apply_attendance = _basic_appliers._apply_attendance
-_apply_approval = _basic_appliers._apply_approval
-_apply_approval_flow = _basic_appliers._apply_approval_flow
-_apply_print_job = _basic_appliers._apply_print_job
-_apply_template = _basic_appliers._apply_template
-_apply_model_config = _extended_appliers._apply_model_config
 _apply_ecosystem = _extended_appliers._apply_ecosystem
-_apply_im_message = _extended_appliers._apply_im_message
-_apply_im_read_state = _extended_appliers._apply_im_read_state
 _apply_workflow_employee = _extended_appliers._apply_workflow_employee
 _sync_payload_list = _extended_appliers._sync_payload_list
 _apply_account_entitlements = _extended_appliers._apply_account_entitlements
@@ -282,6 +271,66 @@ _apply_account_entitlements = _extended_appliers._apply_account_entitlements
 from app.application.private_mod_delivery_sync import apply_private_mod_delivery
 
 register_entity_applier("private_mod_delivery")(apply_private_mod_delivery)
+
+
+# These legacy wire formats lack business-level authority to mutate local rows.
+# Reconcile an already materialized receipt only. New writes go through the owning API.
+_RECEIPT_ONLY_ENTITIES = frozenset(
+    {
+        "attendance",
+        "approval",
+        "approval_flow",
+        "print_job",
+        "template",
+        "model_config",
+        "im_message",
+        "im_read_state",
+    }
+)
+
+
+def confirmed_local_receipt(db, row: dict[str, Any]) -> bool:
+    """Read back a local IM fact and its matching locally emitted change without writing it."""
+    if row["entity_type"] not in {"im_message", "im_read_state"} or not db.matches_local_change(
+        row
+    ):
+        return False
+    from sqlalchemy import select
+
+    from app.db.models.im import ImConversationMember, ImMessage
+    from app.db.session import get_host_db
+
+    data = json.loads(row["payload_json"])
+    if not isinstance(data, dict):
+        return False
+    with get_host_db() as session:
+        if row["entity_type"] == "im_message" and row["operation"] == "insert":
+            message = session.get(ImMessage, int(row["entity_id"]))
+            return bool(
+                message is not None
+                and data.get("id") == message.id
+                and data.get("conversation_id") == message.conversation_id
+                and data.get("sender_user_id") == message.sender_user_id
+                and data.get("body") == message.body
+                and data.get("operator_user_id") == message.operator_user_id
+                and data.get("origin") == message.origin
+            )
+        if row["entity_type"] == "im_read_state" and row["operation"] == "update":
+            conversation = data.get("conversation_id")
+            user = data.get("user_id")
+            if row["entity_id"] != f"{conversation}:{user}":
+                return False
+            member = session.scalar(
+                select(ImConversationMember).where(
+                    ImConversationMember.conversation_id == conversation,
+                    ImConversationMember.user_id == user,
+                )
+            )
+            return bool(
+                member is not None
+                and data.get("last_read_message_id") == member.last_read_message_id
+            )
+    return False
 
 
 def apply_inbox(limit: int = 200) -> dict[str, Any]:
@@ -307,17 +356,25 @@ def apply_inbox(limit: int = 200) -> dict[str, Any]:
                 "operation": row["operation"],
                 "payload": payload,
             }
-            applier = _ENTITY_APPLIERS.get(entity_type)
-            if applier:
-                applier(item)
-                db.mark_inbox_applied(inbox_id)
-                applied += 1
+            if row.get("origin_node") == "mobile":
+                raise ValueError("Mobile changes require a scoped business API")
+            if not isinstance(payload, dict):
+                raise ValueError("Sync payload must be an object")
+            if entity_type in _RECEIPT_ONLY_ENTITIES:
+                if not confirmed_local_receipt(db, row):
+                    raise ValueError("Authoritative business receipt required")
             else:
-                logger.debug("no applier for entity_type=%s, skipping", entity_type)
-                db.mark_inbox_applied(inbox_id)
-                applied += 1
-        except RECOVERABLE_ERRORS as exc:
-            db.mark_inbox_conflict(inbox_id, str(exc))
+                applier = _ENTITY_APPLIERS.get(entity_type)
+                if applier is None:
+                    raise ValueError("Unsupported sync entity")
+                failure = applier(item)
+                if isinstance(failure, str):
+                    raise ValueError(failure)
+            db.mark_inbox_applied(inbox_id)
+            applied += 1
+        except (*RECOVERABLE_ERRORS, DataError, IntegrityError) as exc:
+            note = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            db.mark_inbox_conflict(inbox_id, note)
             conflicts += 1
             errors += 1
 

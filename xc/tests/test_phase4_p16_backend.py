@@ -22,12 +22,6 @@ def test_utc_now_ms_positive() -> None:
     assert svc.utc_now_ms() > 1_600_000_000_000
 
 
-def test_payload_updated_at_ms() -> None:
-    assert svc._payload_updated_at_ms({"meta": {"updated_at_ms": 123}}) == 123
-    assert svc._payload_updated_at_ms({}) == 0
-    assert svc._payload_updated_at_ms({"meta": {}}) == 0
-
-
 def test_sync_meta_roundtrip(tmp_path, monkeypatch) -> None:
     db_path = tmp_path / "sync.db"
     import app.db.xcmax_sync as xs
@@ -363,9 +357,10 @@ def test_apply_inbox_applies_and_skips() -> None:
         del svc._ENTITY_APPLIERS["__rt_entity__"]
 
     fake_db.get_pending_inbox.assert_called_once_with(limit=10)
-    assert out["applied"] == 2
+    assert out == {"applied": 1, "conflicts": 1, "errors": 1}
     assert len(seen) == 1
-    assert fake_db.mark_inbox_applied.call_count == 2
+    fake_db.mark_inbox_applied.assert_called_once_with(1)
+    fake_db.mark_inbox_conflict.assert_called_once_with(2, "Unsupported sync entity")
 
 
 def test_apply_inbox_conflict_on_applier_error() -> None:

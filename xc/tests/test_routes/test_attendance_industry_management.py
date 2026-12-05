@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 MODULE_PATH = (
     Path(__file__).resolve().parents[2]
-    / "XCAGI"
     / "mods"
     / "attendance-industry"
     / "backend"

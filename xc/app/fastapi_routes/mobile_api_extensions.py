@@ -890,7 +890,6 @@ _sync = SyncRoutes(
         mobile_sync_circle_posts=contracts.late_callback(lambda: _mobile_sync_circle_posts),
         safe_mobile_sync_items=contracts.late_callback(lambda: _safe_mobile_sync_items),
         shipment_items=contracts.late_callback(lambda: _shipment_items),
-        apply_inbox=backends.apply_inbox,
     ),
     get_mobile_user,
 )

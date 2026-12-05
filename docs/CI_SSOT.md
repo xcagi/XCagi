@@ -7,3 +7,5 @@ XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.gith
 XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。
 
 员工编制从 `xc/config/duty_roster.json` 与员工清单生成桌面、移动及宿主目录投影。账号检查默认可对照宿主、商店和官网，在本仓通过 `--host-only` 核对宿主授权、注册跳转与价格契约。官网与商店的跨仓验收需要其实际工程。
+
+工程检查在锁定依赖环境执行 `python scripts/dev/ssot_cli.py gate --product`，逐一检查登记在本产品仓的已启用域，遇到漂移即失败。输出同时列出官网团队负责的跨仓域。原有 `gate` 和 `drift` 保留全部已启用域的联验语义。

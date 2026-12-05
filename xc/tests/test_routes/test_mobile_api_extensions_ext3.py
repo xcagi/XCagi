@@ -578,63 +578,15 @@ class TestMobilePairingLookupAdditional:
 
 class TestMobileSyncPushAdditional:
     @pytest.mark.asyncio
-    async def test_user_without_username_uses_fallback_actor(self, ext_mod):
-        """When user has no username, actor falls back to 'user-{id}'."""
-        user = MagicMock()
-        user.id = 42
-        del user.username
-
-        mock_sync_db = MagicMock()
-        body = ext_mod.SyncPushBody(
-            items=[ext_mod.SyncPushItem(entity_type="customer", entity_id="1")]
-        )
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 1},
-            ),
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=user)
-        assert hasattr(result, "body") or isinstance(result, dict)
-        # Verify append_change was called with actor="user-42"
-        mock_sync_db.append_change.assert_called_once()
-        call_kwargs = mock_sync_db.append_change.call_args
-        assert call_kwargs.kwargs.get("actor") == "user-42"
-
-    @pytest.mark.asyncio
-    async def test_more_than_50_items_truncated(self, ext_mod):
-        """Test that more than 50 items are truncated to first 50."""
-        mock_sync_db = MagicMock()
-        items = [ext_mod.SyncPushItem(entity_type="customer", entity_id=str(i)) for i in range(60)]
-        body = ext_mod.SyncPushBody(items=items)
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 50},
-            ),
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-        # Only 50 items should be written
-        assert mock_sync_db.append_change.call_count == 50
-
-    @pytest.mark.asyncio
-    async def test_apply_inbox_with_written_zero(self, ext_mod):
-        """Test apply_inbox with limit=0+50=50 when no items written."""
-        mock_sync_db = MagicMock()
-        body = ext_mod.SyncPushBody(items=[])
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch(
-                "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 0},
-            ) as mock_apply,
-        ):
-            result = await ext_mod.mobile_sync_push(body=body, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-        mock_apply.assert_called_once_with(limit=50)
+    @pytest.mark.parametrize("count", [1, 51])
+    async def test_rejected_batch_has_no_partial_writes(self, ext_mod, count):
+        item = ext_mod.SyncPushItem(entity_type="customer", entity_id="1")
+        with patch("app.db.xcmax_sync.SyncDb") as store:
+            result = await ext_mod.mobile_sync_push(
+                body=ext_mod.SyncPushBody(items=[item] * count), user=_mock_user()
+            )
+        assert result.status_code == 403
+        store.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

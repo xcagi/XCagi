@@ -51,8 +51,8 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Verify SQLite migrations against the host models
-        run: uv run --no-sync python scripts/dev/ssot_cli.py check db-schema
+      - name: Verify every product-owned authority including SQLite schema parity
+        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify PostgreSQL history and transactional recovery
         env:
           PGPORT: ${{ job.services.postgres.ports[5432] }}
@@ -87,6 +87,8 @@ jobs:
           tests/test_routes/test_employee_directory_scope.py
           tests/test_attendance/test_account_isolation_routes.py
           tests/test_attendance/test_upgrade_owner_constraints.py
+          tests/test_routes/test_attendance_industry_management.py
+          tests/test_scripts/test_structure_gates.py
           tests/release_gate/test_upgrade_rollback_evidence.py
           tests/test_application/test_run_trace_quality.py
           tests/test_application/test_loop_observation.py
