@@ -166,6 +166,8 @@ def insert_once(session: Session, model: Any, values: dict[str, Any]) -> bool:
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         statement = pg_insert(model).values(**values).on_conflict_do_nothing()
+        # psycopg may return an unknown rowcount even when this transaction inserted the key.
+        return session.execute(statement.returning(model.module)).scalar_one_or_none() is not None
     else:
         raise ValueError("learning ledger requires the host SQLite or PostgreSQL database")
     result = type_cast(CursorResult, session.execute(statement))

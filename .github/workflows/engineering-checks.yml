@@ -178,6 +178,12 @@ jobs:
           unset DATABASE_URL
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
+          uv run --no-sync pytest -q \
+            tests/test_neuro_bus/test_replanning_experience.py::test_native_original_decision_is_durable_unknown_context_not_processor_credit \
+            tests/test_neuro_bus/test_replanning_experience.py::test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocable \
+            tests/test_neuro_bus/test_replanning_experience.py::test_native_cached_windows_revalidate_original_inventory_and_receipts \
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
           uv run --no-sync pytest -q \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
