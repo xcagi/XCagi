@@ -1,0 +1,13 @@
+# robots.txt — 成都修茈科技有限公司 / XCAGI 官网
+# 目的：让搜索引擎与 AI 检索引擎（GEO）抓取官网公开内容，便于用户搜索到公司官网。
+
+# 通用规则适用于搜索、AI 问答和训练爬虫；不按爬虫名称放宽排除路径。
+User-agent: *
+Allow: /assets/xiu-ci-logo.png
+Allow: /assets/brand-logo.jpg
+Disallow: /assets/
+Disallow: /uploads/
+Disallow: /.trae/
+Disallow: /test_image.jpg
+
+Sitemap: https://xiu-ci.com/sitemap.xml
