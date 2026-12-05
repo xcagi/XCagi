@@ -225,19 +225,19 @@
 
 ## 4. 工程主线与现有权威源
 
-现有三条工程交付轨道不等同于三个独立商业品牌。保留现行工程优先级及控制面：P0 宿主桌面交付（`FHD/`）、P1 官网/统一商店/平台服务（`成都修茈科技有限公司/`）、P2 Flutter 移动交付（`FHD/mobile-flutter-poc/`）。移动目标为联网完整功能交互，电脑固定主运行，移动离线仅查看有效缓存；不改变当前平台实验/候选/已发布事实；Android/iOS 旧原生目录仅历史兼容。Web 管理端是官方平台权限边界，企业主账号管理仍在统一宿主内。商店不存储客户业务数据库。新增工作归入已有轨道或跨轨道治理，不另建宿主、账本或执行器。
+现有三条工程交付轨道不等同于三个独立商业品牌。保留现行工程优先级及控制面：P0 宿主桌面交付（`xc/`）、P1 官网/统一商店/平台服务（`成都修茈科技有限公司/`）、P2 Flutter 移动交付（`xc/mobile-flutter-poc/`）。移动目标为联网完整功能交互，电脑固定主运行，移动离线仅查看有效缓存；不改变当前平台实验/候选/已发布事实；Android/iOS 旧原生目录仅历史兼容。Web 管理端是官方平台权限边界，企业主账号管理仍在统一宿主内。商店不存储客户业务数据库。新增工作归入已有轨道或跨轨道治理，不另建宿主、账本或执行器。
 
 | 权威领域 | 现行文件/实现（本宪章不取代运行事实源） |
 | --- | --- |
 | 产品定义、术语及目标 | 本文件；修改须追溯稳定决策编号。 |
-| 账号、商业授权 | [账号体系](FHD/docs/account_system_ssot.md)、[软件方案配置](FHD/config/saas_plans.json)；市场会员沿既有 PlanTemplate、支付、钱包账本。 |
-| 技术身份、组织、执行 | `FHD/app/domain/identity/`、`employee/`、`task_lifecycle/`、`enterprise_org_layers.py` 及现有 SQL/应用服务；先审计真实调用路径再迁移。 |
-| 交付版本、制品与验收 | [VERSION](FHD/VERSION.md)、[版本契约](FHD/docs/architecture/PRODUCT_VERSION_SSOT.md)、[交付说明](FHD/docs/DELIVERABLE_PRODUCT.md)；Windows/macOS 同一已合入 main SHA，原包、签名、哈希、实机和放行证据；不重复维护版本数字。 |
-| 工程轨道及能力证据 | [product_lines.yaml](FHD/config/product_lines.yaml)、[生成状态](FHD/docs/PRODUCT_LINES_STATUS.md)、现有能力目录、[自治运维](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/autonomy.md)；只报告实际状态。 |
-| 部署和数据库 | [部署配置](FHD/config/deployment_modes.yaml)、[数据库配置](FHD/config/database_storage_modes.yaml)、[本地数据策略](FHD/docs/security/LOCAL_DATA_POLICY.md)；迁移兼容，不把宪章目标当部署完成。 |
+| 账号、商业授权 | [账号体系](xc/docs/account_system_ssot.md)、[软件方案配置](xc/config/saas_plans.json)；市场会员沿既有 PlanTemplate、支付、钱包账本。 |
+| 技术身份、组织、执行 | `xc/app/domain/identity/`、`employee/`、`task_lifecycle/`、`enterprise_org_layers.py` 及现有 SQL/应用服务；先审计真实调用路径再迁移。 |
+| 交付版本、制品与验收 | [VERSION](xc/VERSION.md)、[版本契约](xc/docs/architecture/PRODUCT_VERSION_SSOT.md)、[交付说明](xc/docs/DELIVERABLE_PRODUCT.md)；Windows/macOS 同一已合入 main SHA，原包、签名、哈希、实机和放行证据；不重复维护版本数字。 |
+| 工程轨道及能力证据 | [product_lines.yaml](xc/config/product_lines.yaml)、[生成状态](xc/docs/PRODUCT_LINES_STATUS.md)、现有能力目录、[自治运维](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/autonomy.md)；只报告实际状态。 |
+| 部署和数据库 | [部署配置](xc/config/deployment_modes.yaml)、[数据库配置](xc/config/database_storage_modes.yaml)、[本地数据策略](xc/docs/security/LOCAL_DATA_POLICY.md)；迁移兼容，不把宪章目标当部署完成。 |
 | 客来来 | [子模块说明](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/KELLAI_SUBMODULE.md)，既有 Kellai 渠道、账号钱包、入/出站及回执；未核验真实账号不得标记渠道可用。 |
-| Mod、流程、审批 | [Mod 开发指南](FHD/docs/guides/MOD_AUTHORING_GUIDE.md)、[流程契约](FHD/docs/architecture/PROCESS_FLOW_SSOT.md)、原宿主审批与业务事务；不新增第二体系。 |
-| 许可 | [现有开源许可](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/LICENSE)、[商业许可](FHD/COMMERCIAL_LICENSE.md)；代际开源须验证第三方授权、代码历史和发布隔离，不能将已开源内容 retroactively 闭源。 |
+| Mod、流程、审批 | [Mod 开发指南](xc/docs/guides/MOD_AUTHORING_GUIDE.md)、[流程契约](xc/docs/architecture/PROCESS_FLOW_SSOT.md)、原宿主审批与业务事务；不新增第二体系。 |
+| 许可 | [现有开源许可](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/LICENSE)、[商业许可](xc/COMMERCIAL_LICENSE.md)；代际开源须验证第三方授权、代码历史和发布隔离，不能将已开源内容 retroactively 闭源。 |
 
 ## 5. 实施边界、未定项和差异审计
 

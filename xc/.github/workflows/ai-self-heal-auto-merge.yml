@@ -1,0 +1,108 @@
+# CI SSOT: generated from xc/.github/workflows/ai-self-heal-auto-merge.yml
+# 编辑源：xc/.github/workflows/ai-self-heal-auto-merge.yml（根仓 .github/workflows/fhd-ai-self-heal-auto-merge.yml 为同步副本）
+name: AI Self-Heal Auto-Merge SLA
+
+on:
+  schedule:
+    # 北京时间 02:00–05:00 集成，窗口外继续已有的发布回执核对和 SLA 管理。
+    - cron: "0,15,30,45 18-20 * * *"
+    - cron: "7,37 0-17,21-23 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只读核对，不写共享状态或执行合并"
+        required: false
+        default: "false"
+        type: choice
+        options: ["true", "false"]
+      scan_regular_prs:
+        description: "扫描普通 PR（无 ai-self-heal / ai-generated label）"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ai-self-heal-sla
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: FHD
+
+jobs:
+  process-prs:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned GitHub adapter dependencies
+        run: pip install -r scripts/ci/requirements-self-heal.txt
+
+      - name: Refresh shared engineering state
+        env:
+          RELEASE_PROTECTION_TOKEN: ${{ secrets.RELEASE_PROTECTION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          XCMAX_MAIN_MERGE_QUEUE: ${{ vars.XCMAX_MAIN_MERGE_QUEUE }}
+        run: |
+          ACTION="refresh --initialize"
+          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
+            ACTION="snapshot"
+          fi
+          python -m scripts.ci.para_pr_integration $ACTION \
+            --output metrics/engineering-state-snapshot.json
+          python -c 'from scripts.ci.para_pr_integration import report_yesterday; report_yesterday()'
+
+      - name: Process ai-self-heal PRs by SLA
+        env:
+          RELEASE_PROTECTION_TOKEN: ${{ secrets.RELEASE_PROTECTION_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # PAT 用于 update-branch 与 post-merge workflow_dispatch：
+          # - synchronize 产生的新 head 自动运行 PR checks；
+          # - 独立 actor 派发的主干 CI 完成后仍会产生 workflow_run CD 事件。
+          # merge 本身仍使用 GITHUB_TOKEN，并受三重门禁与 hold-merge veto 约束。
+          BRANCH_UPDATE_TOKEN: ${{ secrets.CI_COMMIT_TOKEN }}
+          WORKFLOW_DISPATCH_TOKEN: ${{ secrets.CI_COMMIT_TOKEN }}
+          REQUIRE_INDEPENDENT_WORKFLOW_DISPATCH_TOKEN: "1"
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          XCMAX_MAIN_MERGE_QUEUE: ${{ vars.XCMAX_MAIN_MERGE_QUEUE }}
+        run: |
+          DRY_RUN_FLAG=""
+          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
+            DRY_RUN_FLAG="--dry-run"
+          fi
+          # schedule 触发默认启用 scan-regular-prs；workflow_dispatch 可手动关
+          SCAN_REGULAR="--scan-regular-prs"
+          if [[ "${{ github.event.inputs.scan_regular_prs }}" == "false" ]]; then
+            SCAN_REGULAR=""
+          fi
+          python scripts/ci/ai_self_heal_sla.py \
+            --auto-merge-r0-hours 12 \
+            --auto-merge-r1-hours 48 \
+            --stale-r2-days 7 \
+            --stale-r3-days 7 \
+            $SCAN_REGULAR \
+            $DRY_RUN_FLAG
+
+      - name: Preserve engineering and backlog evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engineering-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            xc/metrics/engineering-state-snapshot.json
+            xc/metrics/ai-self-heal-stale.jsonl
+          if-no-files-found: error
+          retention-days: 30

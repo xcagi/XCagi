@@ -1,9 +1,0 @@
-# 工具链与依赖的唯一真相源在仓库根目录 ../pyproject.toml
-# 安装：cd .. && pip install -e ".[dev,ml]"
-# 本文件保留运行时发行版本锚点；测试从 FHD/ 执行 python -m pytest tests/。
-
-[project]
-name = "xcagi-runtime"
-version = "1.0.0.7"
-description = "XCAGI 运行时发行元数据"
-requires-python = ">=3.11"

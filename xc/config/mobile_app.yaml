@@ -1,0 +1,19 @@
+# Flutter 手机 App 显示名单一真相源（SSOT）
+#
+# 改这里的 display_name，再把 Flutter Android/iOS Runner 同步成同一值；
+# 一致性由 xc/mobile-flutter-poc/scripts/verify_app_name.py 守卫。
+#
+# 企业版是当前唯一在产发行版(个人版已停产)。
+
+enterprise:
+  # Flutter Android/iOS 统一显示名（桌面图标 / 系统设置 / 应用市场标题）
+  display_name: "XCAGI"
+
+# 派生位置（改 display_name 后必须同步；verify 脚本对拍）
+derived:
+  android:
+    file: xc/mobile-flutter-poc/android/app/src/main/res/values/strings.xml
+    key: 'string[@name="app_name"]'
+  ios:
+    file: xc/mobile-flutter-poc/ios/Runner/Info.plist
+    key: CFBundleDisplayName
