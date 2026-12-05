@@ -58,7 +58,7 @@ def _configured_jobs() -> dict[str, EmployeeCronJob]:
         source="env",
     )
     if job.enabled:
-        job.next_run_at = _facade()._next_daily_run(now, hour, minute)
+        job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
     return {job.job_id: job}
 
 
@@ -151,7 +151,7 @@ def _job_from_manifest(
         source="manifest",
         depends_on=depends_on,
     )
-    job.next_run_at = _facade()._next_daily_run(now, hour, minute)
+    job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
     return cast("EmployeeCronJob", job)
 
 

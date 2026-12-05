@@ -8,7 +8,8 @@ import os
 
 from fastapi import FastAPI
 
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+from app.runtime_integrity import record_runtime_component
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,19 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
     """Mod 分阶段挂载 + NeuroBus / 员工调度 / 云中继等，不阻塞 uvicorn 首包。"""
     from app.fastapi_app.startup_timing import mark_startup
 
-    await asyncio.gather(
-        _deferred_route_registration(app),
-        _deferred_mod_bootstrap(app),
-    )
+    async def stage(name, work, *, required=True):
+        try:
+            await work()
+        except BOUNDARY_ERRORS as exc:
+            logger.exception("Deferred startup stage failed: %s", name)
+            record_runtime_component(app, name, ok=False, required=required, detail=type(exc).__name__)
+            return False
+        record_runtime_component(app, name, ok=True, required=required)
+        return True
+
+    # Route and Mod registration mutate the same router. Serialize them and isolate failures.
+    routes_ok = await stage("deferred_routes", lambda: _deferred_route_registration(app))
+    mods_ok = await stage("deferred_mods", lambda: _deferred_mod_bootstrap(app))
     # Mod 后台挂载也可能再追加路由；再顶一次 SPA 到末尾。
     await asyncio.to_thread(_ensure_spa_fallback_after_deferred, app)
     try:
@@ -84,11 +94,14 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
         _start_desktop_schedulers,
     )
 
-    await _init_neuro_ddd_async(app)
-    await _init_employee_runtime_async(app)
-    await _init_mobile_relay_desktop_async(app)
-    mark_startup("deferred_heavy_ready")
-    _start_desktop_schedulers()
+    neuro_ok = await stage("deferred_neuro", lambda: _init_neuro_ddd_async(app))
+    employee_ok = await stage("deferred_employee", lambda: _init_employee_runtime_async(app))
+    relay_ok = await stage("deferred_relay", lambda: _init_mobile_relay_desktop_async(app), required=False)
+    schedulers_ok = await stage("deferred_schedulers", lambda: asyncio.to_thread(_start_desktop_schedulers))
+    if all((routes_ok, mods_ok, neuro_ok, employee_ok, schedulers_ok)):
+        mark_startup("deferred_heavy_ready")
+    if not relay_ok:
+        logger.warning("Deferred mobile relay remains degraded")
 
 
 async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
@@ -105,10 +118,14 @@ async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
 
 async def cancel_deferred_heavy_startup(app: FastAPI) -> None:
     task = getattr(app.state, "deferred_startup_task", None)
-    if not task or task.done():
+    if not task:
         return
-    task.cancel()
+    if not task.done():
+        task.cancel()
     try:
         await task
     except asyncio.CancelledError:
         pass
+    except BOUNDARY_ERRORS as exc:
+        record_runtime_component(app, "deferred_startup", ok=False, required=True, detail=type(exc).__name__)
+        logger.exception("Deferred startup ended unexpectedly")

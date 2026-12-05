@@ -61,6 +61,17 @@ def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
     return candidate
 
 
+def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
+    """Recover the latest missed daily slot, not an unbounded offline backlog."""
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
+    """Manual verification must never consume an upcoming automatic slot."""
+    due = job.next_run_at or _initial_daily_run(now, job.hour, job.minute)
+    return due - timedelta(days=1) if due > now else due
+
+
 def _is_non_retryable_configuration_error(error: str) -> bool:
     text = str(error or "").casefold()
     if not text:
@@ -97,6 +108,7 @@ class EmployeeCronJob:
     max_retries: int = 0
     retry_count: int = 0
     next_retry_at: datetime | None = None
+    admission_retry_at: datetime | None = None
     pending_execution: dict[str, str] = field(default_factory=dict)
     # 来源标记（env / manifest）
     source: str = "env"
@@ -144,6 +156,7 @@ class EmployeeCronJob:
             "max_retries": self.max_retries,
             "retry_count": self.retry_count,
             "next_retry_at": next_retry,
+            "admission_retry_at": self.admission_retry_at.isoformat() if self.admission_retry_at else None,
             "pending_execution": dict(self.pending_execution),
             "source": self.source,
             "depends_on": list(self.depends_on),
@@ -215,6 +228,7 @@ def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
         job.hour, job.minute, job.timezone
     ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
+        job.admission_retry_at = previous.admission_retry_at
 
 
 def _ensure_jobs_locked() -> None:
@@ -238,7 +252,7 @@ def get_employee_cron_jobs(
         return [job.to_dict() for job in jobs]
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence
+    from app.application.employee_runtime.scheduler_canonical import occurrence_stats, read_occurrence
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
     repository = get_agent_run_repository()
@@ -248,6 +262,12 @@ def get_employee_cron_jobs(
     for job in jobs:
         original = read_occurrence(job, runtime_context, repository)
         if original is not None:
+            stats = occurrence_stats(job, runtime_context, repository)
+            job.runs_total = stats["runs_total"]
+            job.success_count = stats["success_count"]
+            job.failure_count = stats["failure_count"]
+            if stats["last_run_at"]:
+                job.last_run_at = datetime.fromisoformat(stats["last_run_at"])
             job.last_status = "success" if original["success"] else original["execution_state"]
             pending = execution_result_pending_state(original)
             job.pending_execution = (
@@ -260,7 +280,11 @@ def get_employee_cron_jobs(
             )
             if pending:
                 job.next_run_at = None
-        result.append({**job.to_dict(), **({"result": original} if original is not None else {})})
+        result.append({
+            **job.to_dict(),
+            "registration_required": original is None and job.enabled,
+            **({"result": original} if original is not None else {}),
+        })
     return result
 
 
@@ -284,6 +308,8 @@ def _job_next_due(job: EmployeeCronJob) -> datetime | None:
     """返回 job 的下一个到期时间（取 next_retry_at 和 next_run_at 的较小值）。"""
     if job.pending_execution:
         return None
+    if job.admission_retry_at is not None:
+        return job.admission_retry_at
     candidates: list[datetime] = []
     if job.next_retry_at is not None:
         candidates.append(job.next_retry_at)

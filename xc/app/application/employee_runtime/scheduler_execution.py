@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -45,7 +45,29 @@ def _manual_session_context(
     tenant = getattr(user, "tenant_id", None) if user is not None else None
     if user is None or int(user.id) != int(user_id) or tenant is None:
         return context
-    return {**context, "user_id": int(user.id), "tenant_id": int(tenant), "session_id": identifier}
+    if context.get("tenant_id") is not None and str(context["tenant_id"]) != str(tenant):
+        return context
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        bind_agent_actor_scope,
+        bind_agent_mod_scope,
+    )
+
+    mod_id = str(context.get("mod_id") or context.get("active_mod_id") or "")
+    try:
+        binding = bind_agent_actor_scope(
+            session_id=identifier, user_id=str(user.id),
+            execution_tenant_id=str(tenant), mod_id=mod_id,
+        )
+        bound = {**context, "user_id": int(user.id), "tenant_id": int(tenant),
+                 "session_id": identifier, "_actor_authorization": binding}
+        if mod_id:
+            bound["_mod_authorization"] = bind_agent_mod_scope(
+                session_id=identifier, user_id=str(user.id), mod_id=mod_id,
+            )
+        return bound
+    except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
+        return context
 
 
 def _execute_job_task(
@@ -73,17 +95,27 @@ def _execute_job_task(
 
     context = dict(runtime_context or {})
     if source == "manual" and (
-        str(context.get("user_id") or "") != str(user_id) or not context.get("tenant_id")
+        str(context.get("user_id") or "") != str(user_id)
+        or not context.get("tenant_id")
+        or not isinstance(context.get("_actor_authorization"), dict)
     ):
         context = _manual_session_context(session_id, user_id, context)
     if source != "manual":
         from app.application.tenant_workspace_prefs import workspace_life_identity
+        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
 
         try:
-            # Clock triggers are not autonomy; never borrow identity from input_data.
-            identity = workspace_life_identity(user_id)
-            if identity is None or identity["tenant_id"] is None:
-                raise ValueError("scheduled_enterprise_actor_missing")
+            from app.application.employee_runtime.scheduler_canonical import renew_registered_context
+
+            context = renew_registered_context(context)
+            if validate_actor_context(context) is not None:
+                raise ValueError("scheduled_actor_reauthorization_required")
+            # Management employees use their original actor scope, not enterprise Life identity.
+            if not automatic_employee_runtime_enabled():
+                identity = workspace_life_identity(user_id)
+                if identity is None or str(identity["tenant_id"]) != str(context.get("tenant_id")):
+                    raise ValueError("scheduled_enterprise_actor_missing")
         except RECOVERABLE_ERRORS as exc:
             error = f"定时任务的原账号无法核验，任务尚未开始：{exc}"
             return _admission_refusal(
@@ -235,16 +267,18 @@ def run_employee_cron_job(
             }
         job = copy.deepcopy(configured)
         if job.next_run_at is None:
-            job.next_run_at = _facade()._next_daily_run(
+            job.next_run_at = _facade()._initial_daily_run(
                 datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
+            )
+        if source == "manual":
+            job.next_run_at = _facade()._manual_daily_slot(
+                job, datetime.now(ZoneInfo(job.timezone or "UTC"))
             )
     if source == "cron" and runtime_context is None:
         repository = get_agent_run_repository()
-        contexts = (
-            registered_contexts(job, repository)
-            if isinstance(repository, SQLAlchemyAgentRunRepository)
-            else []
-        )
+        if not isinstance(repository, SQLAlchemyAgentRunRepository):
+            raise ValueError("定时任务需要统一 SQL 事实源")
+        contexts = registered_contexts(job, repository)
         results = [
             run_employee_cron_job(
                 jid,
@@ -255,14 +289,30 @@ def run_employee_cron_job(
             )
             for context in contexts
         ]
+        # A SQL receipt for this exact slot proves admission, not business success.
+        # Keep the same slot on transient failures or while an older run is unresolved.
+        due = job.next_run_at.astimezone(UTC).isoformat()
+        admitted = all(
+            row.get("result", {}).get("run_id")
+            and row["result"].get("scheduled_for") == due
+            for row in results
+        )
+        now = datetime.now(ZoneInfo(job.timezone or "UTC"))
         with _facade()._lock:
-            configured.next_run_at = _facade()._next_daily_run(
-                datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
-            )
+            current = _facade()._jobs.get(jid)
+            if current is configured and current.next_run_at == job.next_run_at:
+                if admitted:
+                    current.next_run_at = _facade()._next_daily_run(now, job.hour, job.minute)
+                    current.admission_retry_at = None
+                else:
+                    current.admission_retry_at = now + timedelta(seconds=60)
+            status = (current or configured).to_dict()
         return {
             "success": bool(results) and all(row["success"] for row in results),
-            "job": configured.to_dict(),
+            "admitted": bool(results) and admitted,
+            "job": status,
             "registered_scopes": len(results),
+            **({"error_code": "employee_cron_registration_required"} if not results else {}),
         }
     started = datetime.now(UTC)
     ok, result, error = _facade()._execute_job_task(

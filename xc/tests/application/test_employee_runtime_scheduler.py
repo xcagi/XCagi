@@ -833,3 +833,35 @@ def test_cron_different_due_dates_cannot_race_past_pending_predecessor(canonical
     assert any(result and result["execution_state"] == "waiting_approval" for result in results)
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 2
+
+
+def test_restart_recovers_today_slot_without_consuming_future_manual_slot():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Shanghai")
+    before = datetime(2026, 12, 6, 7, 0, tzinfo=tz)
+    after = before.replace(hour=9)
+    due = scheduler._initial_daily_run(after, 8, 0)
+    assert due == after.replace(hour=8)
+    job = scheduler.EmployeeCronJob("job", "employee", "task", "daily", 8, 0, tz.key, True, due)
+    assert scheduler._manual_daily_slot(job, before).day == 5
+    assert scheduler._manual_daily_slot(job, after) == due
+
+
+def test_cron_scope_counts_are_durable(canonical_cron):
+    case = canonical_cron
+    original = case.invoke()["result"]
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["runs_total"] == 1
+    assert listed["success_count"] == listed["failure_count"] == 0
+    assert listed["result"]["run_id"] == original["run_id"]
+    assert listed["registration_required"] is False
+
+
+def test_unregistered_cron_is_visible(canonical_cron):
+    case = canonical_cron
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["registration_required"] is True
+    result = scheduler.run_employee_cron_job("daily-orchestrator", source="cron")
+    assert result["error_code"] == "employee_cron_registration_required"

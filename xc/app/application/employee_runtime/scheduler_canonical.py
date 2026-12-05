@@ -395,6 +395,73 @@ def _publish_occurrence(
     return receipt(candidate, replay=False)
 
 
+def occurrence_stats(job: EmployeeCronJob, context: dict[str, Any], repository: SQLAlchemyAgentRunRepository) -> dict[str, Any]:
+    """Project counters from the existing tenant-owned queue, never global cron memory."""
+    from sqlalchemy import func
+
+    from app.db.models.agent import AgentTaskExecutionRecord
+
+    _assert_context(context)
+    with repository.transaction(read_only=True) as db:
+        rows = db.query(
+            AgentTaskExecutionRecord.state, func.count(), func.max(AgentTaskExecutionRecord.created_at)
+        ).filter_by(
+            task_id=task_id(job, context), user_id=str(context["user_id"]),
+            tenant_id=str(context["tenant_id"]),
+        ).group_by(AgentTaskExecutionRecord.state).all()
+    return {
+        "runs_total": sum(row[1] for row in rows),
+        "success_count": sum(row[1] for row in rows if row[0] in {"succeeded", "completed"}),
+        "failure_count": sum(row[1] for row in rows if row[0] in {"failed", "timed_out", "rejected", "cancelled"}),
+        "last_run_at": max((row[2] for row in rows if row[2]), default=None),
+    }
+
+
+def renew_registered_context(context: dict[str, Any]) -> dict[str, Any]:
+    """Renew only an already registered scope with a matching current live session."""
+    from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
+    from app.db import HostSessionLocal
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError, bind_agent_actor_scope, bind_agent_mod_scope,
+        validate_actor_context,
+    )
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    if validate_actor_context(context) is None:
+        return context
+    previous = context.get("_actor_authorization")
+    if not isinstance(previous, dict) or "_credential_authorization" in context:
+        return context
+    if str(previous.get("user_id")) != str(context.get("user_id")):
+        return context
+    try:
+        with HostSessionLocal() as db:
+            candidates = [row.session_id for row in db.query(Session).filter_by(
+                user_id=int(context["user_id"])
+            ).order_by(Session.id.desc()).limit(20)]
+        original_scope = authorization_scope_hash(context)
+        mod_id = str(previous.get("mod_id") or "")
+        for sid in candidates:
+            try:
+                renewed = {**context, "_actor_authorization": bind_agent_actor_scope(
+                    session_id=sid, user_id=str(context["user_id"]),
+                    execution_tenant_id=str(context["tenant_id"]), mod_id=mod_id,
+                )}
+                if mod_id:
+                    renewed["_mod_authorization"] = bind_agent_mod_scope(
+                        session_id=sid, user_id=str(context["user_id"]), mod_id=mod_id,
+                    )
+                if (authorization_scope_hash(renewed) == original_scope
+                        and validate_actor_context(renewed) is None):
+                    return renewed
+            except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
+                continue
+    except RECOVERABLE_ERRORS:
+        return context
+    return context
+
+
 def registered_contexts(
     job: EmployeeCronJob, repository: SQLAlchemyAgentRunRepository
 ) -> list[dict[str, Any]]:
