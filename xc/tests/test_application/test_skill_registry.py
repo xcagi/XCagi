@@ -96,3 +96,16 @@ def test_skill_symlink_cannot_load_outside_configured_root(tmp_path):
     root.mkdir()
     (root / "linked").symlink_to(outside / "secret", target_is_directory=True)
     assert load_skills([root]) == []
+
+
+
+def test_case_insensitive_duplicate_skill_names_keep_configured_priority(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_skill(first, "inventory", "name: Inventory\ntriggers: 库存", "first")
+    write_skill(second, "inventory", "name: inventory\ntriggers: 库存", "second")
+    assert [skill.content for skill in load_skills([first, second])] == ["first"]
+
+
+def test_malformed_false_trigger_is_not_treated_as_missing(tmp_path):
+    write_skill(tmp_path, "bad", "name: bad\ntriggers: false", "bad")
+    assert load_skills([tmp_path]) == []

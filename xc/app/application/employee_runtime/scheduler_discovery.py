@@ -125,8 +125,8 @@ def _job_from_manifest(
     schedule = _facade()._parse_manifest_schedule(manifest)
     if schedule is None:
         return None
-    hour = int(schedule.get("hour") or 8)
-    minute = int(schedule.get("minute") or 0)
+    hour = int(schedule.get("hour", 8) if schedule.get("hour") is not None else 8)
+    minute = int(schedule.get("minute", 0) if schedule.get("minute") is not None else 0)
     hour = max(0, min(23, hour))
     minute = max(0, min(59, minute))
     task = str(schedule.get("task") or manifest.get("description") or f"每日定时执行 {employee_id}")
@@ -174,7 +174,7 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
             continue
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             continue
         if not isinstance(data, dict):
             continue
@@ -188,7 +188,11 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
         )
         if per_emp_flag is not None and (not _facade()._truthy(per_emp_flag, default=True)):
             continue
-        job = _facade()._job_from_manifest(employee_id, data, tz)
+        try:
+            job = _facade()._job_from_manifest(employee_id, data, tz)
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("invalid employee schedule skipped employee_id=%s", employee_id)
+            continue
         if job is not None:
             jobs[employee_id] = job
     return jobs

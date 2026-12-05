@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import copy
-from types import SimpleNamespace
 
 import pytest
 
-from app.application.agent_orchestrator import AgentOrchestrator, run_repository
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
-from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.computer_use import ComputerUseService
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
-from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
+from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -79,33 +77,6 @@ class FakeBrowser:
                 "https://example.com/" if self.verified else "https://example.com/unfinished",
             ),
         }
-
-
-@pytest.fixture
-def agent_setup(tmp_path, monkeypatch, trusted_actor):
-    actor = trusted_actor(user_id=7, tenant_id=9, role="admin", tier="admin")
-
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model_usage_ledger.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-    monkeypatch.delenv("MODEL_USAGE_WALLET_REQUIRED", raising=False)
-    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "idempotency.sqlite3"))
-    monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "1")
-    monkeypatch.setenv("XCAGI_COMPUTER_USE_USER_ID", "7")
-    monkeypatch.setenv("XCAGI_COMPUTER_USE_TENANT_ID", "9")
-    monkeypatch.setenv("XCAGI_MCP_ENABLED", "0")
-    monkeypatch.delenv("XCAGI_AGENT_TOOL_HARD_TIMEOUT_REQUIRED", raising=False)
-    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        "app.application.workflow.tool_profile.resolve_tool_execution_profile",
-        lambda *_args, **_kwargs: "pro_default",
-    )
-    repository = InMemoryAgentRunRepository()
-    monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repository)
-    # Same test isolation as test_application/test_agent_orchestrator.py: the
-    # real executor runs in this interpreter so the fake browser is visible.
-    executor = SimpleNamespace(execute=AgentToolExecutor().execute)
-    agent = AgentOrchestrator(repository=repository, tool_executor=executor)
-    return agent, repository, actor.context
 
 
 @pytest.mark.parametrize("verified", [True, False], ids=["verified", "needs_reconciliation"])

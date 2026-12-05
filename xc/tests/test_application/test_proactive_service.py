@@ -170,3 +170,25 @@ print(json.dumps(ProactiveService(root, tenant_id='a', senders=[record]).publish
     results = [json.loads(stdout) for stdout, _ in outputs]
     assert sum(not row["deduped"] for row in results) == 1
     assert len((tmp_path / "receipts").read_text().splitlines()) == 1
+
+
+
+def test_partial_in_app_delivery_retries_only_offline_recipient(tmp_path, monkeypatch):
+    from app.infrastructure.im import ws_hub
+
+    hub = ws_hub.ImWsHub()
+    first, second = AsyncMock(), AsyncMock()
+    hub._connections[7].add(first)
+    monkeypatch.setattr(ws_hub, "im_ws_hub", hub)
+    service = ProactiveService(tmp_path, tenant_id="a", senders=[in_app_sender])
+    original = service.publish(event(user_ids=(7, 8)))
+    assert original["delivered"] == []
+    assert original["skipped"] == ["in_app_sender"]
+    hub._connections[8].add(second)
+    resumed = ProactiveService(tmp_path, tenant_id="a", senders=[in_app_sender]).publish(
+        event(user_ids=(7, 8))
+    )
+    assert resumed["event_id"] == original["event_id"]
+    assert resumed["delivered"] == ["in_app_sender"]
+    first.send_text.assert_awaited_once()
+    second.send_text.assert_awaited_once()

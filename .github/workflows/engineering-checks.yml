@@ -213,6 +213,22 @@ jobs:
           name: workbook-recalculation-${{ github.sha }}
           path: ${{ runner.temp }}/workbook-recalculation.xml
           if-no-files-found: error
+      - name: Verify proactive delivery and scheduler reliability
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_scheduler_cov.py
+          tests/test_application/test_proactive_service.py
+          tests/test_application/test_skill_registry.py
+          tests/test_user_memory_recall.py
+          tests/test_application/test_task_complexity_runtime.py
+          --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
+      - name: Preserve proactive runtime regression receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proactive-runtime-regression-${{ github.sha }}
+          path: ${{ runner.temp }}/proactive-runtime-regression.xml
+          if-no-files-found: warn
       - name: Verify independent autonomy receipt and existing identity gates
         run: >-
           uv run --no-sync pytest -q
@@ -231,6 +247,8 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_windows_controls.py
           tests/test_computer_use_desktop.py
+          tests/test_computer_use_visual_grounding.py
+          tests/test_computer_use_reapproval.py
           tests/test_computer_use_service.py
           tests/test_computer_use_agent.py
           tests/test_dev/test_push_preflight.py

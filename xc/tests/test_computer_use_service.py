@@ -475,3 +475,61 @@ def test_native_observe_rejects_unrecognised_parameters(setup, params):
         service.invoke("computer_observe", params, context)["error_code"]
         == "computer_params_invalid"
     )
+
+
+def test_grounded_recovery_requires_new_snapshot_request_and_approval(setup, monkeypatch):
+    from app.desktop_automation.control_grounding import bind_text_target
+
+    service, adapter, params, context, run, _ = setup
+    query = "private unique label"
+    view = {
+        **adapter.observe(),
+        "grounding": {
+            "source": "local_ocr",
+            "status": "candidate",
+            "coordinate_space": "input",
+            "candidate": {"x": 12, "y": 21},
+        },
+    }
+    monkeypatch.setattr(adapter, "observe", lambda **opts: copy.deepcopy(view))
+    original = service.invoke("computer_observe", {"grounding_query": query}, context)
+    params.update(
+        target="desktop",
+        snapshot_id=original["snapshot_id"],
+        steps=[{"action": "click_text", "text": query}],
+    )
+    del params["verification"]
+    run.steps[0].params = copy.deepcopy(params)
+    moved = {**view, "sha256": "b" * 64}
+    adapter.result = {
+        "code": "stale_observation",
+        "executed": False,
+        "may_have_executed": False,
+        "success": False,
+        "steps_completed": 0,
+        "fresh_observation": moved,
+    }
+    receipt = service.invoke("computer_execute", params, context)
+    replacement_id = receipt["recovery"]["snapshot_id"]
+    assert receipt["executed"] is False and replacement_id != original["snapshot_id"]
+    assert "fresh_observation" not in receipt
+    replacement = service._read(
+        service._path(service._owner(context), "observation", replacement_id)
+    )
+    assert replacement["text_target"] == bind_text_target(query, moved)
+    assert query not in str(replacement)
+    assert receipt["recovery"]["data_url"] == moved["data_url"]
+    replay = service.invoke("computer_execute", params, context)
+    assert (
+        "data_url" not in replay["recovery"] and replay["recovery"]["snapshot_id"] == replacement_id
+    )
+    params.update(request_id="new-request", snapshot_id=replacement_id)
+    assert (
+        service.invoke("computer_execute", params, context)["error_code"]
+        == "computer_permission_denied"
+    )
+    assert len(adapter.calls) == 1
+    run.steps[0].params = copy.deepcopy(params)
+    adapter.result = {"executed": True, "verified": False, "success": False, "steps_completed": 1}
+    assert service.invoke("computer_execute", params, context)["executed"] is True
+    assert len(adapter.calls) == 2

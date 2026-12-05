@@ -1163,3 +1163,47 @@ def test_run_employee_cron_job_unknown_job_id():
 
     assert result["success"] is False
     assert "unknown" in result["error"].lower() or "nonexistent" in result["error"]
+
+
+
+def test_manifest_invalid_schedule_does_not_hide_midnight_job(tmp_path, monkeypatch):
+    mod = _get_mod()
+    monkeypatch.setattr("app.mod_sdk.product_plane.automatic_employee_runtime_enabled", lambda: True)
+    monkeypatch.setattr(mod, "_employees_root", lambda: tmp_path)
+    for name, hour in (("bad", ["invalid"]), ("midnight", 0)):
+        folder = tmp_path / name
+        folder.mkdir()
+        manifest = {
+            "id": name,
+            "employee_config_v2": {"metadata": {"schedule": {"enabled": True, "hour": hour}}},
+        }
+        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    jobs = mod._discover_manifest_jobs()
+    assert set(jobs) == {"midnight"}
+    assert jobs["midnight"].hour == 0
+
+
+def test_disabled_job_is_not_admitted_by_stale_cron_tick(monkeypatch):
+    mod = _get_mod()
+    job = mod.EmployeeCronJob("disabled", "disabled", "task", "daily", 8, 0, "UTC", False)
+    monkeypatch.setattr(mod, "_jobs", {"disabled": job})
+    out = mod.run_employee_cron_job("disabled", source="cron")
+    assert out["success"] is False
+    assert out["error_code"] == "employee_cron_disabled"
+
+
+def test_scheduler_stops_before_dispatching_next_due_job(monkeypatch):
+    mod = _get_mod()
+    stop = threading.Event()
+    dispatched = []
+    monkeypatch.setattr(mod, "_stop_event", stop)
+    monkeypatch.setattr(mod, "_seconds_until_next_due", lambda: 0)
+    monkeypatch.setattr(mod, "_due_job_ids", lambda: ["first", "second"])
+
+    def run(job_id, **kwargs):
+        dispatched.append(job_id)
+        stop.set()
+
+    monkeypatch.setattr(mod, "run_employee_cron_job", run)
+    mod._scheduler_loop()
+    assert dispatched == ["first"]
