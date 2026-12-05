@@ -33,6 +33,7 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, INFRA_TRANSIENT, RECOV
 
 logger = logging.getLogger(__name__)
 _HEARTBEAT_ERRORS = INFRA_TRANSIENT + (SQLAlchemyTimeoutError,)
+_DISPATCH_CYCLE_ERRORS = RECOVERABLE_ERRORS + (SQLAlchemyTimeoutError,)
 _open_effect: contextvars.ContextVar[tuple[TaskExecutionRepository, str, str, int] | None] = (
     contextvars.ContextVar("task_open_effect", default=None)
 )
@@ -252,7 +253,7 @@ class AgentTaskDispatcher:
                     self._prune_and_heartbeat()
                 else:
                     self._dispatch_available()
-            except RECOVERABLE_ERRORS:
+            except _DISPATCH_CYCLE_ERRORS:
                 # Database startup, migration, or a transient outage must not
                 # escape the daemon thread as an unhandled exception.
                 logger.exception("agent task dispatcher cycle failed; retrying")

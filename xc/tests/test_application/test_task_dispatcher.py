@@ -1533,3 +1533,59 @@ def test_worker_heartbeat_fault_isolated_to_original_claim(
     finally:
         release.set()
         dispatcher.stop(timeout=5)
+
+
+@pytest.mark.parametrize("fault_site", ["claim", "storage_check"])
+def test_dispatcher_retries_pool_timeout_without_duplicate_claim(
+    admission_sessions, monkeypatch, fault_site
+):
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository, task_dispatcher
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    run = runs.save(AgentRun("worker-test", "pool timeout during admission"))
+    queue.enqueue(run)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs, execution_repository=queue, max_workers=1, poll_seconds=0.02
+    )
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    target, name = (
+        (queue, "claim")
+        if fault_site == "claim"
+        else (task_dispatcher, "assert_shared_task_storage")
+    )
+    operation = getattr(target, name)
+    faulted, received, release = (threading.Event() for _ in range(3))
+    deliveries = []
+
+    def fail_once(*args, **kwargs):
+        if not faulted.is_set():
+            faulted.set()
+            raise SQLAlchemyTimeoutError("injected checkout timeout")
+        return operation(*args, **kwargs)
+
+    def hold_claim(execution, owner):
+        deliveries.append((execution.run_id, execution.execution_count, owner))
+        received.set()
+        release.wait(30)
+
+    monkeypatch.setattr(target, name, fail_once)
+    monkeypatch.setattr(dispatcher, "_execute_claim", hold_claim)
+    try:
+        dispatcher.start()
+        assert faulted.wait(5)
+        assert received.wait(10), "original coordinator did not recover"
+        stored = queue.get(run.run_id)
+        assert dispatcher.snapshot()["running"]
+        assert stored is not None
+        assert stored.execution_count == 1 and stored.recovery_count == 0
+        assert deliveries == [(run.run_id, 1, stored.lease_owner)]
+    finally:
+        release.set()
+        dispatcher.stop(timeout=5)
