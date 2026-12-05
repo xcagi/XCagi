@@ -1,7 +1,4 @@
-"""Shipment / coatings-industry value objects (domain).
-
-Moved out of legacy-layer.domain.value_objects_compat for phase-2 layering.
-"""
+"""Shipment and coatings-industry value objects."""
 
 from dataclasses import dataclass
 from datetime import datetime

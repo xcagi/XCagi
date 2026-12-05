@@ -1,4 +1,4 @@
-"""app/domain/value_objects_compat 单测：金额/数量/订单号/联系方式/价格/型号值对象。
+"""发货领域值对象单测：金额/数量/订单号/联系方式/价格/型号值对象。
 
 不可变值对象的构造校验、运算、工厂与多行业字段映射，纯逻辑（铁律4）；
 覆盖负值/货币不一致/空值/大小写等异常与边界分支（铁律3）。
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.legacy.domain.value_objects_compat import (
+from app.domain.shipment.value_objects import (
     ContactInfo,
     ModelNumber,
     Money,
@@ -171,13 +171,3 @@ class TestModelNumber:
     def test_contains_case_insensitive(self):
         assert ModelNumber("Hello-World").contains("world") is True
         assert ModelNumber("Hello").contains("zzz") is False
-
-
-@pytest.mark.parametrize(
-    "name", ["Money", "Quantity", "OrderNumber", "ContactInfo", "Price", "ModelNumber"]
-)
-def test_legacy_exports_use_canonical_shipment_value_objects(name):
-    from app.domain.shipment import value_objects as canonical
-    from app.legacy.domain import value_objects_compat as compatibility
-
-    assert getattr(compatibility, name) is getattr(canonical, name)
