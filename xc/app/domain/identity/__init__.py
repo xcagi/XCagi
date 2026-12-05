@@ -31,27 +31,34 @@ class LifeIdentity(BaseModel):
 
 
 def autonomy_facts(
-    *, membership: int | None, enterprise_active: bool, execution_level: int | None
+    *,
+    membership: int | None,
+    enterprise_active: bool,
+    execution_level: int | None,
+    verified_level: int | None = None,
 ) -> dict:
-    """Reflect current facts without treating a preference as independent certification.
+    """Project host-verified certification separately from rights and preferences.
 
-    The existing runtime qualification proves a model protocol, not an autonomy
-    level. Until S12 supplies independently accepted product evidence, that level
-    stays unknown. This projection does not authorize or replace manual task gates.
+    Only the independent receipt verifier may supply verified_level in production.
+    This projection is not a grant and does not replace execution checks.
     """
     entitled = 6 if enterprise_active else 1
+    verified = verified_level if type(verified_level) is int and 1 <= verified_level <= 6 else None
     reason = None
     if execution_level is not None:
-        reason = (
-            "enterprise_license_inactive"
-            if execution_level > entitled
-            else "independent_certification_missing"
-        )
+        if execution_level > entitled:
+            reason = "enterprise_license_inactive"
+        elif verified is None:
+            reason = "independent_certification_missing"
+        elif execution_level > verified:
+            reason = "independent_certification_insufficient"
     return {
         "subscription_level": membership,
         "entitled_autonomy_level": entitled,
-        "verified_autonomy_level": None,
+        "verified_autonomy_level": verified,
         "execution_autonomy_level": execution_level,
-        "autonomy_activation": "blocked" if execution_level is not None else "not_selected",
+        "autonomy_activation": (
+            "not_selected" if execution_level is None else "blocked" if reason else "eligible"
+        ),
         "autonomy_block_reason": reason,
     }
