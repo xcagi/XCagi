@@ -184,20 +184,6 @@ def _session_mod_id(request: Request) -> str:
     return ""
 
 
-def require_tenant_knowledge(request: Request) -> None:
-    if resolve_product_sku() != "enterprise":
-        return
-    user = get_logged_in_user(request)
-    if getattr(user, "tenant_id", None) is None:
-        raise HTTPException(403, "需要知识库租户身份")
-    read = request.method in {"GET", "HEAD"} or request.url.path.rstrip("/").endswith("/query")
-    code = DATASET_READ_PERMISSION if read else DATASET_WRITE_PERMISSION
-    from app.application.facades.session_facade import get_auth_service
-
-    if not get_auth_service().has_permission(user, code):
-        raise HTTPException(403, "权限不足")
-
-
 def require_desktop_knowledge_access(request: Request) -> None:
     """Require a real session and RBAC permission before desktop knowledge actions."""
     if not is_desktop_mode() or resolve_product_sku() != "enterprise":

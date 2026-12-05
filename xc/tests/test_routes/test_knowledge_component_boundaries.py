@@ -210,34 +210,42 @@ async def test_upload_dataset_segment_cannot_escape_knowledge_directory(upload_s
     )
 
 
-@pytest.mark.parametrize("returned_tenant", ["other-tenant", None])
-def test_query_rejects_unscoped_or_foreign_results_even_when_text_matches(
-    tmp_path, monkeypatch, trusted_actor, returned_tenant
+@pytest.mark.parametrize("returned_tenant", ["tenant-b", None])
+def test_governed_query_rejects_unscoped_or_foreign_retriever_hits(
+    monkeypatch, tmp_path, returned_tenant
 ):
-    actor = trusted_actor(permissions=["dataset.write", "dataset.read"])
     service = DatasetRagApplicationService(
         storage_path=tmp_path / "datasets.json",
         rebuild_workers_enabled=False,
         vector_index_backend_name="none",
     )
-    monkeypatch.setattr(api, "_dataset_service", lambda: service)
-    receipt = api.ingest(api.IngestRequest(text="shared text", source="own source"), actor.request)
-    assert receipt.success
-    index_hit = service._repository.datasets["persy-knowledge"].chunks[0]
+    access = {
+        "actor_id": "reader",
+        "tenant_id": "tenant-a",
+        "permissions": ["dataset.read", "dataset.write"],
+    }
+    receipt = service.ingest_document(
+        dataset_id="docs",
+        text="shared text",
+        source="own source",
+        access_context=access,
+    )
+    assert receipt["success"], receipt
+    stored = service._repository.datasets["docs"].chunks[0]
     retriever = Mock()
     retriever.retrieve.return_value = [
         RetrievedChunk(
-            text=index_hit.text,
-            char_start=index_hit.char_start,
-            char_end=index_hit.char_end,
+            text=stored.text,
+            char_start=stored.char_start,
+            char_end=stored.char_end,
             score=1.0,
-            source="private source",
-            metadata={**index_hit.metadata, "tenant_id": returned_tenant},
+            source="foreign source",
+            metadata={**stored.metadata, "tenant_id": returned_tenant},
         )
     ]
     monkeypatch.setattr(service._retrieval, "_retriever_factory", lambda **_: retriever)
-    response = api.query(api.QueryRequest(query="shared"), actor.request)
-    assert response.success and response.chunks == []
+    result = service.query(dataset_id="docs", query="shared", access_context=access)
+    assert result["success"] and result["chunks"] == []
     retriever.retrieve.assert_called_once()
 
 

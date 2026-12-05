@@ -410,8 +410,6 @@ class DatasetViews:
             "semantic_embedding_available": embedder_ok,
             "indexed_sources": dataset_docs,
             "indexed_chunks": dataset_chunks,
-            "legacy_indexed_sources": 0,
-            "legacy_indexed_chunks": 0,
             "dataset_count": dataset_count,
             "dataset_document_count": dataset_docs,
             "dataset_chunk_count": dataset_chunks,

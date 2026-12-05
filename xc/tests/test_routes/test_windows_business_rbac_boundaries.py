@@ -6,12 +6,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.application.dataset_rag_app_service import DatasetRagApplicationService
 from app.fastapi_routes import dataset_access, knowledge_v1
 from app.fastapi_routes.domains.excel.excel_extract import router as excel_router
 from app.fastapi_routes.knowledge_v1 import router as knowledge_router
 from app.infrastructure.auth import dependencies
 from app.infrastructure.auth import shipment_elt_access_gate as shipment_gate
-from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def _client(router, prefix: str = "") -> TestClient:
@@ -72,37 +72,44 @@ def test_desktop_read_only_role_cannot_ingest_dataset_document(
     assert response.status_code == 403
 
 
-def test_desktop_tenant_without_membership_cannot_query_legacy_knowledge(
-    enterprise_desktop, monkeypatch
-) -> None:
-    user = SimpleNamespace(id=8, tenant_id=None, role="user", is_active=True)
+@pytest.mark.parametrize("tenant_id", [None, 23])
+def test_desktop_dataset_status_uses_session_tenant(
+    enterprise_desktop, monkeypatch, tmp_path, tenant_id
+):
+    user = SimpleNamespace(id=8, tenant_id=tenant_id, role="user", is_active=True)
     monkeypatch.setattr(dataset_access, "get_logged_in_user", lambda _request: user)
-    response = _client(knowledge_router).post(
-        "/api/knowledge/v1/query", json={"query": "private customer data"}
+    monkeypatch.setattr(dataset_access, "resolve_session_user", lambda _request: user)
+    monkeypatch.setattr(
+        "app.application.facades.session_facade.get_auth_service",
+        lambda: SimpleNamespace(
+            has_permission=lambda _user, code: code == "dataset.read",
+            get_user_permissions=lambda _user: ["dataset.read"],
+        ),
     )
-    assert response.status_code == 403
-
-
-def test_desktop_tenant_can_query_its_own_legacy_knowledge(
-    enterprise_desktop, monkeypatch, trusted_actor
-) -> None:
-    actor = trusted_actor(tenant_id=23, permissions=["dataset.read"])
-
-    def query(*, dataset_id, access_context, tenant_id, **_):
-        assert tenant_id == access_context.tenant_id == "23"
-        return {
-            "success": True,
-            "dataset_id": dataset_id,
-            "tenant_id": tenant_id,
-            "chunks": [{"text": "tenant-23-only", "chunk_index": 0, "score": 1.0, "source": "t"}],
-        }
-
-    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: SimpleNamespace(query=query))
-    response = _client(knowledge_router).post(
-        "/api/knowledge/v1/query", headers=actor.headers, json={"query": "private customer data"}
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
     )
-    assert response.status_code == 200
-    assert "tenant-23-only" in response.text
+    for tenant in ("23", "24"):
+        assert service.ingest_document(
+            dataset_id="docs",
+            text=f"private {tenant}",
+            source=f"tenant-{tenant}",
+            tenant_id=tenant,
+        )["success"]
+    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
+    response = _client(knowledge_router).get(
+        "/api/knowledge/v1/datasets/docs/status",
+        headers={"X-Dataset-Tenant-ID": "24", "X-Dataset-Admin": "true"},
+    )
+    result = response.json()
+    if tenant_id is None:
+        assert result["success"] is False and result["error_code"] == "dataset_permission_denied"
+        assert not result.get("documents")
+    else:
+        assert response.status_code == 200 and result["success"]
+        assert [doc["source"] for doc in result["documents"]] == ["tenant-23"]
 
 
 @pytest.mark.parametrize(

@@ -945,11 +945,6 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
             },
         )
 
-        legacy = client.post(
-            "/api/knowledge/v1/query", json={"query": "What is the server model?", "top_k": 1}
-        )
-    assert legacy.status_code == 200, legacy.text
-    assert [row["source"] for row in legacy.json()["chunks"]] == ["route-policy.md"]
     assert ingest.status_code == 200
     assert ingest.json()["success"] is True
     assert query.status_code == 200, query.text
@@ -957,6 +952,7 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
     assert body["success"] is True
     assert "XCauto" in body["answer"]
     assert body["citations"][0]["source_url"] == "route-policy.md"
+    assert [row["source"] for row in body["chunks"]] == ["route-policy.md"]
 
 
 def test_knowledge_v1_dataset_routes_enforce_access_context(

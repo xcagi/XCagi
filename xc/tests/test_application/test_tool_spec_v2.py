@@ -380,6 +380,19 @@ def test_build_tool_specs_v2_exposes_import_contracts_as_write_risk() -> None:
     assert unit_products_spec.test_fixtures[0]["output"]["created_products"] == 2
 
 
+def test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text() -> None:
+    result = {
+        "success": True,
+        "dataset_id": "docs",
+        "query": "policy",
+        "chunks": [],
+        "citations": [],
+    }
+    assert validate_tool_result("dataset_rag", "query", {**result, "answer": ""}).ok
+    assert not validate_tool_result("dataset_rag", "query", result).ok
+    assert not validate_tool_result("dataset_rag", "query", {**result, "answer": None}).ok
+
+
 def test_build_tool_specs_v2_exposes_dataset_rag_query_contract() -> None:
     specs = build_tool_specs_v2()
 
