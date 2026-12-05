@@ -621,6 +621,19 @@ def _claim(
             calls = metadata.setdefault("model_requests", {})
             if any(item.get("state") in {"reserved", "unknown"} for item in calls.values()):
                 raise HTTPException(409, "A model request is still in progress or unconfirmed")
+            from app.domain.employee.trigger_binding import (
+                event_model_budget_remaining,
+                event_repair_limits,
+            )
+
+            try:
+                patch_limit, _, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+                if patch_limit and (
+                    route.context_window > event_model_budget_remaining(patch_limit, calls)
+                ):
+                    raise HTTPException(402, "Employee remediation token budget is insufficient")
+            except ValueError as exc:
+                raise HTTPException(409, "Employee remediation budget requires reconciliation") from exc
             configured_calls = config.get("max_model_calls", route.max_model_calls)
             if (
                 type(configured_calls) is not int
@@ -660,6 +673,7 @@ def _claim(
             calls[request_id] = {
                 "state": "reserved",
                 "reserved_units": reserve,
+                **({"patch_token_reservation": route.context_window} if patch_limit else {}),
                 "model": route.model,
                 "expected_response_model": route.response_model,
                 "gateway_kind": route.gateway_kind,

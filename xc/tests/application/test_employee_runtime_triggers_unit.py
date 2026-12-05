@@ -462,10 +462,10 @@ def test_continuation_cannot_change_frozen_employee_event_policy():
 
     policy = {"employee_id": "repair-worker", "required_autonomy_level": 4}
     run = AgentRun(user_id="17", message="repair")
-    run.metadata["runtime_context"] = {"_employee_trigger_policy": policy}
+    run.metadata["runtime_context"] = {"_employee_event_binding": policy}
     with pytest.raises(RuntimeContextOwnershipError):
-        merge_runtime_context(run, {"_employee_trigger_policy": None})
-    assert merge_runtime_context(run, {})["_employee_trigger_policy"] == policy
-    assert "_employee_trigger_policy" not in without_runtime_identity(
-        {"_employee_trigger_policy": policy}
+        merge_runtime_context(run, {"_employee_event_binding": None})
+    assert merge_runtime_context(run, {})["_employee_event_binding"] == policy
+    assert "_employee_event_binding" not in without_runtime_identity(
+        {"_employee_event_binding": policy}
     )

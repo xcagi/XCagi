@@ -122,7 +122,7 @@ def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
 def recheck_employee_event_admission(run: Any) -> bool:
     """Revalidate a persisted event task at the common execution boundary."""
     context = run.metadata.get("runtime_context") or {}
-    policy = context.get("_employee_trigger_policy")
+    policy = context.get("_employee_event_binding")
     task_id = str(context.get("task_id") or "")
     if policy is None:
         if not task_id.startswith("employee_event_") and context.get("source") != _SOURCE:
@@ -144,6 +144,8 @@ def recheck_employee_event_admission(run: Any) -> bool:
         current is not None
         and current[0] == policy.get("manifest_sha256")
         and current[1].required_autonomy_level == policy.get("required_autonomy_level")
+        and all(policy.get(key, False if key == "escalate_to_human" else 0) == value
+                for key, value in current[1].repair_limits().items())
         and _autonomy_event_allowed(context, current[1].required_autonomy_level)
     )
 
@@ -343,11 +345,12 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
         inputs.update(employee_id=employee_id, trigger_event=event_type)
         params = {"employee_id": employee_id, "task": task, "input": inputs}
         identifier = "employee_event_" + canonical_hash([locator, employee_id])
-        context["_employee_trigger_policy"] = {
+        context["_employee_event_binding"] = {
             "employee_id": employee_id,
             "event_type": event_type,
             "manifest_sha256": current[0],
             "required_autonomy_level": current[1].required_autonomy_level,
+            **current[1].repair_limits(),
         }
         context.update(
             source=_SOURCE,
