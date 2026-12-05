@@ -255,3 +255,5 @@ def reset_user_memory_service() -> None:
     """重置用户记忆服务单例"""
     global _user_memory_service
     _user_memory_service = None
+    UserMemoryService._instance = None
+    UserMemoryStore._instance = None
