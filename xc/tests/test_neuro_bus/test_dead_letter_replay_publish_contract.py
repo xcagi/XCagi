@@ -146,3 +146,50 @@ def test_persistent_replay_audit_only_advances_after_acceptance(tmp_path):
         assert publisher.seen == [event.metadata.event_id, event.metadata.event_id]
     finally:
         third.close()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_gradual_replay_does_not_retry_rejected_cohort_in_later_stage(
+    tmp_path, persistent: bool
+) -> None:
+    path = str(tmp_path / "gradual.sqlite3") if persistent else None
+    dlq = DeadLetterQueue(storage_path=path)
+    try:
+        for _ in range(4):
+            dlq.enqueue(
+                NeuroEvent(event_type="test.gradual", payload={}),
+                DeadLetterReason.TIMEOUT,
+                "first failure",
+                0,
+            )
+        candidates = dlq._get_replay_candidates()
+        events = [dlq.dequeue(entry_id).original_event.metadata.event_id for entry_id in candidates]
+        rejected = set(events[:2])
+        seen: list[str] = []
+
+        def publish(event: NeuroEvent) -> bool:
+            event_id = event.metadata.event_id
+            seen.append(event_id)
+            return event_id not in rejected
+
+        dlq.on_replay(publish)
+        report = dlq.replay_gradual(stages=[0.5, 1.0], stage_interval=0.0)
+
+        assert seen == events
+        assert [stage["target"] for stage in report["stages_executed"]] == [2, 2]
+        assert report["replayed"] == 2
+        assert not report["paused"]
+        assert dlq.get_stats()["replayed"] == 2
+        for index, entry_id in enumerate(candidates):
+            entry = dlq.dequeue(entry_id)
+            assert entry is not None
+            assert dlq._deduplicator.is_replayed(entry_id, entry.retry_count) == (index >= 2)
+
+        # A proven rejection can still be replayed explicitly after recovery.
+        rejected.clear()
+        assert dlq.replay(candidates[0]) == (True, "")
+        assert seen == [*events, events[0]]
+        assert dlq.get_stats()["replayed"] == 3
+        assert dlq.replay(candidates[0]) == (False, "already_replayed")
+    finally:
+        dlq.close()
