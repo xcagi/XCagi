@@ -241,10 +241,12 @@ def _one_sheet(data: bytes, sheet: str) -> bytes:
 
     from openpyxl import load_workbook
 
+    from app.application.elt.errors import EltConflict
+
     workbook = load_workbook(BytesIO(data))
     try:
-        if sheet not in workbook.sheetnames:
-            return data
+        if not any(ws.title == sheet and ws.sheet_state == "visible" for ws in workbook.worksheets):
+            raise EltConflict("ELT_PREVIEW_CHANGED", f"工作表“{sheet}”已变更，请重新解析选择。")
         for name in list(workbook.sheetnames):
             if name != sheet:
                 del workbook[name]
@@ -390,7 +392,7 @@ def _is_template_candidate(parsed: dict[str, Any]) -> bool:
 
 
 def _save_template_candidate(
-    path: Path, parsed: dict[str, Any], *, tenant_id: int
+    path: Path, parsed: dict[str, Any], *, tenant_id: int, template: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """把生产/配方版式写入模版库，供智能对话生成客户实际生产表。"""
     from app.application.office_template_ingest_app_service import (
@@ -400,35 +402,55 @@ def _save_template_candidate(
 
     raw_detection = parsed.get("detection")
     detection = raw_detection if isinstance(raw_detection, dict) else {}
-    template_name = str(detection.get("sheet_name") or path.stem or "生产模板").strip()
+    selected_sheet = str((template or {}).get("sheet") or "")
+    template_name = (
+        selected_sheet or str(detection.get("sheet_name") or path.stem or "生产模板").strip()
+    )
     headers = [str(item).strip() for item in (parsed.get("headers") or []) if str(item).strip()]
     field_override = (
         [{"label": header, "value": "", "type": "dynamic"} for header in headers]
-        if headers
+        if headers and not template
         else None
     )
+    scoped_file = _stage_bytes(path, template) if template else None
     try:
         with tenant_scope(int(tenant_id)):
+            payload_bytes, filename = scoped_file or (path.read_bytes(), path.name)
             payload, _code = ingest_office_bytes_to_template_library(
-                file_body=path.read_bytes(),
-                filename=path.name,
+                file_body=payload_bytes,
+                filename=filename,
                 template_name=template_name,
                 source="elt_recipe_template",
                 field_override=field_override,
             )
     except RECOVERABLE_ERRORS:
         logger.exception("生产模版入库失败")
-        payload = {"success": False, "message": "模版库入库失败", "ingested": False}
-    ok = bool(payload.get("success"))
+        payload, _code = {"success": False, "message": "模版库入库失败", "ingested": False}, 500
+    template_row = payload.get("template")
+    template_id = (
+        template_row.get("db_id", template_row.get("id"))
+        if isinstance(template_row, dict)
+        else None
+    )
+    if (
+        not 200 <= _code < 300
+        or payload.get("success") is not True
+        or payload.get("ingested") is False
+    ):
+        status = "failed"
+    elif payload.get("ingested") is True and type(template_id) is int and template_id > 0:
+        status = "ingested"
+    else:
+        status = "unknown"
     return {
         "pipeline": "template",
-        "status": "ingested" if ok else "failed",
+        "status": status,
         "file_name": path.name,
         "template_name": template_name,
         "template_candidate": True,
         "template_ingest": payload,
         "auto_ingest": {
-            "status": "applied" if ok else "failed",
+            "status": "applied" if status == "ingested" else status,
             "business": {"target_type": "template"},
             "knowledge": {},
         },
@@ -441,6 +463,7 @@ def save_office_file_elt(
     tenant_id: int,
     owner_user_id: int,
     template_index: int = -1,
+    expected_sheet: str | None = None,
     parsed: dict[str, Any] | None = None,
     preview_wait_seconds: float = 180,
     client_disconnected: bool = False,
@@ -465,10 +488,14 @@ def save_office_file_elt(
     if parsed is None:
         parsed = parse_office_file_elt(file_path)
     path = _resolve_office_path(str(parsed.get("file_path") or file_path))
-    if _is_template_candidate(parsed):
-        return _save_template_candidate(path, parsed, tenant_id=int(tenant_id))
     templates = [item for item in (parsed.get("templates") or []) if isinstance(item, dict)]
     chosen = choose_optional_template(templates, template_index)
+    if expected_sheet is not None and (chosen is None or chosen.get("sheet") != expected_sheet):
+        from app.application.elt.errors import EltConflict
+
+        raise EltConflict("ELT_PREVIEW_CHANGED", "所选工作表已变化，请重新解析选择。")
+    if _is_template_candidate(parsed):
+        return _save_template_candidate(path, parsed, tenant_id=int(tenant_id), template=chosen)
     template_id = str(chosen.get("id") or "") if isinstance(chosen, dict) else ""
     payload, staged_name = _stage_bytes(path, chosen if isinstance(chosen, dict) else None)
     detection = dict(parsed.get("detection") or {})
@@ -554,7 +581,9 @@ def _office_actor(runtime_context: dict[str, Any] | None) -> tuple[int, int] | N
 
 
 def _sheet_index(message: str, templates: list[dict[str, Any]]) -> int:
-    match = _SHEET_LABEL_RE.search(message)
+    from app.application.elt.errors import EltError
+
+    match = _SHEET_LABEL_RE.search(_OFFICE_PATH_RE.sub(" ", message, count=1))
     if not match:
         return -1
     label = match.group(1)
@@ -565,7 +594,7 @@ def _sheet_index(message: str, templates: list[dict[str, Any]]) -> int:
             str(item.get("id") or ""),
         }:
             return index
-    return -1
+    raise EltError("ELT_WORKSHEET_NOT_FOUND", f"找不到可选工作表“{label}”，请核对表名。")
 
 
 def _office_reply(text: str, *, success: bool) -> dict[str, Any]:
@@ -610,6 +639,8 @@ def office_chat_elt_reply(
         if actor is None:
             return _office_reply("处理失败：需要登录后再入库。", success=False)
         tenant_id, owner = actor
+        if _is_template_candidate(parsed):
+            return _office_reply("配方模板请在办公文件面板确认后保存到模版库。", success=False)
         saved = save_office_file_elt(
             rel,
             tenant_id=tenant_id,
@@ -618,13 +649,19 @@ def office_chat_elt_reply(
             parsed=parsed,
             submission_origin=office_submission_origin(runtime_context or {}, message),
         )
+        data = {key: saved.get(key) for key in ("approval_request_id", "batch_id", "status")}
+        if data["status"] != "awaiting_approval" or not all(
+            isinstance(data[key], str) and data[key].strip()
+            for key in ("approval_request_id", "batch_id")
+        ):
+            reply = _office_reply("入库审批回执尚未核实，请核对原任务。", success=False)
+            reply.update(data=data, execution_state="unknown", reconciliation_required=True)
+            return reply
         reply = _office_reply(
             f"已提交审批：数据对接入库：{saved.get('file_name') or parsed.get('file_name')}。通过后才会写入，驳回不写入。",
             success=True,
         )
-        reply["data"] = {
-            key: saved.get(key) for key in ("approval_request_id", "batch_id", "status")
-        }
+        reply["data"] = data
         return reply
     except EltError as exc:
         return _office_reply(f"处理失败：{exc.message}", success=False)

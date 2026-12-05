@@ -59,6 +59,15 @@ export interface SalesContractResolveFromTextResponse {
   } | null
 }
 
+export interface SalesContractTemplatePreview {
+  success: boolean
+  message?: string
+  template_hint?: string
+  headers?: string[]
+  sample_rows?: Record<string, unknown>[]
+  sheet_name?: string
+}
+
 export const salesContractApi = {
   listTemplates(): Promise<{
     success: boolean
@@ -75,15 +84,11 @@ export const salesContractApi = {
     return api.post<SalesContractResolveFromTextResponse>('/api/sales-contract/resolve-from-text', body)
   },
 
-  getTemplatePreview(params: Record<string, unknown> = {}): Promise<{
-    success: boolean
-    message?: string
-    template_hint?: string
-    headers?: string[]
-    sample_rows?: Record<string, unknown>[]
-    sheet_name?: string
-  }> {
-    return api.get('/api/sales-contract/template-preview', params)
+  async getTemplatePreview(params: Record<string, unknown> = {}): Promise<SalesContractTemplatePreview> {
+    const response = await api.get<SalesContractTemplatePreview & { data?: SalesContractTemplatePreview }>(
+      '/api/sales-contract/template-preview', params,
+    )
+    return response.success && response.data ? { ...response, ...response.data } : response
   },
 
   /** 与后端 JSON 一致：顶层 ``success`` / ``data`` / ``message`` / ``error`` */

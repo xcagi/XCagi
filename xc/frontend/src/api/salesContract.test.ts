@@ -34,11 +34,15 @@ describe('salesContractApi', () => {
     expect(api.get).toHaveBeenCalledWith('/api/sales-contract/template-preview', {})
   })
 
-  it('getTemplatePreview passes params', async () => {
-    await salesContractApi.getTemplatePreview({ template_id: 'abc' })
-    expect(api.get).toHaveBeenCalledWith('/api/sales-contract/template-preview', {
-      template_id: 'abc',
-    })
+  it('previews the selected catalog entry and reads its original headers and rows', async () => {
+    const option = { id: 'db:19', label: '合同' }
+    const preview = { success: true, headers: ['SKU'], sample_rows: [{ SKU: 'real-917' }] }
+    vi.mocked(api.get).mockResolvedValueOnce({ success: true, data: [option] })
+    vi.mocked(api.get).mockResolvedValueOnce({ success: true, data: preview })
+    const listed = await salesContractApi.listTemplates()
+    const result = await salesContractApi.getTemplatePreview({ template_id: listed.data![0].id })
+    expect(api.get).toHaveBeenCalledWith('/api/sales-contract/template-preview', { template_id: 'db:19' })
+    expect(result).toMatchObject(preview)
   })
 
   it('generate calls POST /api/sales-contract/generate', async () => {
