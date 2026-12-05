@@ -896,3 +896,84 @@ def test_automatic_cron_waits_for_scheduled_dependency(canonical_cron, monkeypat
         result = scheduler.run_employee_cron_job(job.job_id, source="cron")
     execute.assert_not_called()
     assert not result["admission_complete"] and job.next_retry_at is not None
+
+
+def test_scheduler_start_before_todays_slot_does_not_dispatch_yesterday(monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 6, 7, 0, tzinfo=UTC).astimezone(tz)
+
+    job = scheduler.EmployeeCronJob("daily", "daily", "task", "daily", 8, 0, "UTC", True)
+    job.next_run_at = datetime(2026, 12, 6, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "datetime", FrozenClock)
+    monkeypatch.setattr(scheduler, "_jobs", {job.job_id: job})
+    monkeypatch.setattr(scheduler, "_thread", None)
+    monkeypatch.setattr(scheduler, "_started", False)
+    monkeypatch.setattr(scheduler, "_stop_event", scheduler.threading.Event())
+    monkeypatch.setattr(scheduler.threading, "Thread", MagicMock())
+    monkeypatch.setenv("XCAGI_EMPLOYEE_SCHEDULER", "1")
+
+    scheduler.start_employee_scheduler()
+
+    assert scheduler._due_job_ids() == []
+    assert job.next_run_at == datetime(2026, 12, 6, 8, 0, tzinfo=UTC)
+    assert job.next_retry_at is None
+
+
+def test_admission_retry_crossing_daily_boundary_preserves_original_slot(canonical_cron, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.employee_runtime import scheduler_canonical, scheduler_execution
+
+    case = canonical_cron
+    original = case.invoke()["result"]
+    job = scheduler._jobs["daily-orchestrator"]
+    newest = scheduler_execution._latest_due_slot(job, datetime.now(UTC))
+    frozen = newest - timedelta(days=1)
+    job.next_run_at = frozen
+    job.next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
+    admitted = []
+
+    def accept(copy_of_job, **kwargs):
+        admitted.append(copy_of_job.next_run_at)
+        return True, {**original, "scheduled_for": copy_of_job.next_run_at.isoformat()}, ""
+
+    monkeypatch.setattr(scheduler_canonical, "read_occurrence", lambda *_: None)
+    monkeypatch.setattr(scheduler, "_execute_job_task", accept)
+
+    response = scheduler.run_employee_cron_job(job.job_id, source="cron")
+
+    assert response["admission_complete"]
+    assert admitted == [frozen]
+    assert job.next_retry_at is None and job.next_run_at == newest
+
+
+def test_dependency_receipt_from_last_night_unblocks_early_morning_job(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.application.employee_runtime import scheduler_canonical, scheduler_execution
+
+    upstream = scheduler.EmployeeCronJob("up", "up", "work", "daily", 23, 0, "UTC", True)
+    downstream_slot = datetime(2026, 1, 2, 1, tzinfo=UTC)
+    context = {"user_id": 7, "tenant_id": 42}
+    repository = object()
+    receipt = {
+        "task_id": "task",
+        "run_id": "run",
+        "scheduled_for": "2026-01-01T23:00:00+00:00",
+        "success": True,
+    }
+
+    def read_occurrence(job, actor, repo):
+        assert job is upstream and actor == context and repo is repository
+        return receipt
+
+    monkeypatch.setattr(scheduler_canonical, "read_occurrence", read_occurrence)
+    assert scheduler_execution._dependencies_ready([upstream], context, repository, downstream_slot)
+
+    receipt["scheduled_for"] = "2025-12-31T23:00:00+00:00"
+    assert not scheduler_execution._dependencies_ready([upstream], context, repository, downstream_slot)

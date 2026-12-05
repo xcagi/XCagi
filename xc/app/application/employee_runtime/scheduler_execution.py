@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -69,7 +71,7 @@ def _execute_job_task(
         SQLAlchemyTaskExecutionRepository,
     )
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-    from app.application.employee_runtime.scheduler_canonical import submit_occurrence
+    from app.application.employee_runtime.scheduler_canonical import read_occurrence, submit_occurrence
 
     context = dict(runtime_context or {})
     if source == "manual" and (
@@ -111,6 +113,17 @@ def _execute_job_task(
             raise UnifiedTaskConflictError("定时任务需要统一的 SQL 任务与执行队列")
         if (scheduled_for := job.next_run_at) is None:
             raise UnifiedTaskConflictError("定时任务缺少冻结的计划时间")
+        # A prior manual admission or a peer scheduler may already have created
+        # this slot with different input. Automatic reconciliation reads it, not
+        # a new request with changed parameters.
+        if source == "cron":
+            original = read_occurrence(job, context, repository)
+            if original and _slot_admitted({"result": original}, scheduled_for):
+                return (
+                    bool(original["success"]),
+                    original,
+                    "" if original["success"] else "请读取或处理原定时任务",
+                )
         result = submit_occurrence(
             job,
             task=task or job.task,
@@ -199,6 +212,17 @@ def _apply_job_outcome(
         job.next_run_at = _facade()._next_daily_run(datetime.now(tz), job.hour, job.minute)
 
 
+def _slot_admitted(row: dict[str, Any], scheduled_for: datetime | None) -> bool:
+    result = row.get("result") or {}
+    if not result.get("run_id") or scheduled_for is None:
+        return False
+    try:
+        saved = datetime.fromisoformat(result["scheduled_for"])
+        return saved.tzinfo is not None and saved >= scheduled_for
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _latest_due_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Coalesce downtime to the latest elapsed daily slot, not tomorrow's slot."""
     local = now.astimezone(ZoneInfo(job.timezone or "UTC"))
@@ -207,13 +231,9 @@ def _latest_due_slot(job: EmployeeCronJob, now: datetime) -> datetime:
 
 
 def _covers_slot(receipt: dict[str, Any] | None, slot: datetime) -> bool:
-    if not receipt or not receipt.get("run_id") or not receipt.get("task_id"):
-        return False
-    try:
-        saved = datetime.fromisoformat(str(receipt.get("scheduled_for") or ""))
-        return saved.tzinfo is not None and saved >= slot
-    except ValueError:
-        return False
+    return bool(
+        receipt and receipt.get("task_id") and _slot_admitted({"result": receipt}, slot)
+    )
 
 
 def _dependencies_ready(dependencies, context, repository, slot) -> bool:
@@ -223,10 +243,7 @@ def _dependencies_ready(dependencies, context, repository, slot) -> bool:
         # Non-cron manifest dependencies remain installation dependencies.
         if not dependency.enabled:
             return False
-        local = slot.astimezone(ZoneInfo(dependency.timezone or "UTC"))
-        required = local.replace(
-            hour=dependency.hour, minute=dependency.minute, second=0, microsecond=0
-        )
+        required = _latest_due_slot(dependency, slot)
         receipt = read_occurrence(dependency, context, repository)
         if not _covers_slot(receipt, required) or receipt.get("success") is not True:
             return False
@@ -236,7 +253,19 @@ def _dependencies_ready(dependencies, context, repository, slot) -> bool:
     return True
 
 
-def _automatic_tick(job, configured, repository, dependencies):
+def _tick_still_active(configured, original_due):
+    scheduler = _facade()
+    current = scheduler._jobs.get(configured.job_id)
+    return (
+        current is configured
+        and current.enabled
+        and current.next_run_at == original_due
+        and scheduler._truthy(os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True)
+        and not (threading.current_thread() is scheduler._thread and scheduler._stop_event.is_set())
+    )
+
+
+def _automatic_tick(job, configured, original_due, repository, dependencies):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_canonical import (
@@ -244,8 +273,12 @@ def _automatic_tick(job, configured, repository, dependencies):
         registered_contexts,
     )
 
-    # Never publish the next (future) slot on a restart or a retry timer.
-    slot = _latest_due_slot(job, datetime.now(UTC))
+    # Once SQL admission has been deferred, keep its identity across daily boundaries.
+    now = datetime.now(UTC)
+    if job.next_retry_at is not None and original_due is not None and original_due <= now:
+        slot = original_due
+    else:
+        slot = _latest_due_slot(job, now)
     job.next_run_at = slot
     receipts = []
     unaccounted = 0
@@ -260,8 +293,7 @@ def _automatic_tick(job, configured, repository, dependencies):
         discovery_failed = True
     for index, context in enumerate(contexts):
         with _facade()._lock:
-            current = _facade()._jobs.get(job.job_id)
-            if current is not configured or not current.enabled:
+            if not _tick_still_active(configured, original_due):
                 unaccounted += len(contexts) - index
                 break
         try:
@@ -295,27 +327,33 @@ def _automatic_tick(job, configured, repository, dependencies):
     now = datetime.now(ZoneInfo(job.timezone or "UTC"))
     with _facade()._lock:
         current = _facade()._jobs.get(job.job_id)
-        if current is configured and current.enabled:
-            current.next_run_at = _facade()._next_daily_run(now, job.hour, job.minute)
+        active = _tick_still_active(configured, original_due)
+        if active:
             if discovery_failed or unaccounted:
+                current.next_run_at = slot
                 current.retry_count = min(current.retry_count + 1, 6)
                 current.next_retry_at = now + timedelta(
                     seconds=min(300, 15 * 2 ** (current.retry_count - 1))
                 )
                 current.last_error = "定时轮次尚未全部入账；将重新核对原任务"
             else:
+                elapsed = _latest_due_slot(job, now)
+                current.next_run_at = elapsed if elapsed > slot else _facade()._next_daily_run(
+                    now, job.hour, job.minute
+                )
                 current.retry_count = 0
                 current.next_retry_at = None
                 current.last_error = ""
-        snapshot = configured.to_dict()
+        snapshot = (current or configured).to_dict()
     return {
         "success": (
-            bool(receipts)
+            active
+            and bool(receipts)
             and not discovery_failed
             and not unaccounted
             and all(row.get("success") is True for row in receipts)
         ),
-        "admission_complete": not discovery_failed and not unaccounted,
+        "admission_complete": active and not discovery_failed and not unaccounted,
         "job": snapshot,
         "registered_scopes": len(contexts),
         "unaccounted_scopes": unaccounted,
@@ -341,18 +379,25 @@ def run_employee_cron_job(
     import copy
 
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+
     jid = str(job_id or "").strip()
     with _facade()._lock:
         _facade()._ensure_jobs_locked()
         configured = _facade()._jobs.get(jid)
         if configured is None:
             return {"success": False, "error": f"unknown employee cron job: {jid}"}
-        if source == "cron" and not configured.enabled:
+        if source == "cron" and (
+            not configured.enabled
+            or not _facade()._truthy(
+                os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True
+            )
+        ):
             return {
                 "success": False,
                 "error_code": "employee_cron_disabled",
                 "error": "定时员工已停用，不允许自动派发",
             }
+        original_due = configured.next_run_at
         job = copy.deepcopy(configured)
         dependencies = [
             copy.deepcopy(_facade()._jobs[key])
@@ -364,7 +409,7 @@ def run_employee_cron_job(
                 datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
             )
     if source == "cron" and runtime_context is None:
-        return _automatic_tick(job, configured, get_agent_run_repository(), dependencies)
+        return _automatic_tick(job, configured, original_due, get_agent_run_repository(), dependencies)
     started = datetime.now(UTC)
     ok, result, error = _facade()._execute_job_task(
         job,
