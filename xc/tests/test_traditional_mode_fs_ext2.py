@@ -515,3 +515,55 @@ class TestWatchdogLoop:
         # Should not raise
         tmf._watchdog_loop()
         assert tmf._watchdog_running is False
+
+
+@pytest.mark.parametrize("operation", ["copy_response", "move_response"])
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("folder/file.txt", "folder/file.txt"),
+        ("folder", "folder"),
+        ("folder/file.txt", "folder"),
+        ("folder", "folder/sub"),
+        ("folder", "folder/new"),
+        ("folder", ""),
+        ("", "folder/new"),
+    ],
+)
+def test_transfer_overlap_preserves_workspace(temp_root, tmp_path, operation, overwrite, source, target):
+    root = tmp_path / "bang"
+    (root / "folder" / "sub").mkdir(parents=True)
+    (root / "folder" / "file.txt").write_bytes(b"original")
+    (root / "folder" / "sub" / "nested.txt").write_bytes(b"nested")
+    (root / "other.txt").write_bytes(b"other")
+
+    def snapshot():
+        return {
+            str(path.relative_to(root)): None if path.is_dir() else path.read_bytes()
+            for path in root.rglob("*")
+        }
+
+    before = snapshot()
+    result, status = getattr(tmf, operation)(source, target, overwrite=overwrite)
+    assert status == 409
+    assert result["success"] is False
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("operation", ["copy_response", "move_response"])
+def test_transfer_same_file_symlink_preserves_original(temp_root, tmp_path, operation):
+    root = tmp_path / "bang"
+    (root / "folder").mkdir()
+    original = root / "folder" / "file.txt"
+    original.write_bytes(b"original")
+    try:
+        (root / "alias").symlink_to(root / "folder", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks unavailable")
+    result, status = getattr(tmf, operation)(
+        "folder/file.txt", "alias/file.txt", overwrite=True
+    )
+    assert status == 409
+    assert result["success"] is False
+    assert original.read_bytes() == b"original"
