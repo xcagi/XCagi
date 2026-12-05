@@ -150,7 +150,11 @@ def test_memory_rag_invalid_or_failed_response_records_unavailable(
     } in evidence
     assert "untrusted failed result" not in str(evidence)
     attach_context_evidence(run, contract)
-    assert len(run.memory_references) == 1
+    [reference] = run.memory_references
+    assert reference.source == "user_memory_rag"
+    assert reference.status == "failed"
+    assert reference.error == "recall_unavailable"
+    assert reference.hits == []
 
 
 def test_revocation_during_memory_recall_prevents_goal_freeze(trusted_actor, monkeypatch):

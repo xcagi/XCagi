@@ -103,11 +103,11 @@ def test_disabled_memory_writeback_is_observable_and_respects_capture(
     assert not calls
     assert run.status == "completed"
     assert run.events[-1].event_type == "runtime.memory_writeback"
-    assert run.events[-1].data == {
-        "remembered": False,
-        "status": "completed",
-        "reason": reason,
-    }
+    receipt = run.events[-1].data
+    assert receipt["remembered"] is False
+    assert receipt["status"] == "completed"
+    assert receipt["reason"] == reason
+    assert receipt["run_id"] == run.run_id
 
 
 @pytest.mark.parametrize(
