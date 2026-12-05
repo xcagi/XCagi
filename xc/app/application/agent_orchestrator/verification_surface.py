@@ -379,6 +379,101 @@ def _browser(run: Any, step: Any, call: Any, output: dict, context: dict, contra
     return {"status": "verified", "code": "result_verified", "checks": checks}
 
 
+def _computer_record_matches(
+    record: dict, binding: dict, run: Any, step: Any, request_id: str
+) -> bool:
+    return bool(
+        binding
+        and record.get("binding") == binding
+        and record.get("fingerprint") == canonical_hash(step.params)
+        and (record.get("run_id"), record.get("step_id")) == (run.run_id, step.step_id)
+        and (record.get("result") or {}).get("request_id") == request_id
+    )
+
+
+def attested_stale_desktop_result(step: Any, output: dict, context: dict) -> dict | None:
+    """Prove zero input from the host receipt for this exact call before plan revision."""
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.computer_use import ComputerUseService, _metadata
+    from app.desktop_automation.control_grounding import query_digest
+    from app.domain.task_lifecycle.results import execution_result_proven_not_executed
+
+    params = step.params
+    steps = params.get("steps")
+    if (
+        params.get("target") != "desktop"
+        or not isinstance(steps, list)
+        or len(steps) != 1
+        or not isinstance(steps[0], dict)
+        or steps[0].get("action") != "click_text"
+    ):
+        return None
+    recovery = output.get("recovery")
+    if not isinstance(recovery, dict) or recovery.get("status") != "new_approval_required":
+        return None
+    request_id = params.get("request_id")
+    if not request_id or output.get("request_id") != request_id:
+        return None
+    try:
+        service = ComputerUseService()
+        owner = service._owner(context)
+        record = service._read(service._path(owner, "effect", request_id))
+        run = get_agent_run_repository().get(str(context.get("run_id") or ""))
+        binding = execution_surface_binding(run, params, context) if run else {}
+        actual = record.get("result") or {}
+        if (
+            not binding
+            or not context.get("call_id")
+            or binding.get("call_id") != context["call_id"]
+            or record.get("state") != "finished"
+            or not _computer_record_matches(record, binding, run, step, request_id)
+            or actual.get("run_id") != run.run_id
+            # The shared normalizer may supply a display message. All other persisted
+            # fields, including recovery scope and negative execution facts, must agree.
+            or canonical_hash(_metadata({**output, "message": actual.get("message")}))
+            != canonical_hash({**actual, "message": actual.get("message")})
+        ):
+            return None
+        if (
+            actual.get("status") != "stale_observation"
+            or actual.get("code") != "stale_observation"
+            or actual.get("error_code") != "stale_observation"
+            or actual.get("executed") is not False
+            or actual.get("may_have_executed") is not False
+            or type(actual.get("steps_completed")) is not int
+            or actual["steps_completed"] != 0
+            or "execution" in actual
+        ):
+            return None
+        snapshot_id = recovery.get("snapshot_id")
+        if (
+            not isinstance(snapshot_id, str)
+            or not snapshot_id
+            or snapshot_id == params.get("snapshot_id")
+        ):
+            return None
+        snapshot = service._read(service._path(owner, "observation", snapshot_id))
+        if (snapshot.get("text_target") or {}).get("query_sha256") != query_digest(
+            steps[0]["text"]
+        ):
+            return None
+        # Preserve the original code and recovery ID. The domain's no-effect contract
+        # accepts failed status with an explicit negative execution attestation.
+        proof = {
+            **actual,
+            "status": "failed",
+            "execution": {
+                "outcome": "not_executed",
+                "committed": False,
+                "effect": "none",
+            },
+        }
+        return proof if execution_result_proven_not_executed(proof) else None
+    except (TypeError, KeyError, AttributeError) + RECOVERABLE_ERRORS:
+        pass
+    return None
+
+
 def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contract: dict) -> dict:
     from app.application.computer_use import ComputerUseService
 
@@ -390,10 +485,9 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
     if not record or record.get("state") != "finished":
         return _report("inconclusive", "result_surface_receipt_unavailable", "computer_effect")
     if (
-        record.get("binding") != _binding(contract)
-        or record.get("fingerprint") != canonical_hash(step.params)
-        or (record.get("run_id"), record.get("step_id")) != (run.run_id, step.step_id)
-        or actual.get("request_id") != acceptance.get("effect_request_id")
+        not _computer_record_matches(
+            record, _binding(contract), run, step, acceptance.get("effect_request_id")
+        )
         or output.get("request_id") != actual.get("request_id")
         or actual.get("success") is not True
         or actual.get("steps_completed") != len(step.params.get("steps") or [])

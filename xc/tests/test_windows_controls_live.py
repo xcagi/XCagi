@@ -14,10 +14,17 @@ from tests.fixtures.computer_use_runtime import agent_setup as agent_setup
 from tests.fixtures.computer_use_runtime import request_desktop_effect
 from tests.fixtures.computer_use_runtime import trusted_actor as trusted_actor
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "win32" or os.environ.get("XCAGI_TEST_WINDOWS_UIA_LIVE") != "1",
-    reason="set XCAGI_TEST_WINDOWS_UIA_LIVE=1 on an isolated interactive Windows desktop",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        sys.platform != "win32" or os.environ.get("XCAGI_TEST_WINDOWS_UIA_LIVE") != "1",
+        reason="set XCAGI_TEST_WINDOWS_UIA_LIVE=1 on an isolated interactive Windows desktop",
+    ),
+    # pywin32 initializes COM on import. pywinauto 0.6.9 announces the
+    # existing apartment rather than failing; keep those notices visible.
+    pytest.mark.filterwarnings(
+        r"default:^(Revert to STA COM threading mode|Apply externally defined coinit_flags. [02])$:UserWarning:pywinauto$"
+    ),
+]
 LABEL = "Record test click"
 
 
@@ -92,14 +99,21 @@ def native_window(tmp_path):
                 process.kill()
 
 
-def test_native_button_invokes_only_the_observed_fixture_window(native_window, tmp_path):
+def test_native_button_invokes_only_the_observed_fixture_window(
+    native_window, tmp_path, monkeypatch
+):
+    from app.desktop_automation import windows_controls
     from app.desktop_automation.windows_controls import (
         inspect_window_controls,
         invoke_observed_button,
     )
 
     handle, process, _ = native_window
-    observed = inspect_window_controls()
+    # This fixture holds only test data. Let a real provider exception report
+    # its original failing stage instead of the public "unavailable" fallback.
+    with monkeypatch.context() as diagnostics:
+        diagnostics.setattr(windows_controls, "BOUNDARY_ERRORS", ())
+        observed = inspect_window_controls()
     assert observed and (observed["window_handle"], observed["process_id"]) == (handle, process.pid)
     buttons = [c for c in observed["controls"] if c["automation_id"] == "RecordTestClick"]
     assert len(buttons) == 1 and buttons[0]["control_type"] == "Button"

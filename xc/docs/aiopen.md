@@ -229,7 +229,7 @@ uv run --frozen --extra server-api --extra computer-use python -m playwright ins
 
 桌面通过 PyAutoGUI 操作主显示器，保留四角 FailSafe 与任务停止；当前控制范围为已解锁的主显示器。先执行 `computer_observe`，将返回的 `snapshot_id` 传入桌面执行参数；快照 120 秒有效、只使用一次，执行前画面或尺寸变化会拒绝原坐标动作，需重新观察和审批。输入坐标使用 `input_width/input_height`，像素核验使用截图的物理尺寸。macOS 需要本机录屏和辅助功能授权；Linux 需要可用的 X11 会话与截图系统依赖。ASCII 使用键盘输入，Unicode 借助经格式检查的纯文本剪贴板；图片、文件、富文本或格式无法可靠确定时拒绝这一路径，不覆盖原内容。Linux Unicode 输入需 `xclip` 能枚举 `TARGETS`。批次前、每次复制及恢复前均重查格式；检测到剪贴板被其他程序替换时不强行恢复。
 
-桌面文字点击支持一次一个目标。例如先执行 `computer_observe {"grounding_query":"保存"}`，查看截图并用它的 `snapshot_id` 审批 `steps: [{"action":"click_text","text":"保存"}]`。执行时重新读取控件或 OCR，再检查截图。对 Windows 原生按钮使用原窗口、进程、按钮 ID 和名称；对 OCR 目标核对唯一文字、屏幕尺寸和输入坐标。若画面变化但仍找到同一文字目标，执行器记录零输入并返回 `recovery.snapshot_id` 和截图。查看新画面后，使用新的请求 ID 和审批执行。目标重复、来源变化或原生窗口更换时需要重新观察。出现可能已点击的回执时应从业务系统核对原结果。
+桌面文字点击支持一次一个目标。例如先执行 `computer_observe {"grounding_query":"保存"}`，查看截图并用它的 `snapshot_id` 审批 `steps: [{"action":"click_text","text":"保存"}]`。执行时重新读取控件或 OCR，再检查截图。对 Windows 原生按钮使用原窗口、进程、按钮 ID 和名称；对 OCR 目标核对唯一文字、屏幕尺寸和输入坐标。若画面变化但仍找到同一文字目标，执行器记录零输入并返回 `recovery.snapshot_id`。服务即时响应含新截图，持久化回执保留快照 ID。Agent 对照本机回执确认零输入后，既有规划器可在原任务修订步骤，再用新的请求 ID 与审批执行。目标重复、来源变化或原生窗口更换时需要重新观察。出现可能已点击的回执时应从业务系统核对原结果。
 
 图标定位可在 `computer_observe` 中传入 `{"grounding_query":"工具栏上的打印机图标","grounding_mode":"visual"}`。在执行桌面宿主安装项目的 `ml` 依赖，准备与 UI-TARS-1.5-7B 兼容的完整本地模型目录，并将 `XCAGI_COMPUTER_USE_VLM_PATH` 设为其绝对路径。显式选择视觉模式时，优先检查原生控件和 OCR；视觉模型的单点建议位于输入坐标空间，可以在原截图上审阅后另行审批普通坐标点击。该推理路径在本地读取 safetensors 权重并处理截图。已配置权重的环境可从 `xc/` 运行下面的专项验收。测试会交换打印与删除图标的位置，分别检查预测是否落入目标区域。
 

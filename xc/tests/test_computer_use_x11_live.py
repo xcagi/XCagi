@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
+import warnings
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,24 @@ def _require_xvfb():
 @pytest.fixture
 def form(tmp_path):
     _require_xvfb()
+    # Import the real X11 backend directly so dependency failures retain their traceback.
+    # PyAutoGUI 0.9.54's Escape key literal and its dependency probes warn on Python 3.12.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "default",
+            r"invalid escape sequence '\\e'",
+            SyntaxWarning,
+            r".*pyautogui[./]_pyautogui_x11",
+            284,
+        )
+        warnings.filterwarnings(
+            "default",
+            r"unclosed file <_io\.BufferedReader",
+            ResourceWarning,
+            r"^(Xlib\.xauth|pyscreeze|mouseinfo)$",
+        )
+        importlib.import_module("pyautogui")
+
     import tkinter as tk
 
     root = tk.Tk()

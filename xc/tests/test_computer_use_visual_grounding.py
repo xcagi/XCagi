@@ -61,6 +61,18 @@ def test_service_dispatches_only_explicit_visual_query_and_returns_a_candidate(
     gui.click.assert_not_called()
 
 
+def test_upstream_thought_prefix_is_discarded_and_only_the_point_is_returned(screen):
+    computer, gui, _, _, predictor = screen
+    predictor.return_value = (
+        "Thought: private screen detail.\n\nAction: click(start_box='(56,42)')",
+        (112, 84),
+    )
+    result = computer.observe(grounding_query="gear", grounding_mode="visual")
+    assert result["grounding"]["candidate"] == {"x": 8, "y": 6}
+    assert "private screen detail" not in str(result)
+    gui.click.assert_not_called()
+
+
 @pytest.mark.parametrize("status", ["ambiguous", "unreliable", "candidate"])
 def test_visual_cannot_replace_existing_ocr_evidence(screen, status):
     computer, _, _, ocr, predictor = screen
@@ -101,6 +113,7 @@ def test_missing_or_remote_weights_do_not_invoke_model(screen, monkeypatch, loca
         "Action: click(start_box='(-1,0)')",
         "Action: click(start_box='(24,0)')\nAction: click(start_box='(30,0)')",
         "Action: type('text')",
+        "Thought: Action: type('text')\nAction: click(start_box='(1,1)')",
     ],
 )
 def test_out_of_bounds_and_instruction_output_never_become_candidates(screen, response):

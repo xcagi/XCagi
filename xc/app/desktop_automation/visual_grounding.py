@@ -58,7 +58,7 @@ def _predict_point(image: Any, query: str, path: Path) -> tuple[str, tuple[int, 
     _, rows, columns = inputs["image_grid_thw"][0].tolist()
     patch = model.config.vision_config.patch_size
     with torch.inference_mode():
-        sequence = model.generate(**inputs, do_sample=False, max_new_tokens=40, max_time=15)
+        sequence = model.generate(**inputs, do_sample=False, max_new_tokens=128, max_time=15)
     completion = sequence[:, inputs["input_ids"].shape[1] :]
     (response,) = processor.batch_decode(completion, skip_special_tokens=True)
     return response.strip(), (columns * patch, rows * patch)
@@ -72,7 +72,12 @@ def ground_visual(image: Any, query: str, input_size: tuple[int, int]) -> dict[s
         if not path.is_absolute() or not path.is_dir():
             return {**base, "status": "unavailable"}
         response, (width, height) = _predict_point(image, query, path)
-        point = _POINT.fullmatch(response)
+        # The upstream response may prefix its one action with a Thought line.
+        # Discard that text entirely; only a single final point is consumable.
+        lines = [line.strip() for line in response.splitlines() if line.strip()]
+        if len(lines) == 2 and lines[0].startswith("Thought:") and "Action:" not in lines[0]:
+            lines = lines[1:]
+        point = _POINT.fullmatch(lines[0]) if len(lines) == 1 else None
         if not point:
             return {**base, "status": "no_reliable_match"}
         x, y = map(int, point.groups())
