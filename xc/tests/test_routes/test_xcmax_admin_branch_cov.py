@@ -940,7 +940,7 @@ class TestOpsStaffingCloseGap:
             _admin_session_ok(),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": ["e1"],
                     "missing_local_employee_packs": ["e2"],
                 },
@@ -955,7 +955,8 @@ class TestOpsStaffingCloseGap:
                 json={"skip_onboard": True, "skip_install": True},
             )
         assert resp.status_code == 200
-        assert resp.json()["success"] is True
+        assert resp.json()["success"] is False
+        assert resp.json()["data"]["closed"] is False
 
     def test_onboard_returns_json_response(self, client: TestClient):
         """Line 1590: onboard returns JSONResponse → return it directly."""
@@ -964,7 +965,7 @@ class TestOpsStaffingCloseGap:
             _admin_session_ok(),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={"missing_remote_employees": ["e1"]},
+                return_value={"remote_verified": True,"missing_remote_employees": ["e1"]},
             ),
             patch(
                 "app.fastapi_routes.xcmax_admin._remote_duty_health",
@@ -985,9 +986,9 @@ class TestOpsStaffingCloseGap:
         # build_ops_closure_status is called 3 times: before, mid, after
         # mid needs missing_local_employee_packs for the install loop to execute
         closure_data = [
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
-            {"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
         ]
         with (
             _admin_session_ok(),
@@ -1011,9 +1012,9 @@ class TestOpsStaffingCloseGap:
     def test_install_is_dict(self, client: TestClient):
         """Line 1603: install result is dict."""
         closure_data = [
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
-            {"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
         ]
         with (
             _admin_session_ok(),
@@ -1040,9 +1041,9 @@ class TestOpsStaffingCloseGap:
         success defaults to True, message defaults to ''.
         """
         closure_data = [
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
-            {"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
         ]
         with (
             _admin_session_ok(),
@@ -1062,15 +1063,15 @@ class TestOpsStaffingCloseGap:
             resp = client.post("/api/xcmax/ops/staffing/close-gap", json={"skip_onboard": True})
         assert resp.status_code == 200
         install_results = resp.json()["data"]["install_results"]
-        assert install_results[0]["success"] is True
+        assert install_results[0]["success"] is False
         assert install_results[0]["message"] == ""
 
     def test_install_recoverable_error(self, client: TestClient):
         """Lines 1613-1616: install raises RECOVERABLE_ERRORS."""
         closure_data = [
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
-            {"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
         ]
         with (
             _admin_session_ok(),
@@ -1099,9 +1100,9 @@ class TestOpsStaffingCloseGap:
     def test_onboard_dict_result(self, client: TestClient):
         """Lines 1620-1621: onboard_result is dict with success=False."""
         closure_data = [
-            {"missing_remote_employees": ["e1"]},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
-            {"missing_remote_employees": [], "missing_local_employee_packs": []},
+            {"remote_verified": True,"missing_remote_employees": ["e1"]},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
         ]
         with (
             _admin_session_ok(),
