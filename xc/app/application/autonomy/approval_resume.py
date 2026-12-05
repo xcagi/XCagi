@@ -425,18 +425,25 @@ def resume_action(
                 "_approval": {"approver": actor, "approval_id": approval_id},
             }
         )
-        outcome = raw_outcome if isinstance(raw_outcome, dict) else {"result": raw_outcome}
-        flags = [outcome[key] for key in ("ok", "success") if key in outcome]
-        if not flags or any(type(flag) is not bool or flag is not flags[0] for flag in flags):
-            # An ambiguous receipt is not proof of either success or failure.
-            # Keep the original approval claimed; a verified callback may settle
-            # it, but neither the scheduler nor another approver may replay it.
-            return _record_unverified_outcome(action_id, approval_id, outcome)
-        ok = flags[0]
     except RECOVERABLE_ERRORS:
         logging.getLogger(__name__).exception("approved action execution failed")
         outcome = {"ok": False, "error": "action_execution_failed"}
         ok = False
+    else:
+        outcome = raw_outcome if isinstance(raw_outcome, dict) else {"result": raw_outcome}
+        flags = [outcome[key] for key in ("ok", "success") if key in outcome]
+        if (
+            not flags
+            or any(type(flag) is not bool or flag is not flags[0] for flag in flags)
+            or outcome.get("reconciliation_required") is True
+            or outcome.get("outcome") == "unknown"
+        ):
+            # An ambiguous receipt is not proof of either success or failure.
+            # Keep the original approval claimed; a verified callback may settle
+            # it, but neither the scheduler nor another approver may replay it.
+            # Ledger errors must not be mistaken for a failed business execution.
+            return _record_unverified_outcome(action_id, approval_id, outcome)
+        ok = flags[0]
     return complete_action(
         action_id,
         success=ok,

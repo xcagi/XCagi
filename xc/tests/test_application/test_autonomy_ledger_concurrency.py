@@ -212,8 +212,18 @@ def test_lock_failure_preserves_pending_and_executor(isolated, monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("receipt", [None, {}, {"ok": "false"}, {"success": 1},
-                                    {"ok": True, "success": False}])
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        None,
+        {},
+        {"ok": "false"},
+        {"success": 1},
+        {"ok": True, "success": False},
+        {"ok": True, "outcome": "unknown"},
+        {"ok": True, "reconciliation_required": True},
+    ],
+)
 def test_unverified_executor_receipt_never_completes_or_replays(isolated, receipt):
     action_id = str(uuid4())
     pending(action_id)

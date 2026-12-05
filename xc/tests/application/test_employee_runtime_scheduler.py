@@ -838,12 +838,12 @@ def test_cron_different_due_dates_cannot_race_past_pending_predecessor(canonical
 def test_automatic_cron_rechecks_unaccounted_slot(canonical_cron, monkeypatch):
     from datetime import UTC, datetime
 
+    from app.application.employee_runtime import scheduler_canonical
+
     case = canonical_cron
     first = case.invoke()["result"]
     job = scheduler._jobs["daily-orchestrator"]
     # The registered run is deliberately reported as older than the current slot.
-    from app.application.employee_runtime import scheduler_canonical
-
     old = {**first, "scheduled_for": "2000-01-01T00:00:00+00:00"}
     monkeypatch.setattr(scheduler_canonical, "read_occurrence", lambda *_: old)
     calls = []

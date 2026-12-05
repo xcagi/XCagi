@@ -216,7 +216,7 @@ def _covers_slot(receipt: dict[str, Any] | None, slot: datetime) -> bool:
         return False
 
 
-def _dependencies_ready(job, dependencies, context, repository, slot) -> bool:
+def _dependencies_ready(dependencies, context, repository, slot) -> bool:
     from app.application.employee_runtime.scheduler_canonical import read_occurrence
 
     for dependency in dependencies:
@@ -239,7 +239,10 @@ def _dependencies_ready(job, dependencies, context, repository, slot) -> bool:
 def _automatic_tick(job, configured, repository, dependencies):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence, registered_contexts
+    from app.application.employee_runtime.scheduler_canonical import (
+        read_occurrence,
+        registered_contexts,
+    )
 
     # Never publish the next (future) slot on a restart or a retry timer.
     slot = _latest_due_slot(job, datetime.now(UTC))
@@ -255,16 +258,17 @@ def _automatic_tick(job, configured, repository, dependencies):
         logger.warning("employee cron scope discovery unavailable job_id=%s", job.job_id)
         contexts = []
         discovery_failed = True
-    for context in contexts:
+    for index, context in enumerate(contexts):
         with _facade()._lock:
             current = _facade()._jobs.get(job.job_id)
             if current is not configured or not current.enabled:
+                unaccounted += len(contexts) - index
                 break
         try:
             original = read_occurrence(job, context, repository)
             if _covers_slot(original, slot):
                 receipt = original
-            elif not _dependencies_ready(job, dependencies, context, repository, slot):
+            elif not _dependencies_ready(dependencies, context, repository, slot):
                 unaccounted += 1
                 continue
             else:
@@ -305,8 +309,12 @@ def _automatic_tick(job, configured, repository, dependencies):
                 current.last_error = ""
         snapshot = configured.to_dict()
     return {
-        "success": bool(receipts) and not discovery_failed and not unaccounted
-        and all(row.get("success") is True for row in receipts),
+        "success": (
+            bool(receipts)
+            and not discovery_failed
+            and not unaccounted
+            and all(row.get("success") is True for row in receipts)
+        ),
         "admission_complete": not discovery_failed and not unaccounted,
         "job": snapshot,
         "registered_scopes": len(contexts),
