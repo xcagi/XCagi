@@ -1,0 +1,110 @@
+name: Pinned SQLite savepoint and PostgreSQL rollback verification
+on:
+  push:
+    branches: [verification/savepoint-readback-e75ee490]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_migration_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TARGET_REVISION: e75ee490f8d5761aa53ae718a4d0a427ee82e08c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e75ee490f8d5761aa53ae718a4d0a427ee82e08c
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify pinned source and complete database tests
+        working-directory: xc
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: xcagi_ci
+          PGPASSWORD: local_ci_only
+          XCMAX_MIGRATION_TEST_ONLY: '1'
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          mkdir -p "$RUNNER_TEMP/savepoint-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/savepoint-readback/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          createdb xcagi_agent_test
+          export XCAGI_TEST_POSTGRES_URL="postgresql+psycopg://$PGHOST:$PGPORT/xcagi_agent_test"
+          uv run --no-sync pytest -q tests/test_db/test_savepoint_ownership.py --junitxml="$RUNNER_TEMP/savepoint-readback/savepoints.xml"
+          export DATABASE_URL="postgresql+psycopg://$PGHOST:$PGPORT/xcagi_migration_test"
+          set -o pipefail
+          uv run --no-sync python scripts/dev/verify_pg_history_upgrade.py | tee "$RUNNER_TEMP/savepoint-readback/postgres-upgrade.log"
+      - name: Independent original SQLite service rollback readback
+        working-directory: xc
+        run: |
+          uv run --no-sync python - <<'PY' > "$RUNNER_TEMP/savepoint-readback/original-probe.json"
+          from __future__ import annotations
+          import json,os,tempfile
+          from pathlib import Path
+          
+          def main():
+              with tempfile.TemporaryDirectory() as tmp:
+                  os.environ['DATABASE_URL']='sqlite:///'+str(Path(tmp)/'inventory.sqlite')
+                  from sqlalchemy import select,func
+                  from app.db import SessionLocal,get_host_engine
+                  from app.db.db_base import Base
+                  from app.db.models import Tenant,Product,Warehouse,InventoryLedger,InventoryTransaction
+                  from app.domain.context.current_request import tenant_scope
+                  from app.domain.shared_services.inventory_service import InventoryService
+                  from app.infrastructure.enterprise_cognition_events import install_source_observer
+                  engine=get_host_engine()
+                  Base.metadata.create_all(engine)
+                  with tenant_scope(31),SessionLocal() as s:
+                      s.add(Tenant(id=31,code='unit-31',name='scope'))
+                      s.add(Product(id=301,name='sample',tenant_id=31,min_stock=7,max_stock=20))
+                      s.add(Warehouse(id=302,name='example',code='A',tenant_id=31,status='active'))
+                      s.commit()
+                  install_source_observer(); info={}
+                  with tenant_scope(31),SessionLocal() as s:
+                      s.scalar(select(func.count()).select_from(InventoryTransaction))
+                      info['physical_before_savepoint']=s.connection().connection.driver_connection.in_transaction
+                      with s.begin_nested():
+                          result=InventoryService().inventory_in(301,302,10,session=s)
+                          assert result['success'],result
+                      info['physical_after_savepoint']=s.connection().connection.driver_connection.in_transaction
+                      s.rollback()
+                  with tenant_scope(31),SessionLocal() as check:
+                      info['committed_rows_after_outer_rollback']=check.scalar(select(func.count()).select_from(InventoryTransaction))
+                      info['quantity_after_outer_rollback']=str(check.scalar(select(InventoryLedger.quantity)))
+                  print(json.dumps(info,indent=2))
+          if __name__=='__main__':main()
+          PY
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root = Path(os.environ['RUNNER_TEMP']) / 'savepoint-readback'
+          original = json.loads((root / 'original-probe.json').read_text())
+          assert original['physical_after_savepoint'] is True
+          assert original['committed_rows_after_outer_rollback'] == 0 and original['quantity_after_outer_rollback'] == 'None'
+          suite, = ET.parse(root / 'savepoints.xml').findall('./testsuite')
+          assert suite.get('tests')=='6' and all(suite.get(k)=='0' for k in ('errors','failures','skipped'))
+          assert any(case.attrib['name'].startswith('test_postgres_released_savepoint') for case in suite.findall('testcase'))
+          print('VERIFIED_JUNIT', (root/'savepoints.xml').read_text())
+          print('VERIFIED_SQL',json.dumps(original, separators=(',',':')))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: savepoint-original-e75ee490
+          path: ${{ runner.temp }}/savepoint-readback
+          if-no-files-found: error
+          retention-days: 14
