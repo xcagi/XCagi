@@ -1,0 +1,50 @@
+name: Offline holdout contract on integrated cbfb56fe
+on:
+  push:
+    branches: [qa/holdout-159-main-cbfb56fe]
+    paths: [.github/workflows/qa-holdout-control-cbfb56fe.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Original holdout workflow controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: cbfb56fe7bc0338da2b14a7a5ab73ac9be320d9a
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked test dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Bind source and rerun existing offline workflow evidence checks
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = cbfb56fe7bc0338da2b14a7a5ab73ac9be320d9a
+          uv run --no-sync pytest -q tests/test_application/test_holdout_response_evidence.py --junitxml="$RUNNER_TEMP/proof/evidence.xml"
+          uv run --no-sync pytest -q tests/test_ci/test_workflow_trigger_lanes.py -k holdout --junitxml="$RUNNER_TEMP/proof/adjacent.xml"
+      - name: Reject unexecuted workflow controls
+        run: |
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])/'proof'
+          for name, expected in [('evidence.xml',9),('adjacent.xml',48)]:
+              cases = list(ET.parse(root/name).iter('testcase'))
+              assert len(cases) == expected and not any(c.find(k) is not None for c in cases for k in ('error','failure','skipped'))
+              print(f'{name}: {expected}/{expected} passed')
+          PY
+      - name: Preserve exact source and original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: holdout-contract-cbfb56fe-main
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
