@@ -95,3 +95,36 @@ def test_unregistered_tool_or_action_is_not_an_unknown_business_effect(code):
     assert decision["reconciliation_required"] is False
     receipt["execution"] = {"outcome": "unknown"}
     assert recovery_decision(receipt)["recovery_action"] == "reconcile"
+
+
+@pytest.mark.parametrize(
+    "failure,kind,action",
+    [
+        ({"error_code": "tool_bad_request"}, "invalid_input", "repair"),
+        ({"error_code": "invalid_tool_timeout"}, "invalid_input", "repair"),
+        ({"error_code": "unknown_tool"}, "not_found", "repair"),
+        ({"error_code": "unknown_action"}, "not_found", "repair"),
+        ({"error_type": "RuntimeError"}, "programming_error", "stop"),
+        ({"error_code": "budget_exceeded"}, "budget_exhausted", "stop"),
+        ({"failure_kind": "resource_exhausted"}, "resource_exhausted", "stop"),
+    ],
+)
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("wrapper", ["result", "execution"])
+def test_explicit_failure_overrides_conflicting_success_and_retry_flags(
+    failure, kind, action, success, wrapper
+):
+    receipt = {"success": success, "retryable": True, wrapper: failure}
+    decision = recovery_decision(receipt)
+    assert decision["failure_kind"] == kind
+    assert decision["recovery_action"] == action
+    assert decision["retryable"] is False
+    receipt[wrapper] = {**failure, "outcome": "unknown"}
+    assert recovery_decision(receipt)["recovery_action"] == "reconcile"
+
+
+def test_explicit_transient_read_retry_and_clean_success_still_work():
+    assert recovery_decision(
+        {"success": False, "error_code": "tool_unavailable", "retryable": True}
+    )["recovery_action"] == "retry"
+    assert recovery_decision({"success": True})["recovery_action"] == "none"

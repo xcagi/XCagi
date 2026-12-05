@@ -149,7 +149,7 @@ def recovery_decision(result: dict[str, Any]) -> dict[str, Any]:
 
     Legacy unclassified failures remain eligible for an explicitly supplied
     repair policy. A retry flag is considered only after uncertainty, control
-    waits and programming failures have been ruled out.
+    waits, terminal failures and invalid contracts have been ruled out.
     """
     rows = list(execution_result_envelopes(result, include_execution=True))
     kinds: set[str] = set()
@@ -204,14 +204,16 @@ def recovery_decision(result: dict[str, Any]) -> dict[str, Any]:
         return _fields(kind, action, outcome)
     if any(execution_result_pending_state(row) for row in rows):
         return _fields(kind, "resume", outcome)
+    # Explicit terminal/contract failures outrank a stale success or retry flag.
+    # Unknown effects and known control waits have already been handled above.
+    if kind in {"programming_error", "budget_exhausted", "resource_exhausted"}:
+        return _fields(kind, "stop", outcome)
+    if kind in {"invalid_input", "not_found"}:
+        return _fields(kind, "repair", outcome)
     if (result.get("success") is True or result.get("ok") is True) and not any(
         execution_result_error(row) for row in rows
     ):
         return _fields("", "none", str(result.get("outcome") or "completed"))
-    if kind in {"programming_error", "budget_exhausted", "resource_exhausted"}:
-        return _fields(kind, "stop", outcome)
     if any(row.get("retryable") is False for row in rows):
-        return _fields(
-            kind, "repair" if kind in {"invalid_input", "not_found"} else "stop", outcome
-        )
+        return _fields(kind, "stop", outcome)
     return _fields(kind, "retry" if result.get("retryable") is True else "repair", outcome)
