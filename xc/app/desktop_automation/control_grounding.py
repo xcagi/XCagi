@@ -8,6 +8,7 @@ See xc/third_party/gui-grounding/ for pinned sources and licenses.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import unicodedata
@@ -25,13 +26,13 @@ def validate_query(query: Any) -> str:
     return query.strip()
 
 
-def _normalized(value: str) -> str:
+def normalized_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
 def native_candidates(controls: list[dict], query: str) -> list[dict]:
     """UFO keyword filter adapted to existing bounded observations."""
-    target = _normalized(validate_query(query))
+    target = normalized_text(validate_query(query))
     # Adapted from BasicControlFilter.plans_to_keywords / TextControlFilter.
     keywords = [
         word
@@ -44,7 +45,7 @@ def native_candidates(controls: list[dict], query: str) -> list[dict]:
         label = item.get("name")
         if not isinstance(label, str) or not label.strip():
             continue
-        name = _normalized(label)
+        name = normalized_text(label)
         if target == name:
             exact.append(item)
         elif any(word in name or name in word for word in keywords):
@@ -55,8 +56,8 @@ def native_candidates(controls: list[dict], query: str) -> list[dict]:
 def native_grounding(controls: dict, query: str) -> dict | None:
     """Only one exact, enabled match in a complete tree is reliable evidence."""
     candidates = native_candidates(controls["controls"], query)
-    target = _normalized(validate_query(query))
-    exact = [item for item in candidates if _normalized(item["name"]) == target]
+    target = normalized_text(validate_query(query))
+    exact = [item for item in candidates if normalized_text(item["name"]) == target]
     if controls["truncated"] or len(exact) > 1:
         status = "ambiguous"
     elif len(exact) == 1:
@@ -74,6 +75,48 @@ def native_grounding(controls: dict, query: str) -> dict | None:
     }
 
 
+def query_digest(query: str) -> str:
+    return hashlib.sha256(validate_query(query).encode("utf-8")).hexdigest()
+
+
+def bind_text_target(query: str, observation: dict) -> dict | None:
+    """Bind a unique actionable match without keeping screen text or images on disk."""
+    grounding = observation.get("grounding") or {}
+    if not observation.get("success") or grounding.get("status") != "candidate":
+        return None
+    source = grounding.get("source")
+    binding = {"source": source, "query_sha256": query_digest(query)}
+    if source == "uia":
+        candidates = grounding["candidates"]
+        native = observation["native_controls"]
+        if native["truncated"] or len(candidates) != 1:
+            return None
+        button = candidates[0]
+        if (
+            button["control_type"] == "Button"
+            and button.get("enabled") is True
+            and button.get("automation_id")
+            and normalized_text(button["name"]) == normalized_text(query)
+        ):
+            return {
+                **binding,
+                "automation_id": button["automation_id"],
+                "window_handle": native["window_handle"],
+                "process_id": native["process_id"],
+            }
+    if source == "local_ocr" and grounding.get("coordinate_space") == "input":
+        point = grounding["candidate"]
+        x, y = point["x"], point["y"]
+        if (
+            type(x) is int
+            and 0 <= x < observation["input_width"]
+            and type(y) is int
+            and 0 <= y < observation["input_height"]
+        ):
+            return {**binding, "x": x, "y": y}
+    return None
+
+
 def _finite(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -82,7 +125,7 @@ def text_candidates(
     blocks: list[dict], query: str, *, image_size: tuple[int, int], input_size: tuple[int, int]
 ) -> list[dict]:
     """Agent S text-box center and resize, with strict confidence and bounds checks."""
-    target = _normalized(validate_query(query))
+    target = normalized_text(validate_query(query))
     width, height = image_size
     input_width, input_height = input_size
     if min(width, height, input_width, input_height) < 1:
@@ -90,7 +133,7 @@ def text_candidates(
     matches = []
     for block in blocks:
         text = block.get("text")
-        if not isinstance(text, str) or _normalized(text) != target:
+        if not isinstance(text, str) or normalized_text(text) != target:
             continue
         score = block.get("confidence")
         values = [block.get(k) for k in ("left", "top", "width", "height")]

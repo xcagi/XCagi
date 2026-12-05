@@ -30,6 +30,7 @@ _SPACE_FIELDS = ("width", "height", "input_width", "input_height", "coordinate_s
 _FIELDS = {
     "click": {"action", "x", "y", "button", "clicks"},
     "invoke_button": {"action", "automation_id"},
+    "click_text": {"action", "text"},
     "move": {"action", "x", "y", "duration"},
     "drag": {"action", "x", "y", "to_x", "to_y", "button", "duration"},
     "type": {"action", "text"},
@@ -250,9 +251,17 @@ class PyAutoGuiComputer:
         }, image
 
     def observe(
-        self, *, include_controls: bool = False, grounding_query: str | None = None
+        self,
+        *,
+        include_controls: bool = False,
+        grounding_query: str | None = None,
+        grounding_mode: str = "text",
     ) -> dict[str, Any]:
         try:
+            if grounding_mode not in ("text", "visual") or (
+                grounding_mode == "visual" and grounding_query is None
+            ):
+                return _failed("invalid_input", "视觉定位需要有效的目标描述和模式")
             query = (
                 control_grounding.validate_query(grounding_query)
                 if grounding_query is not None
@@ -276,9 +285,10 @@ class PyAutoGuiComputer:
                 if native is not None:
                     observation["grounding"] = native
                 else:
+                    input_size = (observation["input_width"], observation["input_height"])
                     try:
                         observation["grounding"] = control_grounding.ground_text(
-                            image, query, (observation["input_width"], observation["input_height"])
+                            image, query, input_size
                         )
                     except BOUNDARY_ERRORS:
                         # OCR is optional; retain the screenshot without a fabricated candidate.
@@ -286,6 +296,12 @@ class PyAutoGuiComputer:
                             "source": "local_ocr",
                             "status": "unavailable",
                         }
+                    if grounding_mode == "visual" and observation["grounding"]["status"] in (
+                        "no_reliable_match", "unavailable"
+                    ):
+                        from app.desktop_automation.visual_grounding import ground_visual
+
+                        observation["grounding"] = ground_visual(image, query, input_size)
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if not _same_observation(latest, observation):
@@ -319,6 +335,14 @@ class PyAutoGuiComputer:
             action = step["action"]
             if set(step) - _FIELDS[action]:
                 raise _DesktopError("invalid_input", "桌面动作包含未知参数")
+            if action == "click_text":
+                binding = expected.get("text_target") or {}
+                try:
+                    digest = control_grounding.query_digest(step.get("text"))
+                except ValueError as exc:
+                    raise _DesktopError("invalid_input", "文字目标无效") from exc
+                if len(steps) != 1 or binding.get("query_sha256") != digest:
+                    raise _DesktopError("invalid_control", "需要与本次观察一致的唯一文字目标")
             if action == "invoke_button":
                 button_id = step.get("automation_id")
                 if (
@@ -488,6 +512,31 @@ class PyAutoGuiComputer:
             pixels = self._validate(gui, steps, verification, expected)
             if any(_uses_clipboard(step) for step in steps):
                 self._clipboard_text()
+            text_query = None
+            if steps[0]["action"] == "click_text":
+                text_query = steps[0]["text"]
+                observed = self.observe(grounding_query=text_query)
+                current = control_grounding.bind_text_target(text_query, observed)
+                if current is None:
+                    return _failed("control_unavailable", "无法重新确认唯一文字目标")
+                original = expected["text_target"]
+                if current["source"] != original["source"] or (
+                    current["source"] == "uia" and current != original
+                ):
+                    return _failed("control_unavailable", "定位来源、窗口或原生按钮身份已变化")
+                if not _same_observation(observed, expected) or current != original:
+                    return {
+                        **_failed(
+                            "stale_observation",
+                            "文字目标已变化，请查看新快照并重新审批",
+                            status="stale_observation",
+                        ),
+                        "fresh_observation": observed,
+                    }
+                if current["source"] == "uia":
+                    steps = [{"action": "invoke_button", "automation_id": current["automation_id"]}]
+                else:
+                    steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
             before, _image = self._capture(gui)
             if not _same_observation(before, expected):
                 return _failed(
@@ -530,6 +579,7 @@ class PyAutoGuiComputer:
                         expected["process_id"],
                         step["automation_id"],
                         before_invoke=before_invoke,
+                        **({"expected_name": text_query} if text_query is not None else {}),
                     )
                     if not invoked:
                         return _failed("control_unavailable", "原按钮不可用或任务已停止")
