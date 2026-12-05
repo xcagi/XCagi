@@ -157,23 +157,25 @@ class AgentTaskDispatcher:
         return self._instance_id
 
     def start(self) -> None:
-        if self._coordinator is not None and self._coordinator.is_alive():
-            return
-        # A timed-out stop must not revive an older observer's in-flight scan.
-        # The old worker retains its stopped event and is never replaced alive.
-        self._stop = threading.Event()
-        self._coordinator = threading.Thread(
-            target=self._run_loop,
-            name=f"{self._instance_id}-coordinator",
-            daemon=True,
-        )
-        self._coordinator.start()
+        with self._active_lock:
+            if self._coordinator is not None and self._coordinator.is_alive():
+                return
+            # Older observers retain their stopped event after a timed-out stop.
+            self._stop = threading.Event()
+            coordinator = threading.Thread(
+                target=self._run_loop,
+                name=f"{self._instance_id}-coordinator",
+                daemon=True,
+            )
+            coordinator.start()
+            self._coordinator = coordinator
 
     def stop(self, *, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + max(0.0, float(timeout))
-        self._stop.set()
-        self._wake.set()
-        coordinator = self._coordinator
+        with self._active_lock:
+            self._stop.set()
+            self._wake.set()
+            coordinator = self._coordinator
         if coordinator is not None:
             coordinator.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._active_lock:

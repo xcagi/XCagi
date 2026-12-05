@@ -327,6 +327,8 @@ jobs:
           tests/test_application/test_chat_stream_replay.py::test_redis_claim_does_not_accumulate_local_timestamps
           tests/test_application/test_worker_repository.py::test_late_worker_cleanup_keeps_replacement_heartbeat
           tests/test_application/test_task_dispatcher.py::test_stop_drains_original_worker_lease_without_claiming_new_work
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_serializes_coordinator_startup
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_start_after_thread_creation_fails
           tests/test_application/test_subtask_contract_admission.py
           tests/test_application/test_subtask_contract_group_dispatch.py
           tests/test_routes/test_im_group_employee_authority.py
