@@ -119,35 +119,58 @@ def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
     return True
 
 
+def queued_employee_event_allowed(
+    context: dict[str, Any], params: dict[str, Any] | None
+) -> bool:
+    """Recheck the original subscriber, manifest, budget and live autonomy."""
+    from app.domain.employee.trigger_binding import event_repair_limits
+
+    policy = context.get("_employee_event_binding")
+    if not isinstance(policy, dict) or not isinstance(params, dict):
+        return False
+    employee = params.get("employee_id")
+    event_type = policy.get("event_type")
+    if (
+        not isinstance(employee, str)
+        or employee != policy.get("employee_id")
+        or not isinstance(event_type, str)
+    ):
+        return False
+    try:
+        current = _trigger_recipient_bindings(event_type, {"employee_id": employee}).get(employee)
+        if current is None or current[0] != policy.get("manifest_sha256"):
+            return False
+        binding = current[1]
+        if (
+            "required_autonomy_level" in policy
+            and policy["required_autonomy_level"] != binding.required_autonomy_level
+        ):
+            return False
+        if event_repair_limits(context) != (
+            binding.max_patch_budget_tokens,
+            binding.max_patch_steps,
+            binding.escalate_to_human,
+        ):
+            return False
+        return _autonomy_event_allowed(context, binding.required_autonomy_level)
+    except RECOVERABLE_ERRORS:
+        return False
+
+
 def recheck_employee_event_admission(run: Any) -> bool:
-    """Revalidate a persisted event task at the common execution boundary."""
+    """Revalidate persisted event tasks, including their native descendants."""
     context = run.metadata.get("runtime_context") or {}
     policy = context.get("_employee_event_binding")
     task_id = str(context.get("task_id") or "")
     if policy is None:
-        if not task_id.startswith("employee_event_") and context.get("source") != _SOURCE:
-            return True
-        # Legacy event tasks cannot establish their original frozen policy.
-        return False
-    if not isinstance(policy, dict) or not isinstance(policy.get("employee_id"), str):
+        return not task_id.startswith("employee_event_") and context.get("source") != _SOURCE
+    if not isinstance(policy, dict):
         return False
     from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
     if str(context.get("user_id")) != str(run.user_id) or validate_actor_context(context):
         return False
-    employee_id = policy["employee_id"]
-    event_type = policy.get("event_type")
-    if not isinstance(event_type, str):
-        return False
-    current = _trigger_recipient_bindings(event_type, {"employee_id": employee_id}).get(employee_id)
-    return bool(
-        current is not None
-        and current[0] == policy.get("manifest_sha256")
-        and current[1].required_autonomy_level == policy.get("required_autonomy_level")
-        and all(policy.get(key, False if key == "escalate_to_human" else 0) == value
-                for key, value in current[1].repair_limits().items())
-        and _autonomy_event_allowed(context, current[1].required_autonomy_level)
-    )
+    return queued_employee_event_allowed(context, {"employee_id": policy.get("employee_id")})
 
 
 def bind_employee_event(

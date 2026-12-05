@@ -1,5 +1,3 @@
-# CI SSOT: generated from xc/.github/workflows/ai-self-heal.yml
-# 编辑源：xc/.github/workflows/ai-self-heal.yml（根仓 .github/workflows/ai-self-heal.yml 为同步副本）
 name: AI Self-Heal
 
 on:
@@ -7,8 +5,7 @@ on:
     # 每小时一次；主路径由 workflow_run 事件触发，定时仅作兜底
     - cron: '17 * * * *'
   workflow_run:
-    # Match display names in one inline list; the publisher path-prefixes sequence items.
-    workflows: ["CI/CD Pipeline", "CI - Backend Python", "Source Governance", "Smoke Tests", "Employee Smoke Gate", "MODstore tests", "cvm-autonomy-watcher", "Deploy MODstore Production", "fhd-deploy", "Release gate CI", "Capacity staging monthly", "desktop-macos-smoke", "ci-mobile-flutter", "ci-mobile-ios", "Deploy corp site (xiu-ci.com)"]
+    workflows: ["XCagi engineering checks", "Agent Cross-module Contracts", "Browser MCP live acceptance", "Changelog gate", "ci-mobile-flutter", "Windows installer candidate"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -37,24 +34,24 @@ on:
         required: false
         default: ""
 
-# Keep the latest failed source run; isolate manual, deploy and monitoring runs.
+# Serialize the original run, including its retry and any manual investigation.
 concurrency:
   group: >-
-    ai-self-heal-${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && !contains(fromJSON('["cvm-autonomy-watcher", "Deploy MODstore Production", "fhd-deploy", "Capacity staging monthly", "Deploy corp site (xiu-ci.com)"]'), github.event.workflow_run.name)) && format('src-{0}-{1}', github.event.workflow_run.workflow_id, github.event.workflow_run.head_branch) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: true
+    ai-self-heal-${{ github.event.workflow_run.id || inputs.run_id || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
   actions: write
   issues: write
 
 jobs:
   self-heal:
     # 仅当 workflow_run 失败时触发；workflow_dispatch 手动触发不受此条件限制
-    if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.reconcile) || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure') }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.reconcile) || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 && github.run_attempt == 1 && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 135
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -64,13 +61,11 @@ jobs:
       AI_SELF_HEAL_MAX_OPEN_PER_WORKFLOW: ${{ vars.AI_SELF_HEAL_MAX_OPEN_PER_WORKFLOW || '5' }}
       AI_SELF_HEAL_MAX_RECENT_INCIDENTS: ${{ vars.AI_SELF_HEAL_MAX_RECENT_INCIDENTS || '20' }}
       AI_SELF_HEAL_INCIDENT_BUDGET_HOURS: ${{ vars.AI_SELF_HEAL_INCIDENT_BUDGET_HOURS || '24' }}
-      # Approval ledger callback（fail-open client needs both）
-      FHD_API_BASE_URL: https://xiu-ci.com/fhd-api
-      AUTONOMY_WEBHOOK_TOKEN: ${{ secrets.MODSTORE_OPS_INGEST_TOKEN }}
-      MODSTORE_OPS_INGEST_TOKEN: ${{ secrets.MODSTORE_OPS_INGEST_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -80,42 +75,50 @@ jobs:
           cache-dependency-path: xc/scripts/ci/requirements-self-heal.txt
 
       - name: Install dependencies
-        working-directory: FHD
+        working-directory: xc
         run: |
           python -m pip install --upgrade pip
           pip install -r scripts/ci/requirements-self-heal.txt
 
-      - name: Run ai-self-heal (workflow_run trigger)
-        if: ${{ github.event_name == 'workflow_run' }}
-        working-directory: FHD
+      - name: Retry failed CI jobs once and read the same run
+        id: retry
+        if: github.event_name == 'workflow_run'
+        working-directory: xc
+        run: python -m scripts.ci.native_ci_retry
+
+      - name: Diagnose persistent failure on the verified attempt
+        if: steps.retry.outputs.conclusion == 'failure'
+        working-directory: xc
         env:
-          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_WORKFLOW: ${{ github.event.workflow_run.name }}
           SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
           SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
-          python scripts/ci/ai_self_heal.py \
-            --workflow "$SOURCE_WORKFLOW" \
-            --branch "$SOURCE_BRANCH" \
-            --head-repo "$SOURCE_REPO"
+          GITHUB_EVENT_PATH= python scripts/ci/ai_self_heal.py \
+            --run-id "$SOURCE_RUN_ID" --workflow "$SOURCE_WORKFLOW" \
+            --branch "$SOURCE_BRANCH" --head-repo "$SOURCE_REPO"
 
       - name: Run ai-self-heal (manual dispatch)
         if: ${{ github.event_name == 'workflow_dispatch' }}
-        working-directory: FHD
+        working-directory: xc
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           SOURCE_RUN_ID: ${{ inputs.run_id }}
           SOURCE_WORKFLOW: ${{ inputs.workflow_name }}
           SOURCE_BRANCH: ${{ inputs.branch }}
           SOURCE_REPO: ${{ inputs.head_repo }}
         run: |
-          python scripts/ci/ai_self_heal.py \
+          args=()
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          python scripts/ci/ai_self_heal.py "${args[@]}" \
             --run-id "$SOURCE_RUN_ID" \
             --workflow "$SOURCE_WORKFLOW" \
             --branch "$SOURCE_BRANCH" \
             --head-repo "$SOURCE_REPO"
 
   reconcile:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.reconcile)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.reconcile)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -135,10 +138,10 @@ jobs:
           python-version: "3.11"
       - name: Install pinned GitHub adapter dependencies
         id: dependencies
-        working-directory: FHD
+        working-directory: xc
         run: pip install -r scripts/ci/requirements-self-heal.txt
       - name: Reconcile durable incident receipts
-        working-directory: FHD
+        working-directory: xc
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -154,10 +157,3 @@ jobs:
           name: self-heal-reconciliation-${{ github.run_id }}
           path: xc/test_reports/self_heal_reconciliation.json
           if-no-files-found: error
-      - name: Discover unresolved authorized PR failures and dispatch Para
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && github.event_name == 'schedule' }}
-        working-directory: FHD
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: python scripts/ci/ai_self_heal.py --scan-open-prs

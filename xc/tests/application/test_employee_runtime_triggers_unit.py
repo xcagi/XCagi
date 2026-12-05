@@ -387,13 +387,31 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
         run = repository.get(db.query(AgentRunRecord.run_id).scalar())
         assert run.status == "waiting_user" and not run.tool_calls
+    from app.application.agent_orchestrator.runtime_context import (
+        RuntimeContextOwnershipError,
+        merge_runtime_context,
+    )
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+
+    queued = run.metadata["runtime_context"]
+    params = run.steps[0].params
+    assert queued["_employee_event_binding"]["employee_id"] == "emp-a"
+    assert actor_tool_denial("employee", "execute", queued, params) is None
+    with pytest.raises(RuntimeContextOwnershipError):
+        merge_runtime_context(run, {"_employee_event_binding": None})
     assert trig.recheck_employee_event_admission(run)
     gate.side_effect = ValueError("independent_certification_missing")
     assert not trig.recheck_employee_event_admission(run)
+    assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
+        "employee_event_authority_changed"
+    )
     gate.side_effect = None
     assert trig.recheck_employee_event_admission(run)
     pack["manifest"]["triggers"]["required_autonomy_level"] = 6 if level != 6 else 5
     assert not trig.recheck_employee_event_admission(run)
+    assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
+        "employee_event_authority_changed"
+    )
     handle(event)
     new_event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
@@ -469,3 +487,50 @@ def test_continuation_cannot_change_frozen_employee_event_policy():
     assert "_employee_event_binding" not in without_runtime_identity(
         {"_employee_event_binding": policy}
     )
+
+
+@pytest.mark.parametrize("bad", [-1, True, "1000", 1.5, None])
+def test_event_budget_invalid_manifest_disables_subscription(bad):
+    binding = TriggerBinding.from_manifest(
+        "repair", {"triggers": {"on_error": True, "max_patch_budget_tokens": bad}}
+    )
+    assert not binding.active
+
+
+def test_event_budget_uses_original_settlements_and_keeps_unresolved_reservations():
+    from app.domain.employee.trigger_binding import (
+        event_model_budget_remaining,
+        event_repair_limits,
+    )
+
+    policy = {
+        "max_patch_budget_tokens": 5000,
+        "max_patch_steps": 3,
+        "escalate_to_human": True,
+    }
+    assert event_repair_limits({"_employee_event_binding": policy}) == (5000, 3, True)
+    requests = {
+        "settled": {
+            "state": "completed",
+            "patch_token_reservation": 3000,
+            "usage": {"total_tokens": 600},
+        },
+        "unresolved": {"state": "unknown", "patch_token_reservation": 3000},
+    }
+    assert event_model_budget_remaining(5000, requests) == 1400
+    requests["unresolved"]["state"] = "completed"
+    requests["unresolved"]["usage"] = {"total_tokens": 200}
+    assert event_model_budget_remaining(5000, requests) == 4200
+    with pytest.raises(ValueError, match="employee_event_budget_unverified"):
+        event_model_budget_remaining(5000, {"old": {"state": "completed"}})
+
+
+def test_event_budget_rejects_unmetered_model_admission():
+    from app.infrastructure.llm.model_admission import admit_model_call, model_rate_limit_scope
+    from starlette.exceptions import HTTPException
+
+    policy = {"max_patch_budget_tokens": 5000}
+    with model_rate_limit_scope({"_employee_event_binding": policy}):
+        with model_rate_limit_scope({}):
+            with pytest.raises(HTTPException, match="专项修复"):
+                admit_model_call(object())

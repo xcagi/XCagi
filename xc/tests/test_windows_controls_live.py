@@ -24,6 +24,11 @@ pytestmark = [
     pytest.mark.filterwarnings(
         r"default:^(Revert to STA COM threading mode|Apply externally defined coinit_flags. [02])$:UserWarning:pywinauto$"
     ),
+    # Python 3.12 reports pywinauto 0.6.9's legacy string escapes during
+    # compilation. For compiler warnings the module key is the source path.
+    pytest.mark.filterwarnings(
+        r"default:^invalid escape sequence:SyntaxWarning:.*[\\/]site-packages[\\/]pywinauto[\\/]"
+    ),
 ]
 LABEL = "Record test click"
 
@@ -142,7 +147,11 @@ def test_grounded_button_requires_fresh_approval_after_ui_change(
     effect = tmp_path / "effect"
 
     def observe(expected_handle):
-        observation = service.invoke("computer_observe", {"grounding_query": LABEL}, actor)
+        def read_stable_screen():
+            observation = service.invoke("computer_observe", {"grounding_query": LABEL}, actor)
+            return None if observation.get("code") == "stale_observation" else observation
+
+        observation = _wait(read_stable_screen, process)
         assert observation["success"], observation.get("code", observation.get("error_code"))
         controls = observation["native_controls"]
         assert (controls["window_handle"], controls["process_id"]) == (expected_handle, process.pid)

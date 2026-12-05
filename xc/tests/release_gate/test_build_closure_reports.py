@@ -434,41 +434,38 @@ def test_native_job_readback_cannot_race_into_another_attempt(tmp_path):
     assert not (tmp_path / "raced/provenance.json").exists()
 
 
-def test_closure_identity_step_runs_from_source_and_generated_workflow(tmp_path):
+def test_closure_identity_step_runs_from_active_workflow(tmp_path):
     repo = Path(__file__).resolve().parents[3]
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     catalog = json.loads((repo / "xc/config/download_release.json").read_text())
-    for path in (
-        repo / "xc/.github/workflows/closure-evidence-report.yml",
-        repo / ".github/workflows/fhd-closure-evidence-report.yml",
-    ):
-        workflow = yaml.safe_load(path.read_text())
-        job = workflow["jobs"]["build-reports"]
-        checkout = job["steps"][0]
-        assert checkout["with"]["fetch-depth"] == 0
-        step = next(row for row in job["steps"] if row.get("id") == "identity")
-        output = tmp_path / ("source" if "xc" in str(path.parent) else "published")
-        result = subprocess.run(
-            ["bash", "-c", step["run"]],
-            cwd=repo / job["defaults"]["run"]["working-directory"],
-            env={
-                **os.environ,
-                "RELEASE_SHA": sha,
-                "PRODUCT_VERSION": "",
-                "GITHUB_OUTPUT": str(output),
-                "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert output.read_text() == f"version={catalog['download_version']}\n"
-        # All executable script references resolve from the actual job cwd.
-        for row in job["steps"]:
-            for token in row.get("run", "").split():
-                if token.startswith("scripts/") and token.endswith(".py"):
-                    assert (repo / "xc" / token).is_file()
+    path = repo / ".github/workflows/fhd-closure-evidence-report.yml"
+    workflow = yaml.safe_load(path.read_text())
+    job = workflow["jobs"]["build-reports"]
+    checkout = job["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    step = next(row for row in job["steps"] if row.get("id") == "identity")
+    output = tmp_path / "published"
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=repo / job["defaults"]["run"]["working-directory"],
+        env={
+            **os.environ,
+            "RELEASE_SHA": sha,
+            "PRODUCT_VERSION": "",
+            "GITHUB_OUTPUT": str(output),
+            "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert output.read_text() == f"version={catalog['download_version']}\n"
+    # All executable script references resolve from the actual job cwd.
+    for row in job["steps"]:
+        for token in row.get("run", "").split():
+            if token.startswith("scripts/") and token.endswith(".py"):
+                assert (repo / "xc" / token).is_file()
 
 
 def test_only_catalog_versions_can_be_reported():
@@ -498,8 +495,8 @@ def test_stability_workflow_executes_original_run_identity_guard(tmp_path, mutat
     run = {
         "id": 5,
         "run_attempt": 1,
-        "repository": {"full_name": "xcagi/XCMAX"},
-        "head_repository": {"full_name": "xcagi/XCMAX"},
+        "repository": {"full_name": "xcagi/XCagi"},
+        "head_repository": {"full_name": "xcagi/XCagi"},
         "head_sha": sha,
         "head_branch": "main",
         "status": "completed",
@@ -514,63 +511,60 @@ def test_stability_workflow_executes_original_run_identity_guard(tmp_path, mutat
     gh.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\nfrom pathlib import Path\n"
-        "assert sys.argv[1:] == ['api', 'repos/xcagi/XCMAX/actions/runs/5']\n"
+        "assert sys.argv[1:] == ['api', 'repos/xcagi/XCagi/actions/runs/5']\n"
         "sys.stdout.write(Path(os.environ['ORIGINAL_RUN_FIXTURE']).read_text())\n"
     )
     gh.chmod(0o700)
-    for relative in (
-        "xc/.github/workflows/closure-evidence-report.yml",
-        ".github/workflows/fhd-closure-evidence-report.yml",
-    ):
-        workflow = yaml.safe_load((repo / relative).read_text())
-        job = workflow["jobs"]["agent-stability"]
-        step = next(row for row in job["steps"] if "Bind the original" in row.get("name", ""))
-        raw.write_text(json.dumps(run))
-        environment = {
-            **os.environ,
-            "PATH": os.pathsep.join(
-                [str(commands), str(Path(sys.executable).parent), os.environ["PATH"]]
-            ),
-            "RELEASE_SHA": sha,
-            "SOURCE_RUN_ID": "5",
-            "GITHUB_REPOSITORY": "xcagi/XCMAX",
-            "GITHUB_OUTPUT": str(tmp_path / "step-output"),
-            "RUNNER_TEMP": str(tmp_path),
-            "ORIGINAL_RUN_FIXTURE": str(raw),
-        }
-        result = subprocess.run(
-            ["bash", "-c", step["run"]],
-            cwd=repo / "xc",
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
+    relative = ".github/workflows/fhd-closure-evidence-report.yml"
+    workflow = yaml.safe_load((repo / relative).read_text())
+    job = workflow["jobs"]["agent-stability"]
+    step = next(row for row in job["steps"] if "Bind the original" in row.get("name", ""))
+    raw.write_text(json.dumps(run))
+    environment = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(commands), str(Path(sys.executable).parent), os.environ["PATH"]]
+        ),
+        "RELEASE_SHA": sha,
+        "SOURCE_RUN_ID": "5",
+        "GITHUB_REPOSITORY": "xcagi/XCagi",
+        "GITHUB_OUTPUT": str(tmp_path / "step-output"),
+        "RUNNER_TEMP": str(tmp_path),
+        "ORIGINAL_RUN_FIXTURE": str(raw),
+    }
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=repo / "xc",
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is (mutation is None), result.stdout + result.stderr
+    if mutation is None:
+        reread = next(
+            row for row in job["steps"] if "Recheck the source" in row.get("name", "")
         )
-        assert (result.returncode == 0) is (mutation is None), result.stdout + result.stderr
-        if mutation is None:
-            reread = next(
-                row for row in job["steps"] if "Recheck the source" in row.get("name", "")
+        for race in ({}, {"run_attempt": 2}, {"head_sha": "0" * 40}, {"status": "in_progress"}):
+            raw.write_text(json.dumps({**run, **race}))
+            checked = subprocess.run(
+                ["bash", "-c", reread["run"]],
+                cwd=repo / "xc",
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
             )
-            for race in ({}, {"run_attempt": 2}, {"head_sha": "0" * 40}, {"status": "in_progress"}):
-                raw.write_text(json.dumps({**run, **race}))
-                checked = subprocess.run(
-                    ["bash", "-c", reread["run"]],
-                    cwd=repo / "xc",
-                    env=environment,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                assert (checked.returncode == 0) is (not race), checked.stdout + checked.stderr
-        assert "github.ref_protected" in job["if"]
-        assert job["environment"] == "xcmax-independent-acceptance"
-        audit = next(row for row in job["steps"] if "Recompute K01-K10" in row.get("name", ""))
-        assert "--profile agent-stability" in audit["run"]
-        upload = job["steps"][-1]
-        assert upload["with"]["path"] == "${{ runner.temp }}/agent-stability-report.json"
-        # The new intermediate audit never substitutes 30 days for formal release closure.
-        closure = workflow["jobs"]["build-reports"]
-        assert any("--required-days 90" in row.get("run", "") for row in closure["steps"])
+            assert (checked.returncode == 0) is (not race), checked.stdout + checked.stderr
+    assert "github.ref_protected" in job["if"]
+    assert job["environment"] == "xcmax-independent-acceptance"
+    audit = next(row for row in job["steps"] if "Recompute K01-K10" in row.get("name", ""))
+    assert "--profile agent-stability" in audit["run"]
+    upload = job["steps"][-1]
+    assert upload["with"]["path"] == "${{ runner.temp }}/agent-stability-report.json"
+    # The new intermediate audit never substitutes 30 days for formal release closure.
+    closure = workflow["jobs"]["build-reports"]
+    assert any("--required-days 90" in row.get("run", "") for row in closure["steps"])
 
 
 def test_scheduled_stability_discovery_preserves_blockers_without_originals(tmp_path):
@@ -580,43 +574,43 @@ def test_scheduled_stability_discovery_preserves_blockers_without_originals(tmp_
     gh = commands / "gh"
     gh.write_text(f'#!{sys.executable}\nprint(\'{{"total_count": 0, "artifacts": []}}\')\n')
     gh.chmod(0o700)
-    for relative in (
-        "xc/.github/workflows/closure-evidence-report.yml",
-        ".github/workflows/fhd-closure-evidence-report.yml",
-    ):
-        workflow = yaml.safe_load((repo / relative).read_text())
-        triggers = workflow.get("on", workflow.get(True))
-        assert triggers["schedule"]
-        assert workflow["permissions"] == {"actions": "read", "contents": "read"}
-        job = workflow["jobs"]["agent-stability"]
-        assert "github.event_name == 'schedule'" in job["if"]
-        assert "github.ref_protected" in job["if"]
-        step = next(row for row in job["steps"] if row.get("id") == "discovery")
-        result = subprocess.run(
-            ["bash", "-c", step["run"]],
-            cwd=repo / "xc",
-            env={
-                **os.environ,
-                "PATH": os.pathsep.join(
-                    [str(commands), str(Path(sys.executable).parent), os.environ["PATH"]]
-                ),
-                "RELEASE_SHA": "a" * 40,
-                "SOURCE_RUN_ID": "",
-                "GITHUB_REPOSITORY": "xcagi/XCMAX",
-                "GITHUB_OUTPUT": str(tmp_path / "output"),
-                "RUNNER_TEMP": str(tmp_path),
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode != 0
-        report = json.loads((tmp_path / "agent-stability-report.json").read_text())
-        assert report["status"] == "BLOCKED"
-        assert set(report["checks"].values()) == {"BLOCKED"}
-        assert len(report["checks"]) == 10
-        assert "no independently signed original bundle" in report["blockers"]["K01"]
-        assert not (tmp_path / "output").exists()
+    relative = ".github/workflows/fhd-closure-evidence-report.yml"
+    workflow = yaml.safe_load((repo / relative).read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["schedule"]
+    assert workflow["permissions"] == {"actions": "read", "contents": "read"}
+    job = workflow["jobs"]["agent-stability"]
+    assert "github.event_name == 'schedule'" in job["if"]
+    assert "github.ref_protected" in job["if"]
+    step = next(row for row in job["steps"] if row.get("id") == "discovery")
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=repo / "xc",
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join(
+                [str(commands), str(Path(sys.executable).parent), os.environ["PATH"]]
+            ),
+            "RELEASE_SHA": "a" * 40,
+            "SOURCE_RUN_ID": "",
+            "AUDIT_PROFILE": "autonomy",
+            "GITHUB_REPOSITORY": "xcagi/XCagi",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    report = json.loads((tmp_path / "agent-stability-report.json").read_text())
+    assert report["status"] == "BLOCKED"
+    assert set(report["checks"].values()) == {"BLOCKED"}
+    assert len(report["checks"]) == 10
+    assert "no independently signed original bundle" in report["blockers"]["K01"]
+    assert not (tmp_path / "output").exists()
+    autonomy = json.loads((tmp_path / "autonomy-report.json").read_text())
+    assert set(autonomy["levels"].values()) == {"BLOCKED"}
 
 
 def test_desktop_workflow_routes_and_aggregates_all_three_native_architectures(tmp_path):

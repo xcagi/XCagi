@@ -529,6 +529,7 @@ export const xcmaxAdminApi = {
     return api.post<{ ok: boolean; result?: Record<string, unknown>; message?: string }>(
       '/api/xcmax/admin/autonomy/self-maintenance/run',
       { reason },
+      { retry: false },
     );
   },
 };

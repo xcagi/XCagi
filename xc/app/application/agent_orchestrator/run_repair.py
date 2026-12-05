@@ -67,6 +67,12 @@ class RunRepair:
         *,
         runtime_context: dict[str, Any],
     ) -> bool:
+        from app.domain.employee.trigger_binding import event_repair_limits
+
+        tokens, steps, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+        if tokens or steps:
+            # Native execution owns these counters, including retries.
+            return False
         if self.requires_reconciliation(run, step):
             return False
         if not self.can_auto_execute(step):

@@ -93,17 +93,17 @@ def event_repair_limits(context: dict[str, Any]) -> tuple[int, int, bool]:
     steps = marker.get("max_patch_steps", 0)
     escalate = marker.get("escalate_to_human", False)
     if (
-        type(tokens) is not int or tokens < 0
-        or type(steps) is not int or steps < 0
+        type(tokens) is not int
+        or tokens < 0
+        or type(steps) is not int
+        or steps < 0
         or type(escalate) is not bool
     ):
         raise ValueError("employee_event_budget_invalid")
     return tokens, steps, escalate
 
 
-def event_model_budget_remaining(
-    limit: int, requests: dict[str, Any]
-) -> int:
+def event_model_budget_remaining(limit: int, requests: dict[str, Any]) -> int:
     """Reuse durable model receipts; unresolved or missing accounting never restores credit."""
     remaining = limit
     for request in requests.values():
@@ -123,4 +123,9 @@ def event_model_budget_remaining(
     return max(0, remaining)
 
 
-__all__ = ["EVENT_BINDING_KEY", "TriggerBinding", "event_model_budget_remaining", "event_repair_limits"]
+__all__ = [
+    "EVENT_BINDING_KEY",
+    "TriggerBinding",
+    "event_model_budget_remaining",
+    "event_repair_limits",
+]

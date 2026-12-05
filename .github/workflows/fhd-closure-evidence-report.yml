@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       acceptance_profile:
-        description: Existing 90-day release closure or independent WG11 K01-K10 evidence audit
+        description: Release closure, independent stability verification or L1–L6 verification
         required: true
         default: release-closure
         type: choice
-        options: [release-closure, agent-stability]
+        options: [release-closure, agent-stability, autonomy]
       release_sha:
         description: Exact deployed release SHA already merged into main
         required: true
@@ -51,11 +51,11 @@ permissions:
 
 jobs:
   build-reports:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.acceptance_profile != 'agent-stability'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.acceptance_profile == 'release-closure'
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: FHD
+        working-directory: xc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,8 +166,8 @@ jobs:
 
   agent-stability:
     if: >-
-      github.repository == 'xcagi/XCMAX' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && (github.event_name == 'schedule' || inputs.acceptance_profile == 'agent-stability')
+      github.repository == 'xcagi/XCagi' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && (github.event_name == 'schedule' || inputs.acceptance_profile == 'agent-stability' || inputs.acceptance_profile == 'autonomy')
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     # Independently controlled audit key; the product/runtime must never have it.
@@ -175,7 +175,7 @@ jobs:
     environment: xcmax-independent-acceptance
     defaults:
       run:
-        working-directory: FHD
+        working-directory: xc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -191,6 +191,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ inputs.release_sha || github.sha }}
           SOURCE_RUN_ID: ${{ inputs.stability_evidence_run_id }}
+          AUDIT_PROFILE: ${{ inputs.acceptance_profile }}
         run: |
           python - <<'PYDISCOVERY'
           import json
@@ -209,6 +210,12 @@ jobs:
           (Path(os.environ['RUNNER_TEMP']) / 'agent-stability-report.json').write_text(
               json.dumps(report, indent=2) + '\n', encoding='utf-8',
           )
+          if os.environ.get('AUDIT_PROFILE') == 'autonomy':
+              from scripts.dev.autonomy_operating_gate import evaluate
+              verdict = evaluate(Path(os.environ['RUNNER_TEMP']), sha, None)
+              (Path(os.environ['RUNNER_TEMP']) / 'autonomy-report.json').write_text(
+                  json.dumps(verdict, indent=2) + '\n', encoding='utf-8',
+              )
           requested = os.environ.get('SOURCE_RUN_ID', '')
           try:
               if requested and (not requested.isascii() or not requested.isdigit() or int(requested) <= 0):
@@ -284,7 +291,28 @@ jobs:
           if any(before.get(key) != after.get(key) for key in keys):
               raise SystemExit('BLOCKED: source run changed during artifact download')
           PY
+      - name: Recompute L1–L6 from original evidence
+        if: inputs.acceptance_profile == 'autonomy'
+        env:
+          XCAGI_INDEPENDENT_AUDIT_HMAC_KEY: ${{ secrets.XCAGI_INDEPENDENT_AUDIT_HMAC_KEY }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          SOURCE_RUN_ID: ${{ steps.discovery.outputs.run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.run_attempt }}
+        run: |
+          python scripts/dev/autonomy_operating_gate.py \
+            --evidence-dir "$RUNNER_TEMP/agent-stability-evidence" --source-sha "$RELEASE_SHA" \
+            --ci-run-id "$SOURCE_RUN_ID" --ci-run-attempt "$SOURCE_RUN_ATTEMPT" \
+            --report "$RUNNER_TEMP/autonomy-report.json"
+      - name: Preserve L1–L6 verdict
+        if: always() && inputs.acceptance_profile == 'autonomy'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xcagi-autonomy-verdict-${{ inputs.release_sha }}
+          path: ${{ runner.temp }}/autonomy-report.json
+          retention-days: 120
+          if-no-files-found: error
       - name: Recompute K01-K10 from original evidence
+        if: inputs.acceptance_profile != 'autonomy'
         env:
           XCAGI_INDEPENDENT_AUDIT_HMAC_KEY: ${{ secrets.XCAGI_INDEPENDENT_AUDIT_HMAC_KEY }}
           RELEASE_SHA: ${{ inputs.release_sha || github.sha }}
@@ -298,7 +326,7 @@ jobs:
             --ci-run-id "$SOURCE_RUN_ID" --ci-run-attempt "$SOURCE_RUN_ATTEMPT" \
             --report "$RUNNER_TEMP/agent-stability-report.json"
       - name: Preserve the redacted verdict, including blocked evidence
-        if: always()
+        if: always() && inputs.acceptance_profile != 'autonomy'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xcagi-agent-stability-verdict-${{ inputs.release_sha || github.sha }}

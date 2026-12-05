@@ -27,6 +27,11 @@ GITHUB_API = "https://api.github.com"
 # workflow `name:` → 适用过期过滤的触发事件。不在此表中的 workflow / event 一律不过滤。
 # "CI/CD Pipeline" 的 push / schedule / workflow_dispatch 会构建并部署发布物，只过滤 PR 代码 CI。
 CODE_CI_STALE_FILTER: dict[str, frozenset[str]] = {
+    "XCagi engineering checks": frozenset({"pull_request", "push"}),
+    "Agent Cross-module Contracts": frozenset({"pull_request", "push"}),
+    "Browser MCP live acceptance": frozenset({"pull_request"}),
+    "Changelog gate": frozenset({"pull_request"}),
+    "Windows installer candidate": frozenset({"pull_request", "push"}),
     "CI/CD Pipeline": frozenset({"pull_request"}),
     "CI - Backend Python": frozenset({"pull_request", "push"}),
     "Source Governance": frozenset({"pull_request", "push"}),
@@ -39,6 +44,11 @@ CODE_CI_STALE_FILTER: dict[str, frozenset[str]] = {
     "ci-mobile-flutter": frozenset({"pull_request", "push"}),
 }
 CODE_CI_PATHS = {
+    ".github/workflows/fhd-windows-backend-runtime.yml": "Windows installer candidate",
+    ".github/workflows/fhd-changelog-gate.yml": "Changelog gate",
+    ".github/workflows/browser-mcp-live.yml": "Browser MCP live acceptance",
+    ".github/workflows/fhd-agent-cross-module-contracts.yml": "Agent Cross-module Contracts",
+    ".github/workflows/engineering-checks.yml": "XCagi engineering checks",
     ".github/workflows/fhd-ci-cd.yml": "CI/CD Pipeline",
     ".github/workflows/modstore-ci-backend-python.yml": "CI - Backend Python",
     ".github/workflows/source-governance.yml": "Source Governance",

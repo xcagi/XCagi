@@ -15,7 +15,6 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "active_skills",
         "tenant_id",
         "execution_autonomy_level",
-        "_employee_event_binding",
         "user_id",
         "actor_id",
         "local_user_id",
@@ -24,6 +23,7 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "_actor_authorization",
         "_credential_authorization",
         "_tool_approval_scope",
+        "_employee_event_binding",
         "_workbook_write_review",
         "_bulk_preview_scope",
         "_bulk_preview_scopes",
@@ -73,6 +73,7 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "_actor_authorization",
         "_credential_authorization",
         "_tool_approval_scope",
+        "_employee_event_binding",
         WORKBOOK_WRITE_REVIEW,
         "_bulk_preview_scope",
         "_bulk_preview_scopes",
@@ -86,7 +87,6 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "actor_id",
         "tenant_id",
         "business_action_id",
-        "_employee_event_binding",
         "task_id",
     ):
         if key not in updates:

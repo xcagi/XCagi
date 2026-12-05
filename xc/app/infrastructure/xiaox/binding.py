@@ -467,6 +467,13 @@ class XiaoxBindingStore:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
 
     def _validate_run_control(self, run: AgentRun) -> None:
+        if "_employee_event_binding" in (run.metadata.get("runtime_context") or {}):
+            from app.application.employee_runtime.triggers import recheck_employee_event_admission
+
+            if not recheck_employee_event_admission(run):
+                raise XiaoxBindingError(
+                    "employee_event_admission_revoked", "原员工事件自治授权已失效"
+                )
         if (
             run.metadata.get("non_retryable")
             or (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
@@ -563,7 +570,9 @@ class XiaoxBindingStore:
             from app.domain.employee.trigger_binding import event_repair_limits
 
             _, patch_steps, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
-            maximum = min(_MAX_TOOL_INVOCATIONS, patch_steps) if patch_steps else _MAX_TOOL_INVOCATIONS
+            maximum = (
+                min(_MAX_TOOL_INVOCATIONS, patch_steps) if patch_steps else _MAX_TOOL_INVOCATIONS
+            )
             reason = (metadata.get("tool_call_limit") or {}).get("reason")
             if name == "task_plan_read" and (
                 count >= maximum or reason in _TOOL_STOP_MESSAGES

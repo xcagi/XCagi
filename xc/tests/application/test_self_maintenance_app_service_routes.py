@@ -167,3 +167,29 @@ async def test_market_admin_proxy_does_not_fallback_remote_when_local_yuangon_fa
     assert isinstance(result, JSONResponse)
     assert result.status_code == 502
     mock_remote.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["force_run_local", "governance_review_local"])
+async def test_local_command_preserves_a_rejected_caller_identity(name):
+    import httpx
+
+    from app.application import modstore_local_client, self_maintenance_app_service
+
+    seen = []
+
+    def endpoint(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"csrf_token": "csrf"})
+        seen.append((request.url.path, request.headers.get("Authorization")))
+        return httpx.Response(401, json={"detail": "denied"})
+
+    with patch.object(
+        modstore_local_client,
+        "_async_client",
+        side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(endpoint)),
+    ):
+        with pytest.raises(httpx.HTTPStatusError):
+            await getattr(self_maintenance_app_service, name)(authorization="Bearer caller")
+    assert len(seen) == 1
+    assert seen[0][1] == "Bearer caller"

@@ -39,6 +39,9 @@ export async function runGithubExecutor({ env = process.env, fetchStatus = fetch
         || value.repository !== env.GITHUB_REPOSITORY || (value.kind !== 'github_opencode_report'
           && (!Number.isSafeInteger(value.issue_number) || value.issue_number < 1)) || (value.benchmark_protocol
           && value.benchmark_protocol.source_sha !== env.GITHUB_SHA)) throw new Error('management_dispatch_mismatch');
+    if (env.PARA_ORIGINAL_PR_ONLY === '1' && value.kind !== 'original_pr_repair') {
+      throw new Error('original_ci_repair_required');
+    }
     return value;
   }
   let accepted = await state();

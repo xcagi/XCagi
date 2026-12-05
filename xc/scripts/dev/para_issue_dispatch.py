@@ -647,6 +647,12 @@ def run(args: argparse.Namespace) -> None:
         issue = impl._fetch_issue(repo, number, args.token)
     except (OSError, ValueError) as exc:
         finish("failed", f"获取 issue 失败：{type(exc).__name__}", 6)
+    original_only = os.environ.get("PARA_ORIGINAL_PR_ONLY") == "1"
+    if original_only and (
+        issue.get("pull_request") or not repair.is_repair_incident(issue)
+    ):
+        print("[para-dispatch] source is not an original CI incident")
+        return
     if str(issue.get("state")) != "open" or not impl._has_aimplement_label(issue):
         finish("no_label", f"issue #{number} 未打开或无 ai-implement 标签", 4)
     try:
@@ -667,7 +673,13 @@ def run(args: argparse.Namespace) -> None:
             page += 1
     except (OSError, ValueError):
         finish("invalid_resume", "无法完整读取工单回执，拒绝派单", 6)
-    authorized, auth_reason, _source = impl._is_authorized(issue, comments, repo)
+    if original_only:
+        authorized, auth_reason = impl._owner_confirmed(issue, comments, repo)
+        if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+            args.base_branch = freshness.incident_fields(issue["body"])["Branch"]
+            result.base_branch = args.base_branch
+    else:
+        authorized, auth_reason, _source = impl._is_authorized(issue, comments, repo)
     if not authorized:
         finish("waiting_confirmation", auth_reason, 2)
     target = None
@@ -731,6 +743,8 @@ def run(args: argparse.Namespace) -> None:
         result.control_task_id = result.control_task_id or requested_task
     except ValueError as exc:
         finish("invalid_resume", str(exc), 6)
+    if original_only and target is None:
+        finish("pr_repair_blocked", "原工程故障没有可核验的开放 PR", 6)
     token = os.environ.get("MODSTORE_PARA_DISPATCH_TOKEN", "").strip()
     if not token:
         finish("para_unavailable", "MODSTORE_PARA_DISPATCH_TOKEN 未配置", 5)
@@ -772,6 +786,7 @@ def run(args: argparse.Namespace) -> None:
                     ),
                     **(
                         {
+                            "repository": repo,
                             "source_sha": target.old_sha,
                             "source_run_id": target.run_id,
                             "source_run_attempt": target.run_attempt,
