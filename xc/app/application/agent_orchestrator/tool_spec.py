@@ -65,6 +65,7 @@ from app.application.agent_orchestrator.tool_spec_data.constants import (
     TOOL_ACTION_COST_OVERRIDES,
 )
 from app.application.agent_orchestrator.tool_spec_data.contract_samples import _default_fixture
+from app.domain.workflow_tool_action import _normalize_action as _normalize_tool_action
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 RiskLevel = Literal["low", "medium", "high"]
@@ -188,12 +189,6 @@ class ToolValidationResult:
     error_code: str = ""
     message: str = ""
     normalized_params: dict[str, Any] | None = None
-
-
-def _normalize_tool_action(action: str, params: dict[str, Any] | None = None) -> str:
-    from app.services.tools_execution.registry import _normalize_action
-
-    return _normalize_action(action, params)
 
 
 def _risk_value(value: Any) -> RiskLevel:
@@ -393,7 +388,7 @@ def _add_aiopen_tool_specs(specs: dict[tuple[str, str], ToolActionSpecV2]) -> No
         specs[("aiopen", action)] = replace(
             prior,
             description=description,
-            input_schema=deepcopy(input_schema),
+            input_schema=input_schema,
             output_schema=deepcopy(output_schema),
             required_params=required_params,
             contract_samples=deepcopy(fixture),
@@ -492,7 +487,7 @@ def build_tool_specs_v2() -> dict[tuple[str, str], ToolActionSpecV2]:
                 tool_id=str(tool_id),
                 action=normalized_action,
                 description=description,
-                input_schema=deepcopy(input_schema),
+                input_schema=input_schema,
                 output_schema=deepcopy(output_schema),
                 risk=risk,
                 permission=str(

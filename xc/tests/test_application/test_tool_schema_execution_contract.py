@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from copy import deepcopy
+from textwrap import dedent
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +15,52 @@ from app.application.agent_orchestrator.run_models import AgentStep
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.workflow.planning_graph_policy import validate_required_params
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+
+
+def test_cold_action_contract_does_not_load_execution_backends():
+    worker = dedent(
+        """
+        import sys
+        from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+
+        read = get_tool_action_spec("business_db", "读取")
+        assert read.action == "read" and read.permission == "business_db.read"
+        for backend in ("app.services.tools_execution.registry",
+                        "app.application.tools.workflow_tools.dispatch", "pandas"):
+            assert backend not in sys.modules, backend
+
+        # Existing callers keep the same action aliases and executable exports.
+        from unittest.mock import patch
+        from app.application import tools
+        from app.application.tools import exports, workflow
+        from app.services.tools_execution import registry
+        assert tools._normalize_action is registry._normalize_action
+        assert tools.handle_price_list_export is exports.handle_price_list_export
+        for name in ("execute_workflow_tool", "get_workflow_tool_registry",
+                     "handle_excel_analysis", "resolve_safe_excel_path"):
+            assert getattr(tools, name) is getattr(workflow, name)
+        with patch.object(tools, "execute_workflow_tool", return_value="patched"):
+            from app.application.tools import execute_workflow_tool
+            assert execute_workflow_tool("test", {}) == "patched"
+        assert tools.execute_workflow_tool is workflow.execute_workflow_tool
+        """
+    )
+    subprocess.run([sys.executable, "-c", worker], check=True, timeout=60)
+
+
+def test_contract_owns_nested_input_schema_after_provider_updates(monkeypatch):
+    schema = {"properties": {"payload": {"enum": ["read"]}}}
+    catalog = {"test_provider": {"actions": {"execute": {"input_schema": schema}}}}
+    monkeypatch.setattr(
+        "resources.config.risk_actions_loader.get_workflow_tools_from_registry", lambda: catalog
+    )
+    spec = tool_spec.get_tool_action_spec("test_provider", "execute")
+    spec.input_schema["properties"]["payload"]["enum"].append("local")
+    assert schema["properties"]["payload"]["enum"] == ["read"]
+    schema["properties"]["payload"]["enum"] = ["updated"]
+    assert spec.input_schema["properties"]["payload"]["enum"] == ["read", "local"]
+    refreshed = tool_spec.get_tool_action_spec("test_provider", "execute")
+    assert refreshed.input_schema["properties"]["payload"]["enum"] == ["updated"]
 
 
 @pytest.mark.parametrize(
