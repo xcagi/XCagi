@@ -23,11 +23,20 @@ def database_file(data_dir: str | os.PathLike[str] | None = None) -> Path:
     return ensure_desktop_dirs(data_dir)["data"] / "xcagi.db"
 
 
-def _pragma_ok(db_path: Path, pragma: str) -> bool:
+def has_recoverable_tables(connection: sqlite3.Connection) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' "
+        "AND name NOT GLOB 'sqlite_*' LIMIT 1"
+    ).fetchone() is not None
+
+
+def _pragma_ok(db_path: Path, pragma: str, *, require_tables: bool = False) -> bool:
     """跑指定 PRAGMA 校验，结果恰为 'ok' 时返回 True。"""
     conn = None
     try:
         conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        if require_tables and not has_recoverable_tables(conn):
+            return False
         result = conn.execute(pragma).fetchone()
         return bool(result) and result[0] == "ok"
     except sqlite3.Error:
@@ -45,3 +54,13 @@ def integrity_check_ok(db_path: Path) -> bool:
 def quick_check_ok(db_path: Path) -> bool:
     """跑 PRAGMA quick_check（启动时用，比 integrity_check 快）。"""
     return _pragma_ok(db_path, "PRAGMA quick_check")
+
+
+def valid_backup_snapshot(path: Path, *, full_check: bool = False) -> bool:
+    """Recognize a readable snapshot that the desktop recovery path can use."""
+    try:
+        return path.is_file() and _pragma_ok(
+            path, "PRAGMA integrity_check" if full_check else "PRAGMA quick_check", require_tables=True
+        )
+    except OSError:
+        return False

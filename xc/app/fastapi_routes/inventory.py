@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Body, Query, Request
+from fastapi import Body, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.fastapi_routes.inventory_exports import router as export_router
@@ -99,8 +99,11 @@ def inventory_alert_alias():
 
 
 @router.get("/api/inventory/combined-alert")
-def inventory_combined_alert(threshold: float | None = None):
-    return _svc().get_combined_alert(threshold=threshold)
+def inventory_combined_alert(response: Response, threshold: float | None = None):
+    result = _svc().get_combined_alert(threshold=threshold)
+    if not result["success"]:
+        response.status_code = 503
+    return result
 
 
 @router.get("/api/inventory/locations")

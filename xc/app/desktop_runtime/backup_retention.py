@@ -7,8 +7,11 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Iterable
+
+from .db import valid_backup_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -155,26 +158,33 @@ def cleanup_local_backups(
     if rollback_backup is not None:
         mandatory.add(rollback_backup)
 
-    policy_keep: set[Path] = set()
-    newest_path, newest_mtime, newest_is_weekly = entries[0]
-    newest_cutoff = weekly_cutoff if newest_is_weekly else daily_cutoff
-    if newest_mtime >= newest_cutoff:
-        policy_keep.add(newest_path.resolve())
-    recent_weekly = next(
-        (
-            path.resolve()
-            for path, mtime, is_weekly in entries
-            if is_weekly and mtime >= weekly_cutoff
-        ),
-        None,
-    )
-    if recent_weekly is not None and len(policy_keep) < limit:
-        policy_keep.add(recent_weekly)
-    for path, mtime, is_weekly in entries:
+    recent = [
+        (path, is_weekly)
+        for path, mtime, is_weekly in entries
+        if mtime >= (weekly_cutoff if is_weekly else daily_cutoff)
+    ]
+    if len(entries) == len(recent) and len(recent) <= limit:
+        return []
+
+    # Qualify the images that would displace other recovery points. Cache only
+    # for this cleanup, as the same candidate can fill the weekly slot.
+    @cache
+    def usable(path: Path) -> bool:
+        return valid_backup_snapshot(path, full_check=True)
+
+    newest = next((path for path, _ in recent if usable(path)), None)
+    if newest is None and recent:
+        logger.warning("skipping backup cleanup: no usable snapshot in retention window")
+        return []
+    policy_keep = {newest.resolve()} if newest is not None else set()
+    if limit > 1:
+        weekly = next((path for path, is_weekly in recent if is_weekly and usable(path)), None)
+        if weekly is not None:
+            policy_keep.add(weekly.resolve())
+    for path, _ in recent:
         if len(policy_keep) >= limit:
             break
-        cutoff = weekly_cutoff if is_weekly else daily_cutoff
-        if mtime >= cutoff:
+        if usable(path):
             policy_keep.add(path.resolve())
 
     keep_paths = mandatory | policy_keep

@@ -580,7 +580,7 @@ def main(argv: list[str] | None = None) -> None:
             if args.backup:
                 dirs = ensure_desktop_dirs(args.data_dir)
                 database_exists = (dirs["data"] / "xcagi.db").exists()
-                backup_path = backup_database(args.data_dir, version)
+                backup_path = backup_database(args.data_dir, version, preserve_empty_schema=True)
                 if database_exists and backup_path is None:
                     raise RuntimeError("migration backup failed; refusing to continue")
                 if backup_path is not None:

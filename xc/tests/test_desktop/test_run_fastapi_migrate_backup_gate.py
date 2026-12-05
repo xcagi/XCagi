@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -146,3 +147,132 @@ def test_backup_verification_is_read_only_without_bootstrap(monkeypatch, tmp_pat
         assert error.value.code == 1
     assert (backup.read_bytes() if backup.exists() else None) == before
     bootstrap.assert_not_called()
+
+
+def _migration_cli(root, entry, *, version="upgrade", backup=True):
+    if entry == "startup":
+        arguments = [
+            "-c",
+            "import sys; from app.desktop_runtime.migrate import ensure_startup_migration; "
+            "ensure_startup_migration(sys.argv[1])",
+            str(root),
+        ]
+    else:
+        arguments = (
+            ["-m", "XCAGI.run_fastapi", "--migrate-only"]
+            if entry == "updater"
+            else ["-m", "app.desktop_runtime.migrate", "--upgrade", "heads"]
+        )
+        arguments.extend(["--data-dir", str(root)])
+        if backup:
+            arguments.append("--backup")
+    return subprocess.run(
+        [sys.executable, *arguments],
+        cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, "XCAGI_LOCAL_BACKUP_KEEP": "1", "XCAGI_VERSION": version},
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+
+@pytest.mark.parametrize("entry", ["updater", "helper"])
+@pytest.mark.parametrize("backup_fails", [False, True])
+def test_migration_cli_preserves_header_or_refuses_before_schema_write(
+    tmp_path, entry, backup_fails
+):
+    from app.desktop_runtime.desktop_runtime_paths import ensure_desktop_dirs
+    from app.desktop_runtime.migrate import backup_database
+
+    dirs = ensure_desktop_dirs(tmp_path)
+    live = dirs["data"] / "xcagi.db"
+    with closing(sqlite3.connect(live)) as db, db:
+        db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO orders VALUES (47)")
+    good = backup_database(tmp_path, "original")
+    assert good is not None
+    live.unlink()
+    with closing(sqlite3.connect(live)) as db, db:
+        db.execute("PRAGMA user_version=314")
+        db.execute("PRAGMA application_id=2718")
+    assert backup_database(tmp_path, "scheduled") is None
+    assert set(dirs["backups"].glob("xcagi-*.db")) == {good}
+
+    # An overlong component makes the real OS refuse the staging directory.
+    result = _migration_cli(tmp_path, entry, version="v" * 300 if backup_fails else "upgrade")
+    if backup_fails:
+        assert result.returncode != 0
+        assert "refusing to continue" in result.stderr
+        assert set(dirs["backups"].glob("xcagi-*.db")) == {good}
+        snapshot = live
+    else:
+        assert result.returncode == 0, result.stderr
+        (snapshot,) = set(dirs["backups"].glob("xcagi-*.db")) - {good}
+        receipt = f"XCAGI_MIGRATION_BACKUP={snapshot}" if entry == "updater" else str(snapshot)
+        assert receipt in result.stdout.splitlines()
+        with closing(sqlite3.connect(live)) as db, db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchall()
+    with closing(sqlite3.connect(snapshot)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("PRAGMA user_version").fetchone() == (314,)
+        assert db.execute("PRAGMA application_id").fetchone() == (2718,)
+        assert db.execute("SELECT name FROM sqlite_schema").fetchall() == []
+    with closing(sqlite3.connect(good)) as db:
+        assert db.execute("SELECT id FROM orders").fetchall() == [(47,)]
+
+
+@pytest.mark.parametrize(
+    "entry,backup",
+    [
+        ("updater", True),
+        ("updater", False),
+        ("helper", True),
+        ("helper", False),
+        ("startup", False),
+    ],
+)
+def test_migration_cli_refuses_quarantined_db_across_processes(tmp_path, entry, backup):
+    source = tmp_path / "data" / "xcagi.db"
+    source.parent.mkdir()
+    original = b"damaged existing database"
+    source.write_bytes(original)
+    for _ in range(2):
+        result = _migration_cli(tmp_path, entry, backup=backup)
+        assert result.returncode != 0
+        assert "refusing to continue" in result.stderr
+        assert not source.exists()
+        (quarantined,) = source.parent.glob("xcagi.db.corrupt-*")
+        assert quarantined.read_bytes() == original
+        assert (tmp_path / "config" / "database-recovery-required").exists()
+        assert list((tmp_path / "backups").glob("*.db")) == []
+
+
+def test_updater_bootstraps_first_install_without_existing_database(tmp_path):
+    result = _migration_cli(tmp_path, "updater")
+    assert result.returncode == 0, result.stderr
+    assert "XCAGI_MIGRATION_BACKUP=" not in result.stdout
+    with closing(sqlite3.connect(tmp_path / "data" / "xcagi.db")) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall()
+
+
+def test_updater_resumes_after_verified_recovery(tmp_path):
+    from app.desktop_runtime.migrate import backup_database
+
+    assert _migration_cli(tmp_path, "updater").returncode == 0
+    source = tmp_path / "data" / "xcagi.db"
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("CREATE TABLE recovery_order (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO recovery_order VALUES (47)")
+    assert backup_database(tmp_path, "original") is not None
+    source.write_bytes(b"damaged existing database")
+    result = _migration_cli(tmp_path, "updater")
+    assert result.returncode == 0, result.stderr
+    (snapshot,) = (
+        Path(line.removeprefix("XCAGI_MIGRATION_BACKUP="))
+        for line in result.stdout.splitlines()
+        if line.startswith("XCAGI_MIGRATION_BACKUP=")
+    )
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+    for path in (source, snapshot):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT id FROM recovery_order").fetchall() == [(47,)]

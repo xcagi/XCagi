@@ -200,6 +200,98 @@ def test_closed_pr_and_deleted_branch_are_skipped() -> None:
     assert _eval(gh, event=_event(event="push")).reason == "branch_deleted"
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "merged",
+        "ambiguous",
+        "fork",
+        "branch_changed",
+        "base_changed",
+        "id_changed",
+        "open",
+        "closed_unmerged",
+        "outside_lifetime",
+        "oversized",
+        "api_failed",
+        "partial",
+        "duplicate",
+        "source_missing",
+        "head_missing",
+    ],
+)
+def test_moved_pr_head_only_skips_a_verified_merged_source(case):
+    source_repo = {"id": 2 if case == "fork" else 1}
+    run = _bound_ci_run(pull_requests=[], head_repository=source_repo)
+    pr = {
+        "id": 105,
+        "number": 5,
+        "state": "closed",
+        "merged": True,
+        "created_at": "2026-10-10T09:00:00Z",
+        "merged_at": "2026-10-10T11:00:00Z",
+        "head": {"ref": "feat/x", "sha": NEW, "repo": source_repo},
+        "base": {"repo": {"id": 1}},
+        "commits": 101,
+    }
+    # The source commit appears on page two. A partial first page cannot prove membership.
+    history = [{"sha": f"{index:040x}"} for index in range(99)] + [{"sha": NEW}, {"sha": OLD}]
+    associated = [pr, pr] if case == "ambiguous" else [pr]
+    detail = {**pr}
+    if case == "branch_changed":
+        detail["head"] = {**pr["head"], "ref": "other"}
+    elif case == "base_changed":
+        detail["base"] = {"repo": {"id": 2}}
+    elif case == "id_changed":
+        detail["id"] = 205
+    elif case == "open":
+        detail["state"] = "open"
+    elif case == "closed_unmerged":
+        detail["merged"] = False
+    elif case == "outside_lifetime":
+        detail["merged_at"] = "2026-10-10T09:59:59Z"
+    elif case == "oversized":
+        detail["commits"] = 251
+    elif case == "duplicate":
+        history[1] = history[0]
+    elif case == "source_missing":
+        history[-1] = {"sha": "c" * 40}
+    elif case == "head_missing":
+        history[-2] = {"sha": "c" * 40}
+    gh = FakeGitHub(run=run)
+    reads = []
+
+    def get(path, params):
+        reads.append(path)
+        if path == f"/repos/{REPO}/commits/{OLD}/pulls":
+            return 200, associated
+        if path == f"/repos/{REPO}/pulls/5":
+            return 200, detail
+        if path == f"/repos/{REPO}/pulls/5/commits":
+            if params["page"] == 1:
+                return 200, history[:100]
+            return (
+                (503, {})
+                if case == "api_failed"
+                else (200, [] if case == "partial" else history[100:])
+            )
+        return gh(path, params)
+
+    decision = _eval(get)
+    if case == "merged":
+        assert (decision.action, decision.reason, decision.disposition) == (
+            fr.SKIP,
+            "pr_closed",
+            "superseded",
+        )
+        assert (decision.source_sha, decision.current_sha) == (OLD, NEW)
+        assert reads.count(f"/repos/{REPO}/pulls/5/commits") == 2
+    else:
+        assert decision.action == fr.BLOCK
+        if case == "oversized":
+            assert f"/repos/{REPO}/pulls/5/commits" not in reads
+
+
 # 2. 最新提交失败正常处理
 def test_current_head_failure_proceeds() -> None:
     d = _eval(FakeGitHub(pr_head=OLD))
