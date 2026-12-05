@@ -538,6 +538,7 @@ def claim_call_in_store(
     import copy
 
     from app.application.agent_orchestrator.run_models import utc_now_iso
+    from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
     from app.infrastructure.xiaox.binding import XiaoxBindingError
@@ -671,21 +672,21 @@ def claim_call_in_store(
             assert_dispatch_unfrozen(run.metadata.get("runtime_migrations") or {}, goal_node_id)
         except MigrationError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
-        level = (run.metadata.get("runtime_context") or {}).get("execution_autonomy_level")
         # Isolated file outputs retain write receipts and reservations, but
         # they do not spend the enterprise's business mutation allowance.
         business_write = not read_only and not isolated_artifact
-        if business_write and level == 1:
+        level = (
+            workspace_execution_level(run.metadata.get("runtime_context") or {})
+            if business_write
+            else None
+        )
+        if level == 1:
             raise XiaoxBindingError("autonomy_level_denied", "本企业当前为 L1，仅可对话和只读查询")
-        if (
-            business_write
-            and level == 2
-            and (
-                tool_id in {"xcmax_workflow", "employee"}
-                or any(
-                    not (item.get("read_only") or item.get("isolated_artifact"))
-                    for item in calls.values()
-                )
+        if level == 2 and (
+            tool_id in {"xcmax_workflow", "employee"}
+            or any(
+                not (item.get("read_only") or item.get("isolated_artifact"))
+                for item in calls.values()
             )
         ):
             raise XiaoxBindingError("autonomy_level_denied", "L2 每项任务仅允许一次明确的业务操作")

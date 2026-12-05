@@ -86,6 +86,24 @@ def test_grants_survive_repository_reopen_and_separate_audiences(trusted_actor):
         reopened.authenticate(grant.model_token, "mcp")
 
 
+def test_workspace_level_change_limits_new_calls_on_an_existing_run(trusted_actor):
+    from app.application.tenant_workspace_prefs import ENTERPRISE_LEVEL_KEY, patch_workspace_prefs
+
+    actor = trusted_actor()
+    store, run, grant = make_binding(actor)
+    key = f"tenant:{actor.tenant_id}"
+    patch_workspace_prefs(key, {ENTERPRISE_LEVEL_KEY: 2})
+    opts = customer_write_options(grant, {"name": "first"})
+    original, created = store.claim_call(run.run_id, "first", **opts)
+    assert created
+    patch_workspace_prefs(key, {ENTERPRISE_LEVEL_KEY: 1})
+    same, created = store.claim_call(run.run_id, "first", **opts)
+    assert not created and same["child_task_id"] == original["child_task_id"]
+    with binding_error("autonomy_level_denied"):
+        store.claim_call(run.run_id, "second", **customer_write_options(grant, {"name": "second"}))
+    assert set(store.get(run.run_id).metadata["calls"]) == {"first"}
+
+
 @pytest.mark.parametrize("level", [1, 2])
 def test_enterprise_intelligence_limits_new_business_calls(trusted_actor, level):
     store, run, grant = make_binding(trusted_actor(), execution_autonomy_level=level)

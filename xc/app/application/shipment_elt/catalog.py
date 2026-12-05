@@ -13,7 +13,7 @@ from app.domain.app_pure.excel_elt_kb import (
     TemplateMemory,
     sheet_layout_fingerprint,
 )
-from app.utils.elt_env import elt_getenv
+from app.utils.excel.elt_env import elt_getenv
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .layout import _header_cell_texts

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
+from app.di.registry import get_service_registry
 from app.domain.shared_services.deepseek_intent_service import DeepSeekIntentRecognizer
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -362,25 +363,21 @@ class HybridIntentWithDeepSeek:
                 if unit_match:
                     potential_unit = unit_match.group(1)
                     model = unit_match.group(2)
-                    from app.infrastructure.lookups.purchase_unit_resolver import (
-                        resolve_purchase_unit,
+                    resolved_name = get_service_registry().resolve_purchase_unit_name(
+                        potential_unit
                     )
-
-                    resolved = resolve_purchase_unit(potential_unit)
-                    logger.info("[SLOT_EXTRACTION] resolved=%s", resolved)
-                    if resolved:
-                        slots["unit_name"] = resolved.unit_name
+                    logger.debug("[SLOT_EXTRACTION] unit matched=%s", resolved_name is not None)
+                    if resolved_name is not None:
+                        slots["unit_name"] = resolved_name
                         slots["model_number"] = model
                     else:
                         slots["unit_name"] = potential_unit
                         slots["model_number"] = model
             else:
-                from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit
-
-                resolved = resolve_purchase_unit(unit_name)
-                logger.info("[SLOT_EXTRACTION] resolved unit_name=%s", resolved)
-                if resolved:
-                    slots["unit_name"] = resolved.unit_name
+                resolved_name = get_service_registry().resolve_purchase_unit_name(unit_name)
+                logger.debug("[SLOT_EXTRACTION] unit matched=%s", resolved_name is not None)
+                if resolved_name is not None:
+                    slots["unit_name"] = resolved_name
 
         if "keyword" in slots and "unit_name" not in slots:
             keyword = slots["keyword"]
@@ -393,12 +390,10 @@ class HybridIntentWithDeepSeek:
                 logger.info(
                     "[SLOT_EXTRACTION_KEYWORD] potential_unit=%s, model=%s", potential_unit, model
                 )
-                from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit
-
-                resolved = resolve_purchase_unit(potential_unit)
-                logger.info("[SLOT_EXTRACTION_KEYWORD] resolved=%s", resolved)
-                if resolved:
-                    slots["unit_name"] = resolved.unit_name
+                resolved_name = get_service_registry().resolve_purchase_unit_name(potential_unit)
+                logger.debug("[SLOT_EXTRACTION_KEYWORD] unit matched=%s", resolved_name is not None)
+                if resolved_name is not None:
+                    slots["unit_name"] = resolved_name
                     slots["model_number"] = model
                 else:
                     slots["unit_name"] = potential_unit

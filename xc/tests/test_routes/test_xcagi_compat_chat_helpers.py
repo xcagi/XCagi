@@ -165,7 +165,12 @@ def test_runtime_context_discards_client_actor_claims(session_state, trusted_act
 
 
 def test_runtime_context_uses_server_verified_tutorial_tenant(trusted_actor):
+    from app.application.agent_runtime.goal_admission import trusted_runtime_context
+    from app.application.tenant_workspace_prefs import ENTERPRISE_LEVEL_KEY, patch_workspace_prefs
+
     actor = trusted_actor(user_id=17, tenant_id=7)
+    patch_workspace_prefs("tenant:7", {ENTERPRISE_LEVEL_KEY: 1})
+    patch_workspace_prefs("tenant:29", {ENTERPRISE_LEVEL_KEY: 2})
     actor.request.state.tutorial_active = True
     actor.request.state.tenant_id = 29
     context = ch._runtime_context_with_authenticated_actor(
@@ -173,6 +178,9 @@ def test_runtime_context_uses_server_verified_tutorial_tenant(trusted_actor):
     )
     assert context["local_user_id"] == 17
     assert context["tenant_id"] == 29
+    assert "execution_autonomy_level" not in context
+    admitted, _ = trusted_runtime_context({**context, "turn_id": "tutorial-level"})
+    assert "execution_autonomy_level" not in admitted
 
 
 def test_sales_sse_uses_authenticated_resolved_tenant_even_if_context_conflicts(trusted_actor):

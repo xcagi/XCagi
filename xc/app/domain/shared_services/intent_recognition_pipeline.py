@@ -6,6 +6,8 @@ import re
 from copy import deepcopy
 from typing import Any, cast
 
+from app.di.registry import get_service_registry
+
 
 def recognize_intents_impl(message: str) -> dict[str, Any]:
     """
@@ -262,15 +264,13 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
     if unit_model_match:
         potential_unit = unit_model_match.group(1)
         model = unit_model_match.group(2)
-        from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit
-
         try:
-            resolved = resolve_purchase_unit(potential_unit)
+            resolved_name = get_service_registry().resolve_purchase_unit_name(potential_unit)
         except RECOVERABLE_ERRORS as exc:
             logger.warning("resolve_purchase_unit skipped: %s", exc)
-            resolved = None
-        if resolved:
-            result["slots"] = {"unit_name": resolved.unit_name, "model_number": model}
+            resolved_name = None
+        if resolved_name is not None:
+            result["slots"] = {"unit_name": resolved_name, "model_number": model}
         else:
             result["slots"] = {"unit_name": potential_unit, "model_number": model}
         if (

@@ -27,7 +27,7 @@ from app.infrastructure.rag.dataset_vector_index import (
     default_dataset_vector_index_path,
 )
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
-from app.utils.vector_similarity import cosine_similarity
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 # ---------------------------------------------------------------------------
 # Helpers

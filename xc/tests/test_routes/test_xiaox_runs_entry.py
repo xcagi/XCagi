@@ -56,6 +56,33 @@ def test_create_get_and_list_xiaox_parent_with_host_goal_admission(runtime_entry
     assert [run["run_id"] for run in listing["data"]] == [parent.run_id]
 
 
+@pytest.mark.parametrize("level", [1, 2])
+def test_agent_run_freezes_authenticated_tenant_level(runtime_entry, trusted_actor, level):
+    from app.application.tenant_workspace_prefs import ENTERPRISE_LEVEL_KEY, patch_workspace_prefs
+    from app.db.models.tenant import Tenant
+
+    actor = trusted_actor(tenant_id=42)
+    with actor.factory.begin() as db:
+        db.add(Tenant(id=42, code="direct-agent", owner_user_id=actor.user_id))
+    patch_workspace_prefs(
+        "tenant:42", {ENTERPRISE_LEVEL_KEY: level}, enterprise_actor_id=actor.user_id
+    )
+    response = runtime_entry.client.post(
+        "/api/agent/runs",
+        headers=actor.headers,
+        json={
+            "message": "解释库存含义",
+            "auto_execute": False,
+            "runtime_context": {"tenant_id": "99", "execution_autonomy_level": 6},
+        },
+    )
+    assert response.status_code == 200, response.text
+    parent = runtime_entry.repository.get(response.json()["data"]["run_id"])
+    assert parent.metadata["runtime_context"]["execution_autonomy_level"] == level
+    assert parent.metadata["runtime_context"]["tenant_id"] == "42"
+    assert runtime_entry.calls == runtime_entry.servers == []
+
+
 def test_auto_execute_false_persists_without_io_and_resumes_same_parent(runtime_entry):
     state = runtime_entry
     body = {"message": "解释库存含义", "auto_execute": False, "request_id": "stage-one"}

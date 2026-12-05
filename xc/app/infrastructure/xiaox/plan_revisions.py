@@ -93,6 +93,7 @@ def preflight_revision(
     Concrete inputs and business readback remain the existing executor's duty.
     """
     from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
+    from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.domain.task_lifecycle.execution_mode import CONTEXT_KEY, deny_reason
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
@@ -146,7 +147,7 @@ def preflight_revision(
         safe_read = spec.is_read_only_call(parameters)
         if not safe_read and binding.run.metadata.get("runtime_completion_mode") == "reply":
             raise XiaoxBindingError("goal_mismatch", "回复任务不能申请业务写入")
-        if binding.context.get("execution_autonomy_level") in {1, 2} and not safe_read:
+        if not safe_read and workspace_execution_level(binding.context) in {1, 2}:
             raise XiaoxBindingError(
                 "autonomy_level_denied", "当前自治等级不允许自动扩展业务写入计划"
             )
