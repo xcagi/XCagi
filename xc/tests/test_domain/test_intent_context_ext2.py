@@ -333,6 +333,7 @@ class TestNotifierPaths:
         ctx.set_pending("u1", p)
         ctx._notifier.notify_pending_created.assert_called_once()
         ctx.merge_slots("u1", {"b": "2"})
+        ctx._notifier.notify_pending_created.assert_called_once()
         ctx._notifier.notify_pending_updated.assert_called_once()
 
     def test_clear_pending_notifies_cleared(self):

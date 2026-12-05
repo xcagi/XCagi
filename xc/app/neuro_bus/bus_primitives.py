@@ -78,6 +78,7 @@ class HandlerSubscription:
         is_async: bool = True,
         filter_fn: Callable[[NeuroEvent], bool] | None = None,
     ):
+        self._domain_registration_key: Callable | None = None
         self.event_type = event_type
         self.handler = handler
         self.priority = priority

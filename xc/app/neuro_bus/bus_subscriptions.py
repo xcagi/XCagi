@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
+from functools import partial, update_wrapper
 from typing import Any, cast
 
 from app.neuro_bus.bus_primitives import (
@@ -16,6 +17,21 @@ from app.neuro_bus.events.events_base import AsyncEventHandler, EventHandler, Ne
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def subscribe_domain_consumer(bus, event_type, handler, *, bind_bus=False):
+    """Keep one registration per host handler on this bus, including after unsubscribe."""
+    key = getattr(handler, "__func__", handler)
+    for subscription in getattr(bus, "_handlers", {}).get(event_type, ()):
+        if getattr(subscription, "_domain_registration_key", None) is key:
+            return subscription
+
+    if bind_bus:
+        handler = update_wrapper(partial(handler, bus=bus), handler)
+    subscription = bus.subscribe(event_type, handler)
+    if isinstance(subscription, HandlerSubscription):
+        subscription._domain_registration_key = key
+    return subscription
 
 
 class NeuroBusSubscriptionsMixin:

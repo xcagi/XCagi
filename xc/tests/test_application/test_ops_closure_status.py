@@ -367,7 +367,10 @@ class TestBuildOpsClosureStatus:
             return_value=[],
         ):
             result = build_ops_closure_status(None)
-        assert result["deliverable"] is True
+        assert result["deliverable"] is False
+        assert result["remote_verified"] is False
+        assert result["gap_count"] == 2
+        assert result["staffing"]["registered_count"] is None
         assert result["staffing"]["planned_count"] == 0
 
     def test_non_dict_remote_health(self):
@@ -376,7 +379,7 @@ class TestBuildOpsClosureStatus:
             return_value=[],
         ):
             result = build_ops_closure_status("not-a-dict")
-        assert result["deliverable"] is True
+        assert result["deliverable"] is False
 
     def test_missing_remote_employees_creates_blocker(self):
         with (
@@ -393,7 +396,12 @@ class TestBuildOpsClosureStatus:
                 return_value={},
             ),
         ):
-            result = build_ops_closure_status({"staffing": {"missing_employees": ["emp-a"]}})
+            result = build_ops_closure_status(
+                {
+                    "staffing": {"planned_count": 2, "registered_count": 1, "missing_employees": ["emp-a"]},
+                    "change_requests": {"pending": 0},
+                }
+            )
         assert result["deliverable"] is False
         assert any(b["code"] == "REMOTE_STAFFING_GAP" for b in result["blockers"])
 
@@ -412,8 +420,15 @@ class TestBuildOpsClosureStatus:
                 return_value={},
             ),
         ):
-            result = build_ops_closure_status({"staffing": {}})
-        assert result["deliverable"] is True  # no missing_remote, no pending_cr
+            result = build_ops_closure_status(
+                {
+                    "staffing": {"planned_count": 1, "registered_count": 1, "missing_employees": []},
+                    "change_requests": {"pending": 0},
+                }
+            )
+        assert result["deliverable"] is False
+        assert result["remote_verified"] is True
+        assert result["gap_count"] == 1
         assert any(b["code"] == "LOCAL_EMPLOYEE_PACK_MISSING" for b in result["blockers"])
 
     def test_pending_change_requests_creates_blocker(self):
@@ -467,7 +482,8 @@ class TestBuildOpsClosureStatus:
         assert result["staffing"]["remote_planned_count"] == 10
         assert result["staffing"]["remote_registered_count"] == 8
         assert result["staffing"]["planned_count"] == 1
-        assert result["staffing"]["registered_count"] == 1
+        assert result["staffing"]["registered_count"] is None
+        assert result["catalog_verified"] is False
 
     def test_staffing_not_dict_handled(self):
         with _shared_scope_case_0():
@@ -477,7 +493,7 @@ class TestBuildOpsClosureStatus:
     def test_change_requests_not_dict_handled(self):
         with _shared_scope_case_0():
             result = build_ops_closure_status({"change_requests": "not-a-dict"})
-        assert result["deliverable"] is True
+        assert result["deliverable"] is False
 
     def test_roster_rows_built(self):
         with (
@@ -502,8 +518,17 @@ class TestBuildOpsClosureStatus:
 
     def test_missing_remote_truncated_to_50(self):
         many_missing = [f"emp-{i}" for i in range(60)]
-        with _shared_scope_case_0():
-            result = build_ops_closure_status({"staffing": {"missing_employees": many_missing}})
+        with (
+            patch("app.application.ops_closure_status.all_planned_duty_employee_ids", return_value=many_missing),
+            patch("app.application.ops_closure_status._installed_employee_pack_ids", return_value=set()),
+            patch("app.application.ops_closure_status._duty_employee_area_map", return_value={}),
+        ):
+            result = build_ops_closure_status(
+                {
+                    "staffing": {"planned_count": 60, "registered_count": 0, "missing_employees": many_missing},
+                    "change_requests": {"pending": 0},
+                }
+            )
         blocker = next(b for b in result["blockers"] if b["code"] == "REMOTE_STAFFING_GAP")
         assert len(blocker["employee_ids"]) == 50
         assert blocker["count"] == 60
@@ -525,3 +550,102 @@ class TestBuildOpsClosureStatus:
         ):
             result = build_ops_closure_status({"staffing": {}})
         assert result["planned_local_installed_count"] == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ok": False},
+        {"source": "local"},
+        {"staffing": {"error": "database unavailable"}},
+        {"staffing": {"planned_count": 2, "registered_count": 2, "missing_employees": []}},
+        {"staffing": {"planned_count": 1, "registered_count": 0, "missing_employees": ["other"]}},
+        {"change_requests": {"error": "unknown"}},
+        {"change_requests": {"pending": -1}},
+    ],
+)
+def test_unverified_remote_cannot_report_ready(change):
+    health = {
+        "ok": True,
+        "staffing": {"planned_count": 1, "registered_count": 1, "missing_employees": []},
+        "change_requests": {"pending": 0},
+        **change,
+    }
+    with (
+        patch("app.application.ops_closure_status.all_planned_duty_employee_ids", return_value=["e1"]),
+        patch("app.application.ops_closure_status._installed_employee_pack_ids", return_value={"e1"}),
+        patch("app.application.ops_closure_status._duty_employee_area_map", return_value={}),
+    ):
+        result = build_ops_closure_status(health)
+    assert result["remote_verified"] is False
+    assert result["deliverable"] is False
+    assert result["gap_count"] > 0
+    assert not any("可下达运维任务" in action for action in result["next_actions"])
+
+
+def test_complete_remote_and_local_evidence_reports_ready():
+    with (
+        patch("app.application.ops_closure_status.all_planned_duty_employee_ids", return_value=["e1"]),
+        patch("app.application.ops_closure_status._installed_employee_pack_ids", return_value={"e1"}),
+        patch("app.application.ops_closure_status._duty_employee_area_map", return_value={}),
+    ):
+        result = build_ops_closure_status({
+            "ok": True,
+            "staffing": {"planned_count": 1, "registered_count": 1, "missing_employees": []},
+            "change_requests": {"pending": 0},
+        })
+    assert result["remote_verified"] is True
+    assert result["deliverable"] is True
+    assert result["gap_count"] == 0
+    assert result["roster_rows"][0]["in_catalog"] is True
+
+
+@pytest.mark.asyncio
+async def test_staffing_close_gap_does_not_write_without_verified_source():
+    from unittest.mock import AsyncMock
+    from app.fastapi_routes.admin_control.operations import Operations
+
+    proxy = AsyncMock()
+    health = AsyncMock(return_value={"ok": False})
+    ops = Operations(
+        errors=MagicMock(), proxy=proxy, duty_health=health, gate=lambda _: None
+    )
+    with (
+        patch("app.application.ops_closure_status.all_planned_duty_employee_ids", return_value=["e1"]),
+        patch("app.application.ops_closure_status._installed_employee_pack_ids", return_value=set()),
+        patch("app.application.ops_closure_status._duty_employee_area_map", return_value={}),
+        patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new_callable=AsyncMock) as install,
+    ):
+        result = await ops.ops_staffing_close_gap(MagicMock(), {})
+    proxy.assert_not_awaited()
+    install.assert_not_awaited()
+    assert result["success"] is False
+    assert result["data"]["closed"] is False
+
+
+@pytest.mark.asyncio
+async def test_staffing_close_gap_rechecks_source_before_install_and_close():
+    from unittest.mock import AsyncMock
+    from app.fastapi_routes.admin_control.operations import Operations
+
+    before = {
+        "ok": True,
+        "staffing": {"planned_count": 1, "registered_count": 1, "missing_employees": []},
+        "change_requests": {"pending": 0},
+    }
+    proxy = AsyncMock()
+    health = AsyncMock(side_effect=[before, {"ok": False}, {"ok": False}])
+    ops = Operations(
+        errors=MagicMock(), proxy=proxy, duty_health=health, gate=lambda _: None
+    )
+    with (
+        patch("app.application.ops_closure_status.all_planned_duty_employee_ids", return_value=["e1"]),
+        patch("app.application.ops_closure_status._installed_employee_pack_ids", return_value=set()),
+        patch("app.application.ops_closure_status._duty_employee_area_map", return_value={}),
+        patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new_callable=AsyncMock) as install,
+    ):
+        result = await ops.ops_staffing_close_gap(MagicMock(), {})
+    proxy.assert_not_awaited()
+    install.assert_not_awaited()
+    assert result["success"] is False
+    assert result["data"]["closed"] is False

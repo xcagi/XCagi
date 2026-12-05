@@ -81,22 +81,14 @@ async def _deferred_heavy_startup(app: FastAPI) -> None:
         _init_employee_runtime_async,
         _init_mobile_relay_desktop_async,
         _init_neuro_ddd_async,
+        _start_desktop_schedulers,
     )
 
     await _init_neuro_ddd_async(app)
     await _init_employee_runtime_async(app)
     await _init_mobile_relay_desktop_async(app)
     mark_startup("deferred_heavy_ready")
-
-    from app.fastapi_app.node_role import passive_node_enabled
-
-    if not passive_node_enabled():
-        try:
-            from app.desktop_runtime.backup_scheduler import start_backup_scheduler
-
-            start_backup_scheduler()
-        except RECOVERABLE_ERRORS as exc:
-            logger.warning("⚠️ 桌面端定时备份调度器启动失败: %s", exc)
+    _start_desktop_schedulers()
 
 
 async def schedule_deferred_heavy_startup(app: FastAPI) -> None:

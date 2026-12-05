@@ -970,9 +970,9 @@ class TestOpsRoutesAdditional:
             ),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": [],
-                    "missing_local_employee_packs": [],
+                    "missing_local_employee_packs": [], "deliverable": True,
                 },
             ),
         ):
@@ -996,7 +996,7 @@ class TestOpsRoutesAdditional:
             ),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": ["e1"],
                     "missing_local_employee_packs": [],
                 },
@@ -1026,7 +1026,7 @@ class TestOpsRoutesAdditional:
             ),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": [],
                     "missing_local_employee_packs": ["e1"],
                 },
@@ -1056,7 +1056,7 @@ class TestOpsRoutesAdditional:
             ),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": [],
                     "missing_local_employee_packs": ["e1"],
                 },
@@ -1090,7 +1090,7 @@ class TestOpsRoutesAdditional:
             ),
             patch(
                 "app.application.ops_closure_status.build_ops_closure_status",
-                return_value={
+                return_value={"remote_verified": True,
                     "missing_remote_employees": ["e1"],
                     "missing_local_employee_packs": [],
                 },

@@ -324,14 +324,9 @@ def refund(
             order = _locked_order(db, alloc.sales_order_id)
             if order is None:
                 return {"success": False, "message": "销售订单不存在或不可访问"}
-        else:
-            query.update(
-                {ReceivableAllocation.amount: ReceivableAllocation.amount},
-                synchronize_session=False,
-            )
-        alloc = query.populate_existing().one()
-        if alloc.status == RECEIVABLE_STATUS_REFUNDED:
-            return _read_refund_replay(db, alloc)
+            alloc = query.populate_existing().one()
+            if alloc.status == RECEIVABLE_STATUS_REFUNDED:
+                return _read_refund_replay(db, alloc)
         from app.application.sales.payment_verification import (
             payment_receipt_journal,
             verified_sales_payment_total,
