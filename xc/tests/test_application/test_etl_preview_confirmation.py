@@ -194,7 +194,11 @@ def assert_unwritten(store, run_id, *, status="preview_ready"):
     return current
 
 
-@pytest.mark.parametrize("revision", [None, "", "0" * 64, "错" * 64, 123])
+@pytest.mark.parametrize(
+    "revision",
+    [None, "", "0" * 64, "错" * 64, 123],
+    ids=["absent", "empty", "wrong-digest", "non-ascii", "wrong-type"],
+)
 def test_missing_or_wrong_approval_does_not_write_or_claim_run(
     preview_store, monkeypatch, revision
 ):

@@ -14,15 +14,18 @@ CATALOG = FHD_ROOT / "config" / "business_contracts.json"
 STATUSES = {"PASS", "FAIL", "BLOCKED", "NOT RUN", "NOT APPLICABLE"}
 
 
-def _floor_requirements(path: Path | None = None) -> tuple[tuple[str, ...], dict[str, str]]:
+def _floor_requirements(
+    path: Path | None = None,
+) -> tuple[tuple[str, ...], dict[str, str], dict[str, list[str]]]:
     target = path or (FHD_ROOT / "config" / "business_contract_floor.json")
     data = json.loads(target.read_text(encoding="utf-8"))
     required = tuple(str(item) for item in data["required_scenarios"])
     tests = {str(key): str(value) for key, value in data["required_tests"].items()}
-    return required, tests
+    return required, tests, data.get("required_parameters", {})
 
 
-MINIMUM_REQUIRED, REQUIRED_TESTS = _floor_requirements()
+MINIMUM_REQUIRED, REQUIRED_TESTS, REQUIRED_PARAMETERS = _floor_requirements()
+PARAMETERS_BY_NODE = {REQUIRED_TESTS[key]: ids for key, ids in REQUIRED_PARAMETERS.items()}
 
 
 def load_catalog(path: Path | None = None) -> dict:
@@ -126,6 +129,9 @@ def floor_errors(floor: dict) -> list[str]:
     for scenario_id, node_id in tests.items():
         if REQUIRED_TESTS.get(str(scenario_id)) != node_id:
             errors.append(f"main still requires {scenario_id} {node_id}")
+    for scenario_id, ids in floor.get("required_parameters", {}).items():
+        for missing in sorted(set(ids).difference(REQUIRED_PARAMETERS.get(scenario_id, []))):
+            errors.append(f"main still requires {scenario_id} parameter {missing}")
     return errors
 
 
@@ -199,13 +205,13 @@ def attempts_for_nodes(paths: list[Path], node_ids: list[str]) -> list[dict]:
 def junit_attempts(paths: list[Path], node_id: str) -> list[dict]:
     """Collect attempts for a nodeid.
 
-    A parametrized test is reported by pytest as one case per parameter. When the
-    required nodeid names the whole test (no ``[...]``), every parameter instance
-    is collected and all of them must pass — a single passing parameter can never
-    stand in for the others.
+    A parameterized selector must account for each ID in the protected floor.
+    Keep all actual attempts, including re-runs, so earlier failures remain visible.
     """
     attempts: list[dict] = []
     param_prefix = node_id + "["
+    expected = {f"{node_id}[{param}]" for param in PARAMETERS_BY_NODE.get(node_id, ())}
+    observed: set[str] = set()
     for path in paths:
         root = ET.fromstring(path.read_bytes())
         for case in root.iter("testcase"):
@@ -215,6 +221,10 @@ def junit_attempts(paths: list[Path], node_id: str) -> list[dict]:
             if candidate != node_id and not candidate.startswith(param_prefix):
                 continue
             status, detail = _case_status(case)
+            if expected and candidate == node_id and status == "PASS":
+                continue
+            if candidate != node_id:
+                observed.add(candidate)
             attempts.append(
                 {
                     "n": len(attempts) + 1,
@@ -223,6 +233,15 @@ def junit_attempts(paths: list[Path], node_id: str) -> list[dict]:
                     "evidence_path": str(path),
                 }
             )
+    for missing in sorted(expected - observed):
+        attempts.append(
+            {
+                "n": len(attempts) + 1,
+                "status": "NOT RUN",
+                "failure": f"missing {missing}",
+                "evidence_path": "",
+            }
+        )
     return attempts
 
 
