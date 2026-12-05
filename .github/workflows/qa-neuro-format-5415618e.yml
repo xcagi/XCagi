@@ -1,0 +1,26 @@
+name: NeuroBus edited-source style on 5415618e
+on:
+  push:
+    branches: [qa/neuro-format-5415618e]
+    paths: [.github/workflows/qa-neuro-format-5415618e.yml]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5415618e6826759822b4e5a6dbbd581006fa6de3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run exact locked Ruff checks on edited Python source
+        working-directory: xc
+        run: |
+          uv sync --locked --python 3.12 --extra dev --extra server-api
+          uv run --no-sync ruff check app/application/neuro_learning.py app/infrastructure/neuro_learning.py app/neuro_bus/routing/learning_consumer.py tests/test_neuro_bus/test_replanning_experience.py
+          uv run --no-sync ruff format --check --diff app/application/neuro_learning.py app/infrastructure/neuro_learning.py app/neuro_bus/routing/learning_consumer.py tests/test_neuro_bus/test_replanning_experience.py
