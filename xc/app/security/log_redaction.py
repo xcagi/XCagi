@@ -51,12 +51,13 @@ def redact_log_text(text: str) -> str:
         return text
     out = text
     out = _redact_private_keys(out)
+    # A free-text match inside a JSON value can consume part of an escape.
+    out = _JSON_SECRET.sub(r'\1<redacted>"', out)
     out = _DB_URL.sub("<redacted-database-url>", out)
     out = _BEARER.sub(r"\1<redacted>", out)
     out = _JWT.sub("<redacted-jwt>", out)
     out = _AWS_KEY.sub("<redacted>", out)
     out = _SK_KEY.sub("<redacted>", out)
-    out = _JSON_SECRET.sub(r'\1<redacted>"', out)
     out = _API_KEY.sub(r"\1<redacted>", out)
     out = _COOKIE.sub(r"\1<redacted>", out)
     out = _EMAIL.sub("<redacted-email>", out)

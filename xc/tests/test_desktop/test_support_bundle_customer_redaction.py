@@ -73,7 +73,8 @@ def test_support_bundle_jsonl_preserves_records(tmp_path, monkeypatch, trusted_a
         {"sequence": 1, "password": "example", "message": 'note "A"'},
         {"sequence": 2, "token": 'example"part\\part\n示例', "message": "normal\\path"},
         {"sequence": 3, "details": {"client_secret": "", "public": True}},
-        {"sequence": 4, "message": "complete"},
+        {"sequence": 4, "database_url": 'postgresql://example.invalid/"archive"'},
+        {"sequence": 5, "message": "complete"},
     ]
     original = "".join(json.dumps(row) + "\n" for row in rows).encode()
     if source == "updater":
@@ -100,5 +101,6 @@ def test_support_bundle_jsonl_preserves_records(tmp_path, monkeypatch, trusted_a
         {**rows[0], "password": "<redacted>"},
         {**rows[1], "token": "<redacted>"},
         {**rows[2], "details": {"client_secret": "<redacted>", "public": True}},
-        rows[3],
+        {**rows[3], "database_url": "<redacted>"},
+        rows[4],
     ]
