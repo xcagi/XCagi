@@ -657,6 +657,7 @@ def test_get_and_list_historical_agent_run(
 ) -> None:
     get_agent_run_repository().clear()
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "0")
     actor = trusted_actor(user_id=17, role="admin")
     client = _client(actor=actor)
     source_output, source_reads = route_read_source(
@@ -697,12 +698,16 @@ def test_get_and_list_historical_agent_run(
     assert events_payload["data"][-1]["event_type"] == "run.observed"
     assert events_payload["data"][-1]["data"]["status"] == "completed"
     assert sum(event["event_type"] == "run.completed" for event in events_payload["data"]) == 1
-    assert [event["event_type"] for event in events_payload["data"][-3:]] == [
+    assert [event["event_type"] for event in events_payload["data"][-4:]] == [
         "run.completed",
         "run.state_changed",
+        "runtime.memory_writeback",
         "run.observed",
     ]
-    completion, audit, _ = events_payload["data"][-3:]
+    completion, audit, memory, _ = events_payload["data"][-4:]
+    assert memory["data"]["remembered"] is False
+    assert memory["data"]["reason"] == "memory_hooks_disabled"
+    assert memory["data"]["status"] == "completed"
     assert audit["data"]["from_status"] == "running"
     assert audit["data"]["to_status"] == "completed"
     assert audit["data"]["reason_event_id"] == completion["event_id"]
@@ -732,6 +737,7 @@ def test_get_and_list_historical_agent_run(
     assert "event: stream.closed" in stream_response.text
     assert (
         stream_response.text.index("event: run.completed\n")
+        < stream_response.text.index("event: runtime.memory_writeback\n")
         < stream_response.text.rindex("event: run.observed\n")
         < stream_response.text.index("event: stream.closed\n")
     )
