@@ -160,6 +160,9 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_dev/test_push_preflight.py
           tests/test_dev/test_regenerate_requirements_lock.py
+          tests/test_dev/test_version_sync.py
+          tests/test_dev/test_version_single_source.py
+          tests/release_gate/test_para_nightly_release.py
           tests/test_dev/test_release_inventory_contract.py
           tests/test_application/test_xiaox_account_configuration.py
           tests/test_application/test_xiaox_model_routing.py

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Sync VERSION.md into shared ANCHORS, including declared Dart parts.
 
-Default: read-only preview; --apply writes; --version overrides the product target.
+Preview any four-part target; --apply writes projections of the current VERSION.md.
 Exit codes: 0 synced, 1 pending preview changes, 2 configuration error, 3 I/O error.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +24,9 @@ from scripts.dev.verify_version_anchors import (
     PRODUCT_VERSION,
     TOOLCHAIN_VERSION,
     _canonical_version,
+)
+from scripts.dev.verify_version_anchors import (
+    derive_toolchain_version as _derive_toolchain_version,
 )
 
 
@@ -43,11 +49,17 @@ def _replace_version_in_text(text: str, pattern: str, new_version: str) -> tuple
     return new_text, changed
 
 
-def _derive_toolchain_version(product_version: str) -> str:
-    parts = product_version.split(".")
-    if len(parts) not in {3, 4} or any(not part.isdigit() for part in parts):
-        raise ValueError(f"无效产品版本：{product_version}")
-    return ".".join(parts[:3])
+def replace_file_bytes(path: Path, data: bytes) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode)
+    staged = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(staged.name)
+    try:
+        with staged:
+            staged.write(data)
+        temporary.chmod(mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def sync(
@@ -55,7 +67,7 @@ def sync(
     override_version: str | None = None,
     override_toolchain_version: str | None = None,
 ) -> int:
-    """Preview or write anchors; an explicit override supersedes VERSION.md."""
+    """Validate all projections before writing files for the checked-out product version."""
     try:
         canonical = _canonical_version()
         product_version = override_version or canonical
@@ -79,60 +91,69 @@ def sync(
     print(f"模式：{'--apply（真写）' if apply else 'dry-run（不写盘）'}")
     print("-" * 60)
 
-    changes: list[str] = []
+    originals: dict[Path, bytes] = {}
+    changes: dict[Path, str] = {}
     errors: list[str] = []
-    for rel_path, pattern, version_kind in ANCHORS:
-        full_path = REPO_ROOT / rel_path
-        if not full_path.is_file():
-            errors.append(f"{rel_path}: 文件不存在")
-            continue
-        try:
-            text = full_path.read_text(encoding="utf-8")
-            if full_path.suffix == ".dart" and not re.search(pattern, text):
-                for part in re.findall(r"part\s+'([^']+)'\s*;", text):
-                    part_path = full_path.parent / part
-                    part_text = part_path.read_text(encoding="utf-8")
-                    if re.search(pattern, part_text):
-                        full_path, text = part_path, part_text
-                        break
-        except OSError as e:
-            errors.append(f"{rel_path}: 读取失败 {e}")
-            continue
 
-        target = targets[version_kind]
+    def read(path: Path) -> str:
+        if path in changes:
+            return changes[path]
+        if path not in originals:
+            originals[path] = path.read_bytes()
+        return originals[path].decode("utf-8")
+
+    for rel_path, pattern, version_kind in ANCHORS:
+        path = REPO_ROOT / rel_path
+        try:
+            text = read(path)
+            if path.suffix == ".dart" and not re.search(pattern, text):
+                for part in re.findall(r"part\s+'([^']+)'\s*;", text):
+                    part_path = path.parent / part
+                    part_text = read(part_path)
+                    if re.search(pattern, part_text):
+                        path, text = part_path, part_text
+                        break
+        except (OSError, UnicodeError) as error:
+            errors.append(f"{rel_path}: {error}")
+            continue
         if not re.search(pattern, text):
             errors.append(f"{rel_path}: 版本 pattern 未匹配")
             continue
-        new_text, changed = _replace_version_in_text(text, pattern, target)
-        if not changed:
-            print(f"  ✓ {rel_path}: 已是 {target} ({version_kind})")
-            continue
-        changes.append(rel_path)
-        if apply:
-            try:
-                full_path.write_text(new_text, encoding="utf-8")
-                print(f"  ✏ {rel_path}: 已写入 {target} ({version_kind})")
-            except OSError as e:
-                errors.append(f"{rel_path}: 写入失败 {e}")
-        else:
-            print(f"  ! {rel_path}: 将改为 {target} ({version_kind})")
+        projected, changed = _replace_version_in_text(text, pattern, targets[version_kind])
+        if changed:
+            changes[path] = projected
+            print(f"  {path.relative_to(REPO_ROOT)} → {targets[version_kind]} ({version_kind})")
 
-    print("-" * 60)
     if errors:
-        print(f"错误（{len(errors)}）：")
-        for error in errors:
-            print(f"  - {error}", file=sys.stderr)
+        print("\n".join(errors), file=sys.stderr)
         return 3
-
     if not changes:
         print(f"✓ 所有 {len(ANCHORS)} 个锚点均已同步")
         return 0
+    if not apply:
+        print(f"{len(changes)} 个文件待同步")
+        return 1
 
-    if apply:
-        print(f"✓ 已同步 {len(changes)} 个文件")
-        return 0
-    print(f"! {len(changes)} 个文件待同步（dry-run，未写盘。加 --apply 真写。）")
-    return 1
+    written: list[Path] = []
+    try:
+        for path, text in changes.items():
+            if path.read_bytes() != originals[path]:
+                raise OSError(f"同步期间文件已变更：{path}")
+            replace_file_bytes(path, text.encode("utf-8"))
+            written.append(path)
+    except OSError as error:
+        print(f"同步失败：{error}", file=sys.stderr)
+        for path in reversed(written):
+            try:
+                if path.read_bytes() == changes[path].encode("utf-8"):
+                    replace_file_bytes(path, originals[path])
+                else:
+                    print(f"保留同步后外部修改：{path}", file=sys.stderr)
+            except OSError as rollback_error:
+                print(f"未能恢复 {path}：{rollback_error}", file=sys.stderr)
+        return 3
+    print(f"✓ 已同步 {len(written)} 个文件")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,11 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true", help="真写（默认 dry-run）")
     parser.add_argument(
         "--version",
-        help="指定版本号（默认从 VERSION.md 解析；慎用，可能造成与 SSOT 不一致）",
+        help="预览指定的四段产品版本；写入时必须与 VERSION.md 一致",
     )
     parser.add_argument(
         "--toolchain-version",
-        help="显式指定 npm/Flutter/Apple 三段版本；默认由产品版本前三段派生",
+        help="核对派生的三段工具链版本",
     )
     args = parser.parse_args(argv)
     return sync(

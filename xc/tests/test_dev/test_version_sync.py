@@ -60,8 +60,7 @@ class TestSyncDryRun:
         fake_anchors = [("pyproject.toml", r'version\s*=\s*"([\d.]+)"', "product")]
         monkeypatch.setattr(version_sync, "ANCHORS", fake_anchors)
         monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0")
-        monkeypatch.setattr(version_sync, "_toolchain_version", lambda: "10.0.0")
+        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0.0")
 
         code = version_sync.sync(apply=False)
         assert code == 1
@@ -70,13 +69,12 @@ class TestSyncDryRun:
     @pytest.mark.parametrize("apply", [False, True])
     def test_all_synced_returns_0(self, tmp_path, monkeypatch, apply):
         anchor_file = tmp_path / "pyproject.toml"
-        anchor_file.write_text('version = "10.0.0"\n', encoding="utf-8")
+        anchor_file.write_text('version = "10.0.0.0"\n', encoding="utf-8")
 
         fake_anchors = [("pyproject.toml", r'version\s*=\s*"([\d.]+)"', "product")]
         monkeypatch.setattr(version_sync, "ANCHORS", fake_anchors)
         monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0")
-        monkeypatch.setattr(version_sync, "_toolchain_version", lambda: "10.0.0")
+        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0.0")
 
         code = version_sync.sync(apply=apply)
         assert code == 0
@@ -90,12 +88,11 @@ class TestSyncApply:
         fake_anchors = [("pyproject.toml", r'version\s*=\s*"([\d.]+)"', "product")]
         monkeypatch.setattr(version_sync, "ANCHORS", fake_anchors)
         monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0")
-        monkeypatch.setattr(version_sync, "_toolchain_version", lambda: "10.0.0")
+        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0.0")
 
         code = version_sync.sync(apply=True)
         assert code == 0
-        assert anchor_file.read_text(encoding="utf-8") == 'version = "10.0.0"\n'
+        assert anchor_file.read_text(encoding="utf-8") == 'version = "10.0.0.0"\n'
 
     def test_apply_does_not_touch_python_version(self, tmp_path, monkeypatch):
         anchor_file = tmp_path / "pyproject.toml"
@@ -105,21 +102,19 @@ class TestSyncApply:
         fake_anchors = [("pyproject.toml", r'version\s*=\s*"([\d.]+)"', "product")]
         monkeypatch.setattr(version_sync, "ANCHORS", fake_anchors)
         monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0")
-        monkeypatch.setattr(version_sync, "_toolchain_version", lambda: "10.0.0")
+        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0.0")
 
         code = version_sync.sync(apply=True)
         assert code == 0
         content = anchor_file.read_text(encoding="utf-8")
-        assert 'version = "10.0.0"' in content
+        assert 'version = "10.0.0.0"' in content
         assert 'python_version = "3.11"' in content
 
     def test_apply_missing_file_returns_3(self, tmp_path, monkeypatch):
         fake_anchors = [("nonexistent.toml", r'version\s*=\s*"([\d.]+)"', "product")]
         monkeypatch.setattr(version_sync, "ANCHORS", fake_anchors)
         monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0")
-        monkeypatch.setattr(version_sync, "_toolchain_version", lambda: "10.0.0")
+        monkeypatch.setattr(version_sync, "_canonical_version", lambda: "10.0.0.0")
 
         code = version_sync.sync(apply=True)
         assert code == 3
@@ -148,8 +143,51 @@ def test_sync_updates_a_declared_dart_part(tmp_path, monkeypatch):
     monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
     anchors = [("mobile_api.dart", r"versionName\s*=\s*'([\d.]+)'", "product")]
     monkeypatch.setattr(version_sync, "ANCHORS", anchors)
+    monkeypatch.setattr(version_sync, "_canonical_version", lambda: "1.0.0.6")
     assert version_sync.sync(False, "1.0.0.6") == 1
     assert "1.0.0.5" in part.read_text()
     assert version_sync.sync(True, "1.0.0.6") == 0
     assert "1.0.0.6" in part.read_text()
     assert library.read_text() == "part 'config.part.dart';\n"
+
+
+@pytest.mark.parametrize("failure", ["missing_anchor", "write_error", "invalid_version"])
+def test_failed_sync_preserves_all_source_bytes(tmp_path, monkeypatch, failure):
+    first, second = tmp_path / "first", tmp_path / "second"
+    original = b"version=1.0.0.6\r\n"
+    first.write_bytes(original)
+    second.write_bytes(original if failure != "missing_anchor" else b"unknown\n")
+    second_before = second.read_bytes()
+    monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        version_sync,
+        "ANCHORS",
+        [(path.name, r"version=([\d.]+)", "product") for path in (first, second)],
+    )
+    version = "1.0.0" if failure == "invalid_version" else "1.0.0.7"
+    monkeypatch.setattr(version_sync, "_canonical_version", lambda: version)
+    if failure == "write_error":
+        replace = version_sync.replace_file_bytes
+
+        def fail_second(path, data):
+            if path == second:
+                raise OSError("simulated write failure")
+            replace(path, data)
+
+        monkeypatch.setattr(version_sync, "replace_file_bytes", fail_second)
+    assert version_sync.sync(apply=True) == (2 if failure == "invalid_version" else 3)
+    assert first.read_bytes() == original
+    assert second.read_bytes() == second_before
+
+
+def test_sync_preserves_line_endings_and_mode(tmp_path, monkeypatch):
+    path = tmp_path / "release-version"
+    path.write_bytes(b"1.0.0.6\r\ntrailer\n")
+    path.chmod(0o755)
+    release_pattern = next(pattern for name, pattern, _ in ANCHORS if name == "release/VERSION")
+    monkeypatch.setattr(version_sync, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(version_sync, "ANCHORS", [(path.name, release_pattern, "product")])
+    monkeypatch.setattr(version_sync, "_canonical_version", lambda: "1.0.0.7")
+    assert version_sync.sync(apply=True) == 0
+    assert path.read_bytes() == b"1.0.0.7\r\ntrailer\n"
+    assert path.stat().st_mode & 0o100

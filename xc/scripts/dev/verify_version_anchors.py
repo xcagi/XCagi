@@ -63,7 +63,7 @@ ANCHORS: list[tuple[str, str, str]] = [
     # 两侧打包脚本都不再是版本锚点：Mac 走 scripts/deploy/lib/version.sh、
     # Windows 走 scripts/package/product-version.ps1，均运行时从 xc/VERSION.md 解析；
     # 写死默认值即回归缺陷，由 product-lines 域的 script_version_scan 按 error 阻断。
-    ("release/VERSION", r"(?m)^([\d.]+)$", PRODUCT_VERSION),
+    ("release/VERSION", r"(?m)^([\d.]+)\r?$", PRODUCT_VERSION),
     (
         ".github/workflows/release-orchestrator.yml",
         r'product_version:[\s\S]*?default:\s*"([\d.]+)"',
@@ -90,12 +90,15 @@ def canonical_version() -> str:
     raise ValueError("could not parse stable product version from VERSION.md")
 
 
-def toolchain_version() -> str:
-    """Derive the compatibility version; the VERSION.md table row is a projection."""
-    parts = canonical_version().split(".")
-    if len(parts) != 4 or any(not part.isdecimal() for part in parts):
+def derive_toolchain_version(product_version: str) -> str:
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", product_version):
         raise ValueError("stable product version must have four numeric components")
-    return ".".join(parts[:3])
+    return product_version.rsplit(".", 1)[0]
+
+
+def toolchain_version() -> str:
+    """Derive the compatibility version from the stable product version."""
+    return derive_toolchain_version(canonical_version())
 
 
 # 兼容旧私有名；新代码请用 canonical_version / toolchain_version
