@@ -142,6 +142,8 @@ class EmployeeCronJob:
             "success_count": self.success_count,
             "failure_count": self.failure_count,
             "max_retries": self.max_retries,
+            "execution_retry_policy": "canonical_agent_run_only",
+            "admission_recheck_policy": "bounded_backoff",
             "retry_count": self.retry_count,
             "next_retry_at": next_retry,
             "pending_execution": dict(self.pending_execution),
@@ -215,6 +217,8 @@ def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
         job.hour, job.minute, job.timezone
     ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
+        job.next_retry_at = previous.next_retry_at
+        job.retry_count = previous.retry_count
 
 
 def _ensure_jobs_locked() -> None:
@@ -380,6 +384,11 @@ def start_employee_scheduler() -> dict[str, Any]:
             _started = False
             return get_employee_scheduler_status()
         _last_error = ""
+        # Cold start must recheck the latest elapsed slot against the SQL ledger.
+        # No unregistered scope can be admitted, and already admitted slots dedupe.
+        for job in _jobs.values():
+            if job.enabled:
+                job.next_retry_at = datetime.now(UTC)
         _stop_event.clear()
         _thread = threading.Thread(
             target=_scheduler_loop,

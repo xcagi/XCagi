@@ -210,3 +210,24 @@ def test_lock_failure_preserves_pending_and_executor(isolated, monkeypatch):
     assert not calls
     assert ledger.resume_action(action_id, approver="admin")["state"] == "executed"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("receipt", [None, {}, {"ok": "false"}, {"success": 1},
+                                    {"ok": True, "success": False}])
+def test_unverified_executor_receipt_never_completes_or_replays(isolated, receipt):
+    action_id = str(uuid4())
+    pending(action_id)
+    calls = []
+    row = ledger.resume_action(
+        action_id, approver="admin", executor=lambda _: calls.append(1) or receipt
+    )
+    assert row["state"] == "approved"
+    assert row["execution_status"] == "outcome_unknown"
+    assert row["outcome"]["reconciliation_required"] is True
+    with pytest.raises(ledger.ApprovalStateError):
+        ledger.resume_action(action_id, approver="admin", executor=lambda _: calls.append(2))
+    assert calls == [1]
+    verified = ledger.complete_action(
+        action_id, success=True, approver="admin", outcome={"ok": True}
+    )
+    assert verified["state"] == "executed"

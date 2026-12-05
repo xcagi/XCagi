@@ -426,7 +426,13 @@ def resume_action(
             }
         )
         outcome = raw_outcome if isinstance(raw_outcome, dict) else {"result": raw_outcome}
-        ok = bool(outcome.get("ok", outcome.get("success", True)))
+        flags = [outcome[key] for key in ("ok", "success") if key in outcome]
+        if not flags or any(type(flag) is not bool or flag is not flags[0] for flag in flags):
+            # An ambiguous receipt is not proof of either success or failure.
+            # Keep the original approval claimed; a verified callback may settle
+            # it, but neither the scheduler nor another approver may replay it.
+            return _record_unverified_outcome(action_id, approval_id, outcome)
+        ok = flags[0]
     except RECOVERABLE_ERRORS:
         logging.getLogger(__name__).exception("approved action execution failed")
         outcome = {"ok": False, "error": "action_execution_failed"}
@@ -438,6 +444,41 @@ def resume_action(
         approval_id=approval_id,
         outcome=outcome,
     )
+
+
+@_ledger_transaction()
+def _record_unverified_outcome(
+    action_id: str, approval_id: str, outcome: dict[str, Any]
+) -> dict[str, Any]:
+    latest = _latest(action_id)
+    if latest is None or str(latest.get("approval_id") or "") != approval_id:
+        raise ApprovalStateError("execution receipt does not belong to the approved workflow")
+    if latest.get("state") != "approved":
+        return latest
+    row = _append_ledger(
+        {
+            **latest,
+            "execution_status": "outcome_unknown",
+            "outcome": {
+                "ok": False,
+                "error": "executor_outcome_unverified",
+                "reconciliation_required": True,
+                "receipt": _safe_payload(outcome),
+            },
+        }
+    )
+    append_autonomy_audit(
+        {
+            "action_id": action_id,
+            "action": str(latest.get("action") or ""),
+            "risk_level": (latest.get("risk_decision") or {}).get("risk_level") or "BLOCKED",
+            "decision": "approved",
+            "outcome": "outcome_unknown",
+            "event_type": "action_outcome",
+            "source": "approval_resume",
+        }
+    )
+    return row
 
 
 @_ledger_transaction()
@@ -480,6 +521,7 @@ def complete_action(
         {
             **latest,
             "state": terminal_state,
+            "execution_status": terminal_state,
             "approver": actor,
             "approval_id": approval_id or str(latest.get("approval_id") or ""),
             "outcome": safe_outcome,

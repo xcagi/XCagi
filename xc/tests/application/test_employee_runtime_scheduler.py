@@ -833,3 +833,66 @@ def test_cron_different_due_dates_cannot_race_past_pending_predecessor(canonical
     assert any(result and result["execution_state"] == "waiting_approval" for result in results)
     with case.actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 2
+
+
+def test_automatic_cron_rechecks_unaccounted_slot(canonical_cron, monkeypatch):
+    from datetime import UTC, datetime
+
+    case = canonical_cron
+    first = case.invoke()["result"]
+    job = scheduler._jobs["daily-orchestrator"]
+    # The registered run is deliberately reported as older than the current slot.
+    from app.application.employee_runtime import scheduler_canonical
+
+    old = {**first, "scheduled_for": "2000-01-01T00:00:00+00:00"}
+    monkeypatch.setattr(scheduler_canonical, "read_occurrence", lambda *_: old)
+    calls = []
+
+    def admit(job, **kwargs):
+        calls.append(job.next_run_at)
+        if len(calls) == 1:
+            return False, {"execution_state": "unknown"}, "database unavailable"
+        return False, {**first, "scheduled_for": job.next_run_at.isoformat()}, ""
+
+    monkeypatch.setattr(scheduler, "_execute_job_task", admit)
+    failed = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert not failed["admission_complete"]
+    assert job.next_retry_at is not None and job.next_retry_at > datetime.now(UTC)
+    accepted = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert accepted["admission_complete"] and job.next_retry_at is None
+    assert calls[0] == calls[1] and calls[0] <= datetime.now(UTC)
+
+
+def test_cron_recovery_uses_elapsed_slot_not_future_slot(canonical_cron):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.employee_runtime.scheduler_execution import _latest_due_slot
+
+    job = scheduler._jobs["daily-orchestrator"]
+    now = datetime.now(UTC)
+    elapsed = _latest_due_slot(job, now)
+    assert elapsed <= now < elapsed + timedelta(days=1)
+
+
+def test_automatic_cron_waits_for_scheduled_dependency(canonical_cron, monkeypatch):
+    import copy
+
+    from app.application.employee_runtime import scheduler_canonical
+
+    case = canonical_cron
+    original = case.invoke()["result"]
+    job = scheduler._jobs["daily-orchestrator"]
+    dependency = copy.deepcopy(job)
+    dependency.job_id = dependency.employee_id = "prerequisite"
+    scheduler._jobs[dependency.job_id] = dependency
+    job.depends_on = [dependency.job_id]
+    old = {**original, "scheduled_for": "2000-01-01T00:00:00+00:00"}
+    monkeypatch.setattr(
+        scheduler_canonical,
+        "read_occurrence",
+        lambda item, *_: old if item.job_id == job.job_id else None,
+    )
+    with patch.object(scheduler, "_execute_job_task") as execute:
+        result = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    execute.assert_not_called()
+    assert not result["admission_complete"] and job.next_retry_at is not None
