@@ -140,6 +140,83 @@ describe('backend stop and rollback writer exclusion', () => {
     await rollback
   })
 
+  it('invalidates a pending port probe even after an explicit stop has completed', async () => {
+    const available = deferred<boolean>()
+    ports.available.mockReturnValueOnce(available.promise)
+    const starting = backend.startBackend()
+    expect(ports.available).toHaveBeenCalledOnce()
+
+    await backend.stopBackend()
+    available.resolve(true)
+    await starting
+    expect(ports.spawn).not.toHaveBeenCalled()
+
+    await backend.startBackend()
+    expect(ports.spawn).toHaveBeenCalledOnce()
+  })
+
+  it('invalidates a pending start across a completed failed migration preparation', async () => {
+    const available = deferred<boolean>()
+    ports.available.mockReturnValueOnce(available.promise)
+    const starting = backend.startBackend()
+    const rollback = await import('./rollback.js')
+    vi.mocked(rollback.prepareRollback).mockRejectedValueOnce(new Error('backup unavailable'))
+    await expect(backend.runBackendMigrationWithRollback('1.0.0.2')).rejects.toThrow('backup unavailable')
+
+    available.resolve(true)
+    await starting
+    expect(ports.spawn).not.toHaveBeenCalled()
+    await backend.startBackend()
+    expect(ports.spawn).toHaveBeenCalledOnce()
+  })
+
+  it('does not let stale child errors or exits clear or restart the replacement backend', async () => {
+    const { desktopRuntime } = await import('./runtime-state.js')
+    const { app } = await import('electron')
+    await backend.startBackend()
+    await backend.stopBackend()
+    const replacement = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(),
+      exitCode: null, signalCode: null, pid: 123, kill: vi.fn(),
+    })
+    ports.spawn.mockReturnValueOnce(replacement)
+    await backend.startBackend()
+    desktopRuntime.verifiedBackendProcess = desktopRuntime.backendProcess
+    await vi.advanceTimersByTimeAsync(10_000)
+    child.emit('error', new Error('late stop error'))
+    child.emit('exit', 1)
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(desktopRuntime.backendProcess).toBe(replacement)
+    expect(desktopRuntime.verifiedBackendProcess).toBe(replacement)
+    expect(desktopRuntime.restartCount).toBe(0)
+    expect(app.quit).not.toHaveBeenCalled()
+    expect(ports.spawn).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains an already spawned backend when a process operation emits error', async () => {
+    const { desktopRuntime } = await import('./runtime-state.js')
+    const { app } = await import('electron')
+    Object.assign(child, { pid: 123 })
+    await backend.startBackend()
+    desktopRuntime.verifiedBackendProcess = desktopRuntime.backendProcess
+    child.emit('error', new Error('kill denied'))
+    await backend.startBackend()
+    expect(desktopRuntime.backendProcess).toBe(child)
+    expect(desktopRuntime.verifiedBackendProcess).toBe(child)
+    expect(app.quit).not.toHaveBeenCalled()
+    expect(ports.spawn).toHaveBeenCalledOnce()
+  })
+
+  it('still clears the current owner and quits when a backend fails to spawn', async () => {
+    const { desktopRuntime } = await import('./runtime-state.js')
+    const { app } = await import('electron')
+    await backend.startBackend()
+    child.emit('error', new Error('ENOENT'))
+    expect(desktopRuntime.backendProcess).toBeNull()
+    expect(app.quit).toHaveBeenCalledOnce()
+  })
+
   it('keeps a scheduled full rollback stopped across queued and direct restarts', async () => {
     await backend.startBackend()
     await vi.advanceTimersByTimeAsync(10_000)
