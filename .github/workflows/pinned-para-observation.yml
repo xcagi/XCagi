@@ -1,0 +1,120 @@
+name: Read the terminal SQL lease after the recovery finalizer handles the original graph
+on:
+  push:
+    branches: [verification/para-worker-queue-020d1ca1]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 020d1ca14f931ef421f774def01bf1048766d985
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 020d1ca14f931ef421f774def01bf1048766d985
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          export PARA_AUDIT_OUTPUT="$RUNNER_TEMP/receipts/readback.json"
+          cat > tests/test_application/test_para_loopback_audit.py <<'PY'
+          import hashlib
+          import json
+          import os
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from urllib.parse import unquote
+          
+          from app.application.agent_orchestrator.verification_recovery import reverify_run
+          from app.application.codex_super_employee_service import CodexSuperEmployeeService
+          from app.application.super_employee import canonical
+          from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+          from tests.test_application.test_super_employee_canonical import core as core
+          from tests.test_application.test_super_employee_canonical_para import approve_queued
+          
+          
+          def test_authenticated_original_recovery(core, tmp_path, monkeypatch):
+              source = tmp_path / 'order-summary.txt'; source.write_text('local order 31\nqty 10\n')
+              peer_record = tmp_path / 'peer-receipt.json'
+              calls = []
+              class Peer(BaseHTTPRequestHandler):
+                  def log_message(self, *_):
+                      pass
+                  def reply(self, code, data):
+                      encoded=json.dumps(data).encode();self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(encoded)));self.end_headers();self.wfile.write(encoded)
+                  def do_GET(self):
+                      calls.append(('GET',self.path))
+                      if self.path=='/api/health': return self.reply(200,{'task_request_recovery_version':1})
+                      if self.path=='/api/devices': return self.reply(200,{'devices':[{'id':'device-0','name':'QA','status':'online','devTool':'codex','tools':[{'toolName':'codex','status':'idle'}]}]})
+                      if peer_record.is_file():
+                          row=json.loads(peer_record.read_text()); before=self.server.allow_readback
+                          if unquote(self.path)=='/api/tasks/by-request/'+row['request']['client_request_id'] and before: return self.reply(200,row)
+                          if self.path=='/api/tasks/task-original': return self.reply(200,{'task':row['task']})
+                      return self.reply(404,{'error':'request_not_found'})
+                  def do_POST(self):
+                      calls.append(('POST',self.path));assert self.path=='/api/tasks' and not peer_record.exists()
+                      body=json.loads(self.rfile.read(int(self.headers['Content-Length']))); key=body.pop('client_request_id');digest=hashlib.sha256(json.dumps(body,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                      actual=hashlib.sha256(source.read_bytes()).hexdigest()
+                      row={'task':{'id':'task-original','status':'completed','result':{'sha256':actual}},'subtask':{'id':'sub-original','task_id':'task-original','device_id':body['device_id']},'request':{'client_request_id':key,'payload_sha256':digest}}
+                      peer_record.write_text(json.dumps(row));self.close_connection=True
+              with ThreadingHTTPServer(('127.0.0.1',0),Peer) as httpd:
+                  httpd.allow_readback=False; thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
+                  try:
+                      monkeypatch.setenv('XCMAX_CODEX_SUPER_EMPLOYEE_PARA_API_URL',f'http://127.0.0.1:{httpd.server_port}');monkeypatch.setenv('XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE','para');monkeypatch.setenv('XCMAX_CODEX_SUPER_EMPLOYEE_PARA_TOKEN','local-fixture')
+                      def service(): return CodexSuperEmployeeService(storage_root=tmp_path/'outbox')
+                      monkeypatch.setattr(canonical,'external_service',lambda _:service());rid='local-approved-recovery';ctx=dict(core.context,request_id=rid,mode='code',force_cli_direct=False)
+                      admission=service().invoke(user_id=core.actor.user_id,message='计算本地订单摘要的 SHA256',context=ctx)
+                      assert admission['execution_state']=='waiting_approval' and calls==[]
+                      run=approve_queued(core,admission);assert calls.count(('POST','/api/tasks'))==1 and peer_record.is_file()
+                      raw=service()._messages.read_dispatch_request(core.actor.user_id,rid);assert raw['dispatch_receipt']['status']=='dispatch_unknown', raw['dispatch_receipt']
+                      httpd.allow_readback=True
+                      assert service().read_dispatch_receipt(user_id=core.actor.user_id+999,request_id=rid,task_id='') is None
+                      by_id=service().read_dispatch_receipt(user_id=core.actor.user_id,request_id=rid,task_id=''); assert by_id['dispatch']['task_id']=='task-original', by_id
+                      result=reverify_run(core.repo,run.run_id,runtime_context=ctx,require_stopped_queue=True)
+                      original=json.loads(peer_record.read_text());assert original['task']['result']['sha256']==hashlib.sha256(source.read_bytes()).hexdigest()
+                      assert calls.count(('POST','/api/tasks'))==1
+                      from app.application.agent_orchestrator import AgentOrchestrator
+                      from app.application.agent_orchestrator.resume_transaction import retry_and_enqueue
+                      from app.application.agent_orchestrator.verification_recovery import verification_can_finalize
+                      assert result.metadata['verification']['accepted'] is True
+                      assert result.tool_calls[0].output == run.tool_calls[0].output
+                      assert verification_can_finalize(result)
+                      queued=retry_and_enqueue(core.repo,run_id=result.run_id,principal_id=str(core.actor.user_id),runtime_context={})
+                      from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+                      from app.application.agent_orchestrator.task_execution_sql_repository import SQLAlchemyTaskExecutionRepository
+                      q=SQLAlchemyTaskExecutionRepository(session_factory=core.actor.factory);claim=q.claim('fixture-recovery-finalizer',run_id=queued.run_id,lease_seconds=60)
+                      assert claim is not None
+                      AgentTaskDispatcher(run_repository=core.repo,execution_repository=q)._execute_claim(claim,'fixture-recovery-finalizer')
+                      finished=core.repo.get(queued.run_id);leased=q.get(queued.run_id)
+                      print('FINAL_SQL_QUEUE',leased.state,leased.lease_owner,leased.execution_count,flush=True)
+                      assert leased.state=='completed' and not leased.lease_owner and leased.finished_at
+                      assert leased.execution_count==2
+                      assert finished.status=='completed', finished.error
+                      assert finished.tool_calls[0].output==run.tool_calls[0].output and len(finished.tool_calls)==finished.steps[0].attempt_count==1
+                      assert calls.count(('POST','/api/tasks'))==1
+                      public=service().invoke(user_id=core.actor.user_id,message='计算本地订单摘要的 SHA256',context=ctx)
+                      print('PUBLIC_ORIGINAL',json.dumps({k:public['dispatch'].get(k) for k in ('status','accepted','task_id','reconciliation_required')},ensure_ascii=False))
+                      assert public['success'] and public['dispatch']['task_id']=='task-original' and public['dispatch']['accepted'] is True and public['dispatch']['reconciliation_required'] is False
+                      assert calls.count(('POST','/api/tasks'))==1
+                      proof={'finished':finished.status,'queue_state':leased.state,'queue_dispatch_count':leased.execution_count,'admission':admission['execution_state'],'tool_calls':len(run.tool_calls),'run_status':run.status,'original_status':raw['dispatch_receipt']['status'],'recovered_status':by_id['dispatch']['status'],'task_id':by_id['dispatch']['task_id'],'completed_sha256':original['task']['result']['sha256'],'core_accepted':result.metadata['verification']['accepted'],'verification_code':result.metadata['verification']['steps'][0]['code'],'posts':1}
+                      Path(os.environ['PARA_AUDIT_OUTPUT']).write_text(json.dumps(proof,ensure_ascii=False,indent=2,default=str)+'\n')
+                  finally:
+                      httpd.shutdown();thread.join(timeout=5)
+          
+          PY
+          uv run --no-sync pytest -s -q tests/test_application/test_para_loopback_audit.py --junitxml="$RUNNER_TEMP/receipts/original.xml"
+          cat "$PARA_AUDIT_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
