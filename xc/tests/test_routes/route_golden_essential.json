@@ -425,6 +425,7 @@
   "/api/mods/runtime/{mod_id}",
   "/api/mods/runtime/{mod_id}/assets/{revision}/{relative_path}",
   "/api/mods/{mod_id}",
+  "/api/mods/{mod_id}/rollback",
   "/api/neuro/migration-smoke",
   "/api/neurobus/health",
   "/api/neurobus/stats",

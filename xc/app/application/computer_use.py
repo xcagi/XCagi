@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from app.desktop_automation.control_grounding import bind_text_target
 from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.utils.deployment import env_flag, is_desktop_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
@@ -209,11 +210,14 @@ class ComputerUseService:
             if not enabled:
                 return _failure("computer_use_disabled", "Computer Use 未在本机启用")
             if action == "computer_observe":
-                if set(params) - {"include_controls", "grounding_query"} or not isinstance(
-                    params.get("include_controls", False), bool
+                if (
+                    set(params) - {"include_controls", "grounding_query", "grounding_mode"}
+                    or not isinstance(params.get("include_controls", False), bool)
+                    or params.get("grounding_mode", "text") not in ("text", "visual")
+                    or (params.get("grounding_mode") == "visual" and "grounding_query" not in params)
                 ):
                     return _failure(
-                        "computer_params_invalid", "桌面观察仅接受 include_controls 和 grounding_query"
+                        "computer_params_invalid", "桌面观察参数无效；视觉定位需要目标描述"
                     )
                 if "grounding_query" in params:
                     from app.desktop_automation.control_grounding import validate_query
@@ -224,26 +228,7 @@ class ComputerUseService:
                     observation = self._desktop().observe(**params)
                     if not observation.get("success"):
                         return observation
-                    snapshot_id = uuid.uuid4().hex
-                    snapshot = {key: observation[key] for key in _OBSERVATION_FIELDS}
-                    controls = observation.get("native_controls")
-                    if controls and not controls["truncated"]:
-                        # Only bind action identifiers. Control labels and screen contents
-                        # belong to the observation, not the durable device fence.
-                        snapshot["window_handle"] = controls["window_handle"]
-                        snapshot["process_id"] = controls["process_id"]
-                        snapshot["button_ids"] = [
-                            item["automation_id"]
-                            for item in controls["controls"]
-                            if item["control_type"] == "Button"
-                            and item["enabled"]
-                            and item["automation_id"]
-                        ]
-                    self._write(
-                        self._path(owner, "observation", snapshot_id),
-                        {"created_at": time.time(), **snapshot},
-                    )
-                    return {**observation, "snapshot_id": snapshot_id, "expires_in_seconds": 120}
+                    return self._save_observation(owner, observation, params.get("grounding_query"))
             return self._execute(params, context, owner)
         except PermissionError:
             return _failure("computer_permission_denied", "Computer Use 的本机授权或任务审批未通过")
@@ -253,6 +238,32 @@ class ComputerUseService:
             return _failure("computer_params_invalid", "Computer Use 参数、来源配置或回执无效")
         except RECOVERABLE_ERRORS:
             return _failure("computer_unavailable", "Computer Use 依赖、身份服务或回执存储不可用")
+
+    def _save_observation(self, owner: str, observation: dict, query: str | None) -> dict:
+        snapshot_id = uuid.uuid4().hex
+        snapshot = {key: observation[key] for key in _OBSERVATION_FIELDS}
+        if query:
+            binding = bind_text_target(query, observation)
+            if binding is not None:
+                snapshot["text_target"] = binding
+        controls = observation.get("native_controls")
+        if controls and not controls["truncated"]:
+            # Only bind action identifiers. Control labels and screen contents
+            # belong to the observation, not the durable device fence.
+            snapshot["window_handle"] = controls["window_handle"]
+            snapshot["process_id"] = controls["process_id"]
+            snapshot["button_ids"] = [
+                item["automation_id"]
+                for item in controls["controls"]
+                if item["control_type"] == "Button"
+                and item["enabled"]
+                and item["automation_id"]
+            ]
+        self._write(
+            self._path(owner, "observation", snapshot_id),
+            {"created_at": time.time(), **snapshot},
+        )
+        return {**observation, "snapshot_id": snapshot_id, "expires_in_seconds": 120}
 
     def _control(self, action: str, params: dict[str, Any], owner: str) -> dict[str, Any]:
         request_id = params.get("request_id")
@@ -408,6 +419,26 @@ class ComputerUseService:
                     "输入执行中断，结果须核对，未自动重试",
                     uncertain=True,
                 )
+            # A replacement snapshot is evidence for a separately approved step. Issue it
+            # only at a known zero-input boundary while the original device lock is held.
+            fresh = result.pop("fresh_observation", None)
+            if (
+                fresh
+                and target == "desktop"
+                and result.get("code") == "stale_observation"
+                and result.get("executed") is False
+                and not result.get("may_have_executed")
+                and len(steps) == 1
+                and steps[0].get("action") == "click_text"
+                and not cancelled()
+            ):
+                saved = self._save_observation(owner, fresh, steps[0]["text"])
+                result["recovery"] = {
+                    "status": "new_approval_required",
+                    "snapshot_id": saved["snapshot_id"],
+                    "expires_in_seconds": saved["expires_in_seconds"],
+                    "data_url": fresh["data_url"],
+                }
             result = normalize_computer_effect(
                 {**result, "request_id": request_id, "run_id": context.get("run_id")}
             )
