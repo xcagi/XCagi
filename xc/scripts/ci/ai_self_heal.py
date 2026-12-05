@@ -940,6 +940,9 @@ def dispatch_issue_implementation(
     creation and implementation handoff must be two explicit API operations.
     """
 
+    if os.environ.get("GITHUB_REF_PROTECTED") == "false":
+        print("::notice::[heal] original incident retained; paid repair requires protected main")
+        return False
     repo = repo or os.environ.get("GITHUB_REPOSITORY", "")
     token = token or os.environ.get("GITHUB_TOKEN", "")
     match = re.fullmatch(

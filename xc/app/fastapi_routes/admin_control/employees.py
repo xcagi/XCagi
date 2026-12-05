@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
 from app.application.admin_control.protocols import ErrorPolicy
+
+
+logger = logging.getLogger(__name__)
 
 
 class LocalEmployees:
@@ -119,8 +123,12 @@ class LocalEmployees:
                         job_id, enabled=body["registration"],
                         runtime_context=_trusted_context(request, user_id, tenant_id),
                     )
-            except UnifiedTaskConflictError as exc:
-                return JSONResponse({"success": False, "message": str(exc)}, status_code=409)
+            except UnifiedTaskConflictError:
+                logger.info("Employee cron registration conflict", exc_info=True)
+                return JSONResponse(
+                    {"success": False, "message": "定时登记条件已变化，请重新读取任务与授权"},
+                    status_code=409,
+                )
         with owned_tenant_scope(tenant_id):
             result = run_employee_cron_job(
                 job_id,

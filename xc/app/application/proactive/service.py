@@ -118,15 +118,21 @@ class ProactiveService:
             tenant_id.strip().encode()
         ).hexdigest()
         self._senders = list(senders) if senders is not None else []
-        names = [getattr(sender, "__name__", "channel") for sender in self._senders]
-        self._channel_ids = list(channel_ids) if channel_ids is not None else names
-        if (
-            len(self._channel_ids) != len(self._senders)
-            or any(not isinstance(key, str) or not key.strip() for key in self._channel_ids)
-            or len(set(self._channel_ids)) != len(self._channel_ids)
-        ):
-            raise ValueError("主动提醒渠道需要唯一、稳定的 channel_ids")
         self._clock = clock
+        # Channel identity is independent of sender order. Ambiguous names must
+        # be explicitly configured as distinct IDs, never silently share receipts.
+        self._channels = list(channel_ids) if channel_ids is not None else [
+            str(getattr(sender, "proactive_channel_id", None) or getattr(sender, "__name__", "channel"))
+            for sender in self._senders
+        ]
+        if (
+            len(self._channels) != len(self._senders)
+            or any(not isinstance(name, str) or not name.strip() or ":" in name for name in self._channels)
+            or len(set(self._channels)) != len(self._channels)
+            or any(sender is in_app_sender and name != "in_app_sender"
+                   for name, sender in zip(self._channels, self._senders, strict=True))
+        ):
+            raise ValueError("主动提醒渠道需要唯一、稳定的 channel_ids；站内发送使用 in_app_sender")
 
     def publish(self, event: ProactiveEvent) -> dict[str, Any]:
         """Persist once per recipient scope, then retry only unfinished channels."""
@@ -148,9 +154,20 @@ class ProactiveService:
                     "CREATE TABLE IF NOT EXISTS deliveries (event_id TEXT, channel TEXT, status TEXT, PRIMARY KEY(event_id, channel))"
                 )
                 row = db.execute(
-                    "SELECT id, payload FROM events WHERE fingerprint=? AND at>? ORDER BY at DESC LIMIT 1",
-                    (key, self._clock() - DEDUPE_WINDOW_SECONDS),
+                    "SELECT fingerprint, payload FROM events WHERE id=?", (event.event_id,)
                 ).fetchone()
+                if row:
+                    saved = json.loads(row[1])
+                    incoming = event.as_dict()
+                    if row[0] != key or any(
+                        saved[field] != incoming[field] for field in ("kind", "title", "detail")
+                    ):
+                        raise ValueError("原通知事件编号已绑定其他内容或接收人")
+                else:
+                    row = db.execute(
+                        "SELECT fingerprint, payload FROM events WHERE fingerprint=? AND at>? ORDER BY at DESC LIMIT 1",
+                        (key, self._clock() - DEDUPE_WINDOW_SECONDS),
+                    ).fetchone()
                 deduped = row is not None
                 if row:
                     event = ProactiveEvent(**json.loads(row[1]), fingerprint=fingerprint)
@@ -168,15 +185,12 @@ class ProactiveService:
                 delivered: list[str] = []
                 skipped: list[str] = []
                 errors: list[str] = []
-                for identifier, sender in zip(self._channel_ids, self._senders, strict=True):
-                    name = getattr(sender, "__name__", "channel")
-                    channel = "v2:" + hashlib.sha256(identifier.encode()).hexdigest()
-                    if identifier == name:
-                        self._adopt_legacy_receipts(db, event.event_id, name, channel)
+                for name, sender in zip(self._channels, self._senders, strict=True):
+                    channel = f"v2:{name}"
                     previous = self._delivery_status(db, event.event_id, channel)
-                    if sender is in_app_sender and event.user_ids and previous is None:
-                        # New events record each recipient separately. Historical
-                        # aggregate receipts cannot safely be split or replayed.
+                    if sender is in_app_sender and event.user_ids and previous in {None, "skipped"}:
+                        # A historical skipped aggregate proves zero successful
+                        # socket sends. Delivered/failed/unknown aggregates stay fenced.
                         states = [
                             self._deliver_channel(
                                 db,
@@ -217,40 +231,6 @@ class ProactiveService:
                 }
 
     @staticmethod
-    def _adopt_legacy_receipts(
-        db: sqlite3.Connection, event_id: str, name: str, channel: str
-    ) -> None:
-        """Preserve old indexed aggregate and per-recipient receipts after reordering.
-
-        Ambiguous historical deliveries are held for reconciliation, not replayed.
-        """
-        legacy: dict[str, list[str]] = {}
-        for old, status in db.execute(
-            "SELECT channel, status FROM deliveries WHERE event_id=?", (event_id,)
-        ):
-            index, _, suffix = str(old).partition(":")
-            if not index.isdigit():
-                continue
-            if suffix == name:
-                target = channel
-            elif suffix.startswith(name + ":") and suffix[len(name) + 1 :].isdigit():
-                target = channel + suffix[len(name) :]
-            else:
-                continue
-            legacy.setdefault(target, []).append(str(status))
-        for target, states in legacy.items():
-            if len(states) == 1:
-                state = states[0]
-            elif "delivered" in states or "inflight" in states:
-                state = "inflight"
-            else:
-                state = "failed"
-            db.execute(
-                "INSERT OR IGNORE INTO deliveries VALUES (?, ?, ?)", (event_id, target, state)
-            )
-        db.commit()
-
-    @staticmethod
     def _delivery_status(
         db: sqlite3.Connection, event_id: str, channel: str
     ) -> str | None:
@@ -258,7 +238,30 @@ class ProactiveService:
             "SELECT status FROM deliveries WHERE event_id=? AND channel=?",
             (event_id, channel),
         ).fetchone()
-        return str(row[0]) if row else None
+        if row:
+            return str(row[0])
+        # Read old index-based receipts by their logical identity, not the
+        # position of today's sender list. Unknown delivery always fences replay.
+        suffix = channel.removeprefix("v2:")
+        name, separator, recipient = suffix.partition(":")
+        hashed = "v2:" + hashlib.sha256(name.encode()).hexdigest() + separator + recipient
+        older = db.execute(
+            "SELECT status FROM deliveries WHERE event_id=? AND channel=?", (event_id, hashed)
+        ).fetchone()
+        if older:
+            return str(older[0])
+        legacy = {
+            str(status)
+            for key, status in db.execute(
+                "SELECT channel, status FROM deliveries WHERE event_id=?", (event_id,)
+            )
+            if str(key).partition(":")[0].isdigit()
+            and str(key).partition(":")[2] == suffix
+        }
+        for state in ("inflight", "delivered", "failed", "skipped"):
+            if state in legacy:
+                return state
+        return None
 
     def _deliver_channel(
         self,
@@ -291,6 +294,60 @@ class ProactiveService:
             "INSERT OR REPLACE INTO deliveries VALUES (?, ?, ?)", (event_id, channel, status)
         )
         db.commit()
+
+    def claim_in_app(self, user_id: int) -> dict[str, Any] | None:
+        """Claim one previously queued notification in the authenticated WS host.
+
+        Producer processes use the same outbox and lock. Only recipient-specific
+        skipped/failed receipts are eligible; old aggregate/unknown receipts
+        remain fenced. A crashed claimant leaves an inflight receipt.
+        """
+        if type(user_id) is not int or user_id <= 0:
+            return None
+        path = self._root / "outbox.sqlite3"
+        if not path.is_file():
+            return None
+        channel = f"v2:in_app_sender:{user_id}"
+        with exclusive_file_lock(
+            self._root / ".publish.lock", blocking=True, timeout=5, reject_symlink=True
+        ):
+            with closing(sqlite3.connect(path)) as db:
+                hashed = "v2:" + hashlib.sha256(b"in_app_sender").hexdigest()
+                rows = db.execute(
+                    "SELECT id, payload FROM events WHERE EXISTS "
+                    "(SELECT 1 FROM json_each(events.payload, '$.user_ids') WHERE value=?) "
+                    "AND EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id=events.id "
+                    "AND (d.channel IN (?, ?, ?) OR d.channel LIKE ? OR d.channel LIKE ?) "
+                    "AND d.status IN ('skipped','failed')) ORDER BY at, rowid",
+                    (user_id, channel, hashed, f"{hashed}:{user_id}", f"%:in_app_sender:{user_id}", "%:in_app_sender"),
+                )
+                for event_id, raw in rows:
+                    aggregate = self._delivery_status(db, event_id, "v2:in_app_sender")
+                    state = self._delivery_status(db, event_id, channel)
+                    if aggregate not in {None, "skipped"}:
+                        continue
+                    if state not in {"skipped", "failed"} and not (
+                        aggregate == "skipped" and state is None
+                    ):
+                        continue
+                    self._record_delivery(db, event_id, channel, "inflight")
+                    payload = json.loads(raw)
+                    payload["user_ids"] = [user_id]
+                    return {"type": "proactive", **payload}
+        return None
+
+    def finish_in_app(self, event_id: str, user_id: int, *, delivered: bool) -> None:
+        """Only the original claim can be finalized; ambiguous socket I/O stays inflight."""
+        if not delivered:
+            return
+        path = self._root / "outbox.sqlite3"
+        channel = f"v2:in_app_sender:{user_id}"
+        with exclusive_file_lock(
+            self._root / ".publish.lock", blocking=True, timeout=5, reject_symlink=True
+        ):
+            with closing(sqlite3.connect(path)) as db:
+                if self._delivery_status(db, event_id, channel) == "inflight":
+                    self._record_delivery(db, event_id, channel, "delivered")
 
     def recent(self, limit: int = 20, *, user_id: int | None = None) -> list[dict[str, Any]]:
         """Read bounded records in this tenant; targeted rows require their recipient."""

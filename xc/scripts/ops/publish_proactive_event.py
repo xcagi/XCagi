@@ -45,7 +45,11 @@ def main() -> int:
         )
     )
     print(json.dumps(result, ensure_ascii=False))
-    return 0 if result.get("ok") else 1
+    if not result.get("ok"):
+        return 1
+    # Persistence/queued delivery is not a socket receipt. A watcher may
+    # report pending delivery separately rather than treating it as success.
+    return 2 if result.get("skipped") else 0
 
 
 if __name__ == "__main__":

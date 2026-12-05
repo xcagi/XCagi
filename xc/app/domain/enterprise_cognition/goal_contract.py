@@ -18,6 +18,7 @@ class GoalDefinition(BaseModel):
     direction: Literal["increase", "decrease"]
     target: Decimal = Field(allow_inf_nan=False)
     deadline: AwareDatetime | None = None
+    source_signal_id: str | None = Field(default=None, pattern=r"^erp-signal:[a-f0-9]{64}$")
     strategic_plan_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     strategic_feature_index: int | None = Field(default=None, ge=0, le=63)
 

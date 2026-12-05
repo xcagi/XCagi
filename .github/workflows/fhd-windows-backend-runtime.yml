@@ -92,6 +92,19 @@ jobs:
       - name: Install locked desktop dependencies
         working-directory: xc/desktop
         run: npm ci --no-audit --no-fund
+      - name: Verify desktop backend lifecycle before packaging
+        working-directory: xc/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm exec -- vitest run backend-process-rollback.test.ts backend-identity.test.ts backend-lifecycle.test.ts backend-process-stop-guard.test.ts --reporter=default --reporter=junit "--outputFile.junit=$env:RUNNER_TEMP/desktop-lifecycle.xml"
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop backend lifecycle regression failed' }
+      - name: Preserve desktop lifecycle test receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-lifecycle-junit-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-lifecycle.xml
+          if-no-files-found: warn
       - name: Build backend and execute frozen runtime probe
         id: build
         shell: pwsh

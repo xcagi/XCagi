@@ -427,7 +427,8 @@ def consume_entity_event(event, *, service=None) -> bool:
     token = set_request_active_mod_id(mod_id)
     request_token = set_current_http_request(None)
     try:
-        return (service or get_projection_service()).invalidate(
+        service = service or get_projection_service()
+        invalidated = service.invalidate(
             tenant_id=int(str(tenant)),
             mod_id=mod_id,
             entity_type=entity_type,
@@ -436,6 +437,20 @@ def consume_entity_event(event, *, service=None) -> bool:
             event_at=float(event.metadata.timestamp),
             source=definition.source,
         )
+        if (
+            invalidated
+            and event.event_type == "enterprise.entity_changed"
+            and entity_type == "order"
+            and not mod_id
+        ):
+            from app.application.enterprise_cognition.perception import notify_changed_receivable
+            from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+            try:
+                notify_changed_receivable(service, int(str(tenant)), entity_id)
+            except RECOVERABLE_ERRORS:
+                logger.info("Order signal unavailable for enterprise owner", exc_info=True)
+        return invalidated
     finally:
         reset_current_http_request(request_token)
         reset_request_active_mod_id(token)

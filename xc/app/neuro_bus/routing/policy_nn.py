@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.infrastructure.neuro_learning import ROUTING_ACTIONS, valid_features
 from app.neuro_bus.routing.policy_paths import resolve_policy_file
+from app.neuro_bus.routing.policy_release import ROLLOUT_RATIO, reviewed_release
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,11 @@ def _valid_lineage(scope: str, candidate: dict[str, Any]) -> bool:
         return True  # Frozen baseline artifacts have no training observations.
     if any(value is not None and not isinstance(value, list) for value in (training, evaluation)):
         return False
-    manifest = [*(training or []), *(evaluation or [])]
+    canary = candidate.get("canary_evaluation")
+    live = canary.get("source_manifest") if isinstance(canary, dict) else None
+    if live is not None and not isinstance(live, list):
+        return False
+    manifest = [*(training or []), *(evaluation or []), *(live or [])]
     if not manifest or any(
         not isinstance(row, dict) or not isinstance(row.get("event_id"), str) for row in manifest
     ):
@@ -522,14 +527,39 @@ def get_policy(
     if scope and purpose == "routing":
         from app.infrastructure.neuro_learning import get_learning_store
 
-        active = (get_learning_store().state(scope) if release is None else release).get(
-            "active_policy"
-        )
+        snapshot = get_learning_store().state(scope) if release is None else release
+        active = snapshot.get("active_policy")
         if active:
-            # Neither evaluation nor a caller-supplied active pointer is a release
-            # grant. No existing NN publication authority binds these SQL candidates.
-            logger.warning("learned routing policy release authorization is unavailable")
-            return None
+            stage = snapshot.get("mode")
+            if (
+                not isinstance(active, dict)
+                or stage not in ROLLOUT_RATIO
+                or active.get("stage") != stage
+                or isinstance(snapshot.get("canary_ratio"), bool)
+                or snapshot.get("canary_ratio") != ROLLOUT_RATIO[stage]
+                or (policy_version is not None and active.get("version") != policy_version)
+                or not reviewed_release(scope, active, stage)
+            ):
+                return None
+            # Old pins cannot replay a grant after this scope has rolled back.
+            live = snapshot if release is None else get_learning_store().state(scope)
+            current = live.get("active_policy") or {}
+            if (
+                current.get("version") != active.get("version")
+                or current.get("sha256") != active.get("sha256")
+                or current.get("stage") != live.get("mode")
+                or live.get("mode") not in ROLLOUT_RATIO
+                or isinstance(live.get("canary_ratio"), bool)
+                or live.get("canary_ratio") != ROLLOUT_RATIO[live["mode"]]
+                or (stage == "full" and live["mode"] != "full")
+                or not reviewed_release(scope, current, current.get("stage"))
+            ):
+                return None
+            try:
+                return load_learned_policy(scope, active)
+            except RECOVERABLE_ERRORS as exc:
+                logger.warning("reviewed routing artifact unavailable: %s", exc)
+                return None
     _policy = (
         load_active_policy()
         if policy_version is None and purpose == "routing" and scope is None

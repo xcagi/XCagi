@@ -195,20 +195,8 @@ const xcmaxMarketProxy = {
     }),
   selfMaintenanceRuntimeStatus: (limit = 80, signal?: AbortSignal) =>
     api.get(`${LOCAL_PREFIX}/ops/self-maintenance/status`, { limit }, { signal, timeoutMs: 20000 }),
-  selfMaintenanceGovernanceReview: async (payload: { note?: string } = {}) => {
-    try {
-      return await api.post(`${LOCAL_PREFIX}/ops/self-maintenance/governance-review`, payload)
-    } catch (e: unknown) {
-      const err = e as { status?: number }
-      if (err?.status === 404) {
-        return marketReq('ops/self-maintenance/governance-review', {
-          method: 'POST',
-          body: payload,
-        })
-      }
-      throw e
-    }
-  },
+  selfMaintenanceGovernanceReview: (payload: { note?: string } = {}) =>
+    api.post(`${LOCAL_PREFIX}/ops/self-maintenance/governance-review`, payload, { retry: false }),
   /** 市场总览业务指标（MODstore /api/admin/status）。 */
   adminMarketStatus: () =>
     marketReq<{ ok?: boolean; total_catalog_items?: number; total_users?: number }>('admin/status'),

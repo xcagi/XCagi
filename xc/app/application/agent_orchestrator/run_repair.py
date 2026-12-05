@@ -67,6 +67,12 @@ class RunRepair:
         *,
         runtime_context: dict[str, Any],
     ) -> bool:
+        from app.domain.employee.trigger_binding import event_repair_limits
+
+        tokens, steps, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+        if tokens or steps:
+            # Native execution owns these counters, including retries.
+            return False
         if self.requires_reconciliation(run, step):
             return False
         if not self.can_auto_execute(step):
@@ -393,9 +399,13 @@ class RunRepair:
             step.params
         )[1] in {"write_file", "run_pytest"}:
             return None
+        context = runtime_context if isinstance(runtime_context, dict) else {}
+        from app.domain.employee.trigger_binding import event_repair_limits
+
+        if (step.tool_id, step.action) == ("employee", "execute") and event_repair_limits(context)[2]:
+            return None
         if str(step.risk or "").lower() == "low" and bool(step.idempotent):
             return {"decision": "allow", "reason": "low-risk idempotent step", "risk": "low"}
-        context = runtime_context if isinstance(runtime_context, dict) else {}
         if str(context.get("chat_approval_mode") or "").strip() != "auto":
             return None
         from app.domain.autonomy.autonomy_guard import evaluate_risk

@@ -533,3 +533,37 @@ def test_grounded_recovery_requires_new_snapshot_request_and_approval(setup, mon
     adapter.result = {"executed": True, "verified": False, "success": False, "steps_completed": 1}
     assert service.invoke("computer_execute", params, context)["executed"] is True
     assert len(adapter.calls) == 2
+
+
+def test_recovery_snapshot_failure_does_not_strand_original_receipt(setup, monkeypatch):
+    service, adapter, params, context, run, _ = setup
+    observed = service.invoke("computer_observe", {}, context)
+    params.update(
+        target="desktop",
+        snapshot_id=observed["snapshot_id"],
+        steps=[{"action": "click_text", "text": "submit"}],
+    )
+    run.steps[0].params = copy.deepcopy(params)
+    adapter.result = {
+        "success": False,
+        "code": "stale_observation",
+        "status": "stale_observation",
+        "executed": False,
+        "verified": False,
+        "steps_completed": 0,
+        "fresh_observation": adapter.observe(),
+    }
+
+    def lost_snapshot(*_args):
+        raise OSError("disk full during fresh observation")
+
+    monkeypatch.setattr(service, "_save_observation", lost_snapshot)
+    result = service.invoke("computer_execute", params, context)
+    assert result["error_code"] == "stale_observation"
+    assert result["executed"] is False and not result.get("recovery")
+    replay = ComputerUseService(service.root).invoke(
+        "computer_result", {"request_id": params["request_id"]}, context
+    )
+    assert replay["receipt_state"] == "finished"
+    assert replay["error_code"] == "stale_observation"
+    assert len(adapter.calls) == 1

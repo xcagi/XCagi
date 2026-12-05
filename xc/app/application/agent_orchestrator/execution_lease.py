@@ -115,6 +115,15 @@ class DurableExecutionLeaseMixin:
                         invocation_deadline(time.monotonic() + max(0.0, deadline - time.time()))
                     )
                     check_invocation_deadline()
+                # All dispatch, direct resume and safe retry paths share this lease.
+                # Recheck the frozen event policy after acquisition, before tools run.
+                from app.application.employee_runtime.triggers import recheck_employee_event_admission
+
+                if not recheck_employee_event_admission(run):
+                    run.status = "blocked"
+                    run.error = "employee_event_admission_revoked"
+                    run.add_event("employee.trigger.blocked", "员工事件原授权或自治认证已失效")
+                    return
                 with observe_run_phase(run, "execution"):
                     self._execute_ready_steps(
                         run,

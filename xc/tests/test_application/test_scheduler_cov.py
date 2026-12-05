@@ -1207,3 +1207,91 @@ def test_scheduler_stops_before_dispatching_next_due_job(monkeypatch):
     monkeypatch.setattr(mod, "run_employee_cron_job", run)
     mod._scheduler_loop()
     assert dispatched == ["first"]
+
+def test_restart_recovers_today_without_inventing_previous_days():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    mod = _get_mod()
+    tz = ZoneInfo("UTC")
+    now = datetime(2026, 12, 6, 8, 16, tzinfo=tz)
+    job = mod.EmployeeCronJob("daily", "daily", "task", "daily", 8, 15, "UTC", True)
+    job.next_run_at = mod._next_daily_run(now, 8, 15)
+    mod._restore_today_due_slot(job, now)
+    assert job.next_run_at == datetime(2026, 12, 6, 8, 15, tzinfo=tz)
+
+
+def test_retry_deadline_does_not_replace_frozen_slot():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    mod = _get_mod()
+    slot = datetime(2026, 12, 6, 8, 15, tzinfo=ZoneInfo("UTC"))
+    job = mod.EmployeeCronJob("daily", "daily", "task", "daily", 8, 15, "UTC", True)
+    job.next_run_at = slot
+    job.next_retry_at = slot + timedelta(minutes=1)
+    assert mod._job_next_due(job) == job.next_retry_at
+    assert job.next_run_at == slot
+
+
+def test_refresh_failure_preserves_existing_job_mapping(monkeypatch):
+    mod = _get_mod()
+    job = mod.EmployeeCronJob("old", "old", "task", "daily", 8, 15, "UTC", True)
+    monkeypatch.setattr(mod, "_jobs", {"old": job})
+    monkeypatch.setattr(mod, "_configured_jobs", lambda: {})
+
+    def unavailable():
+        raise OSError("manifest unavailable")
+
+    monkeypatch.setattr(mod, "_discover_manifest_jobs", unavailable)
+    with pytest.raises(OSError):
+        mod.refresh_employee_scheduler_jobs()
+    assert mod._jobs == {"old": job}
+
+
+def test_manifest_global_cron_switch(monkeypatch, tmp_path):
+    mod = _get_mod()
+    monkeypatch.setattr("app.mod_sdk.product_plane.automatic_employee_runtime_enabled", lambda: True)
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "0")
+    monkeypatch.setattr(mod, "_employees_root", lambda: tmp_path)
+    folder = tmp_path / "worker"
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps({
+        "id": "worker",
+        "employee_config_v2": {"metadata": {"schedule": {"enabled": True, "hour": 8}}},
+    }), encoding="utf-8")
+    assert mod._discover_manifest_jobs() == {}
+
+
+def test_timed_out_stop_is_not_reported_as_started(monkeypatch):
+    mod = _get_mod()
+    thread = MagicMock(spec=threading.Thread)
+    thread.is_alive.return_value = True
+    stop = threading.Event()
+    stop.set()
+    job = mod.EmployeeCronJob("j", "j", "task", "daily", 8, 15, "UTC", True)
+    monkeypatch.setattr(mod, "_thread", thread)
+    monkeypatch.setattr(mod, "_stop_event", stop)
+    monkeypatch.setattr(mod, "_jobs", {"j": job})
+    monkeypatch.setattr(mod, "_started", False)
+    monkeypatch.setenv("XCAGI_EMPLOYEE_SCHEDULER", "1")
+    out = mod.start_employee_scheduler()
+    assert out["running"] is False
+    assert out["stopping"] is True
+    assert stop.is_set()
+
+
+def test_slot_receipt_requires_original_or_later_admitted_run():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.application.employee_runtime.scheduler_execution import _slot_admitted
+
+    slot = datetime(2026, 12, 6, 8, 15, tzinfo=ZoneInfo("UTC"))
+    assert not _slot_admitted({"result": {"success": False}}, slot)
+    assert not _slot_admitted({"result": {
+        "run_id": "previous", "scheduled_for": (slot - timedelta(days=1)).isoformat(),
+    }}, slot)
+    assert _slot_admitted({"result": {
+        "run_id": "original", "scheduled_for": slot.isoformat(), "execution_state": "queued",
+    }}, slot)
