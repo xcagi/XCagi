@@ -87,6 +87,26 @@ def _remember_queue_recovery(db: Any, execution: Any, target: str, now: str) -> 
     book.put("agent", tenant, execution.run_id, body)
 
 
+def _awaiting_employee_receipt(payload: dict, now: datetime) -> bool:
+    metadata = payload.get("metadata") or {}
+    request = metadata.get("task_request") or {}
+    if not (
+        metadata.get("admin_employee_key")
+        and metadata.get("non_retryable")
+        and isinstance(request, dict)
+        and (request.get("tool_id"), request.get("action")) == ("employee", "execute")
+    ):
+        return False
+    stored = (payload.get("final_output") or {}).get("admin_employee_receipt")
+    if isinstance(stored, dict):
+        # A delegated callback already returned. Its receipt reader owns exact
+        # child/authorization checks independently of the synchronous deadline.
+        child_id = metadata.get("admin_employee_child_run_id")
+        return bool(child_id and stored.get("agent_run_id") == child_id)
+    deadline = _parse_timestamp(metadata.get("admin_employee_receipt_deadline"))
+    return deadline is not None and now < deadline
+
+
 def _parked_xiaox_parent(payload: dict[str, Any], execution: Any) -> bool:
     """Recognize an unleased original parent waiting on its durable child ledger."""
     from app.application.agent_orchestrator.task_models import task_from_run
@@ -499,6 +519,7 @@ def reconcile_stale_running_runs(
     queue._ensure_schema()
 
     current = str(now or utc_now_iso())
+    current_time = _parse_timestamp(current) or datetime.now(UTC)
     desktop = _desktop_single_process()
     reconciled = 0
     # A former synchronous entry has no queue lease to reclaim. Only an expired
@@ -568,6 +589,10 @@ def reconcile_stale_running_runs(
                 continue
             payload = _load_payload(record.payload_json)
             metadata = payload.get("metadata") or {}
+            if execution is None and _awaiting_employee_receipt(payload, current_time):
+                # A second process can start while the original caller or child
+                # still owns its delivery. No background execution was published.
+                continue
             verification = metadata.get(JOB_KEY) or {}
             runtime = metadata.get("xiaox_runtime") or {}
             if (

@@ -1,0 +1,202 @@
+"""Windows UI Automation for the foreground window of the primary display."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from app.utils.operational_errors import BOUNDARY_ERRORS
+
+_MAX_ELEMENTS = 160
+_MAX_ID = 256
+_SCAN_SECONDS = 2.0
+_NAMED_ROLES = {"Button", "CheckBox", "RadioButton", "MenuItem", "TabItem", "Hyperlink"}
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+@dataclass
+class _Window:
+    handle: int
+    process_id: int
+    root: Any
+    size: tuple[int, int]
+    foreground: Callable[[], tuple[int, int]]
+    invoke_pattern: Callable[[Any, str], Any]
+
+    def current(self) -> bool:
+        return self.foreground() == (self.handle, self.process_id)
+
+
+@contextmanager
+def _window() -> Iterator[_Window]:
+    """Initialize COM on this worker; never enumerate the desktop root."""
+    pythoncom = importlib.import_module("pythoncom")
+    initialized = False
+    try:
+        try:
+            pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+            initialized = True
+        except pythoncom.com_error as exc:
+            if exc.hresult != -2147417850:  # RPC_E_CHANGED_MODE: use existing apartment.
+                raise
+        win32gui = importlib.import_module("win32gui")
+        win32process = importlib.import_module("win32process")
+        win32api = importlib.import_module("win32api")
+        uia = importlib.import_module("pywinauto.uia_element_info")
+        patterns = importlib.import_module("pywinauto.uia_defines")
+
+        def foreground() -> tuple[int, int]:
+            handle = win32gui.GetForegroundWindow()
+            if not handle or handle == win32gui.GetDesktopWindow():
+                return 0, 0
+            return handle, win32process.GetWindowThreadProcessId(handle)[1]
+
+        handle, pid = foreground()
+        if not pid or win32gui.GetClassName(handle) in _SHELL_CLASSES:
+            raise ValueError("no foreground application window")
+        root = uia.UIAElementInfo(handle)
+        if root.handle != handle or root.process_id != pid:
+            raise ValueError("foreground window changed")
+        size = (win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
+        yield _Window(handle, pid, root, size, foreground, patterns.get_elem_interface)
+    finally:
+        if initialized:
+            pythoncom.CoUninitialize()
+
+
+class _Incomplete(Exception):
+    """The traversal stopped before uniqueness could be established."""
+
+
+def _elements(window: _Window) -> Iterator[Any]:
+    # iter_children uses a UIA tree walker, so even very wide subtrees stay lazy.
+    stack = [iter((window.root,))]
+    visited = 0
+    deadline = time.monotonic() + _SCAN_SECONDS
+    while stack:
+        if time.monotonic() >= deadline:
+            raise _Incomplete
+        try:
+            node = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        visited += 1
+        if visited > _MAX_ELEMENTS:
+            raise _Incomplete
+        if node.process_id != window.process_id or node.element.CurrentIsPassword != 0:
+            continue
+        yield node
+        # Children of an edit may expose the current value as their accessible Name.
+        if node.control_type != "Edit":
+            stack.append(iter(node.iter_children()))
+
+
+def _bounds(node: Any, size: tuple[int, int]) -> list[int] | None:
+    if not node.visible:
+        return None
+    rect = node.rectangle
+    if 0 <= rect.left < rect.right <= size[0] and 0 <= rect.top < rect.bottom <= size[1]:
+        return [rect.left, rect.top, rect.right, rect.bottom]
+    return None
+
+
+def _usable_id(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= _MAX_ID
+        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
+    )
+
+
+def inspect_window_controls() -> dict[str, Any] | None:
+    """Return optional UIA control metadata; omit password subtrees and edit values."""
+    if sys.platform != "win32":
+        return None
+    try:
+        with _window() as window:
+            controls = []
+            truncated = False
+            try:
+                for node in _elements(window):
+                    bounds = _bounds(node, window.size)
+                    if bounds is None or node is window.root:
+                        continue
+                    role = node.control_type
+                    automation_id = node.automation_id or ""
+                    controls.append(
+                        {
+                            "control_type": role,
+                            "automation_id": automation_id if _usable_id(automation_id) else "",
+                            "name": (node.name or "")[:128] if role in _NAMED_ROLES else "",
+                            "enabled": bool(node.enabled),
+                            "bounds": bounds,
+                        }
+                    )
+            except _Incomplete:
+                truncated = True
+            if window.current():
+                return {
+                    "window_handle": window.handle,
+                    "process_id": window.process_id,
+                    "controls": controls,
+                    "truncated": truncated,
+                }
+    except BOUNDARY_ERRORS:
+        # Optional adapter boundary: an unavailable UIA provider leaves screenshot observation usable.
+        return None
+    return None
+
+
+def invoke_observed_button(
+    window_handle: int,
+    process_id: int,
+    automation_id: str,
+    *,
+    before_invoke: Callable[[], bool],
+) -> bool:
+    """Issue one native Invoke on a unique live button. The host owns approval and readback."""
+    if sys.platform != "win32" or not _usable_id(automation_id):
+        return False
+    attempted = False
+    try:
+        with _window() as window:
+            if (window_handle, process_id) != (window.handle, window.process_id):
+                return False
+            target = None
+            for node in _elements(window):
+                if (
+                    node is not window.root
+                    and node.control_type == "Button"
+                    and node.automation_id == automation_id
+                ):
+                    if target is not None:
+                        return False
+                    target = node
+            if target is None:
+                return False
+            pattern = window.invoke_pattern(target.element, "Invoke")
+            if (
+                target.process_id != process_id
+                or target.element.CurrentIsPassword != 0
+                or target.control_type != "Button"
+                or target.automation_id != automation_id
+                or not target.enabled
+                or _bounds(target, window.size) is None
+                or not before_invoke()
+                or not window.current()
+            ):
+                return False
+            attempted = True
+            pattern.Invoke()
+        return True
+    except BOUNDARY_ERRORS as exc:
+        if attempted:
+            raise RuntimeError("native invocation outcome is unknown") from exc
+        # Includes incomplete traversal, stale controls and unsupported patterns.
+        return False

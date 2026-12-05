@@ -12,6 +12,7 @@ from app.application.workflow.workflow_types import (
     PlanGraph,
     WorkflowNode,
     normalize_workflow_risk,
+    plan_to_dict,
 )
 
 
@@ -159,7 +160,7 @@ class UnifiedTaskPlanMixin:
             "approval": "required_before_first_tool",
             "evidence": "steps_tool_calls_events_artifacts",
         }
-        run.metadata["provided_plan"] = self._plan_snapshot(plan)
+        run.metadata["provided_plan"] = plan_to_dict(plan)
         run.add_event(
             "task.approval_required",
             f"任务 {step.node_id} 等待审批",
@@ -171,34 +172,6 @@ class UnifiedTaskPlanMixin:
             },
         )
         return cast("AgentRun", self._repo.save(run)) if persist else run
-
-    @staticmethod
-    def _plan_snapshot(plan: PlanGraph) -> dict[str, Any]:
-        return {
-            "plan_id": plan.plan_id,
-            "intent": plan.intent,
-            "todo_steps": list(plan.todo_steps or []),
-            "risk_level": plan.risk_level,
-            "metadata": copy.deepcopy(plan.metadata or {}),
-            "nodes": [
-                {
-                    "node_id": node.node_id,
-                    "tool_id": node.tool_id,
-                    "action": node.action,
-                    "params": copy.deepcopy(node.params or {}),
-                    "risk": node.risk,
-                    "idempotent": node.idempotent,
-                    "description": node.description,
-                    "depends_on": list(node.depends_on or []),
-                    "next": node.next,
-                    "branches": [
-                        {"target": branch.target, "condition": copy.deepcopy(branch.condition)}
-                        for branch in node.branches
-                    ],
-                }
-                for node in plan.nodes
-            ],
-        }
 
     @staticmethod
     def plan_from_snapshot(snapshot: dict[str, Any]) -> PlanGraph:

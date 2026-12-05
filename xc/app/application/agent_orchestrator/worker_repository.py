@@ -207,10 +207,14 @@ class ClaimedRunRepository:
             self._repository.save_in_session(db, run)
         return copy.deepcopy(run)
 
-    def save_if_unchanged(self, run, previous) -> bool:
+    def save_if_unchanged(self, run, previous, *, require_uncontrolled=False) -> bool:
         if previous.run_id != run.run_id:
             return False
         with self._claim_transaction(run.run_id) as db:
+            if require_uncontrolled:
+                return self._repository.save_if_unchanged_in_session(
+                    db, run, previous, require_uncontrolled=True
+                )
             return self._repository.save_if_unchanged_in_session(db, run, previous)
 
     def __getattr__(self, name):

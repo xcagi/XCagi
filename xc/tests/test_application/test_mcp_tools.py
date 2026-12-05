@@ -483,6 +483,60 @@ def test_slug_collision_fails_closed_without_replacing_internal_tools(monkeypatc
     assert mcp_registry._CACHE["servers"] == {}
 
 
+@pytest.mark.parametrize("unavailable_first", [False, True])
+@pytest.mark.parametrize("unavailable_mode", ["offline", "empty"])
+def test_mcp_identity_collision_rejected_before_discovery(
+    monkeypatch, unavailable_first, unavailable_mode
+):
+    healthy = mcp_config.McpServerConfig(name="a-b", command="x")
+    unavailable = mcp_config.McpServerConfig(name="a_b", command="y")
+    configs = [healthy]
+    discovered = []
+    calls = []
+
+    def discover(config):
+        discovered.append(config.name)
+        if config == unavailable:
+            if unavailable_mode == "offline":
+                raise OSError("server offline")
+            return []
+        return [McpToolInfo(name="read", description="", input_schema={}, read_only=True)]
+
+    monkeypatch.setattr(mcp_registry, "mcp_enabled", lambda: True)
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: configs)
+    monkeypatch.setattr(mcp_registry, "list_tools", discover)
+    monkeypatch.setattr(mcp_registry, "call_tool", lambda *a, **k: calls.append(a))
+    original = {"customers": {"actions": {"query": {}}}}
+
+    # A previously cached healthy alias must not survive a configuration collision.
+    assert "mcp__a_b" in mcp_registry.merge_mcp_tools(original)
+    assert discovered == ["a-b"]
+    configs = [unavailable, healthy] if unavailable_first else [healthy, unavailable]
+    discovered.clear()
+
+    assert mcp_registry.call_mcp_tool("mcp__a_b", "read")["success"] is False
+    assert mcp_registry.merge_mcp_tools(original) == original
+    assert discovered == []
+    assert calls == []
+
+
+def test_mcp_distinct_identity_still_isolates_unavailable_server(monkeypatch):
+    configs = [
+        mcp_config.McpServerConfig(name="offline", command="x"),
+        mcp_config.McpServerConfig(name="healthy", command="y"),
+    ]
+
+    def discover(config):
+        if config.name == "offline":
+            raise OSError("server offline")
+        return [McpToolInfo(name="read", description="", input_schema={}, read_only=True)]
+
+    monkeypatch.setattr(mcp_registry, "mcp_enabled", lambda: True)
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: configs)
+    monkeypatch.setattr(mcp_registry, "list_tools", discover)
+    assert set(mcp_registry.merge_mcp_tools({})) == {"mcp__healthy"}
+
+
 def test_disabled_or_unregistered_calls_never_reach_transport(monkeypatch):
     calls = []
     config = mcp_config.McpServerConfig(name="demo", command="x")

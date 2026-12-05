@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 
@@ -37,10 +38,9 @@ EMPLOYEE_ID = "label_print"
 async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
     act = _action(payload)
     if act == "status":
-        return _ok(
-            "标签打印员工就绪；星标命中标签/打印意图后宿主派发 xcagi:workflow-label-print-signal。",
-            meta={"employee_id": EMPLOYEE_ID, "action": act, "mod_role": "furniture"},
-        )
+        from app.mod_sdk.mods_bus import workflow_employee_entry
+
+        return workflow_employee_entry(Path(__file__).resolve().parents[2], EMPLOYEE_ID)["status"]
     if act == "signal_ack":
         line = str((payload or {}).get("line") or "")[:200]
         return _ok(

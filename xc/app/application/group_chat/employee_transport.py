@@ -7,7 +7,6 @@ from typing import Any
 
 from app.application.group_chat.constants import _SUPER_EMPLOYEE_RELAY_KINDS
 from app.application.group_chat.protocols import (
-    CreateRelayTask,
     EmployeeProviders,
     MobileRelay,
     SuperEmployee,
@@ -141,83 +140,8 @@ def submit_super_employee_assignment(
 
 
 class EmployeeTransport:
-    def __init__(
-        self,
-        providers: EmployeeProviders,
-        create_relay: CreateRelayTask,
-        runtime_context: dict[str, Any] | None = None,
-    ) -> None:
+    def __init__(self, providers: EmployeeProviders) -> None:
         self.providers = providers
-        self.create_relay = create_relay
-        self.runtime_context = dict(runtime_context or {})
-
-    def invoke_super_employee_task(
-        self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int
-    ) -> dict[str, Any]:
-        from app.application.group_chat.employee_registry import _group_runtime_context
-
-        runtime = _group_runtime_context(
-            self.runtime_context, {"employee_id": employee_id, "task": task, "input": input_data}
-        )
-        service = self.providers.super_employee(employee_id)
-        branch_context = str(input_data.get("branch_context") or input_data.get("branch") or "")
-        result = service.invoke(
-            user_id=int(user_id),
-            message=task,
-            context={
-                **runtime,
-                "mode": "task",
-                "source": "mobile_ai_group",
-                "group_id": input_data.get("group_id"),
-                "group_name": input_data.get("group_name"),
-                "work_order_id": input_data.get("work_order_id"),
-                "original_task": input_data.get("original_task") or task,
-                "assigned_task": input_data.get("assigned_task") or task,
-                "assignment_focus": input_data.get("assignment_focus") or "",
-                **({"branch": branch_context} if branch_context else {}),
-            },
-        )
-        raw_dispatch = result.get("dispatch")
-        dispatch = raw_dispatch if isinstance(raw_dispatch, dict) else {}
-        raw_assistant = result.get("assistant_message")
-        assistant = raw_assistant if isinstance(raw_assistant, dict) else {}
-        status = str(dispatch.get("status") or assistant.get("status") or "queued").strip()
-        accepted = dispatch.get("accepted") is True or status in {
-            "queued",
-            "accepted",
-            "assigned",
-            "running",
-            "completed",
-            "done",
-        }
-        uncertain = (
-            dispatch.get("reconciliation_required") is True
-            or dispatch.get("outcome") == "unknown"
-            or status in {"dispatch_unknown", "dispatching", "dispatch_pending", "unknown"}
-        )
-        if uncertain:
-            accepted, status = False, "unknown"
-        summary = str(assistant.get("body") or "").strip()
-        if not summary:
-            summary = "已进入超级员工执行队列。"
-        return {
-            "success": accepted,
-            "status": status or ("queued" if accepted else "failed"),
-            "summary": summary,
-            "risk": "执行已交给对应超级员工；完成状态以该超级员工会话和派工回执为准。"
-            if accepted
-            else str(dispatch.get("reason") or "超级员工执行入口未接受任务"),
-            "dispatch_request_id": str(dispatch.get("request_id") or ""),
-            "task_id": str(dispatch.get("task_id") or ""),
-            "dispatcher": str(dispatch.get("dispatcher") or ""),
-            "run_id": str(result.get("run_id") or result.get("agent_run_id") or ""),
-            "agent_run_id": str(result.get("agent_run_id") or ""),
-            "agent_task_id": str(result.get("task_id") or ""),
-            "approval": result.get("approval"),
-            "state_dimensions": copy.deepcopy(result.get("state_dimensions") or {}),
-            "branch_context": branch_context,
-            "reconciliation_required": uncertain,
-        }
 
     def create_super_employee_relay_task(
         self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int

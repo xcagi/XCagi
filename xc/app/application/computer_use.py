@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -197,7 +198,8 @@ class ComputerUseService:
                     "desktop_mode": is_desktop_mode(),
                     "dependencies": {
                         name: importlib.util.find_spec(name) is not None
-                        for name in ("pyautogui", "pyperclip", "playwright")
+                        for name in ("pyautogui", "pyperclip", "playwright", "pywinauto")
+                        if name != "pywinauto" or sys.platform == "win32"
                     },
                     "runtime_verified": False,
                     "message": "依赖存在不代表录屏权限、输入权限或浏览器启动已经通过",
@@ -207,20 +209,35 @@ class ComputerUseService:
             if not enabled:
                 return _failure("computer_use_disabled", "Computer Use 未在本机启用")
             if action == "computer_observe":
-                if params:
-                    return _failure("computer_params_invalid", "桌面观察不接受执行参数")
+                if set(params) - {"include_controls"} or not isinstance(
+                    params.get("include_controls", False), bool
+                ):
+                    return _failure(
+                        "computer_params_invalid", "桌面观察仅接受布尔值 include_controls"
+                    )
                 self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with FileLock(str(self.root / "device.lock"), timeout=0):
-                    observation = self._desktop().observe()
+                    observation = self._desktop().observe(**params)
                     if not observation.get("success"):
                         return observation
                     snapshot_id = uuid.uuid4().hex
+                    snapshot = {key: observation[key] for key in _OBSERVATION_FIELDS}
+                    controls = observation.get("native_controls")
+                    if controls and not controls["truncated"]:
+                        # Only bind action identifiers. Control labels and screen contents
+                        # belong to the observation, not the durable device fence.
+                        snapshot["window_handle"] = controls["window_handle"]
+                        snapshot["process_id"] = controls["process_id"]
+                        snapshot["button_ids"] = [
+                            item["automation_id"]
+                            for item in controls["controls"]
+                            if item["control_type"] == "Button"
+                            and item["enabled"]
+                            and item["automation_id"]
+                        ]
                     self._write(
                         self._path(owner, "observation", snapshot_id),
-                        {
-                            "created_at": time.time(),
-                            **{key: observation[key] for key in _OBSERVATION_FIELDS},
-                        },
+                        {"created_at": time.time(), **snapshot},
                     )
                     return {**observation, "snapshot_id": snapshot_id, "expires_in_seconds": 120}
             return self._execute(params, context, owner)

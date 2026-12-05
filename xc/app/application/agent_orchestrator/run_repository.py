@@ -24,6 +24,7 @@ from app.application.agent_orchestrator.task_models import (
     TaskControlAction,
     TaskControlCommand,
     TaskControlStatus,
+    control_stops_execution,
     mod_id_of_run,
     task_from_run,
     tenant_id_of_run,
@@ -41,7 +42,9 @@ class AgentRunRepository(Protocol):
 
     def save(self, run: AgentRun) -> AgentRun: ...
 
-    def save_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool: ...
+    def save_if_unchanged(
+        self, run: AgentRun, previous: AgentRun, *, require_uncontrolled: bool = False
+    ) -> bool: ...
 
     def commit_plan_revision(
         self,
@@ -160,17 +163,30 @@ class InMemoryAgentRunRepository:
                 return self._save(run), True
             return self._publish_queued(run, queue, previous=None), True
 
-    def _publish_queued(self, run: AgentRun, queue: Any, *, previous: AgentRun | None) -> AgentRun:
+    def _publish_queued(
+        self,
+        run: AgentRun,
+        queue: Any,
+        *,
+        previous: AgentRun | None,
+        retry: bool = False,
+        consume_approval: Callable[[], None] | None = None,
+    ) -> AgentRun:
         # The caller holds the queue lock before the run lock, matching queue expiry.
         key = self._task_key(tenant_id_of_run(run), run.user_id, task_id_of_run(run))
         task = copy.deepcopy(self._tasks.get(key))
-        with queue.staged_execution(run, initial=previous is None):
+        with queue.staged_execution(run, initial=previous is None, retry=retry):
             try:
-                return self._save(
+                saved = self._save(
                     run,
-                    allow_planning_replacement=previous is not None,
+                    allow_safe_retry=retry,
+                    allow_planning_replacement=previous is not None and not retry,
                     require_requested_status=previous is not None,
                 )
+                if consume_approval is not None:
+                    # Both stores remain locked until the one-use receipt is committed.
+                    consume_approval()
+                return saved
             except BaseException:
                 if previous is None:
                     self._runs.pop(run.run_id, None)
@@ -185,15 +201,20 @@ class InMemoryAgentRunRepository:
     def save(self, run: AgentRun) -> AgentRun:
         return self._save(run)
 
-    def save_retry_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
+    def save_retry_if_unchanged(
+        self, run: AgentRun, previous: AgentRun, *, queue: Any = None
+    ) -> bool:
         from app.application.agent_orchestrator.run_lifecycle import validate_safe_retry_update
 
-        with self._lock:
+        with queue._lock if queue is not None else nullcontext(), self._lock:
             current = self._runs.get(previous.run_id)
             if current is None or current.to_dict() != previous.to_dict():
                 return False
             validate_safe_retry_update(run, current)
-            self._save(run, allow_safe_retry=True)
+            if queue is None:
+                self._save(run, allow_safe_retry=True)
+            else:
+                self._publish_queued(run, queue, previous=current, retry=True)
             return True
 
     def _save(
@@ -254,9 +275,29 @@ class InMemoryAgentRunRepository:
         return self._save_if_unchanged(run, previous)
 
     def save_control_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
-        from app.application.agent_orchestrator.run_sql_repository import valid_control_update
+        from app.application.agent_orchestrator.run_state_dimensions import (
+            control_command_matches,
+            valid_control_update,
+        )
 
-        return valid_control_update(run, previous) and self._save_if_unchanged(run, previous)
+        if not valid_control_update(run, previous):
+            return False
+        if run.status != "paused":
+            return self._save_if_unchanged(run, previous)
+
+        from app.application.agent_orchestrator.worker_repository import execution_queue_for_runs
+
+        queue = execution_queue_for_runs(self)
+        with queue._lock if queue is not None else nullcontext(), self._lock:
+            command = self.latest_task_control(run.run_id)
+            if not control_command_matches(run, previous, command):
+                return False
+            saved = self._save_if_unchanged(run, previous, queue=queue)
+            if saved and command is not None and command.status == "requested":
+                command.status = "applied"
+                command.applied_at = utc_now_iso()
+                self._commands[command.command_id] = command
+            return saved
 
     def save_stream_tool_audit_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
         from app.application.agent_orchestrator.run_sql_repository import (
@@ -274,6 +315,7 @@ class InMemoryAgentRunRepository:
         *,
         queue: Any = None,
         resume_command: TaskControlCommand | None = None,
+        require_uncontrolled: bool = False,
     ) -> bool:
         with queue._lock if queue is not None else nullcontext(), self._lock:
             current = self._runs.get(previous.run_id)
@@ -283,6 +325,15 @@ class InMemoryAgentRunRepository:
                 or current.to_dict() != previous.to_dict()
             ):
                 return False
+            if require_uncontrolled:
+                command = self.latest_task_control(run.run_id)
+                if control_stops_execution(command):
+                    return False
+            if run is previous and run.status == "paused":
+                if queue is not None:
+                    with queue.staged_execution(run, initial=False):
+                        pass
+                return True
             if resume_command is not None:
                 current_command = self.latest_task_control(run.run_id)
                 if (
@@ -317,8 +368,15 @@ class InMemoryAgentRunRepository:
         *,
         queue: Any = None,
         resume_command: TaskControlCommand | None = None,
+        require_uncontrolled: bool = False,
     ) -> bool:
-        return self._save_if_unchanged(run, previous, queue=queue, resume_command=resume_command)
+        return self._save_if_unchanged(
+            run,
+            previous,
+            queue=queue,
+            resume_command=resume_command,
+            require_uncontrolled=require_uncontrolled,
+        )
 
     def commit_plan_revision(
         self,

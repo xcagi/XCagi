@@ -224,7 +224,7 @@ class EmployeeExecution:
             return receipt
         from app.application.employee_runtime.run_ledger import expire_employee_approvals
 
-        expire_employee_approvals(tenant_id=tenant_id, timeout_seconds=86400)
+        expire_employee_approvals(tenant_id=tenant_id, employee_id=pid)
         return {
             "success": True,
             "data": list_employee_run_logs(pid, tenant_id=tenant_id, limit=limit),
@@ -237,7 +237,10 @@ class EmployeeExecution:
         run_id: int,
         body: dict[str, Any] = Body(default_factory=dict),
     ):
-        from app.application.employee_runtime.run_ledger import decide_employee_run_log
+        from app.application.employee_runtime.run_ledger import (
+            EmployeeRunNotFound,
+            decide_employee_run_log,
+        )
         from app.domain.app_pure.auth_permission_resolver import require_allowed
 
         principal = self._identity(request)
@@ -256,11 +259,61 @@ class EmployeeExecution:
         decision = str(body.get("decision") or "")
         try:
             actor = str(int(getattr(user, "id", 0) or 0))
-            decide_employee_run_log(
-                int(run_id), tenant_id=tenant_id, decision=decision, actor=actor
+            admission = await run_in_threadpool(
+                decide_employee_run_log,
+                int(run_id),
+                tenant_id=tenant_id,
+                decision=decision,
+                actor=actor,
+                employee_id=employee_id,
+                original_key=_request_key(body, request),
+            )
+            if admission:
+                from app.application.admin_control.employee_run import read_employee_receipt
+                from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+                from app.infrastructure.tenant_scope import tenant_scope
+
+                context = _trusted_context(request, int(actor), tenant_id)
+                try:
+                    with tenant_scope(tenant_id):
+                        receipt = await run_in_threadpool(
+                            read_employee_receipt,
+                            employee_id,
+                            admission["request_key"],
+                            context,
+                            employee_log_id=run_id,
+                            admission=admission,
+                        )
+                except UnifiedTaskConflictError:
+                    receipt = None
+                if receipt is None:
+                    raise ValueError("无法核对原任务回执")
+                return JSONResponse(
+                    {
+                        "success": False,
+                        "run_id": run_id,
+                        "decision_scope": "agent_run",
+                        "agent_run_id": receipt["run_id"],
+                        "task_id": receipt["task_id"],
+                        "execution_state": receipt["execution_state"],
+                        "run_url": f"/api/agent/runs/{receipt['run_id']}",
+                        "approval_workspace_url": "/api/approval/requests",
+                        "message": "请在审批工作台核对原任务并提交决定。",
+                    },
+                    status_code=409,
+                )
+        except EmployeeRunNotFound:
+            return JSONResponse(
+                {"success": False, "message": "员工执行记录不存在"}, status_code=404
             )
         except ValueError:
             return JSONResponse(
                 {"success": False, "message": "审批决定无效或任务状态已变化"}, status_code=409
             )
-        return {"success": True, "run_id": int(run_id), "decision": decision}
+        return {
+            "success": True,
+            "run_id": int(run_id),
+            "decision": decision,
+            "decision_scope": "historical_employee_log",
+            "execution_approved": False,
+        }

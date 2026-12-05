@@ -36,8 +36,22 @@ def _publish(event_type: str, payload: dict[str, Any], domain: str) -> bool:
         return False
 
 
-def publish_neuro_event(event_type: str, payload: dict[str, Any], domain: str = "global") -> bool:
-    """HTTP 中间件等外部入口使用的同步发布。"""
+def publish_neuro_event(
+    event_type: str,
+    payload: dict[str, Any],
+    domain: str = "global",
+    *,
+    runtime_context: dict[str, Any] | None = None,
+) -> bool:
+    """Publish employee requests with authority from their authenticated producer."""
+    from app.domain.employee.events import TRIGGER_KEY_EVENT_MAP
+
+    if event_type in TRIGGER_KEY_EVENT_MAP.values():
+        from app.application.employee_runtime.triggers import EVENT_RECEIPT, bind_employee_event
+
+        payload = {key: value for key, value in payload.items() if key != EVENT_RECEIPT}
+        if runtime_context is not None and _stack_on():
+            payload = bind_employee_event(event_type, payload, runtime_context)
     return _publish(event_type, payload, domain)
 
 

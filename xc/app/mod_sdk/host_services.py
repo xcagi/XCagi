@@ -300,6 +300,15 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.legacy.routes.product.compat_routes",
         "products_update",
     ),
+    "TRIGGER_KEY_EVENT_MAP": ("app.domain.employee.events", "TRIGGER_KEY_EVENT_MAP"),
+    "request_runtime_context": (
+        "app.fastapi_routes.domains.agent.route_support",
+        "request_runtime_context",
+    ),
+    "AgentModAuthorizationError": (
+        "app.infrastructure.auth.agent_mod_scope",
+        "AgentModAuthorizationError",
+    ),
     "publish_neuro_event": (
         "app.neuro_bus.application_neuro_bridge",
         "publish_neuro_event",

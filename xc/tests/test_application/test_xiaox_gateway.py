@@ -165,7 +165,7 @@ def test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity(
 ):
     repository = setup_gateway.repository
     run = AgentRun(user_id=str(setup_gateway.actor.user_id), message="parent", status=status)
-    saved, created = gateway._insert_parent(repository, run)
+    saved, created = repository.create_task_run(run, initial_only=False)
     transitions = [event for event in saved.events if event.event_type == "run.state_changed"]
     assert created and len(transitions) == 1
     assert transitions[0].data["from_status"] is None
@@ -173,7 +173,7 @@ def test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity(
     assert transitions[0].data["sequence"] == 1
     assert transitions[0].data["reason_code"] == "initial_persistence"
     duplicate = AgentRun(user_id=run.user_id, message="duplicate", run_id=run.run_id, status=status)
-    replay, created = gateway._insert_parent(repository, duplicate)
+    replay, created = repository.create_task_run(duplicate, initial_only=False)
     assert not created and replay.to_dict() == saved.to_dict()
     assert duplicate.events == []  # The unique-key rollback removes its uncommitted audit.
 
@@ -203,17 +203,45 @@ def test_parent_queue_rollback_removes_audit_and_allows_same_object_retry(
     with monkeypatch.context() as patch:
         patch.setattr(queue, "enqueue_in_session", interrupted_enqueue)
         with pytest.raises(RuntimeError, match="queue transaction interrupted"):
-            gateway._insert_parent(repository, run, queue=queue)
+            repository.create_task_run(run, initial_only=False, queue=queue)
     assert len(rolled_back_ids) == 1
     assert repository.get(run.run_id) is None and queue.get(run.run_id) is None
     assert run.events == []
-    saved, created = gateway._insert_parent(repository, run, queue=queue)
+    saved, created = repository.create_task_run(run, initial_only=False, queue=queue)
     transitions = [event for event in saved.events if event.event_type == "run.state_changed"]
     assert created and len(transitions) == 1
     assert transitions[0].event_id not in rolled_back_ids
     assert transitions[0].data["from_status"] is None
     assert transitions[0].data["to_status"] == "queued"
     assert queue.get(run.run_id).state == "queued"
+
+
+def test_gateway_admission_preserves_orphaned_original_execution(setup_gateway, monkeypatch):
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.infrastructure.xiaox import queued_runtime
+
+    state = setup_gateway
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=state.actor.factory)
+    monkeypatch.setattr(queued_runtime, "get_task_execution_repository", lambda: queue)
+    stage = queued_runtime.stage_queued_request
+    retained = {}
+
+    def stage_with_retained_execution(run, *args):
+        # Simulate a pre-existing execution without its parent snapshot at admission.
+        orphan = AgentRun("historic-owner", "retained execution", run_id=run.run_id)
+        queue.enqueue(orphan, requested_by="historic-owner")
+        retained["row"] = queue.transition(run.run_id, "paused").to_dict()
+        return stage(run, *args)
+
+    monkeypatch.setattr(queued_runtime, "stage_queued_request", stage_with_retained_execution)
+    response = asyncio.run(state.invoke(start_queued=True))
+    run_id = retained["row"]["run_id"]
+    assert queue.get(run_id).to_dict() == retained["row"]
+    assert state.repository.get(run_id) is None
+    assert response["ok"] is False and response["error_code"] == "runtime_identity_conflict"
+    assert state.calls == []
 
 
 def test_creates_independent_parent_with_private_resume_contract(setup_gateway):

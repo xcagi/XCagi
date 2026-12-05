@@ -13,20 +13,18 @@ from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.approval_grant import (
     ApprovalGrantError,
     ApprovalGrantStorageError,
-    consume_approval_grant,
 )
 from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
 from app.application.agent_orchestrator.catalog_product_edit import create_edit, original
 from app.application.agent_orchestrator.clarification import ClarificationAnswerError
 from app.application.agent_orchestrator.run_control import run_operation_lock
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
-from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
+from app.application.agent_orchestrator.task_execution_models import _same_execution_run
 from app.application.agent_orchestrator.task_execution_repository import (
-    InMemoryTaskExecutionRepository,
     get_task_execution_repository,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -49,9 +47,6 @@ from app.fastapi_routes.domains.agent.route_support import (
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
     project_execution_failure,
-)
-from app.fastapi_routes.domains.agent.route_support import (
-    enqueue_run as _enqueue_run,
 )
 from app.fastapi_routes.domains.agent.route_support import (
     internal_error_response as _internal_error_response,
@@ -451,13 +446,12 @@ def verify_agent_run(
                     run_id,
                     requested_by=principal.user_id,
                     auto_execute=False,
+                    execution_queue=get_task_execution_repository(),
                     authenticated_binding=principal.mod_authorization,
+                    authenticated_actor_binding=principal.actor_authorization,
                 )
                 if run is not None and run.status == "queued":
-                    if isinstance(get_agent_run_repository(), SQLAlchemyAgentRunRepository):
-                        notify_agent_task_dispatcher()
-                    else:
-                        _enqueue_run(run, requested_by=principal.user_id)
+                    notify_agent_task_dispatcher()
             if run is None:
                 return JSONResponse(
                     {"success": False, "message": "原任务已不存在"}, status_code=404
@@ -564,59 +558,17 @@ def continue_agent_run(
                     {"success": False, "message": "任务已结束，不能审批通过后执行"},
                     status_code=409,
                 )
-            if isinstance(runs, SQLAlchemyAgentRunRepository):
-                durable = True
-                if not isinstance(queue, SQLAlchemyTaskExecutionRepository):
-                    raise ApprovalGrantStorageError("持久化审批需要持久化队列")
-                run: AgentRun | None = approve_and_enqueue(
-                    runs,
-                    queue,
-                    run_id=run_id,
-                    token=str(data.get("approval_grant") or ""),
-                    principal_id=principal.user_id,
-                    runtime_context=runtime_context,
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
-            else:
-                durable = False
-                from app.application.agent_orchestrator.session_renewal import (
-                    renew_approval_session,
-                )
-
-                renew_approval_session(
-                    current,
-                    principal_id=principal.user_id,
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
-                if isinstance(
-                    queue, InMemoryTaskExecutionRepository
-                ) and queue.expire_approval_if_due(run_id):
-                    raise ApprovalGrantError("审批已超时")
-                claims = consume_approval_grant(
-                    str(data.get("approval_grant") or ""),
-                    run=current,
-                    principal_id=principal.user_id,
-                )
-                run = orchestrator.stage_approved_run(
-                    run_id,
-                    approved_by=principal.user_id,
-                    approved_step_id=str(claims["step_id"]),
-                    runtime_context=runtime_context,
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                    approval_claims=claims,
-                )
-        if run is None:
-            return JSONResponse(
-                {"success": False, "message": "agent run 不存在"},
-                status_code=404,
+            run = approve_and_enqueue(
+                runs,
+                queue,
+                run_id=run_id,
+                token=str(data.get("approval_grant") or ""),
+                principal_id=principal.user_id,
+                runtime_context=runtime_context,
+                authenticated_binding=principal.mod_authorization,
+                authenticated_actor_binding=principal.actor_authorization,
             )
-        if durable:
-            notify_agent_task_dispatcher()
-        elif run.status == "queued":
-            _enqueue_run(run, requested_by=principal.user_id)
+        notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
     except ApprovalGrantStorageError:
         return JSONResponse(
@@ -779,11 +731,38 @@ def retry_agent_run(
         )
         if denied is not None:
             return denied
+        active = {"queued", "running", "retrying"}
         if (
-            run.status in {"queued", "running", "retrying"}
+            run.status in active
             and (run.metadata.get("recovery") or {}).get("state") == "safe_checkpoint_resume"
         ):
-            return _run_reference_response(run)
+            try:
+                with task_state_snapshot(
+                    get_agent_run_repository(), get_task_execution_repository()
+                ) as (runs, queue):
+                    replay, error = _owned_run(
+                        AgentOrchestrator(repository=runs), run_id, principal
+                    )
+                    if error is not None:
+                        return error
+                    receipt = queue.get(run_id)
+                    if (
+                        receipt is not None
+                        and _same_execution_run(replay, receipt)
+                        and (replay.status not in active or receipt.state in active | {"claimed"})
+                    ):
+                        return _run_reference_response(replay)
+            except RECOVERABLE_ERRORS:
+                return _internal_error_response("read original retry")
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": "原任务缺少匹配的续跑回执，请核对原任务",
+                    "run_id": run_id,
+                    "reconciliation_required": True,
+                },
+                status_code=409,
+            )
         if run.status not in {"failed", "blocked"}:
             return JSONResponse(
                 {"success": False, "message": "只有失败或阻塞任务可续跑；重新执行业务请提交新任务"},
@@ -802,14 +781,12 @@ def retry_agent_run(
                 run_id,
                 requested_by=principal.user_id,
                 auto_execute=False,
+                execution_queue=get_task_execution_repository(),
                 authenticated_binding=principal.mod_authorization,
                 authenticated_actor_binding=principal.actor_authorization,
             )
             if retried is not None and retried.status == "queued":
-                if isinstance(get_agent_run_repository(), SQLAlchemyAgentRunRepository):
-                    notify_agent_task_dispatcher()
-                else:
-                    _enqueue_run(retried, requested_by=principal.user_id)
+                notify_agent_task_dispatcher()
             return _run_reference_response(retried)
         except (ApprovalGrantError, ValueError):
             logger.warning("agent retry rejected", exc_info=True)

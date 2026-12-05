@@ -351,17 +351,26 @@ def workflow_file_snapshot(file_path: str, context: dict[str, Any]) -> Iterator[
             yield path
 
 
+def office_reader_source(payload: dict[str, Any]) -> str:
+    aliases = ("upload_id", "file_path", "path", "excel_path")
+    return next((str(payload[key]).strip() for key in aliases if payload.get(key)), "")
+
+
 @contextmanager
 def office_reader_input(
     employee_id: str, payload: dict[str, Any], context: dict[str, Any], *, ephemeral: bool = False
 ) -> Iterator[dict[str, Any]]:
-    aliases = ("upload_id", "file_path", "path", "excel_path")
-    source = next((str(payload[key]).strip() for key in aliases if payload.get(key)), "")
+    source = office_reader_source(payload)
     if not isinstance(context.get("run_id"), str) or not re.fullmatch(
         r"[A-Za-z0-9_-]{1,160}", context["run_id"]
     ):
         raise PermissionError("读取员工需要当前任务身份以发布可回读产物")
     with workflow_file_snapshot(source, context) as snapshot:
+        expected = context.get("_pack_reader_sha256")
+        if expected:
+            with snapshot.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise PermissionError("读取文件在登记后已变化，请重新提交")
         if EMPLOYEE_BY_SUFFIX.get(snapshot.suffix) != employee_id:
             raise PermissionError("文件类型与读取员工不匹配")
         with TemporaryDirectory(prefix="employee-read-", dir=_staging_root()) as workspace:

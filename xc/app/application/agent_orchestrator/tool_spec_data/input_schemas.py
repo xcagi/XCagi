@@ -1109,12 +1109,21 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
 # Computer Use stays in the existing desktop tool catalog; adapters validate the
 # discriminated action contracts before issuing any input.
 _COMPUTER_REQUEST = {"type": "string", "minLength": 1, "maxLength": 128}
-for _action in ("computer_status", "computer_observe"):
-    _SPECIAL_INPUT_SCHEMAS[("desktop_automation", _action)] = {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": False,
-    }
+_SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_status")] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+_SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_observe")] = {
+    "type": "object",
+    "properties": {
+        "include_controls": {
+            "type": "boolean",
+            "description": "可选。Windows 桌面可同时观察前台窗口的 UI Automation 控件。",
+        },
+    },
+    "additionalProperties": False,
+}
 for _action in ("computer_result", "computer_stop"):
     _SPECIAL_INPUT_SCHEMAS[("desktop_automation", _action)] = {
         **_object_schema(["request_id"], {"request_id": _COMPUTER_REQUEST}),
@@ -1139,7 +1148,7 @@ _SPECIAL_INPUT_SCHEMAS[("desktop_automation", "computer_execute")] = {
                     "required": ["action"],
                     "properties": {"action": {"type": "string"}},
                 },
-                "description": 'browser: navigate(url), click(target), fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；坐标使用截图返回的 input_width/input_height。',
+                "description": 'browser: navigate(url), click(target), fill(target,text), press(target,key), select(target,value), check(target,checked); target 如 {"role":"button","name":"保存"}、{"label":"姓名"}、{"test_id":"save"} 或 {"selector":"#save"}。desktop: click(x,y), move(x,y), drag(x,y,to_x,to_y), type(text), press(keys), scroll(x,y,clicks)；Windows 可对原生控件快照中的唯一按钮单步 invoke_button(automation_id)。坐标使用截图返回的 input_width/input_height。',
             },
             "verification": {
                 "type": "object",

@@ -1,0 +1,10 @@
+appId: com.xiuci.xcagi.mobile.enterprise
+---
+- tapOn: "更多"
+- tapOn: "任务"
+- scrollUntilVisible:
+    element:
+      id: 'xc_task_${TASK_ID}'
+    direction: DOWN
+- tapOn:
+    id: 'xc_task_${TASK_ID}'

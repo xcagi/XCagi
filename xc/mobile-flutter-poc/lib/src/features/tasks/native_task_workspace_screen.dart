@@ -399,9 +399,14 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                 onPressed: () => Navigator.pop(context, false),
                 child: const Text('返回'),
               ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('确认'),
+              Semantics(
+                identifier: action == 'approve'
+                    ? 'xc_approval_${runId}:${step['step_id']}'
+                    : null,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('确认'),
+                ),
               ),
             ],
           ),
@@ -527,7 +532,12 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                           Text('${task['title'] ?? '任务'}',
                               style: Theme.of(context).textTheme.headlineSmall),
                           const SizedBox(height: 12),
-                          Text('状态：${_status(task['status'])}'),
+                          Text(
+                            '状态：${_status(task['status'])}',
+                            semanticsIdentifier: _stale || _loading
+                                ? null
+                                : 'xc_status_${task['task_id']}:${task['active_run_id']}:${task['status']}',
+                          ),
                           if (_stale)
                             const Text('状态待同步，暂不可执行任务操作'),
                           if (percent != null)

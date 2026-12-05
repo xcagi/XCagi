@@ -1,21 +1,16 @@
-"""员工 NeuroBus 触发器：manifest.triggers → 动态 subscribe → EmployeeAgent.run。
-
-在 ``refresh_employee_pack_runtime`` / 启动预热时扫描已安装员工包，
-对声明了 ``on_error`` / ``on_quality_fail`` / ``on_coverage_miss`` 的包
-订阅对应标准事件（见 ``app.domain.employee.events``），事件到达时调用
-:class:`EmployeeAgent` 执行 remediation 任务。
-
-过滤规则：仅当 event.payload.employee_id 为空（全局）或等于本员工 id 时触发，
-避免所有 on_error 员工对无关失败事件集体响应。
-"""
+"""Deliver employee event subscriptions through their original host receipt and Agent task."""
 
 from __future__ import annotations
 
-import asyncio
+import json
 import logging
 from typing import Any
+from uuid import uuid4
 
+from app.application.agent_orchestrator.business_action_ledger import canonical_hash
 from app.application.employee_runtime.loader import list_installed_pack_records
+from app.db.models.neuro_event_log import NeuroEventLog
+from app.db.session import get_host_db
 from app.domain.employee.events import (
     EVENT_COVERAGE_MISSED,
     EVENT_QUALITY_FAILED,
@@ -23,6 +18,7 @@ from app.domain.employee.events import (
 )
 from app.domain.employee.trigger_binding import TriggerBinding
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+from app.utils.time import utc_now_naive
 
 logger = logging.getLogger(__name__)
 
@@ -41,65 +37,242 @@ def _event_matches_employee(event: Any, employee_id: str) -> bool:
     return target == employee_id
 
 
-def _make_handler(employee_id: str, binding: TriggerBinding):
-    async def _async_handler(event: Any) -> None:
-        if not _event_matches_employee(event, employee_id):
-            return
-        payload = dict(getattr(event, "payload", None) or {})
-        event_type = getattr(event, "event_type", "")
-        # A failed employee must never remediate the failure event emitted by
-        # its own run. Only the explicit origin field proves self-origin; for
-        # legacy events employee_id remains the target employee.
-        origin_employee = str(payload.get("origin_employee_id") or "").strip()
-        if event_type == EVENT_TASK_FAILED and origin_employee == employee_id:
-            logger.debug("skip self task-failed trigger emp=%s", employee_id)
-            return
-        if event_type == EVENT_TASK_FAILED and payload.get("retryable") is False:
-            logger.debug("skip non-retryable task-failed trigger emp=%s", employee_id)
-            return
+_SOURCE = "employee_trigger"
+EVENT_RECEIPT = "_employee_event_receipt"
 
-        payload.setdefault("trigger_event", event_type)
-        payload.setdefault("employee_id", employee_id)
-        task = str(
-            payload.get("task")
-            or payload.get("message")
-            or f"事件触发 remediation：{getattr(event, 'event_type', '')}"
+
+def _trigger_recipients(event_type: str, data: dict[str, Any]) -> dict[str, str]:
+    target = str(data.get("employee_id") or data.get("target_employee") or "").strip()
+    recipients = {}
+    for record in list_installed_pack_records():
+        manifest = record.get("manifest") or {}
+        employee = str(record.get("pack_id") or manifest.get("id") or "").strip()
+        if employee and (not target or target == employee):
+            if event_type in TriggerBinding.from_manifest(employee, manifest).event_types:
+                recipients[employee] = canonical_hash(manifest)
+    return recipients
+
+
+def bind_employee_event(
+    event_type: str, payload: dict[str, Any], runtime_context: dict[str, Any]
+) -> dict[str, Any]:
+    """Bind a host-authorized event to its original subscribers without recording a credential."""
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        validate_actor_context,
+    )
+
+    data = {k: v for k, v in payload.items() if k != EVENT_RECEIPT}
+    if not runtime_context.get("tenant_id") or validate_actor_context(runtime_context):
+        raise AgentModAuthorizationError("员工事件需要有效的原租户与登录授权")
+    recipients = _trigger_recipients(event_type, data)
+    if not recipients:
+        return data
+    # The existing event log holds references and the digest of the original sealed
+    # authority. Session credentials and approval tokens must never travel on the bus or log.
+    scope = {
+        key: runtime_context[key]
+        for key in (
+            "user_id",
+            "actor_id",
+            "tenant_id",
+            "mod_id",
+            "active_mod_id",
+            "employee_id",
+            "employee_tool_allowlist",
+            "mutation_policy",
+            "workspace_id",
+            "workspace_path",
+            "service_source",
+            "template_base_dir",
+            "route_module",
         )
-        try:
-            from app.application.employee_runtime.agent import EmployeeAgent
-            from app.application.employee_runtime.metrics import record_employee_trigger
-            from app.infrastructure.workspace import workspace_root
-
-            record_employee_trigger(employee_id, getattr(event, "event_type", ""))
-            result = await asyncio.to_thread(
-                EmployeeAgent(employee_id).run,
-                task,
-                payload,
-                user_id=int(payload.get("user_id") or 0),
-                workspace_root=str(workspace_root()),
-                session_id=payload.get("session_id"),
+        if key in runtime_context
+    }
+    if origin := runtime_context.get("run_id"):
+        scope["trigger_origin"] = {
+            "run_id": str(origin),
+            "task_id": str(runtime_context.get("task_id") or ""),
+        }
+    delegated = "_credential_authorization" in runtime_context
+    if delegated and not origin:
+        raise AgentModAuthorizationError("委托凭据需要可验证的原任务回执")
+    sealed = {
+        k: runtime_context[k]
+        for k in ("_actor_authorization", "_mod_authorization", "_credential_authorization")
+        if k in runtime_context
+    }
+    receipt = {
+        "scope": scope,
+        "session_row_id": sealed["_actor_authorization"]["session_row_id"],
+        "authority_digest": canonical_hash({**scope, **sealed}),
+        "delegated": delegated,
+        "recipients": recipients,
+        "event_digest": canonical_hash([event_type, data]),
+    }
+    locator = uuid4().hex
+    with get_host_db() as db:
+        db.add(
+            NeuroEventLog(
+                created_at=utc_now_naive(),
+                event_type=event_type,
+                source=_SOURCE,
+                domain="employee",
+                side_effect="authorized",
+                correlation_id=locator,
+                payload=json.dumps(receipt, allow_nan=False),
             )
-            logger.info(
-                "employee trigger handled emp=%s event=%s success=%s",
-                employee_id,
-                event_type,
-                result.get("success"),
-            )
-        except RECOVERABLE_ERRORS:
-            logger.exception(
-                "employee trigger failed emp=%s event=%s",
-                employee_id,
-                getattr(event, "event_type", ""),
-            )
+        )
+    return {**data, EVENT_RECEIPT: locator}
 
-    def _sync_handler(event: Any) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_async_handler(event))
-        except RuntimeError:
-            asyncio.run(_async_handler(event))
 
-    return _sync_handler
+def _original_trigger_context(source: dict[str, Any], db) -> dict[str, Any] | None:
+    """Rebuild current authority from the host session, and match its original sealed digest."""
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        bind_agent_actor_scope,
+        bind_agent_mod_scope,
+    )
+
+    context = dict(source["scope"])
+    session = db.get(Session, source["session_row_id"])
+    if session is None:
+        return None
+    identity = {
+        "session_id": session.session_id,
+        "user_id": str(context["user_id"]),
+        "mod_id": str(context.get("mod_id") or context.get("active_mod_id") or ""),
+    }
+    try:
+        context["_actor_authorization"] = bind_agent_actor_scope(
+            **identity, execution_tenant_id=str(context["tenant_id"])
+        )
+        if identity["mod_id"]:
+            context["_mod_authorization"] = bind_agent_mod_scope(**identity)
+    except AgentModAuthorizationError:
+        return None
+    if source["delegated"]:
+        from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+        from app.application.agent_orchestrator.task_models import tenant_id_of_run
+
+        parent = get_agent_run_repository().get(context["trigger_origin"]["run_id"])
+        if (
+            parent is None
+            or parent.user_id != identity["user_id"]
+            or tenant_id_of_run(parent) != str(context["tenant_id"])
+        ):
+            return None
+        context["_credential_authorization"] = (parent.metadata.get("runtime_context") or {}).get(
+            "_credential_authorization"
+        )
+    return context if canonical_hash(context) == source["authority_digest"] else None
+
+
+def _make_handler(employee_id: str, binding: TriggerBinding):
+    def handle(event: Any) -> None:
+        from app.application.agent_orchestrator import AgentOrchestrator
+        from app.application.agent_orchestrator.runtime_context import without_runtime_identity
+        from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+        from app.application.agent_orchestrator.unified_task import create_unified_task
+        from app.application.employee_runtime.metrics import record_employee_trigger
+        from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+        from app.infrastructure.tenant_scope import tenant_scope
+        from app.infrastructure.workspace import workspace_root
+        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
+
+        event_type = getattr(event, "event_type", "")
+        if (
+            not automatic_employee_runtime_enabled()
+            or event_type not in binding.event_types
+            or not _event_matches_employee(event, employee_id)
+            or not isinstance(event.payload, dict)
+        ):
+            return
+        payload = dict(event.payload)
+        if event_type == EVENT_TASK_FAILED and (
+            payload.get("origin_employee_id") == employee_id or payload.get("retryable") is False
+        ):
+            return
+        locator = payload.pop(EVENT_RECEIPT, None)
+        if not isinstance(locator, str) or len(locator) != 32:
+            return
+        with get_host_db() as db:
+            row = (
+                db.query(NeuroEventLog)
+                .filter_by(
+                    correlation_id=locator,
+                    event_type=event_type,
+                    source=_SOURCE,
+                    domain="employee",
+                    side_effect="authorized",
+                )
+                .one_or_none()
+            )
+            if row is None:
+                return
+            source = json.loads(row.payload)
+            if (
+                source["event_digest"] != canonical_hash([event_type, payload])
+                or employee_id not in source["recipients"]
+                or _trigger_recipients(event_type, payload).get(employee_id)
+                != source["recipients"][employee_id]
+            ):
+                return
+            context = _original_trigger_context(source, db)
+        if context is None or validate_actor_context(context):
+            return
+        task = str(
+            payload.get("task") or payload.get("message") or f"事件触发 remediation：{event_type}"
+        )
+        inputs = without_runtime_identity(payload)
+        for key in (
+            "runtime_context",
+            "_runtime_context",
+            "agent_run_id",
+            "run_id",
+            "task_id",
+            "call_id",
+            "turn_id",
+            "session_id",
+            "idempotency_key",
+            "approved_write",
+            "allow_write",
+            "write_token",
+            "approval_token",
+            "action_id",
+            "chat_approval_mode",
+        ):
+            inputs.pop(key, None)
+        inputs.update(employee_id=employee_id, trigger_event=event_type)
+        params = {"employee_id": employee_id, "task": task, "input": inputs}
+        identifier = "employee_event_" + canonical_hash([locator, employee_id])
+        context.update(
+            source=_SOURCE,
+            task_type="employee",
+            turn_id=identifier,
+            idempotency_key=identifier,
+            workspace_root=str(workspace_root()),
+        )
+        with tenant_scope(int(context["tenant_id"])):
+            if actor_tool_denial("employee", "execute", context, params):
+                return
+            admission = create_unified_task(
+                orchestrator=AgentOrchestrator(),
+                user_id=str(context["user_id"]),
+                task_id=identifier,
+                title=task,
+                message=task,
+                tool_id="employee",
+                action="execute",
+                params=params,
+                runtime_context=context,
+                dispatch_ready=True,
+            )
+        if not admission.deduplicated:
+            record_employee_trigger(employee_id, event_type)
+
+    return handle
 
 
 def _unsubscribe_employee(bus: Any, employee_id: str) -> None:
@@ -190,6 +363,7 @@ def publish_employee_task_failed(
     task: str = "",
     message: str = "",
     extra: dict[str, Any] | None = None,
+    runtime_context: dict[str, Any] | None = None,
 ) -> bool:
     """辅助：发布员工任务失败事件（供 executor / 外部调用）。"""
     try:
@@ -205,6 +379,9 @@ def publish_employee_task_failed(
                 "message": message,
             }
         )
+        payload.pop(EVENT_RECEIPT, None)
+        if runtime_context:
+            payload = bind_employee_event(EVENT_TASK_FAILED, payload, runtime_context)
         event = NeuroEvent(EVENT_TASK_FAILED, payload)
         try:
             published = get_neuro_bus().publish(event)

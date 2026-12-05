@@ -6,6 +6,41 @@ from app.application.agent_orchestrator.run_models import AgentRun
 from app.domain.workbook_write_contract import WORKBOOK_WRITE_REVIEW
 
 
+def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
+    """Discard caller identity fields before resolving any server principal."""
+    context = dict(raw)
+    for key in (
+        "workspace_root",
+        "node_outputs",
+        "active_skills",
+        "tenant_id",
+        "execution_autonomy_level",
+        "user_id",
+        "actor_id",
+        "local_user_id",
+        "authenticated_local_user_id",
+        "_mod_authorization",
+        "_actor_authorization",
+        "_credential_authorization",
+        "_tool_approval_scope",
+        "_workbook_write_review",
+        "_bulk_preview_scope",
+        "_bulk_preview_scopes",
+        "mutation_policy",
+        "service_source",
+        "template_base_dir",
+        "route_module",
+        "mod_id",
+        "active_mod_id",
+        "authenticated_username",
+        "authenticated_display_name",
+        "_dataset_access_context_trusted",
+        "dataset_access_context",
+    ):
+        context.pop(key, None)
+    return context
+
+
 class RuntimeContextOwnershipError(ValueError):
     """A continuation attempted to change the task's authenticated data scope."""
 

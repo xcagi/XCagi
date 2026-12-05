@@ -214,12 +214,15 @@ class _TaskListScreenState extends State<TaskListScreen>
                                       final task = tasks[index];
                                       final isFirst = index == 0;
                                       final isLast = index == tasks.length - 1;
-                                      final cell = _TaskCell(
-                                        task: task,
-                                        onTap: refreshing || task.taskId.isEmpty
-                                            ? null
-                                            : () => _openTask(task),
-                                        showDivider: !isLast,
+                                      final cell = Semantics(
+                                        identifier: 'xc_task_${task.taskId}',
+                                        child: _TaskCell(
+                                          task: task,
+                                          onTap: refreshing || task.taskId.isEmpty
+                                              ? null
+                                              : () => _openTask(task),
+                                          showDivider: !isLast,
+                                        ),
                                       );
                                       // Valid unique identities survive reorder.
                                       // Malformed duplicate or empty IDs cannot

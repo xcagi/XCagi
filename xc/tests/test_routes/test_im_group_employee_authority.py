@@ -1,4 +1,4 @@
-"""IM group entry propagates real session binding to the default local executor."""
+"""IM group entry admits only work orders bound to the original session."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -8,38 +8,89 @@ import pytest
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
+@pytest.fixture
+def group_entry(tmp_path, monkeypatch):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.ai_group_chat_service import AiGroupChatService
+
+    def create(actor):
+        repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+        repo._ensure_schema()
+        for path in ("orchestrator", "run_repository"):
+            monkeypatch.setattr(
+                f"app.application.agent_orchestrator.{path}.get_agent_run_repository", lambda: repo
+            )
+        monkeypatch.setattr(
+            "app.application.agent_orchestrator.task_execution_repository.get_task_execution_repository",
+            lambda: queue,
+        )
+        monkeypatch.setattr(
+            "app.application.agent_orchestrator.task_dispatcher.notify_agent_task_dispatcher",
+            lambda *a, **kw: None,
+        )
+
+        def service(**kwargs):
+            return AiGroupChatService(
+                storage_root=tmp_path / "groups",
+                department_loader=lambda: {},
+                employee_loader=lambda: [],
+                **kwargs,
+            )
+
+        groups = service()
+        group = groups.create_group(user_id=actor.user_id, name="合同复核")
+        groups.add_member(
+            user_id=actor.user_id,
+            group_id=group["id"],
+            member={"employee_id": "artifact-generator", "name": "生成员工"},
+        )
+        return SimpleNamespace(service=service, group=group, repo=repo, queue=queue)
+
+    return create
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tenant", [None, 7])
-async def test_im_group_platform_authority_is_not_tenant_admin(
-    trusted_actor, monkeypatch, tmp_path, tenant
+async def test_im_group_submits_only_the_original_scoped_task(
+    trusted_actor, monkeypatch, group_entry, tenant
 ):
-    from app.application.ai_group_chat_service import AiGroupChatService
-    from app.application.employee_runtime.agent import EmployeeAgent
     from app.fastapi_routes import im_ai_group_routes as routes
+    from app.infrastructure.tenant_scope import tenant_scope
 
     actor = trusted_actor(role="admin", tier="admin", tenant_id=tenant)
-    observed = []
-    run = MagicMock(return_value={"success": True})
-    monkeypatch.setattr(EmployeeAgent, "run", run)
-
-    async def post(self, **kwargs):
-        result = self._employee_executor_fn("artifact-generator", "task", {}, kwargs["user_id"])
-        observed.append(result)
-        return result
-
-    monkeypatch.setattr(AiGroupChatService, "post_message", post)
+    entry = group_entry(actor)
     facade = routes._facade()
     monkeypatch.setattr(facade, "_ai_group_guard", lambda request: None)
-    monkeypatch.setattr(
-        facade, "AiGroupChatService", lambda **kw: AiGroupChatService(storage_root=tmp_path, **kw)
+    monkeypatch.setattr(facade, "AiGroupChatService", entry.service)
+    result = await routes.admin_ai_group_post(
+        actor.request,
+        entry.group["id"],
+        {
+            "message": "请交付原工单",
+            "mentions": ["artifact-generator"],
+            "dispatch": True,
+            "context": {"tenant_id": "909", "_actor_authorization": {"role": "admin"}},
+        },
+        SimpleNamespace(user_id=actor.user_id),
     )
-    await routes.admin_ai_group_post(
-        actor.request, "group", {"message": "task"}, SimpleNamespace(user_id=actor.user_id)
-    )
-    assert observed[0]["success"] is (tenant is None)
-    assert run.call_count == (1 if tenant is None else 0)
-    if tenant is not None:
-        assert observed[0]["error_code"] == "employee_host_admin_required"
+    assert result["success"], result
+    [report] = result["work_orders"]
+    if tenant is None:
+        assert report["raw"]["error_code"] == "contract_scope_required"
+        assert not entry.repo.list_recent()
+    else:
+        with tenant_scope(tenant):
+            [run] = entry.repo.list_recent()
+        assert run.user_id == str(actor.user_id) and not run.tool_calls
+        assert (
+            run.metadata["runtime_context"]["_actor_authorization"]
+            == actor.context["_actor_authorization"]
+        )
+        assert run.status == report["status"] == "queued"
 
 
 @pytest.mark.asyncio
