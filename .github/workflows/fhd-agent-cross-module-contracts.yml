@@ -21,7 +21,8 @@ permissions:
 
 concurrency:
   group: agent-contracts-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A newer PR revision can replace its predecessor. Finish the active main run so it publishes a receipt.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   cross-module-contracts:
