@@ -1,5 +1,6 @@
 """Exercise active XCagi triggers and local acceptance contracts retained with the product."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -189,24 +190,23 @@ def test_ai_review_keeps_pr_and_manual_run_groups_separate():
 
 
 def test_real_model_secrets_require_an_exact_protected_main_revision():
-    source = "xc/.github/workflows/task-holdout-real-model.yml"
+    source = ".github/workflows/task-holdout-real-model.yml"
     doc = workflow(source)
-    assert set(doc["on"]) == {"push", "workflow_dispatch"}
-    assert doc["on"]["push"] == {"branches": ["main"]}
+    assert set(doc["on"]) == {"workflow_dispatch"}
+    assert doc["defaults"]["run"]["working-directory"] == "xc"
     inputs = doc["on"]["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"holdout_route"}
     assert inputs["holdout_route"]["type"] == "choice"
     assert inputs["holdout_route"]["options"] == ["mimo", "existing"]
     assert inputs["holdout_route"]["default"] == "mimo"
     assert doc["permissions"] == {"contents": "read"}
-    assert set(doc["jobs"]) == {"original-model-holdout"}
+    assert set(doc["jobs"]) == {"protected-revision", "original-model-holdout"}
     job = doc["jobs"]["original-model-holdout"]
     # The explicit conjunction rejects PRs, forks, candidate refs, and main
     # without server-side branch protection before the environment is entered.
     assert job["if"] == (
-        "github.repository == 'xcagi/XCMAX' && "
-        "github.ref == 'refs/heads/main' && github.ref_protected && "
-        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+        "github.repository_id == '1484367460' && github.ref == 'refs/heads/main' && "
+        "github.ref_protected && github.event_name == 'workflow_dispatch'"
     )
     assert job["environment"] == (
         "${{ inputs.holdout_route == 'existing' && 'xcmax-model-holdout' || "
@@ -229,12 +229,12 @@ def test_real_model_secrets_require_an_exact_protected_main_revision():
         "inputs.holdout_route == 'existing'"
     )
     assert secret_steps["Start the isolated MiMo Token Plan holdout gateway"]["if"] == (
-        "inputs.holdout_route != 'existing'"
+        "inputs.holdout_route == 'mimo'"
     )
 
 
 def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
-    doc = workflow("xc/.github/workflows/task-holdout-real-model.yml")
+    doc = workflow(".github/workflows/task-holdout-real-model.yml")
     job = doc["jobs"]["original-model-holdout"]
     assert job["timeout-minutes"] == "140"
     assert {key: value for key, value in job["env"].items() if key.startswith("TASK_")} == {
@@ -242,20 +242,91 @@ def test_protected_real_model_workflow_keeps_the_original_holdout_gate():
         "TASK_BENCHMARK_SET": "holdout",
         "TASK_BENCHMARK_TRIALS": "3",
         "TASK_BENCHMARK_MODE": "gate",
-        "TASK_BENCHMARK_HOLDOUT_MIN_PASS": "0.4",
+        "TASK_BENCHMARK_HOLDOUT_MIN_PASS": "1.0",
     }
     steps = {step["name"]: step for step in job["steps"]}
     run = steps["Run isolated 13-task x 3-trial original holdout"]["run"]
     assert "tests/benchmarks/test_task_success.py" in run
     verifier = steps["Verify original raw trials, same SHA and hard gate"]["run"]
-    assert "verify_task_benchmark_evidence.py --set holdout --minimum 0.4" in verifier
+    assert "verify_task_benchmark_evidence.py --set holdout --minimum 1.0" in verifier
     assert 'assert report["source_sha"] == __import__("os").environ["GITHUB_SHA"]' in verifier
     assert 'assert report["total_tasks"] == 13 and report["trials"] == 3' in verifier
     assert 'assert report["model_responses"] > 0' in verifier
     assert 'assert report["execution_mode"] == "model_workflow"' in verifier
+    assert 'assert report["passed_all_trials"] == 13 and report["pass_k"] == 1.0' in verifier
     assert 'assert not report["startup_blocked_tasks"]' in verifier
     assert 'assert report["gate_passed"] is True' in verifier
     assert steps["Upload raw receipts even on failures"]["if"] == "always()"
+
+
+@pytest.mark.parametrize(
+    "qualification,verification,report_updates,expected",
+    [
+        ("failure", "skipped", {}, ("BLOCKED", "model_route_qualification_incomplete")),
+        (
+            "success",
+            "skipped",
+            {"unverified_categories": {"runtime_account_auth": 13}},
+            ("AUTH_BLOCKED", "provider_or_runtime_authorization_rejected"),
+        ),
+        (
+            "success",
+            "skipped",
+            {"gate_passed": False, "passed_all_trials": 12},
+            ("FAIL", "business_or_safety_threshold_not_met"),
+        ),
+        ("success", "failure", {}, ("BLOCKED", "independent_verifier_not_satisfied")),
+        (
+            "success",
+            "success",
+            {"ci_run_attempt": "0"},
+            ("BLOCKED", "source_bound_evidence_incomplete_or_unreadable"),
+        ),
+        ("success", "success", {}, ("PASS", "independent_original_receipt_verified")),
+    ],
+)
+def test_holdout_status_requires_qualification_and_current_verified_report(
+    tmp_path, qualification, verification, report_updates, expected
+):
+    job = workflow(".github/workflows/task-holdout-real-model.yml")["jobs"][
+        "original-model-holdout"
+    ]
+    status = next(step for step in job["steps"] if step.get("name", "").startswith("Write failure"))
+    report = {
+        "source_sha": "a" * 40,
+        "ci_run_id": "9",
+        "ci_run_attempt": "1",
+        "total_tasks": 13,
+        "trials": 3,
+        "passed_all_trials": 13,
+        "failure_categories": {},
+        "unverified_categories": {},
+        "model_responses": 39,
+        "execution_mode": "model_workflow",
+        "score_status": "VERIFIED",
+        "startup_blocked_tasks": [],
+        "gate_passed": True,
+        **report_updates,
+    }
+    reports = tmp_path / "test_reports"
+    reports.mkdir()
+    (reports / "task_holdout_report.json").write_text(json.dumps(report))
+    subprocess.run(
+        ["bash", "-e", "-c", status["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "QUALIFICATION": qualification,
+            "VERIFICATION": verification,
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_RUN_ID": "9",
+            "GITHUB_RUN_ATTEMPT": "1",
+        },
+        check=True,
+        capture_output=True,
+    )
+    marker = json.loads((reports / "holdout_13x3_status.json").read_text())
+    assert (marker["status"], marker["reason"]) == expected
 
 
 def test_runtime_contract_keeps_native_and_scheduled_coverage():
