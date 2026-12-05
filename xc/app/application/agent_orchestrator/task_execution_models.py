@@ -154,13 +154,29 @@ def _parse_timestamp(value: str) -> datetime:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-def approval_deadline_elapsed(requested_at: str, current: str, timeout_seconds: float) -> bool:
-    """Apply the same inclusive deadline to stored timestamps and current UTC time."""
-    if not requested_at:
-        return False
-    return (
-        _parse_timestamp(current) - _parse_timestamp(requested_at)
-    ).total_seconds() >= timeout_seconds
+def approval_request_time(body: dict[str, Any], updated_at: str | None = None) -> str:
+    """Only a missing legacy value can use the original queue row's timestamp."""
+    stored = body.get("approval_requested_at")
+    if stored is None or stored == "":
+        return updated_at or ""
+    # Values of the wrong JSON type must never become a usable timestamp.
+    return stored if isinstance(stored, str) else ""
+
+
+def approval_deadline_elapsed(
+    requested_at: str, current: str, timeout_seconds: float, *, expiry_scan: bool = False
+) -> bool:
+    """A sweep may leave an unreadable request pending; a decision needs its original time."""
+    from app.domain.task_lifecycle.control import TaskLifecycleError
+
+    observed = _parse_timestamp(current)
+    try:
+        started = _parse_timestamp(requested_at)
+    except ValueError as exc:
+        if expiry_scan:
+            return False
+        raise TaskLifecycleError("审批申请时间无效，需核对原始记录") from exc
+    return (observed - started).total_seconds() >= timeout_seconds
 
 
 def _deadline(now: str, seconds: float) -> str:
