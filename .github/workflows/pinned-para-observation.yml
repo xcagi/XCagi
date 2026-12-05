@@ -1,0 +1,32 @@
+name: Verify original PARA acknowledgements and fail-closed controls in locked SQL state
+on:
+  push:
+    branches: [verification/para-167-955faf07]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 955faf07455ad96b9a3ca62df48f1319028180bc
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 955faf07455ad96b9a3ca62df48f1319028180bc
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_application/test_para_lost_ack_verification.py tests/test_application/test_super_employee_canonical_para.py --junitxml="$RUNNER_TEMP/receipts/controls.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
