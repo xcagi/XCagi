@@ -58,12 +58,15 @@ def check_spreadsheets(execution: dict[str, Any], assertions: list[dict]) -> tup
 
 def check_returned_records(execution: dict[str, Any], assertions: list[dict]) -> tuple[bool, str]:
     for assertion in assertions:
+        sources = {
+            (source["tool_id"], source["action"])
+            for source in assertion.get("sources", [assertion])
+        }
         matching = [
             step
             for step in execution.get("steps", [])
             if step.get("status") == "completed"
-            and step.get("tool_id") == assertion["tool_id"]
-            and step.get("action") == assertion["action"]
+            and (step.get("tool_id"), step.get("action")) in sources
         ]
         accepted = False
         for step in matching:
@@ -104,7 +107,8 @@ def check_returned_records(execution: dict[str, Any], assertions: list[dict]) ->
                 accepted = True
                 break
         if not accepted:
-            return False, f"returned records differ: {assertion['tool_id']}.{assertion['action']}"
+            labels = " or ".join(f"{tool}.{action}" for tool, action in sorted(sources))
+            return False, f"returned records differ: {labels}"
     return True, ""
 
 
