@@ -322,6 +322,19 @@ class ComputerUseService:
                     return _failure(
                         "computer_request_conflict", "request_id 已绑定其他动作，未执行"
                     )
+                if not prior.get("run_id") or not prior.get("step_id"):
+                    return _failure(
+                        "computer_outcome_unknown",
+                        "执行回执缺少原任务或步骤标识，请核对原执行",
+                        uncertain=True,
+                    )
+                if (prior["run_id"], prior["step_id"]) != (
+                    context.get("run_id"),
+                    context.get("step_id"),
+                ):
+                    return _failure(
+                        "computer_request_conflict", "request_id 已绑定其他任务或步骤，未执行"
+                    )
                 return self._control("computer_result", {"request_id": request_id}, owner)
             self._approved(params, context)
             expected = None

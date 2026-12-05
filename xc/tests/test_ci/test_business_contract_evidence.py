@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.dev import check_business_contract_evidence as business_gate
 from scripts.dev.check_business_contract_evidence import (
     MINIMUM_REQUIRED,
     REQUIRED_TESTS,
@@ -93,6 +94,74 @@ def test_removing_the_required_scenario_is_rejected():
         item for item in data["contracts"] if item["scenario_id"] not in MINIMUM_REQUIRED
     ]
     assert any("required scenarios removed" in error for error in catalog_errors(data))
+
+
+def test_floor_test_must_stay_attached_to_its_original_scenario():
+    catalog = load_catalog()
+    original_id = "R08-e23-readback"
+    original_node = REQUIRED_TESTS[original_id]
+    items = {item["scenario_id"]: item for item in catalog["contracts"]}
+    items[original_id]["tests"] = [REQUIRED_TESTS["R05-approved-shipment-export"]]
+    items["R05-approved-shipment-export"]["tests"].append(original_node)
+    assert f"required test removed: {original_id} {original_node}" in catalog_errors(catalog)
+
+
+@pytest.mark.parametrize("result", ["pass", "missing", "skipped", "backend_skipped"])
+def test_new_required_scenario_uses_the_same_nodes_for_execution_and_receipts(
+    tmp_path, monkeypatch, capsys, result
+):
+    body = _passing_pair()
+    catalog = load_catalog()
+    node = "tests/test_new_contract.py::test_business_receipt"
+    scenario_id = "R-new-business-receipt"
+    template = catalog["contracts"][0]
+    catalog["contracts"].extend(
+        [
+            {**template, "scenario_id": scenario_id, "required_for_merge": True, "tests": [node]},
+            {
+                **template,
+                "scenario_id": "R-optional",
+                "required_for_merge": False,
+                "tests": ["tests/test_optional.py::test_optional"],
+            },
+        ]
+    )
+    monkeypatch.setattr(business_gate, "load_catalog", lambda: catalog)
+    assert business_gate.main(["test-nodes"]) == 0
+    selected = capsys.readouterr().out.splitlines()
+    assert selected.count(node) == 1
+    assert "tests/test_optional.py::test_optional" not in selected
+
+    if result != "missing":
+        detail = "<skipped/>" if result == "skipped" else ""
+        body += _case("tests.test_new_contract", "test_business_receipt", detail)
+    _write(tmp_path, body)
+    kwargs = {"source_sha": "a" * 40, "run_id": "9", "run_attempt": "1"}
+    if result in {"missing", "skipped"}:
+        with pytest.raises(ValueError, match=f"{scenario_id}: NOT RUN"):
+            ci_gate(tmp_path, backend="ran", **kwargs)
+    else:
+        backend = "skipped" if result == "backend_skipped" else "ran"
+        evidence = ci_gate(tmp_path, backend=backend, **kwargs)
+        statuses = {item["scenario_id"]: item["status"] for item in evidence["scenarios"]}
+        assert statuses[scenario_id] == ("NOT APPLICABLE" if backend == "skipped" else "PASS")
+        assert "R-optional" not in statuses
+
+
+def test_duplicate_result_cannot_override_previous_failure():
+    failed = {"scenario_id": "example", "status": "FAIL", "attempts": []}
+    passing = {"scenario_id": "example", "status": "PASS", "attempts": [{"status": "PASS"}]}
+    evidence = {
+        "source_sha": "abc",
+        "run_id": "9",
+        "run_attempt": "1",
+        "execution_environment": "test",
+        "data_version": "fixture",
+        "scenarios": [failed, passing],
+    }
+    assert "example: duplicate scenario result" in validate(
+        evidence, expected_sha="abc", required_ids=("example",), allow_not_applicable=False
+    )
 
 
 def test_one_passing_child_does_not_complete_the_requirement():
