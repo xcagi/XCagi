@@ -123,6 +123,11 @@ jobs:
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify desktop model manifest and download recovery
         run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
+      - name: Verify desktop migration CLI backup gate
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
+          tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
