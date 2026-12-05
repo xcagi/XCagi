@@ -333,6 +333,7 @@ export const useModsStore = defineStore('mods', () => {
       return
     }
 
+    const sessionCurrent = captureAuthSession()
     initInFlight = (async () => {
       if (clientModsUiOff.value) {
         mods.value = []
@@ -346,7 +347,6 @@ export const useModsStore = defineStore('mods', () => {
         isLoaded.value = false
         resetModFacadeProbes()
       }
-      const sessionCurrent = captureAuthSession()
       const r = await fetchModsWithRetry()
       const authoritativeRoutes = await fetchModRoutes()
       // Ignore a finished old account initialization after A -> B -> A switches.
@@ -358,7 +358,7 @@ export const useModsStore = defineStore('mods', () => {
         try {
           const { registerModRoutes } = await import('@/router/registerModRoutes')
           const router = (await import('@/router')).default
-          await registerModRoutes(router, [], { reconcileRuntime: true })
+          await registerModRoutes(router, [], { reconcileRuntime: true, sessionCurrent })
         } catch (error) {
           console.warn('[mods] revoke runtime routes after server disable failed:', error)
         }
@@ -403,7 +403,7 @@ export const useModsStore = defineStore('mods', () => {
 
     try {
       await initInFlight
-      if (isLoaded.value) loadedAccountEpoch.value = productReadAccountEpoch.value
+      if (sessionCurrent() && isLoaded.value) loadedAccountEpoch.value = productReadAccountEpoch.value
     } finally {
       initInFlight = null
       pendingInitOptions = null

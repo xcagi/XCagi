@@ -718,6 +718,59 @@ describe('mods store – fetchModRoutes', () => {
     expect(retire).toHaveBeenCalledWith(expect.anything())
   })
 
+  const entry = {
+    mod_id: 'init-proof',
+    routes_path: '',
+    runtime: {
+      mod_id: 'init-proof',
+      package_version: '1.0.0',
+      package_sha256: 'a'.repeat(64),
+      owner_scope: 'tenant:1',
+      sdk_version: 1,
+      entry_url: '/verified.js',
+      routes: [{ path: '/mod/init-proof/home', name: 'runtime-init-proof-0', title: 'Test MOD' }],
+      requires_restart: false,
+      runtime_status: 'running',
+    },
+  } satisfies import('@/router/registerModRoutes').ModRouteApiEntry
+
+  it.each([false, true])('applies a server disable only to its originating account (switch = %s)', async (switchAccount) => {
+    const { default: router } = await import('@/router')
+    const { productReadAccountEpoch, updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+    const { registerModRoutes } = await import('@/router/registerModRoutes')
+    const actual = await vi.importActual<typeof import('@/router/registerModRoutes')>('@/router/registerModRoutes')
+    const register = vi.mocked(registerModRoutes)
+    register.mockClear()
+    const routeName = entry.runtime.routes[0].name
+    const store = useModsStore()
+    try {
+      updateProductReadAccountScope({ tenantId: 1 })
+      mockApiFetch.mockResolvedValueOnce(makeModsResponse([], { mods_disabled: true }))
+      await actual.registerModRoutes(router, [entry], { reconcileRuntime: true })
+      expect(router.hasRoute(routeName)).toBe(true)
+
+      // Interleave the account change after initialize's first guard, at the async router handoff.
+      register.mockImplementationOnce(async (target, entries, options) => {
+        if (switchAccount) {
+          updateProductReadAccountScope({ tenantId: 2 })
+          await actual.registerModRoutes(router, [{ ...entry, runtime: { ...entry.runtime, owner_scope: 'tenant:2' } }], {
+            reconcileRuntime: true,
+          })
+        }
+        await actual.registerModRoutes(target, entries, options)
+      })
+      await store.initialize(true)
+      expect(register).toHaveBeenCalled()
+      expect(router.hasRoute(routeName)).toBe(switchAccount)
+      expect(store.loadedAccountEpoch === productReadAccountEpoch.value).toBe(!switchAccount)
+      expect(router.hasRoute('host-home')).toBe(true)
+    } finally {
+      updateProductReadAccountScope()
+      actual.retireStaleRuntimeRoutes(router)
+      register.mockClear()
+    }
+  })
+
   it('initializes real runtime routes, preserves on network loss, and retires on session change or revoke', async () => {
     const { default: router } = await import('@/router')
     const { invalidateEnterpriseSessionCache } = await import('@/utils/authSessionCache')
@@ -727,21 +780,7 @@ describe('mods store – fetchModRoutes', () => {
     const fetchRoutes = vi.mocked(fetchModRoutesPayloadShared)
     const register = vi.mocked(registerModRoutes)
     const retire = vi.mocked(retireStaleRuntimeRoutes)
-    const entry = {
-      mod_id: 'init-proof',
-      routes_path: '',
-      runtime: {
-        mod_id: 'init-proof',
-        package_version: '1.0.0',
-        package_sha256: 'a'.repeat(64),
-        owner_scope: 'tenant:1',
-        sdk_version: 1,
-        entry_url: '/verified.js',
-        routes: [{ path: '/mod/init-proof/home', name: 'runtime-init-proof-0', title: 'Test MOD' }],
-        requires_restart: false,
-        runtime_status: 'running',
-      },
-    } satisfies import('@/router/registerModRoutes').ModRouteApiEntry
+
     const warn = vi.spyOn(console, 'warn')
     const routeName = 'runtime-init-proof-0'
     try {

@@ -61,7 +61,11 @@ jobs:
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
       - name: Verify Mod store and rollback controls
-        run: npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
+        run: >-
+          npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
+          src/stores/mods.phase1.test.ts src/stores/mods.phase2.test.ts
+          src/router/registerModRoutes.test.ts src/router/registerModRoutes.runtime.test.ts
+          src/utils/modRoutesSharedFetch.test.ts
         working-directory: xc/frontend
       - name: Use the current host packager at the store build path
         run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
