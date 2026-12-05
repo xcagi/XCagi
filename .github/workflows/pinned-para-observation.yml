@@ -1,0 +1,64 @@
+name: Independently read back rollback authorization and restored release state on main
+on:
+  push:
+    branches: [verification/rollback-151-main-e0b63965]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e0b63965e83faaa9494fc0bad4a47c8471811731
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = e0b63965e83faaa9494fc0bad4a47c8471811731
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          export QA_ROOT="$RUNNER_TEMP/rollback-fixtures"
+          uv run --no-sync pytest -q tests/scripts/test_service_quiescence.py --basetemp="$QA_ROOT" --junitxml="$RUNNER_TEMP/receipts/tests.xml"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root=Path(os.environ['QA_ROOT'])
+          output=Path(os.environ['RUNNER_TEMP'])/'receipts'
+          junit=ET.parse(output/'tests.xml')
+          assert len(junit.findall('.//testcase'))==9 and not junit.findall('.//failure') and not junit.findall('.//error')
+          cases={}
+          for trace in root.glob('*/trace'):
+              path=trace.parent
+              if path.is_symlink() or not (path/'runtime/.deploy-git-sha').is_file():
+                  continue
+              events=trace.read_text().splitlines()
+              digest=(path/'runtime/.deploy-git-sha').read_text()
+              pending=(path/'runtime/.deploy-identity-pending').exists()
+              dropin=(path/'fixture.service.d/override.conf').read_text()
+              if 'mutate' in events:
+                  label='authorized restoration'
+                  assert [x for x in events if x in {'gate:rollback_release','gate:restart_service','stop','mutate','daemon-reload','restart','is-active'}]==['gate:rollback_release','gate:restart_service','stop','mutate','daemon-reload','restart','is-active']
+                  assert (digest,dropin,pending)==('a'*40,'original config',False)
+              else:
+                  label='rollback denied' if 'gate:restart_service' not in events else 'stop failure' if 'stop' in events else 'restart denied'
+                  assert not {'mutate','daemon-reload','restart'}.intersection(events)
+                  assert (digest,dropin,pending)==('b'*40,'candidate config',True)
+              assert label not in cases
+              cases[label]={'events':events,'git_sha_marker':digest,'dropin':dropin,'pending':pending}
+          assert len(cases)==4
+          print(json.dumps(cases,indent=2))
+          (output/'readback.json').write_text(json.dumps({'sha':(output/'commit').read_text().strip(),'cases':cases},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
