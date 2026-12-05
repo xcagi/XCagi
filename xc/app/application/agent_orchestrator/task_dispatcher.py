@@ -130,7 +130,7 @@ class AgentTaskDispatcher:
             lambda repository: AgentOrchestrator(repository=repository)
         )
         self._instance_id = f"task-dispatcher-{uuid.uuid4().hex}"
-        self._active: dict[str, _ActiveWorker] = {}
+        self._active: dict[tuple[str, int], _ActiveWorker] = {}
         self._active_lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -198,6 +198,7 @@ class AgentTaskDispatcher:
                     "run_id": item.execution.run_id,
                     "task_id": item.execution.task_id,
                     "owner_id": item.owner_id,
+                    "execution_count": item.execution.execution_count,
                 }
                 for item in self._active.values()
             ]
@@ -224,7 +225,8 @@ class AgentTaskDispatcher:
             "max_workers": self._max_workers,
             "active_count": len(active),
             "active": active,
-            "running": bool(self._coordinator and self._coordinator.is_alive()),
+            "running": bool(self._coordinator and self._coordinator.is_alive() and not self._stop.is_set()),
+            "draining": self._stop.is_set() and bool(active),
             "recovery_observers": recovery,
             "recovery_readbacks": len(self._recovery_reads),
             "feedback": {
@@ -236,9 +238,14 @@ class AgentTaskDispatcher:
         }
 
     def _run_loop(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop.is_set() or self._active_count():
             try:
-                self._dispatch_available()
+                if self._stop.is_set():
+                    # Drain admitted workers without accepting new work. A stop
+                    # timeout is not permission to abandon their valid leases.
+                    self._prune_and_heartbeat()
+                else:
+                    self._dispatch_available()
             except RECOVERABLE_ERRORS:
                 # Database startup, migration, or a transient outage must not
                 # escape the daemon thread as an unhandled exception.
@@ -269,7 +276,7 @@ class AgentTaskDispatcher:
                 daemon=True,
             )
             with self._active_lock:
-                self._active[execution.run_id] = _ActiveWorker(
+                self._active[(execution.run_id, execution.execution_count)] = _ActiveWorker(
                     execution=execution,
                     owner_id=owner_id,
                     thread=worker,
@@ -699,25 +706,23 @@ class AgentTaskDispatcher:
         now = time.monotonic()
         with self._active_lock:
             active = list(self._active.items())
-        for run_id, item in active:
+        for key, item in active:
             if not item.thread.is_alive():
                 with self._active_lock:
-                    if self._active.get(run_id) is item:
-                        self._active.pop(run_id, None)
+                    if self._active.get(key) is item:
+                        self._active.pop(key, None)
                 continue
             if now - item.last_heartbeat < self._heartbeat_seconds:
                 continue
-            renewed = self._execution_repo.heartbeat(
-                run_id,
+            self._execution_repo.heartbeat(
+                item.execution.run_id,
                 item.owner_id,
                 execution_count=item.execution.execution_count,
                 lease_seconds=self._lease_seconds,
             )
-            if renewed:
-                with self._active_lock:
-                    current = self._active.get(run_id)
-                    if current is item:
-                        current.last_heartbeat = now
+            with self._active_lock:
+                if self._active.get(key) is item:
+                    item.last_heartbeat = now
 
     def _execute_claim(self, execution: AgentTaskExecution, owner_id: str) -> None:
         from contextlib import nullcontext
@@ -867,12 +872,10 @@ class AgentTaskDispatcher:
 
                     recover_terminal_outcome(execution.run_id, repository=self._run_repo)
             with self._active_lock:
-                current = self._active.get(execution.run_id)
-                if current is not None and (
-                    current.owner_id,
-                    current.execution.execution_count,
-                ) == (owner_id, execution.execution_count):
-                    self._active.pop(execution.run_id, None)
+                key = (execution.run_id, execution.execution_count)
+                current = self._active.get(key)
+                if current is not None and current.owner_id == owner_id:
+                    self._active.pop(key, None)
             self._wake.set()
 
 

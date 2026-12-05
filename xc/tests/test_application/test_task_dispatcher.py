@@ -214,7 +214,7 @@ def test_diagnostic_import_does_not_block_claims_or_heartbeats(monkeypatch, oper
             before = queue.get(run.run_id).heartbeat_at
             renewed.clear()
             with dispatcher._active_lock:
-                dispatcher._active[run.run_id].last_heartbeat -= 10
+                dispatcher._active[(run.run_id, queue.get(run.run_id).execution_count)].last_heartbeat -= 10
             assert renewed.wait(timeout=2), "diagnostic import blocked the original heartbeat"
             assert queue.get(run.run_id).heartbeat_at != before
         assert imports == ["app.application.agent_orchestrator.run_diagnostics"]
@@ -1389,3 +1389,50 @@ def test_used_legacy_child_without_intervals_cannot_refill_or_double_charge_pare
     assert again.metadata["active_budget"]["legacy_reserved_seconds"] == 23.0
     assert runtime_time_remaining(again.run, again.metadata, verification=True) == 6.0
     assert [call.to_dict() for call in reopened.get(child.run_id).tool_calls] == calls
+
+
+def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch):
+    repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
+    run = repository.save(AgentRun("u", "original"))
+    queue.enqueue(run)
+    entered, release, renewed = (threading.Event() for _ in range(3))
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=queue,
+        run_repository=repository,
+        max_workers=1,
+        poll_seconds=0.02,
+        lease_seconds=3,
+        heartbeat_seconds=0.5,
+    )
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+
+    def execute(*_):
+        entered.set()
+        release.wait(10)
+
+    monkeypatch.setattr(dispatcher, "_execute_claim", execute)
+    original_heartbeat = queue.heartbeat
+
+    def heartbeat(*args, **kwargs):
+        result = original_heartbeat(*args, **kwargs)
+        if result and dispatcher._stop.is_set():
+            renewed.set()
+        return result
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    try:
+        dispatcher.start()
+        assert entered.wait(2)
+        other = repository.save(AgentRun("u", "next"))
+        queue.enqueue(other)
+        dispatcher.stop(timeout=0.01)
+        assert dispatcher.snapshot()["draining"] is True
+        assert dispatcher.snapshot()["running"] is False
+        assert renewed.wait(2)
+        assert queue.get(other.run_id).state == "queued"
+    finally:
+        release.set()
+        dispatcher.stop(timeout=2)
+    assert dispatcher.snapshot()["active_count"] == 0
+    assert dispatcher.snapshot()["draining"] is False

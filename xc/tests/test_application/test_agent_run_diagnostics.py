@@ -605,7 +605,7 @@ def test_slow_candidate_does_not_block_worker_heartbeat_or_original_recovery(led
         dispatcher._dispatch_available()
         assert entered.wait(2)
         before = queue.get(run.run_id).heartbeat_at
-        dispatcher._active[run.run_id].last_heartbeat -= 1
+        dispatcher._active[(run.run_id, queue.get(run.run_id).execution_count)].last_heartbeat -= 1
         started = time.monotonic()
         dispatcher._dispatch_available()
         assert time.monotonic() - started < 0.5
@@ -677,7 +677,7 @@ def test_observer_start_failure_cannot_stop_business_claims_and_heartbeats(
         else:
             assert dispatcher._diagnostic_worker is None
         assert dispatcher._diagnostic_continue is False
-        dispatcher._active[run.run_id].last_heartbeat -= 10
+        dispatcher._active[(run.run_id, queue.get(run.run_id).execution_count)].last_heartbeat -= 10
         dispatcher._dispatch_available()
         assert queue.get(run.run_id).heartbeat_at != execution.heartbeat_at
         assert len(recoveries) == 2

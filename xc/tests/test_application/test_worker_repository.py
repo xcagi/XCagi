@@ -162,20 +162,23 @@ def test_late_worker_cleanup_keeps_replacement_heartbeat(tmp_path, monkeypatch):
     try:
         dispatcher._dispatch_available()
         assert entered[0].wait(5)
-        first = dispatcher._active[run.run_id]
+        first = dispatcher._active[(run.run_id, 1)]
         with factory.begin() as db:
             db.query(AgentTaskExecutionRecord).filter_by(run_id=run.run_id).update(
                 {"lease_expires_at": "2000-01-01T00:00:00+00:00"}
             )
         dispatcher._dispatch_available()
         assert entered[1].wait(5)
-        second = dispatcher._active[run.run_id]
+        second = dispatcher._active[(run.run_id, 2)]
+        assert dispatcher.snapshot()["active_count"] == 2
+        assert dispatcher._active[(run.run_id, 1)] is first
         assert first.owner_id == second.owner_id
         assert second.execution.execution_count == first.execution.execution_count + 1
         release[0].set()
         first.thread.join(5)
         assert not first.thread.is_alive()
-        assert dispatcher._active[run.run_id] is second
+        assert dispatcher._active[(run.run_id, 2)] is second
+        assert dispatcher.snapshot()["active_count"] == 1
         second.last_heartbeat = float("-inf")
         previous = queue.get(run.run_id).heartbeat_at
         dispatcher._prune_and_heartbeat()

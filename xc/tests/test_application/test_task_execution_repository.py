@@ -875,3 +875,41 @@ def test_memory_mode_is_explicit_development_only_and_shared_by_run_and_queue(mo
         assert (
             runs.get_agent_run_repository_status()["degraded_reason"] == "explicit development mode"
         )
+
+
+@pytest.mark.parametrize("requested_by,priority", [("replacement", 1), ("", 999)])
+def test_duplicate_enqueue_preserves_live_claim(lifecycle_queue, requested_by, priority):
+    queue = lifecycle_queue
+    run = AgentRun(user_id="owner", message="original claimed work", status="queued")
+    queue.enqueue(run, requested_by="original", priority=100)
+    claim = queue.claim("worker", lease_seconds=60)
+    assert claim is not None
+    assert queue.mark_open_effect(
+        run.run_id, "original-effect", owner_id="worker", execution_count=claim.execution_count
+    )
+    before = queue.get(run.run_id).to_dict()
+    history = queue.lifecycle(run.run_id)
+    assert queue.enqueue(run, requested_by=requested_by, priority=priority).to_dict() == before
+    assert queue.lifecycle(run.run_id) == history
+
+
+@pytest.mark.parametrize("state", ["cancelled", "rejected"])
+def test_terminal_control_preserves_uncertainty_but_not_historical_wait(state):
+    from app.application.agent_orchestrator.task_execution_models import (
+        dispatched_run_state,
+        xiaox_queue_outcome,
+    )
+
+    run = AgentRun(user_id="owner", message="controlled task", status=state)
+    run.final_output = {"pending_approval": True}
+    assert dispatched_run_state(run) == (state, "")
+    run.final_output["execution"] = {"outcome": "unknown"}
+    assert dispatched_run_state(run) == ("unknown", "needs_verification")
+    assert xiaox_queue_outcome({"execution_state": state}) == (state, "")
+    for receipt in (
+        {"reconciliation_required": True},
+        {"execution": {"outcome": "unknown"}},
+    ):
+        assert xiaox_queue_outcome({"execution_state": state, **receipt}) == (
+            "unknown", "needs_verification"
+        )
