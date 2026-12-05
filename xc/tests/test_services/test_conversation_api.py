@@ -103,6 +103,36 @@ def test_same_input_uses_selected_capacity_and_actual_output_reserve(
         assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
+@pytest.fixture
+def opaque_image_url():
+    import base64
+    import io
+    import random
+
+    from PIL import Image
+
+    pixels = random.Random(71).randbytes(224 * 224 * 3)
+    with Image.frombytes("RGB", (224, 224), pixels) as picture, io.BytesIO() as buffer:
+        picture.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    assert len(encoded) >= 150_000
+    return "data:image/png;base64," + encoded
+
+
+def qualify_conversation_vision(gateway, directory, **body):
+    from tests.fixtures.xiaox_http_runtime import qualify_gateway_route
+
+    client, store, calls, _, app = gateway
+    denied = post(client, **body)
+    assert denied.status_code == 422
+    reason = denied.json()["detail"]
+    assert reason["code"] == "model_capability_unverified" and reason["required"] == ["vision"]
+    assert calls == [] and not store.binding.metadata.get("model_requests")
+    assert ledger.get_model_wallet("71")["balance_units"] == 100
+    # This transport fixture answers an actual randomized image challenge for the selected route.
+    qualify_gateway_route(app, app.state.xiaox_model_route, directory, vision=True)
+
+
 @pytest.mark.parametrize(
     "kind, field",
     [
@@ -113,15 +143,19 @@ def test_same_input_uses_selected_capacity_and_actual_output_reserve(
     ],
 )
 @pytest.mark.parametrize("large_text", [False, True])
-def test_opaque_input_is_preserved_without_hiding_oversized_text(gateway, kind, field, large_text):
+def test_opaque_input_is_preserved_without_hiding_oversized_text(
+    gateway, tmp_path, opaque_image_url, kind, field, large_text
+):
     client, store, calls, _, _ = gateway
-    opaque = {"type": kind, field: "a" * 150000}
+    opaque = {"type": kind, field: opaque_image_url if kind == "input_image" else "a" * 150000}
     history = (
         [opaque]
         if kind in {"reasoning", "compaction"}
         else [{"type": "message", "role": "user", "content": [opaque]}]
     )
     history.append({"role": "user", "content": "1" * (128000 if large_text else 10)})
+    if kind == "input_image" and not large_text:
+        qualify_conversation_vision(gateway, tmp_path, input=history)
     result = post(client, input=history)
     if large_text:
         assert result.status_code == 400 and calls == []
@@ -144,16 +178,18 @@ def test_malformed_type_cannot_exempt_large_input_from_text_budget(gateway, kind
 @pytest.mark.parametrize("with_media", [False, True])
 @pytest.mark.parametrize("large_text", [False, True])
 def test_prompt_variables_respect_text_budget_and_preserve_original_payload(
-    gateway, with_media, large_text
+    gateway, tmp_path, opaque_image_url, with_media, large_text
 ):
     client, store, calls, _, _ = gateway
     variables = {"question": "1" * (128000 if large_text else 10)}
     if with_media:
         variables.update(
-            image={"type": "input_image", "image_url": "data:image/png;base64," + "a" * 150000},
+            image={"type": "input_image", "image_url": opaque_image_url},
             file={"type": "input_file", "file_data": "a" * 150000, "filename": "input.pdf"},
         )
     prompt = {"id": "pmpt-audit", "variables": variables}
+    if with_media and not large_text:
+        qualify_conversation_vision(gateway, tmp_path, prompt=prompt)
     result = post(client, prompt=prompt)
     if large_text:
         assert result.status_code == 400 and "context" in result.json()["detail"].lower()
@@ -213,6 +249,13 @@ def test_model_usage_is_queryable_after_sql_reopen(gateway, trusted_actor, strea
     store, run, grant = make_binding(actor, runtime_config=route.runtime_identity())
     app.state.xiaox_binding_store = store
     app.state.xiaox_run_id = run.run_id
+    before = store.get(run.run_id)
+    original_calls = [call.to_dict() for call in before.run.llm_calls]
+    original_ids = {call["call_id"] for call in original_calls}
+    assert len(original_calls) == len(original_ids) == 2
+    assert all(call_id.startswith("fixture_inventory_") for call_id in original_ids)
+    original_requests = set(before.metadata.get("model_requests") or {})
+    assert ledger.list_model_usage_entries(run_id=run.run_id, user_id="71") == []
     response = client.post(
         MODEL_PATH,
         headers={"authorization": f"Bearer {grant.model_token}"},
@@ -221,8 +264,18 @@ def test_model_usage_is_queryable_after_sql_reopen(gateway, trusted_actor, strea
     assert response.status_code == 200 and len(calls) == 1
     reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=actor.factory))
     saved = reopened.get(run.run_id)
-    assert len(saved.run.llm_calls) == 1
-    receipt = saved.run.llm_calls[0]
+    assert [call.to_dict() for call in saved.run.llm_calls if call.call_id in original_ids] == (
+        original_calls
+    )
+    assert len(saved.run.llm_calls) == len(original_calls) + 1
+    (receipt,) = [call for call in saved.run.llm_calls if call.call_id not in original_ids]
+    requests = saved.metadata["model_requests"]
+    assert set(requests) - original_requests == {receipt.call_id}
+    assert requests[receipt.call_id]["state"] == "completed"
+    (entry,) = ledger.list_model_usage_entries(run_id=run.run_id, user_id="71")
+    assert entry["usage_key"] == receipt.metadata["usage_key"]
+    assert entry["usage_key"] == requests[receipt.call_id]["usage_key"]
+    assert receipt.cost_units == entry["cost_units"] == 2
     assert (receipt.provider_id, receipt.model) == (route.provider_id, route.model)
     assert (receipt.prompt_tokens, receipt.completion_tokens, receipt.total_tokens) == (
         1500,
