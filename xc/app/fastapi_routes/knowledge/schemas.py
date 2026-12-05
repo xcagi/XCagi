@@ -83,44 +83,10 @@ def _ensure_bounded_metadata(value: Any, *, max_bytes: int = _DATASET_METADATA_M
         raise ValueError(f"metadata cannot exceed {max_bytes} bytes")
 
 
-class IngestRequest(BaseModel):
-    text: str = Field(
-        ..., min_length=1, max_length=_DATASET_INLINE_MAX_CHARS, description="待入库文本"
-    )
-    source: str = Field("default", max_length=300, description="来源标识")
-    chunk_strategy: str = Field(
-        "semantic", pattern="^(semantic|fixed)$", description="semantic | fixed"
-    )
-    chunk_size: int = Field(500, ge=50, le=5000)
-    chunk_overlap: int = Field(50, ge=0, le=500)
-
-    @model_validator(mode="after")
-    def validate_chunk_window(self):
-        if self.chunk_strategy == "fixed" and self.chunk_overlap >= self.chunk_size:
-            raise ValueError("chunk_overlap must be smaller than chunk_size")
-        return self
-
-
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000, description="查询文本")
     top_k: int = Field(5, ge=1, le=50)
     include_citations: bool = Field(True, description="是否返回 [1][2] 引用")
-
-
-class IngestResponse(BaseModel):
-    success: bool
-    chunk_count: int
-    source: str
-    strategy: str
-    message: str = ""
-
-
-class QueryResponse(BaseModel):
-    success: bool
-    query: str
-    chunks: list[dict[str, Any]]
-    citations: list[dict[str, Any]] = []
-    rag_enabled: bool
 
 
 class StatusResponse(BaseModel):

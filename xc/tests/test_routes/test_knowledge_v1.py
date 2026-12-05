@@ -1,4 +1,4 @@
-"""Compatibility receipts and governed reads through the mounted knowledge API."""
+"""Authorization, storage outcomes, health and status of the mounted knowledge API."""
 
 from __future__ import annotations
 
@@ -8,36 +8,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.application.dataset_rag import repository
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
 from app.fastapi_routes import knowledge_v1
 from app.fastapi_routes.knowledge_v1 import (
-    IngestRequest,
     QueryRequest,
     health,
     status,
 )
+from tests.fixtures.approved_capability_client import ApprovedCapabilityClient
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-
-
-class TestIngestRequest:
-    def test_defaults(self):
-        req = IngestRequest(text="hello")
-        assert req.source == "default"
-        assert req.chunk_strategy == "semantic"
-        assert req.chunk_size == 500
-        assert req.chunk_overlap == 50
-
-    def test_custom_values(self):
-        req = IngestRequest(
-            text="hello",
-            source="custom",
-            chunk_strategy="fixed",
-            chunk_size=1000,
-            chunk_overlap=100,
-        )
-        assert req.source == "custom"
-        assert req.chunk_strategy == "fixed"
 
 
 class TestQueryRequest:
@@ -52,80 +33,81 @@ class TestQueryRequest:
         assert req.include_citations is False
 
 
+_DATASET = "persy-knowledge"
+_BASE = f"/api/knowledge/v1/datasets/{_DATASET}"
+
+
 @pytest.fixture
-def knowledge_api(tmp_path, monkeypatch, trusted_actor):
-    actor = trusted_actor(permissions=["dataset.read", "dataset.write"])
+def knowledge_api(tmp_path, monkeypatch, trusted_actor, local_tools):
+    actor = trusted_actor(tenant_id=7, permissions=["dataset.read", "dataset.write"])
+    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
+    store = tmp_path / "datasets.json"
+    monkeypatch.setenv("DATASET_RAG_STORE_PATH", str(store))
     service = DatasetRagApplicationService(
-        storage_path=tmp_path / "datasets.json",
-        rebuild_workers_enabled=False,
-        vector_index_backend_name="none",
+        storage_path=store, rebuild_workers_enabled=False, vector_index_backend_name="sqlite"
     )
-    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
+    repo = InMemoryAgentRunRepository()
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
+    )
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
+    )
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     with TestClient(app, headers=actor.headers) as client:
-        yield client, service, actor
+        yield ApprovedCapabilityClient(client, repo, actor), service, actor
 
 
-def test_legacy_ingest_receipt_reports_persy_outcome(knowledge_api):
+def _sources(client):
+    response = client.post(_BASE + "/query", json={"query": "warranty", "include_answer": False})
+    assert response.status_code == 200 and response.json()["success"], response.text
+    return [chunk["source"] for chunk in response.json()["chunks"]]
+
+
+def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeypatch):
     client, _, _ = knowledge_api
-    route = "/api/knowledge/v1"
-    payload = {"text": "退货审核由采购主管签字。", "source": "采购手册"}
-    first = client.post(route + "/ingest", json=payload).json()
-    assert first["success"] and first["chunk_count"] == 1
-    duplicate = client.post(route + "/ingest", json={**payload, "source": "手册副本"}).json()
-    assert duplicate["success"] and duplicate["chunk_count"] == 0
-    assert duplicate["source"] == "手册副本" and "复用" in duplicate["message"]
-    documents = client.get(route + "/datasets/persy-knowledge/status").json()["documents"]
-    assert [doc["source"] for doc in documents] == ["采购手册"]
-    for endpoint in ("/status", "/health"):
-        status = client.get(route + endpoint).json()
-        assert status["indexed_sources"] == status["dataset_document_count"] == 1
-        assert status["indexed_chunks"] == status["dataset_chunk_count"] == 1
-
-
-def test_failed_publication_leaves_no_searchable_chunk(knowledge_api, monkeypatch):
-    client, _, _ = knowledge_api
-    route = "/api/knowledge/v1"
-    payload = {"text": "warranty return policy", "source": "handbook"}
+    document = {"text": "warranty return policy", "source": "handbook", "chunk_strategy": "fixed"}
 
     def unavailable(*args, **kwargs):
         raise OSError("private-storage-path")
 
     with monkeypatch.context() as patcher:
         patcher.setattr(repository, "write_dataset_snapshot", unavailable)
-        rejected = client.post(route + "/ingest", json=payload)
-        assert rejected.status_code == 503
-        assert rejected.json()["success"] is False
-        assert rejected.json()["chunk_count"] == 0
+        rejected = client.post(_BASE + "/documents", json=document)
+        receipt = rejected.json()
+        assert receipt["success"] is False
+        check = client.repository.get(receipt["run_id"]).tool_calls[0]
+        assert check.action == "ingest_document"
+        assert check.output.get("error_code") == "dataset_storage_unavailable", str(check.output)
         assert "private-storage-path" not in rejected.text
-    assert client.get(route + "/status").json()["indexed_chunks"] == 0
-    assert client.post(route + "/query", json={"query": "warranty"}).json()["chunks"] == []
-    assert client.post(route + "/ingest", json=payload).json()["chunk_count"] == 1
+
+    assert client.get(_BASE + "/status").json()["document_count"] == 0
+    assert _sources(client) == []
+    accepted = client.post(_BASE + "/documents", json=document)
+    assert accepted.status_code == 200 and accepted.json()["success"], accepted.text
+    assert _sources(client) == ["handbook"]
 
 
-def test_legacy_query_observes_governed_acl_and_deletion(knowledge_api):
+def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api):
     client, service, actor = knowledge_api
     access = knowledge_v1._dataset_access_context_from_request(actor.request)
-    dataset = "persy-knowledge"
     result = service.ingest_document(
-        dataset_id=dataset, source="repairs", text="warranty return policy", access_context=access
+        dataset_id=_DATASET, source="repairs", text="warranty return policy", access_context=access
     )
-    document = result["document"]["document_id"]
-
-    def hits():
-        return client.post("/api/knowledge/v1/query", json={"query": "warranty"}).json()["chunks"]
-
-    assert [row["source"] for row in hits()] == ["repairs"]
+    document_id = result["document"]["document_id"]
+    assert _sources(client) == ["repairs"]
     assert service.update_document_acl(
-        dataset, document, acl={"deny_actors": [str(actor.user_id)]}, access_context=access
+        _DATASET, document_id, acl={"deny_actors": [str(actor.user_id)]}, access_context=access
     )["success"]
-    assert hits() == []
-    assert client.get("/api/knowledge/v1/status").json()["indexed_sources"] == 0
-    assert service.update_document_acl(dataset, document, acl={}, access_context=access)["success"]
-    assert hits()
-    assert service.delete_document(dataset, document, access_context=access)["success"]
-    assert hits() == []
+    assert _sources(client) == []
+    assert client.get(_BASE + "/status").json()["document_count"] == 0
+    assert service.update_document_acl(_DATASET, document_id, acl={}, access_context=access)[
+        "success"
+    ]
+    assert _sources(client) == ["repairs"]
+    assert service.delete_document(_DATASET, document_id, access_context=access)["success"]
+    assert _sources(client) == []
 
 
 def test_export_scope_is_checked_by_the_governed_service(knowledge_api, trusted_actor):

@@ -54,6 +54,23 @@ def _load_checker_module():
     return mod
 
 
+def test_published_knowledge_contract_uses_dataset_endpoints():
+    contract = json.loads(
+        (PROJECT_ROOT / "assets/contracts/openapi.json").read_text(encoding="utf-8")
+    )
+    paths = contract["paths"]
+    retired = {"/api/knowledge/v1/ingest", "/api/knowledge/v1/query"}
+    assert retired.isdisjoint(paths), sorted(retired.intersection(paths))
+    for method, path in (
+        ("post", "/api/knowledge/v1/datasets/{dataset_id}/documents"),
+        ("post", "/api/knowledge/v1/datasets/{dataset_id}/query"),
+        ("get", "/api/knowledge/v1/datasets/{dataset_id}/status"),
+        ("get", "/api/knowledge/v1/health"),
+        ("get", "/api/knowledge/v1/status"),
+    ):
+        assert method in paths[path]
+
+
 def test_openapi_and_routes_are_consistent(monkeypatch):
     """生产路由与 OpenAPI schema 必须一致（无 error 级发现）。"""
     os.environ.setdefault("XCAGI_NEURO_INTENT", "1")

@@ -18,10 +18,7 @@ from fastapi import Query as FastAPIQuery  # noqa: F401 -- legacy helper export
 from fastapi import UploadFile as UploadFile
 from fastapi.responses import JSONResponse
 
-from app.fastapi_routes.dataset_access import (
-    require_desktop_knowledge_access,
-    require_tenant_knowledge,
-)
+from app.fastapi_routes.dataset_access import require_desktop_knowledge_access
 from app.fastapi_routes.knowledge.access import (
     _dataset_access_context_from_request as _dataset_access_context_from_request,
 )
@@ -69,12 +66,6 @@ from app.fastapi_routes.knowledge.schemas import (
     DatasetVersionDiffRequest as DatasetVersionDiffRequest,
 )
 from app.fastapi_routes.knowledge.schemas import (
-    IngestRequest as IngestRequest,
-)
-from app.fastapi_routes.knowledge.schemas import (
-    IngestResponse as IngestResponse,
-)
-from app.fastapi_routes.knowledge.schemas import (
     PersyMemoryMutationRequest as PersyMemoryMutationRequest,
 )
 from app.fastapi_routes.knowledge.schemas import (
@@ -82,9 +73,6 @@ from app.fastapi_routes.knowledge.schemas import (
 )
 from app.fastapi_routes.knowledge.schemas import (
     QueryRequest as QueryRequest,
-)
-from app.fastapi_routes.knowledge.schemas import (
-    QueryResponse as QueryResponse,
 )
 from app.fastapi_routes.knowledge.schemas import (
     StatusResponse as StatusResponse,
@@ -98,7 +86,6 @@ from app.fastapi_routes.knowledge.serialization import (
 from app.fastapi_routes.knowledge.uploads import DocumentUpload
 from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
 from app.infrastructure.rag import get_default_embedder, is_rag_enabled
-from app.legacy.knowledge.legacy_routes import LegacyRoutes
 
 if TYPE_CHECKING:
     from app.application.dataset_rag_app_service import DatasetRagApplicationService
@@ -185,13 +172,6 @@ def _knowledge_runtime_snapshot(request: Request | None = None) -> dict[str, Any
 
 
 # Dependencies stay on this public router; owners preserve their declaration order.
-_legacy_routes = LegacyRoutes(
-    service=lambda: _dataset_service(),
-    access=lambda request: _dataset_access_context_from_request(request),
-    dataset_id=_PERSY_DATASET_ID,
-    rag_enabled=lambda: is_rag_enabled(),
-    require_tenant=require_tenant_knowledge,
-)
 _document_routes = DocumentRoutes(
     dispatch=lambda: _run_dataset_rag_agent,
     uploads=lambda: DocumentUpload(
@@ -212,7 +192,6 @@ _overview_routes = OverviewRoutes(
     rag_enabled=lambda: is_rag_enabled,
 )
 
-router.include_router(_legacy_routes.router)
 router.include_router(_document_routes.ingestion)
 router.include_router(_view_routes.router)
 router.include_router(_memory_routes.router)
@@ -220,8 +199,6 @@ router.include_router(_maintenance_routes.router)
 router.include_router(_document_routes.deletion)
 router.include_router(_overview_routes.router)
 
-ingest = _legacy_routes.ingest
-query = _legacy_routes.query
 ingest_dataset_document = _document_routes.ingest_dataset_document
 upload_dataset_document = _document_routes.upload_dataset_document
 query_dataset = _document_routes.query_dataset

@@ -34,7 +34,6 @@ def test_owner_modules_cold_import_without_starting_either_root(tmp_path: Path) 
         "mod_store.install_routes",
         "mod_store.workbench_routes",
         "mod_store.lifecycle_routes",
-        "app.legacy.knowledge.legacy_routes",
         "knowledge.document_routes",
         "knowledge.view_routes",
         "knowledge.memory_routes",
@@ -55,8 +54,7 @@ sys.meta_path.insert(0, NoRoots())
 socket.socket.connect = no_network
 socket.create_connection = no_network
 for name in json.loads(sys.argv[1]):
-    module_name = name if name.startswith('app.') else 'app.fastapi_routes.' + name
-    importlib.import_module(module_name)
+    importlib.import_module('app.fastapi_routes.' + name)
 assert not blocked.intersection(sys.modules)
 print('domain owners imported independently')
 """
@@ -215,7 +213,6 @@ def knowledge_app() -> FastAPI:
     app.include_router(knowledge_v1.router)
     # These tests exercise callback binding; the real gates are checked separately below.
     app.dependency_overrides[dataset_access.require_desktop_knowledge_access] = lambda: None
-    app.dependency_overrides[dataset_access.require_tenant_knowledge] = lambda: None
     return app
 
 
@@ -306,7 +303,7 @@ def test_mounted_upload_keeps_late_constructor_and_limits(
     dispatch.assert_not_called()
 
 
-@pytest.mark.parametrize("path", ["/datasets", "/ingest"])
+@pytest.mark.parametrize("path", ["/datasets", "/datasets/docs/documents"])
 def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
     monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
@@ -317,9 +314,9 @@ def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
     monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
     monkeypatch.setattr(dataset_access, "get_logged_in_user", unauthenticated)
     views = Mock(side_effect=AssertionError("service called before authentication"))
-    service = Mock()
+    dispatch = Mock(side_effect=AssertionError("dispatched before authentication"))
     monkeypatch.setattr(knowledge_v1, "_views", views)
-    monkeypatch.setattr(knowledge_v1, "_dataset_service", service)
+    monkeypatch.setattr(knowledge_v1, "_run_dataset_rag_agent", dispatch)
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     assert (
@@ -327,7 +324,7 @@ def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
         is dataset_access.require_desktop_knowledge_access
     )
     with TestClient(app) as client:
-        if path == "/ingest":
+        if path.endswith("/documents"):
             response = client.post(
                 "/api/knowledge/v1" + path, json={"text": "private", "source": "docs"}
             )
@@ -335,7 +332,7 @@ def test_included_knowledge_routes_keep_real_desktop_authentication_gate(
             response = client.get("/api/knowledge/v1" + path)
     assert response.status_code == 401 and response.json() == {"detail": "session required"}
     views.assert_not_called()
-    service.assert_not_called()
+    dispatch.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -354,13 +351,11 @@ def test_public_function_exports_are_the_registered_owned_endpoints(root, namesp
         assert getattr(root, endpoint.__name__) is endpoint
 
 
-def test_legacy_knowledge_compat_endpoints_remain_mounted() -> None:
-    from app.fastapi_routes import knowledge_v1
-
-    endpoints = [
-        route.endpoint
-        for route, _context in _iter_routes_with_context(knowledge_v1.router.routes)
-        if isinstance(route, APIRoute)
-        and route.endpoint.__module__ == "app.legacy.knowledge.legacy_routes"
-    ]
-    assert endpoints == [knowledge_v1.ingest, knowledge_v1.query]
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("/ingest", {"source": "docs", "text": "private"}), ("/query", {"query": "private"})],
+)
+def test_retired_unscoped_knowledge_urls_return_404(knowledge_app, path, body):
+    with TestClient(knowledge_app) as client:
+        response = client.post("/api/knowledge/v1" + path, json=body)
+    assert response.status_code == 404

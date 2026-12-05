@@ -179,8 +179,6 @@ jobs:
           tests/test_services/test_conversation_intent.py
           tests/test_application/test_planner_compat_offline_boundary.py
           tests/test_application/test_knowledge_query_gaps.py
-          tests/test_routes/test_knowledge_v1.py
-          tests/test_routes/test_knowledge_persistence_processes.py
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
           tests/test_application/test_dataset_rag_cov.py::TestPersistenceRoundTrip
@@ -249,6 +247,16 @@ jobs:
           tests/test_application/test_memory_relation_policy.py
           tests/neuro/test_finance_report_registration.py
           tests/test_domain
+      - name: Verify governed knowledge routes and persisted approvals
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_openapi_consistency.py::test_published_knowledge_contract_uses_dataset_endpoints
+          tests/test_routes/test_route_golden.py
+          tests/test_routes/test_catalog_knowledge_route_owners.py
+          tests/test_routes/test_knowledge_v1.py
+          tests/test_routes/test_knowledge_persistence_processes.py
+          tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
+          tests/test_application/test_dataset_rag_agent_routes.py
       - name: Verify intent, model selection and planning contracts
         run: >-
           uv run --no-sync pytest -q

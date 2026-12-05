@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
 
+from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
 from app.application.order_webhook_registry import list_webhooks
 from app.fastapi_routes import knowledge_v1
@@ -32,33 +33,41 @@ def test_reconciliation_state_stays_in_user_data(monkeypatch, tmp_path: Path) ->
     assert state.is_file() and "XCAGI.app" not in str(state)
 
 
-def test_legacy_knowledge_queries_only_the_signed_in_tenant(monkeypatch, tmp_path, trusted_actor):
+def test_dataset_query_returns_only_the_signed_in_tenants_sources(
+    monkeypatch, tmp_path, trusted_actor, local_tools
+):
     service = DatasetRagApplicationService(
         storage_path=tmp_path / "datasets.json",
         rebuild_workers_enabled=False,
         vector_index_backend_name="none",
     )
-    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
-    actors = [
-        trusted_actor(tenant_id=i, permissions=["dataset.read", "dataset.write"]) for i in (1, 2)
-    ]
+    repo = InMemoryAgentRunRepository()
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
+    )
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
+    )
+    actors = [trusted_actor(tenant_id=i, permissions=["dataset.read"]) for i in (1, 2)]
+    for actor in actors:
+        assert service.ingest_document(
+            dataset_id="docs",
+            tenant_id=str(actor.tenant_id),
+            text="shared handbook",
+            source=f"tenant-{actor.tenant_id}",
+        )["success"]
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     with TestClient(app) as client:
         for actor in actors:
-            receipt = client.post(
-                "/api/knowledge/v1/ingest",
+            response = client.post(
+                "/api/knowledge/v1/datasets/docs/query",
                 headers=actor.headers,
-                json={"text": "shared handbook", "source": str(actor.tenant_id)},
+                json={"query": "handbook", "include_answer": False},
             )
-            assert receipt.json()["success"]
-        for actor in actors:
-            result = client.post(
-                "/api/knowledge/v1/query", headers=actor.headers, json={"query": "handbook"}
-            ).json()
-            assert [row["source"] for row in result["chunks"]] == [str(actor.tenant_id)]
-            counts = client.get("/api/knowledge/v1/status", headers=actor.headers).json()
-            assert counts["indexed_sources"] == counts["indexed_chunks"] == 1
+            result = response.json()
+            assert response.status_code == 200 and result["success"], result
+            assert [row["source"] for row in result["chunks"]] == [f"tenant-{actor.tenant_id}"]
 
 
 def test_order_webhooks_are_listed_for_one_tenant(monkeypatch, tmp_path: Path) -> None:
