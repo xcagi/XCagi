@@ -1,0 +1,137 @@
+name: Pinned WAL bootstrap and SQLite/PostgreSQL regression
+on:
+  push:
+    branches: [verification/wal-bootstrap-de8d7502]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_migration_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TARGET_REVISION: de8d75026e91cac3eeb74afe099ca7c0ba5daa07
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: de8d75026e91cac3eeb74afe099ca7c0ba5daa07
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run original multiprocess, lock, rollback and migration tests
+        working-directory: xc
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: xcagi_ci
+          PGPASSWORD: local_ci_only
+          XCMAX_MIGRATION_TEST_ONLY: '1'
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          createdb xcagi_agent_test
+          export XCAGI_TEST_POSTGRES_URL="postgresql+psycopg://$PGHOST:$PGPORT/xcagi_agent_test"
+          uv run --no-sync pytest -q tests/test_db/test_sqlite_concurrent_bootstrap.py tests/test_db/test_savepoint_ownership.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          export DATABASE_URL="postgresql+psycopg://$PGHOST:$PGPORT/xcagi_migration_test"
+          uv run --no-sync python scripts/dev/verify_pg_history_upgrade.py | tee "$RUNNER_TEMP/receipt/postgres.txt"
+          uv run --no-sync python - "$RUNNER_TEMP/receipt/facing.json" <<'PY'
+          """Start a production desktop engine while another sqlite3 connection holds a real write lock."""
+          from contextlib import closing
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from threading import Event
+          import json, os, sqlite3, sys, tempfile, time
+          
+          def run():
+              os.environ['XCAGI_DESKTOP_MODE']='1'
+              from app.db import _create_engine_for_url
+              from sqlalchemy import event
+              with tempfile.TemporaryDirectory() as tmp:
+                  file=Path(tmp)/'original.db'
+                  engine=_create_engine_for_url('sqlite:///'+str(file))
+                  attempted=Event()
+                  event.listen(engine,'do_connect',lambda *args: attempted.set())
+                  def read():
+                      with engine.connect() as conn:
+                          return {'rows':conn.exec_driver_sql('SELECT qty FROM inventory').scalars().all(),
+                                  'mode':conn.exec_driver_sql('PRAGMA journal_mode').scalar_one(),
+                                  'foreign_keys':conn.exec_driver_sql('PRAGMA foreign_keys').scalar_one()}
+                  try:
+                      with closing(sqlite3.connect(file)) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+                          writer.execute('CREATE TABLE inventory(qty INTEGER)')
+                          writer.execute('INSERT INTO inventory VALUES (1)')
+                          writer.commit()
+                          writer.execute('BEGIN IMMEDIATE')
+                          writer.execute('INSERT INTO inventory VALUES (2)')
+                          started=time.monotonic()
+                          f=pool.submit(read)
+                          assert attempted.wait(timeout=5)
+                          time.sleep(.22)
+                          returned_while_locked=f.done()
+                          writer.rollback()
+                          try:
+                              result=f.result(timeout=5)
+                          except Exception as exc:
+                              result={'error':type(exc).__name__,'sqlite_code':getattr(getattr(exc,'orig',None),'sqlite_errorcode',None)}
+                          return {'returned_while_locked':returned_while_locked,'duration_seconds':time.monotonic()-started,'result':result}
+                  finally:
+                      engine.dispose()
+          if __name__=='__main__':
+              result=run()
+              Path(sys.argv[1]).write_text(json.dumps(result,indent=2)+'\n')
+              print(result)
+          PY
+          uv run --no-sync python - "$RUNNER_TEMP/receipt/modes.json" <<'PY'
+          import json, os, sqlite3, sys, tempfile, time
+          from pathlib import Path
+          from contextlib import closing
+          from app.db import _create_engine_for_url
+          from sqlalchemy import create_engine
+          from sqlalchemy.exc import OperationalError
+          with tempfile.TemporaryDirectory() as tmp:
+              file=Path(tmp)/'read-only.db'
+              with closing(sqlite3.connect(file)) as db:
+                  db.execute('create table amounts(value integer)')
+                  db.commit()
+              os.environ['XCAGI_DESKTOP_MODE']='1'
+              readonly=create_engine('sqlite://',creator=lambda:sqlite3.connect(file.as_uri()+'?mode=ro',uri=True,timeout=3))
+              started=time.monotonic()
+              try:
+                  with readonly.connect():
+                      raise AssertionError('read-only original with DELETE cannot be upgraded')
+              except OperationalError as exc:
+                  assert (exc.orig.sqlite_errorcode & 255)==sqlite3.SQLITE_READONLY
+                  assert time.monotonic()-started < 2
+              finally:readonly.dispose()
+              modes={}
+              for desktop,url,key in [('1','sqlite:///:memory:','desktop-memory'),('0','sqlite:///'+str(file),'web-file')]:
+                  os.environ['XCAGI_DESKTOP_MODE']=desktop
+                  en=_create_engine_for_url(url)
+                  try:
+                      with en.connect() as conn:
+                          modes[key]={'journal':conn.exec_driver_sql('PRAGMA journal_mode').scalar_one(),'fk':conn.exec_driver_sql('PRAGMA foreign_keys').scalar_one()}
+                  finally:en.dispose()
+              assert modes=={'desktop-memory':{'journal':'memory','fk':1},'web-file':{'journal':'delete','fk':1}}
+              modes['read_only_error_not_retried']=True
+              Path(sys.argv[1]).write_text(json.dumps(modes,indent=2)+'\n')
+              print(modes)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wal-bootstrap-de8d7502
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
