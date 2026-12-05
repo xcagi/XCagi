@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -167,17 +168,24 @@ class TestMigrateMain:
             rc = main([])
         assert rc == 0
 
-    def test_main_backup(self, tmp_path):
-        from app.desktop_runtime.migrate import main
+    def test_main_backup(self, tmp_path, capsys):
+        from app.desktop_runtime.migrate import ensure_desktop_dirs, main
 
-        dirs = _shared_setup_case_0(tmp_path)
-        with (
-            patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs),
-            patch("app.desktop_runtime.migrate.configure_desktop_environment"),
-            patch("app.desktop_runtime.migrate.backup_database", return_value=None),
-        ):
-            rc = main(["--backup"])
-        assert rc == 0
+        dirs = ensure_desktop_dirs(tmp_path)
+        args = ["--data-dir", str(tmp_path), "--version", "1.0", "--backup"]
+        with patch("app.desktop_runtime.migrate.configure_desktop_environment"):
+            with patch("app.desktop_runtime.migrate.run_alembic_upgrade") as upgrade:
+                assert main([*args, "--upgrade", "head"]) == 1
+                upgrade.assert_not_called()
+                assert not capsys.readouterr().out
+            with closing(sqlite3.connect(dirs["data"] / "xcagi.db")) as source, source:
+                source.execute("CREATE TABLE orders (number TEXT)")
+                source.execute("INSERT INTO orders VALUES ('ORDER-001')")
+            assert main(args) == 0
+        backup = Path(capsys.readouterr().out.strip())
+        assert backup.parent == dirs["backups"] and backup.is_file()
+        with closing(sqlite3.connect(backup)) as saved:
+            assert saved.execute("SELECT number FROM orders").fetchall() == [("ORDER-001",)]
 
     def test_main_export_config(self, tmp_path, capsys):
         from app.desktop_runtime.migrate import main
@@ -494,10 +502,7 @@ class TestLoadManifest:
         assert assets[0].name == "bert"
 
     def test_load_manifest_raw_list(self, tmp_path):
-        """When the manifest JSON is a plain list (not wrapped in {"models": [...]}),
-        load_manifest tries raw.get("models", raw) which fails on a list.
-        Verify we get an AttributeError (the source code's documented limitation)."""
-        from app.desktop_runtime.model_downloader import load_manifest
+        from app.desktop_runtime.model_downloader import ModelAsset, load_manifest
 
         manifest = [
             {
@@ -509,8 +514,9 @@ class TestLoadManifest:
         ]
         f = tmp_path / "manifest.json"
         f.write_text(json.dumps(manifest))
-        # The source does raw.get("models", raw) which fails when raw is a list
-        with pytest.raises(AttributeError):
+        assert load_manifest(f) == [ModelAsset(**manifest[0])]
+        f.write_text(json.dumps({"models": manifest[0]}))
+        with pytest.raises(ValueError, match="must contain a list"):
             load_manifest(f)
 
 
