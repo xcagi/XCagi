@@ -453,8 +453,9 @@ def test_employee_runner_invokes_the_admitted_run_once() -> None:
     assert backend.finished["error_code"] == ""
 
 
-def test_dispatcher_timeout_requeues_the_same_execution() -> None:
+def test_dispatcher_timeout_without_submission_proof_fences_same_execution() -> None:
     from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.application.agent_orchestrator.task_background import BackgroundTaskExecutionMixin
     from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 
     runs = InMemoryAgentRunRepository()
@@ -465,21 +466,27 @@ def test_dispatcher_timeout_requeues_the_same_execution() -> None:
     claimed = repo.claim("worker", lease_seconds=30)
     assert claimed is not None
 
-    class TimeoutOrchestrator:
+    class TimeoutOrchestrator(BackgroundTaskExecutionMixin):
+        def __init__(self, repository):
+            self._repo = repository
+
         def execute_dispatched_run(self, run_id: str, *, recovered: bool = False) -> None:
             raise TimeoutError("upstream timeout")
-
-        def fail_dispatched_run(self, run_id: str) -> None:
-            raise AssertionError("timeout must stay on the same queued task")
 
     dispatcher = AgentTaskDispatcher(
         execution_repository=repo,
         run_repository=runs,
-        orchestrator_factory=lambda repository: TimeoutOrchestrator(),
+        orchestrator_factory=TimeoutOrchestrator,
     )
     dispatcher._execute_claim(claimed, claimed.lease_owner)
     stored = repo.get(run.run_id)
     assert stored is not None
-    assert stored.state == "queued" and stored.run_id == run.run_id
-    assert stored.last_error_code == "timeout"
+    assert stored.state == "unknown" and stored.run_id == run.run_id
+    assert stored.last_error_code == "needs_verification"
     assert stored.execution_count == claimed.execution_count
+    receipt = runs.get(run.run_id)
+    assert receipt is not None
+    assert receipt.status == "blocked"
+    assert receipt.metadata["non_retryable"] is True
+    assert receipt.metadata["recovery"]["state"] == "manual_reconciliation_required"
+    assert repo.claim("another-worker", lease_seconds=30) is None
