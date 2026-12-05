@@ -484,7 +484,7 @@ def fixtures():
     return locals()
 
 
-def write_fixture(root, change=None):
+def write_fixture(root, change=None, *, scope=None):
     rows = fixtures()
     if change:
         change(rows)
@@ -494,6 +494,7 @@ def write_fixture(root, change=None):
             continue
         data = {
             **rows[name],
+            **(scope or {}),
             "source_sha": SHA,
             "environment": "production",
             "release_artifact_sha256": RELEASE_ARTIFACT,
@@ -504,6 +505,7 @@ def write_fixture(root, change=None):
         evidence[name] = {"path": f"{name}.json", "sha256": hashlib.sha256(raw).hexdigest()}
     manifest = {
         "schema_version": 2,
+        **(scope or {}),
         "source_sha": SHA,
         "auditor_source_sha": AUDITOR_SHA,
         "release_artifact_sha256": RELEASE_ARTIFACT,
@@ -521,6 +523,32 @@ def write_fixture(root, change=None):
 
 def verify(root, **kwargs):
     return evaluate(root, SHA, KEY, now=NOW, **kwargs)
+
+
+@pytest.mark.parametrize("field", ["tenant_id", "life_id"])
+def test_signed_manifest_and_artifacts_bind_exact_life(tmp_path, field):
+    scope = {"tenant_id": 93, "life_id": "11111111-1111-4111-8111-111111111111"}
+    write_fixture(tmp_path, scope=scope)
+    report = verify(tmp_path)
+    assert report["highest_certifiable_level"] == "L6"
+    assert all(report["provenance"][key] == value for key, value in scope.items())
+    manifest = json.loads((tmp_path / "manifest.json").read_bytes())
+    model = json.loads((tmp_path / "model.json").read_bytes())
+    model[field] = 94 if field == "tenant_id" else "22222222-2222-4222-8222-222222222222"
+    raw = json.dumps(model).encode()
+    (tmp_path / "model.json").write_bytes(raw)
+    manifest["artifacts"]["model"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    raw = json.dumps(manifest).encode()
+    (tmp_path / "manifest.json").write_bytes(raw)
+    (tmp_path / "manifest.hmac").write_text(hmac.new(KEY, raw, hashlib.sha256).hexdigest())
+    report = verify(tmp_path)
+    assert report["checks"]["L01"] == "BLOCKED"
+    assert report["highest_certifiable_level"] is None
+
+
+def test_partial_life_scope_cannot_pass_signed_gate(tmp_path):
+    report = verify(write_fixture(tmp_path, scope={"tenant_id": 93}))
+    assert report["checks"]["L01"] == "BLOCKED"
 
 
 def test_unaudited_directory_never_promotes(tmp_path):
