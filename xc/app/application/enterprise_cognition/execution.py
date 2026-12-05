@@ -57,6 +57,8 @@ def validate_goal_action(
         raise GoalBindingError("enterprise_goal_scope_changed")
     if (tool_id, action) == ("enterprise_cognition", "plan"):
         raise GoalBindingError("recursive_goal_plan_forbidden")
+    if not read_only and (goal.get("source") or {}).get("operating_signal"):
+        raise GoalBindingError("operating_signal_review_is_read_only")
     if not read_only and not (
         goal.get("entity_type") == "order"
         and tool_id == "sales"
@@ -154,6 +156,8 @@ class EnterpriseExecutionService:
         actor_id: str,
         mod_id: str = "",
         runtime_context: dict[str, Any],
+        ai_cost_budget_units: int | None = None,
+        prior_outcome_run_id: str | None = None,
     ) -> AgentRun:
         """Keep the public admission action while the one Xiaox kernel chooses actions."""
         from app.application.agent_orchestrator.run_sql_repository import (
@@ -166,6 +170,10 @@ class EnterpriseExecutionService:
             raise GoalBindingError("request_id_required")
         if not isinstance(message, str) or not message.strip() or len(message) > 12000:
             raise GoalBindingError("planning_message_required")
+        if ai_cost_budget_units is not None and (
+            type(ai_cost_budget_units) is not int or not 0 <= ai_cost_budget_units < 2**53
+        ):
+            raise GoalBindingError("invalid_ai_cost_budget_units")
         context = copy.deepcopy(runtime_context)
         self._identity(context, tenant_id, actor_id, mod_id)
         goal = self.goals.get(goal_id, tenant_id=tenant_id, actor_id=actor_id, mod_id=mod_id)
@@ -174,6 +182,16 @@ class EnterpriseExecutionService:
             {
                 "goal": goal["binding_sha256"],
                 "message": message,
+                **(
+                    {"prior_outcome_run_id": prior_outcome_run_id}
+                    if prior_outcome_run_id is not None
+                    else {}
+                ),
+                **(
+                    {"ai_cost_budget_units": ai_cost_budget_units}
+                    if ai_cost_budget_units is not None
+                    else {}
+                ),
                 "task_id": task_id,
                 "parent_run_id": context.get("parent_run_id"),
                 "parent_task_id": context.get("parent_task_id"),
@@ -231,6 +249,28 @@ class EnterpriseExecutionService:
         metric_value(fresh, goal["metric"], goal["unit"])
         if fresh["source_version"] != baseline["source_version"]:
             raise GoalBindingError("entity_changed_during_admission")
+        gap_candidate = None
+        if goal["source"].get("operating_signal") and not request_id.startswith("erp-gap:"):
+            raise GoalBindingError("operating_gap_request_id_required")
+        if request_id.startswith("erp-gap:"):
+            from app.application.enterprise_cognition.service import operating_gap
+
+            gap_candidate = operating_gap(goal, fresh)
+            if gap_candidate is None or gap_candidate["candidate_id"] != request_id:
+                raise GoalBindingError("operating_gap_changed_or_unavailable")
+        if ai_cost_budget_units is not None:
+            from app.domain.task_lifecycle.budget import extract_ai_cost_budget_units
+
+            context["ai_cost_budget_units"] = extract_ai_cost_budget_units(
+                context, {"ai_cost_budget_units": ai_cost_budget_units}
+            )
+        prior_feedback = {}
+        if prior_outcome_run_id is not None:
+            from app.application.enterprise_cognition.outcomes import decision_feedback
+
+            prior_feedback["prior_outcome"] = decision_feedback(
+                self.orchestrator.get_run(prior_outcome_run_id), goal
+            )
         now = utc_now_iso()
         try:
             observed = datetime.fromisoformat(fresh["observed_at"].replace("Z", "+00:00"))
@@ -261,6 +301,8 @@ class EnterpriseExecutionService:
             "world_scenario": world_scenario,
             "bound_at": now,
             "request_sha256": digest,
+            **({"operating_gap": gap_candidate} if gap_candidate is not None else {}),
+            **prior_feedback,
         }
         context["_runtime_goal_constraints"] = {
             "objective": goal["objective"],
@@ -269,7 +311,11 @@ class EnterpriseExecutionService:
             "goal_binding_sha256": goal["binding_sha256"],
             "request_sha256": digest,
             "requires_approval": True,
-            "allowed_write_actions": sorted(f"sales.{action}" for action in _ORDER_ACTIONS),
+            "allowed_write_actions": (
+                []
+                if goal["source"].get("operating_signal")
+                else sorted(f"sales.{action}" for action in _ORDER_ACTIONS)
+            ),
         }
         self._identity(context, tenant_id, actor_id, mod_id)
         result = (self.runtime_gateway or run_runtime_task)(
@@ -277,13 +323,17 @@ class EnterpriseExecutionService:
             system_prompt=(
                 "围绕宿主绑定的经营目标观察原实体状态并选择下一步。只能操作该原订单的获准生命周期动作，"
                 "每次写入必须由原任务审批；不得新建订单、转派或递归创建经营任务。"
+                "由已开票未收款信号产生的核对任务只读，差额不能作为客户到账或补记收款的凭证。"
                 "world_scenario 只是条件算术推演，不证明库存、可交付性、发生概率或批准；"
                 "不得将假设当作业务事实或执行回执。"
+                "如提供 prior_outcome，比较其已核对指标、原任务模型成本与本次最新读数再选行动；"
+                "历史观测不能证明因果，也不能转为本期利润或可用资金。"
             ),
             runtime_context=context,
             input_data={
                 "enterprise_goal": copy.deepcopy(goal),
                 "baseline": copy.deepcopy(fresh),
+                **copy.deepcopy(prior_feedback),
                 "world_scenario": copy.deepcopy(world_scenario),
             },
             completion_mode="business",

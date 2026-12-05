@@ -75,6 +75,8 @@ class PlanRequest(EmptyInput):
     goal_id: str = Field(min_length=1, max_length=96)
     request_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=2000)
+    prior_outcome_run_id: str | None = Field(default=None, min_length=1, max_length=96)
+    ai_cost_budget_units: int | None = Field(default=None, strict=True, ge=0, le=2**53 - 1)
 
 
 class OutcomeRequest(EmptyInput):

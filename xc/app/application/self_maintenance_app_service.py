@@ -29,6 +29,7 @@ async def governance_review_local(
     return await modstore_post(
         "/api/ops/self-maintenance/governance-review",
         json_body={"note": note},
+        retry_unauthorized=False,
         authorization=authorization,
     )
 
@@ -41,6 +42,7 @@ async def force_run_local(
     return await modstore_post(
         "/api/ops/self-maintenance/run",
         json_body={"reason": reason},
+        retry_unauthorized=False,
         authorization=authorization,
         timeout=900.0,
     )

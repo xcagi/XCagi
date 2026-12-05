@@ -158,12 +158,16 @@ class MarketGateway:
             except self._errors.recoverable():
                 return _platform_config_response(None, 502)
             return _platform_config_response(payload)
+        maintenance_command = method.upper() == "POST" and path.startswith(
+            "/api/ops/self-maintenance/"
+        )
         payload = await transport.request(
             method,
             path,
             json_body=json_body,
             authorization=authorization,
             return_error_payload=True,
+            **({"retries": 1} if maintenance_command else {}),
         )
         if isinstance(payload, JSONResponse):
             if require_admin_session and payload.status_code == 401:

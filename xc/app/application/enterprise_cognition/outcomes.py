@@ -364,6 +364,44 @@ def _frozen(run: AgentRun, goal: dict) -> dict[str, Any] | None:
     return copy.deepcopy(body)
 
 
+def decision_feedback(run: AgentRun | None, goal: dict) -> dict:
+    """Read a historical, independently frozen result for the same bound objective."""
+    scope = (str(goal["actor_id"]), str(goal["tenant_id"]), goal["mod_id"])
+    if run is None or run.status != "completed" or _result_scope(run) != scope:
+        raise OutcomeEvidenceError("prior_outcome_unavailable")
+    observation = _frozen(run, goal)
+    if observation is None or observation.get("observation_verified") is not True:
+        raise OutcomeEvidenceError("prior_outcome_unavailable")
+    result = {
+        key: observation[key]
+        for key in (
+            "run_id",
+            "observation_id",
+            "goal_id",
+            "metric",
+            "unit",
+            "status",
+            "delta",
+            "target_met",
+            "attribution",
+        )
+    }
+    result["observed_at"] = observation["after"]["observed_at"]
+    result["source_version"] = observation["after"]["source_version"]
+    result["observed_value"] = observation["after"]["value"]
+    result["profit"] = {
+        "status": "unknown",
+        "reason": "no_reconciled_revenue_and_attributable_cost",
+    }
+    result["business_spend_authorized"] = False
+    # These are metered AI units on the original runtime, not currency or a
+    # budget transfer. Missing metering is unknown rather than zero.
+    for key in ("ai_cost_budget_units", "ai_cost_units_total"):
+        value = run.metadata.get(key)
+        result[key] = value if type(value) is int and value >= 0 else None
+    return result
+
+
 class OutcomeService:
     def __init__(self, *, repository=None, projection=None, memory_service=None, clock=None):
         self.repository = repository

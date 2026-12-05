@@ -63,3 +63,40 @@ fhd_restore_service_after_failed_apply() {
   }
   FHD_SERVICE_QUIESCED=0
 }
+
+
+# Journal only the drop-ins this release actually changes before touching systemd.
+fhd_apply_dropins() {
+  local source="$1" target="$2" journal="$3" from name
+  [[ -d "$source" ]] || return 0
+  for from in "$source"/*.conf; do
+    [[ -f "$from" ]] || continue
+    name="${from##*/}"
+    [[ ! -L "$from" && ! -L "$target" && ! -L "$target/$name" ]] || return 1
+    cmp -s -- "$from" "$target/$name" && continue
+    mkdir -p -- "$target" "$journal/previous" "$journal/added" || return 1
+    if [[ -e "$target/$name" ]]; then
+      [[ -f "$target/$name" ]] || return 1
+      cp -p -- "$target/$name" "$journal/previous/$name.staging" || return 1
+      mv -- "$journal/previous/$name.staging" "$journal/previous/$name" || return 1
+    else
+      touch -- "$journal/added/$name" || return 1
+    fi
+    install -m 0644 -- "$from" "$target/$name" || return 1
+  done
+  [[ ! -d "$journal" ]] || systemctl daemon-reload
+}
+
+fhd_restore_dropins() {
+  local target="$1" journal="$2" file
+  [[ -d "$journal" ]] || return 0
+  for file in "$journal/previous/"*.conf; do
+    [[ -f "$file" ]] || continue
+    cp -p -- "$file" "$target/${file##*/}" || return 1
+  done
+  for file in "$journal/added/"*.conf; do
+    [[ -f "$file" ]] || continue
+    rm -f -- "$target/${file##*/}" || return 1
+  done
+  systemctl daemon-reload
+}

@@ -61,7 +61,15 @@ bash xc/scripts/deploy/check-staging-health.sh --ssh    # + CVM 本机 :5101
 
 宿主只信任随正式构建固定的独立审核公钥，不使用 MOD 签名根、测试根或环境变量覆盖公钥。回执必须同时匹配实际运行源码、已提交的 `.deploy-git-sha` / `.deploy-sha256`、独立审核所依据的原始成功部署回执字节（由受保护部署方提供为 `.deploy-receipt.json`），且在签发有效期内。部署方须保证这些文件属于同一当前部署、不可被业务或 Agent 写入，并在升级、回滚、撤销或换部署时撤换/删除旧回执。宿主配置 `XCAGI_INDEPENDENT_AUTONOMY_CERTIFICATE_PATH` 只定位签名文件，不增加任何可信密钥；每次读取重新验签，缺失、篡改、过期、部署不符均拒绝。已有企业授权及 L 选择、RBAC、审批、预算仍独立判断。eligible 只表示选定等级通过权益与认证两项检查，不表示已经执行或可以绕过其他门禁。
 
-**当前未提供生产独立审核公钥、受保护部署回执发布与撤销通道；桌面安装身份尚无同等绑定。** 因此默认公钥集合为空，现有安装仍未认证，不能宣称 L4/L6 已开放。后续须完成保护环境的实际签发与部署、原始回执和撤销/升级复验，再逐一接入真实的新增自主经营任务发布入口。用户指定的普通定时任务属于 L3，不能用此接线误封原人工任务、只读任务或既有调度。
+systemd 发布在原健康探针及管理端版本核验成功后，随现有身份事务写入本次唯一的 `.deploy-receipt.json`。独立审核员从部署端取得原始字节并核对制品。事务处于 pending 时宿主暂停验收，失败回滚恢复上一版原件。Compose 仍需受保护部署方提供原件并将身份文件只读置于实际运行的应用根目录。
+
+受管理的桌面由部署方在成功核验签名安装包、原始安装包摘要和安装结果后保存 UTF-8 JSON 原件。Windows 使用 64 位机器注册表 `HKLM\SOFTWARE\XCAGI\Deployment` 的 `InstallationReceipt`，类型为 REG_BINARY，仅部署管理员可写。macOS 使用 `/Library/Preferences/com.xcagi.deployment-receipt.json`，属主为 root，文件和父目录禁止组及其他用户写入。部署方在卸载、替换及撤销时清除或替换该记录。审核端与宿主对完全相同的原始字节计算 SHA-256。
+
+桌面原件的 `schema` 为 `xcagi.deployment/managed-desktop-v2`，`status` 为 `installed`。记录实际 `platform`（`win32` 或 `darwin`）、`source_sha`、已验签安装包的 `release_artifact_sha256`、实际后端绝对路径 `backend_path`、`backend_sha256` 、十进制字符串 `backend_volume_id` 和 `backend_file_id`（已打开文件的 `st_dev` 和 `st_ino`）。`machine_sha256` 是小写、带连字符的 Windows MachineGuid 或 macOS IOPlatformUUID 的 ASCII 字节的 SHA-256。宿主使用运行中后端相邻的打包元数据、操作系统机器标识和当前后端文件逐项比对。部署方还须以可独立验证的同版审核工具调用 `app.desktop_installation_tree.installation_tree_sha256(backend_path, platform)`（backend_path 为绝对 `Path`），填写 `installation_tree_sha256`。Windows 从包含 Electron resources 的安装根开始，macOS 从完整 .app 开始，包含 Electron 存档、Framework、PyInstaller 依赖和隐藏文件。宿主每次校验设备回执时重算摘要。版本 1 回执须由部署方重新核验并签发版本 2。普通桌面登录心跳只用于安装情况统计。
+
+树摘要以 ASCII `xcagi.desktop-installation-tree.v1` 和一个零字节开头，随后按相对 POSIX 路径排序追加每项的 ASCII JSON 数组及换行。数组含路径、类型（dir、file 或 link）、权限位整数、值（目录为空串，普通文件为 SHA-256，小写十六进制，链接为相对目标原文）。根目录使用空路径，序列化采用 Python JSON 的 ensure_ascii 和紧凑分隔符。校验上限为含根目录 100,000 项、普通文件合计 16 GiB、64 层、每个路径或链接目标 4096 个 UTF-8 字节、每个链接 40 跳。macOS 允许最终解析至包内已记录文件或目录的相对链接。跨卷、重解析点、硬链接、特殊文件及校验期间观察到的文件变化均拒绝。
+
+生产独立审核公钥仍须经过审核后固定到对应发行构建。当前默认公钥集合为空。Windows/macOS 真机部署、受保护环境签发、撤销与升级需要原始回执才能验收。企业员工事件在创建任务和实际执行时分别读取有效授权。
 
 ## WG11：Agent 持续运行与生产验收（K01–K10）
 
