@@ -27,6 +27,7 @@ from app.db.db_base import Base
 from app.db.models import InventoryLedger, Product, Warehouse
 from app.domain.shared_services.replenishment_service import suggest_replenishment
 from app.infrastructure.tenant_scope import tenant_scope
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture(scope="function")
@@ -346,3 +347,53 @@ class TestTenantIsolation:
             r2 = suggest_replenishment(**_build())
             assert any(d["product_code"] == "P-T2" for d in r2["data"])
             assert not any(d["product_code"] == "P-T1" for d in r2["data"])
+
+
+def test_registered_suggestion_reads_stock_and_active_products_from_one_snapshot(trusted_actor):
+    from sqlalchemy import event
+
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+
+    actor = trusted_actor(role="admin")
+    engine = actor.factory.kw["bind"]
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar() == "wal"
+
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        warehouse = _warehouse(db)
+        _product(db, model_number="EMPTY", name="Already empty", min_stock="2", max_stock="5")
+        stocked = _product(
+            db, model_number="FULL", name="Fully stocked", min_stock="2", max_stock="5"
+        )
+        _ledger(db, product_id=stocked, warehouse_id=warehouse, available="10")
+        db.get(Product, stocked).is_active = 0
+
+    activated = False
+
+    def activate_after_reader_starts(conn, cursor, statement, parameters, context, executemany):
+        nonlocal activated
+        if activated or not statement.lstrip().upper().startswith("SELECT"):
+            return
+        if "inventory_ledger" not in statement.lower():
+            return
+        activated = True
+        with tenant_scope(actor.tenant_id), actor.factory.begin() as writer:
+            writer.get(Product, stocked).is_active = 1
+
+    event.listen(engine, "after_cursor_execute", activate_after_reader_starts)
+    try:
+        with tenant_scope(actor.tenant_id):
+            result = execute_registered_workflow_tool(
+                "inventory", "replenishment_suggest", {"_runtime_context": actor.context}
+            )
+    finally:
+        event.remove(engine, "after_cursor_execute", activate_after_reader_starts)
+
+    assert activated
+    with tenant_scope(actor.tenant_id), actor.factory() as db:
+        assert db.get(Product, stocked).is_active == 1
+        assert (
+            db.query(InventoryLedger).filter_by(product_id=stocked).one().available_quantity == 10
+        )
+    assert result["success"], result
+    assert [row["product_code"] for row in result["data"]] == ["EMPTY"]
