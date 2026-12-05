@@ -120,6 +120,20 @@ class TestNormalizeSlotsDeep:
         out = recognizer._normalize_slots({"quantity_tins": "三桶"}, "")
         assert out["quantity_tins"] == 3
 
+    @pytest.mark.parametrize(
+        ("value", "message", "expected"),
+        [("十一桶", "", 11), ("九十", "", 90), ("待定", "来二十八桶", 28), ("一二三桶", "", 123)],
+    )
+    def test_shipment_quantity_slots(self, recognizer, value, message, expected) -> None:
+        result = recognizer._normalize_intent_payload(
+            {"intent": "shipment_generate", "slots": {"quantity_tins": value}}, message
+        )
+        assert result["slots"]["quantity_tins"] == expected
+
+    @pytest.mark.parametrize("text", ["十十桶", "一百二十桶"])
+    def test_skips_an_invalid_quantity(self, recognizer, text) -> None:
+        assert "quantity_tins" not in recognizer._normalize_slots({"quantity_tins": text}, text)
+
     def test_quantity_tins_no_digit_falls_to_value(
         self, recognizer: DeepSeekIntentRecognizer
     ) -> None:
@@ -446,6 +460,15 @@ class TestExtractSlotsFromRuleDeep:
     def test_quantity_chinese_number(self, hybrid: HybridIntentWithDeepSeek) -> None:
         slots = hybrid._extract_slots_from_rule("三桶", {})
         assert slots.get("quantity_tins") == 3
+
+    @pytest.mark.parametrize(("text", "expected"), [("十一", 11), ("二十", 20), ("九十九", 99)])
+    async def test_recognize_shipment_with_chinese_tens(self, hybrid, text, expected) -> None:
+        result = await hybrid.recognize(f"给甲公司开一张发货单，来{text}桶")
+        assert result["slots"]["quantity_tins"] == expected
+
+    @pytest.mark.parametrize("text", ["十十", "一百二十"])
+    def test_skips_an_unsupported_quantity(self, hybrid, text) -> None:
+        assert "quantity_tins" not in hybrid._extract_slots_from_rule(f"来{text}桶", {})
 
     def test_quantity_arabic_number(self, hybrid: HybridIntentWithDeepSeek) -> None:
         slots = hybrid._extract_slots_from_rule("5桶", {})
