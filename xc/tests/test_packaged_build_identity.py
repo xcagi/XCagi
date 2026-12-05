@@ -227,15 +227,22 @@ def test_managed_desktop_receipt_binds_current_frozen_binary(packaged_identity, 
 
     binary = packaged_identity / "backend" / "xcagi-backend"
     binary.write_bytes(b"packaged binary")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    archive = packaged_identity / "app.asar"
+    archive.write_bytes(b"Electron archive")
     machine = str(uuid4())
     receipt = {
-        "schema": "xcagi.deployment/managed-desktop-v1", "status": "installed",
-        "platform": sys.platform, "source_sha": SHA, "backend_path": str(binary),
+        "schema": "xcagi.deployment/managed-desktop-v2",
+        "status": "installed",
+        "platform": sys.platform,
+        "source_sha": SHA,
+        "backend_path": str(binary),
         "backend_file_id": str(binary.stat().st_ino),
         "backend_volume_id": str(binary.stat().st_dev),
         "machine_sha256": hashlib.sha256(machine.encode("ascii")).hexdigest(),
         "release_artifact_sha256": "b" * 64,
         "backend_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "installation_tree_sha256": desktop.installation_tree_sha256(binary, sys.platform),
     }
     raw = json.dumps(receipt).encode()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -246,8 +253,111 @@ def test_managed_desktop_receipt_binds_current_frozen_binary(packaged_identity, 
         "release_artifact_sha256": "b" * 64,
         "deployment_receipt_sha256": hashlib.sha256(raw).hexdigest(),
     }
-    for field in ("schema", "status", "platform", "source_sha", "backend_path", "backend_file_id", "backend_volume_id",
-                  "machine_sha256", "release_artifact_sha256", "backend_sha256"):
+    for field in (
+        "schema",
+        "status",
+        "platform",
+        "source_sha",
+        "backend_path",
+        "backend_file_id",
+        "backend_volume_id",
+        "machine_sha256",
+        "release_artifact_sha256",
+        "backend_sha256",
+        "installation_tree_sha256",
+    ):
         raw = json.dumps({**receipt, field: "other"}).encode()
         with pytest.raises(ValueError):
             verified_autonomy_deployment_binding()
+    raw = json.dumps({**receipt, "schema": "xcagi.deployment/managed-desktop-v1"}).encode()
+    with pytest.raises(ValueError):
+        verified_autonomy_deployment_binding()
+    raw = json.dumps(receipt).encode()
+    archive.write_bytes(b"modified archive")
+    with pytest.raises(ValueError, match="installation tree differs"):
+        verified_autonomy_deployment_binding()
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_complete_installation_digest_covers_resources_and_hidden_entries(tmp_path, platform):
+    from app.desktop_installation_tree import installation_tree_sha256
+
+    root = tmp_path / ("XCAGI.app" if platform == "darwin" else "XCAGI")
+    resources = root / "Contents" / "Resources" if platform == "darwin" else root / "resources"
+    backend = resources / "backend"
+    backend.mkdir(parents=True)
+    binary = backend / ("xcagi-backend" if platform == "darwin" else "xcagi-backend.exe")
+    binary.write_bytes(b"backend")
+    original = installation_tree_sha256(binary, platform)
+    (tmp_path / "user-data").write_text("external state")
+    assert installation_tree_sha256(binary, platform) == original
+    for sibling in (backend / ".sidecar", resources / "app.asar", root / "app-runtime.dll"):
+        sibling.write_bytes(b"first")
+        with_file = installation_tree_sha256(binary, platform)
+        sibling.write_bytes(b"other")
+        assert installation_tree_sha256(binary, platform) not in (original, with_file)
+        sibling.unlink()
+    assert installation_tree_sha256(binary, platform) == original
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and FIFOs")
+def test_framework_aliases_are_verified_inside_the_installed_app(
+    packaged_identity, tmp_path, monkeypatch
+):
+    import os
+
+    from app import desktop_installation_tree as tree
+
+    binary = packaged_identity / "backend" / "xcagi-backend"
+    binary.write_bytes(b"backend")
+    framework = packaged_identity.parent / "Frameworks" / "Electron Framework.framework"
+    version = framework / "Versions" / "A"
+    version.mkdir(parents=True)
+    (version / "Electron Framework").write_bytes(b"native")
+    (framework / "Versions" / "Current").symlink_to("A")
+    (framework / "Electron Framework").symlink_to("Versions/Current/Electron Framework")
+    original = tree.installation_tree_sha256(binary, "darwin")
+    (version / "Electron Framework").write_bytes(b"update")
+    assert tree.installation_tree_sha256(binary, "darwin") != original
+    link = framework / "extra"
+    for target in ("extra", "missing", "../../../../../external", str(tmp_path), "."):
+        link.symlink_to(target)
+        with pytest.raises(ValueError):
+            tree.installation_tree_sha256(binary, "darwin")
+        link.unlink()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"not part of installation")
+    os.link(outside, link)
+    with pytest.raises(ValueError):
+        tree.installation_tree_sha256(binary, "darwin")
+    link.unlink()
+    os.mkfifo(link)
+    with pytest.raises(ValueError):
+        tree.installation_tree_sha256(binary, "darwin")
+    link.unlink()
+    with monkeypatch.context() as limits:
+        limits.setattr(tree, "_MAX_BYTES", 1)
+        with pytest.raises(ValueError, match="byte limit"):
+            tree.installation_tree_sha256(binary, "darwin")
+    monkeypatch.setattr(tree, "_MAX_ENTRIES", 2)
+    with pytest.raises(ValueError, match="verification limits"):
+        tree.installation_tree_sha256(binary, "darwin")
+
+
+def test_during_scan_sidecar_change_is_rejected(tmp_path, monkeypatch):
+    from app import desktop_installation_tree as tree
+
+    backend = tmp_path / "resources" / "backend"
+    backend.mkdir(parents=True)
+    binary = backend / "xcagi-backend.exe"
+    binary.write_bytes(b"backend")
+    real_hash = tree._hash_file
+
+    def replace_after_read(path, info):
+        result = real_hash(path, info)
+        path.write_bytes(b"replacement with different size")
+        return result
+
+    monkeypatch.setattr(tree, "_hash_file", replace_after_read)
+    with pytest.raises(ValueError, match="changed during verification"):
+        tree.installation_tree_sha256(binary, "win32")

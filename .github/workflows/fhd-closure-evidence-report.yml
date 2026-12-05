@@ -51,7 +51,7 @@ permissions:
 
 jobs:
   build-reports:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.acceptance_profile == 'release-closure'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.acceptance_profile == 'release-closure'
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from app.desktop_installation_tree import installation_tree_sha256
+
 _MAX_BYTES = 16_384
 _MAC_RECEIPT = Path("/Library/Preferences/com.xcagi.deployment-receipt.json")
 
@@ -63,7 +65,7 @@ def verified_desktop_deployment_binding(source_sha: str) -> dict[str, str]:
     receipt = json.loads(raw)
     binary = Path(sys.executable).resolve(strict=True)
     if not isinstance(receipt, dict) or (
-        receipt.get("schema") != "xcagi.deployment/managed-desktop-v1"
+        receipt.get("schema") != "xcagi.deployment/managed-desktop-v2"
         or receipt.get("status") != "installed"
         or receipt.get("platform") != sys.platform
         or receipt.get("source_sha") != source_sha
@@ -72,17 +74,19 @@ def verified_desktop_deployment_binding(source_sha: str) -> dict[str, str]:
         or not re.fullmatch(r"[0-9a-f]{64}", str(receipt.get("release_artifact_sha256") or ""))
     ):
         raise ValueError("Desktop deployment receipt differs from this installation")
-    with binary.open("rb") as stream:
-        info = os.fstat(stream.fileno())
-        # Replacement of the same release at the same path needs a new deployment receipt.
-        if (
-            not info.st_ino
-            or receipt.get("backend_file_id") != str(info.st_ino)
-            or receipt.get("backend_volume_id") != str(info.st_dev)
-        ):
-            raise ValueError("Desktop backend installation changed")
-        if hashlib.file_digest(stream, "sha256").hexdigest() != receipt.get("backend_sha256"):
-            raise ValueError("Desktop backend digest differs from deployment receipt")
+    expected_tree = receipt.get("installation_tree_sha256")
+    if not isinstance(expected_tree, str) or not re.fullmatch("[0-9a-f]{64}", expected_tree):
+        raise ValueError("Desktop installation tree digest missing")
+    backend_identity = (
+        receipt.get("backend_volume_id"),
+        receipt.get("backend_file_id"),
+        receipt.get("backend_sha256"),
+    )
+    if (
+        installation_tree_sha256(binary, sys.platform, expected_backend=backend_identity)
+        != expected_tree
+    ):
+        raise ValueError("Desktop installation tree differs from managed receipt")
     return {
         "source_sha": source_sha,
         "release_artifact_sha256": receipt["release_artifact_sha256"],
