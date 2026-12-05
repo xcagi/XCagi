@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_repository import (
     AgentRunRepository,
@@ -27,9 +29,11 @@ from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
 from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
-from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, INFRA_TRANSIENT, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+_HEARTBEAT_ERRORS = INFRA_TRANSIENT + (SQLAlchemyTimeoutError,)
+_DISPATCH_CYCLE_ERRORS = RECOVERABLE_ERRORS + (SQLAlchemyTimeoutError,)
 _open_effect: contextvars.ContextVar[tuple[TaskExecutionRepository, str, str, int] | None] = (
     contextvars.ContextVar("task_open_effect", default=None)
 )
@@ -80,7 +84,7 @@ class _ActiveWorker:
     execution: AgentTaskExecution
     owner_id: str
     thread: threading.Thread
-    last_heartbeat: float
+    next_heartbeat_at: float
 
 
 @dataclass
@@ -252,7 +256,7 @@ class AgentTaskDispatcher:
                     self._prune_and_heartbeat()
                 else:
                     self._dispatch_available()
-            except RECOVERABLE_ERRORS:
+            except _DISPATCH_CYCLE_ERRORS:
                 # Database startup, migration, or a transient outage must not
                 # escape the daemon thread as an unhandled exception.
                 logger.exception("agent task dispatcher cycle failed; retrying")
@@ -292,7 +296,7 @@ class AgentTaskDispatcher:
                     execution=execution,
                     owner_id=owner_id,
                     thread=worker,
-                    last_heartbeat=time.monotonic(),
+                    next_heartbeat_at=time.monotonic() + self._heartbeat_seconds,
                 )
             worker.start()
 
@@ -739,17 +743,24 @@ class AgentTaskDispatcher:
                     if self._active.get(run_id) is item:
                         self._active.pop(run_id, None)
                 continue
-            if now - item.last_heartbeat < self._heartbeat_seconds:
+            if now < item.next_heartbeat_at:
                 continue
-            self._execution_repo.heartbeat(
-                run_id,
-                item.owner_id,
-                execution_count=item.execution.execution_count,
-                lease_seconds=self._lease_seconds,
-            )
+            next_heartbeat_at = time.monotonic() + self._heartbeat_seconds
+            try:
+                self._execution_repo.heartbeat(
+                    run_id,
+                    item.owner_id,
+                    execution_count=item.execution.execution_count,
+                    lease_seconds=self._lease_seconds,
+                )
+            except _HEARTBEAT_ERRORS:
+                # Retry the same fenced claim before the normal interval. A
+                # failed renewal must not suppress heartbeats for its peers.
+                next_heartbeat_at = time.monotonic() + min(1.0, self._heartbeat_seconds / 2)
+                logger.warning("worker heartbeat unavailable for %s", run_id, exc_info=True)
             with self._active_lock:
                 if self._active.get(run_id) is item:
-                    item.last_heartbeat = now
+                    item.next_heartbeat_at = next_heartbeat_at
 
     def _execute_claim(self, execution: AgentTaskExecution, owner_id: str) -> None:
         from contextlib import nullcontext

@@ -180,7 +180,7 @@ def test_late_worker_cleanup_keeps_replacement_heartbeat(tmp_path, monkeypatch):
         assert not first.thread.is_alive()
         assert dispatcher._active[run.run_id] is second
         assert dispatcher._active_count() == 1
-        second.last_heartbeat = float("-inf")
+        second.next_heartbeat_at = float("-inf")
         previous = queue.get(run.run_id).heartbeat_at
         dispatcher._prune_and_heartbeat()
         assert queue.get(run.run_id).heartbeat_at > previous
