@@ -150,6 +150,46 @@ def test_duplicate_including_hidden_button_is_ambiguous(foreground):
     duplicate = Element("Button", "submit")
     duplicate.visible = False
     window.root.iter_children.side_effect = lambda: iter([button, duplicate])
+    observed = native.inspect_window_controls()
+    assert observed["controls"][0]["automation_id"] == ""
+    assert not invoke()
+    pattern.Invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["disabled", "offscreen", "renamed", "protected", "foreign"])
+def test_native_readiness_rechecked_after_approval_callback(foreground, kind):
+    _, button, pattern = foreground
+
+    def change_after_check():
+        if kind == "disabled":
+            button.enabled = False
+        elif kind == "offscreen":
+            button.rectangle.left = -1
+        elif kind == "renamed":
+            button.automation_id = "different"
+        elif kind == "protected":
+            button.element.CurrentIsPassword = True
+        else:
+            button.process_id = 41
+        return True
+
+    assert not invoke(before=change_after_check)
+    pattern.Invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["disabled", "offscreen", "visible"])
+def test_all_duplicate_buttons_lose_action_identifier(foreground, kind):
+    window, button, pattern = foreground
+    duplicate = Element("Button", "submit")
+    if kind == "disabled":
+        duplicate.enabled = False
+    elif kind == "offscreen":
+        duplicate.rectangle.right = 101
+    window.root.iter_children.side_effect = lambda: iter([button, duplicate])
+    observed = native.inspect_window_controls()
+    assert not observed["truncated"]
+    assert observed["controls"]
+    assert all(c["automation_id"] == "" for c in observed["controls"])
     assert not invoke()
     pattern.Invoke.assert_not_called()
 
@@ -160,6 +200,7 @@ def test_incomplete_scan_never_proves_a_unique_button(foreground, monkeypatch):
     monkeypatch.setattr(native, "_MAX_ELEMENTS", 2)
     observed = native.inspect_window_controls()
     assert observed["truncated"] and len(observed["controls"]) == 1
+    assert observed["controls"][0]["automation_id"] == ""
     assert not invoke()
     pattern.Invoke.assert_not_called()
 
