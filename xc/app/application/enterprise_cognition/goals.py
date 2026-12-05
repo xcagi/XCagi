@@ -117,16 +117,37 @@ class GoalService:
         tenant, actor, mod = self._scope(tenant_id, actor_id, mod_id)
         parsed = GoalDefinition.model_validate(definition)
         data: dict[str, Any] = parsed.model_dump(mode="json")
+        if parsed.source_signal_id is None:
+            data.pop("source_signal_id")
         snapshot = self.state(
             data, tenant_id=tenant, actor_id=actor, mod_id=mod, force_refresh=True
         )
         metric_value(snapshot, parsed.metric, parsed.unit)
-        data["source"] = self._source(parsed, actor)
-        data.update(tenant_id=tenant, actor_id=actor, mod_id=mod)
-        binding = canonical_hash(data)
         query = self._query(tenant, actor, mod).where(
             EnterpriseGoalBinding.goal_id == parsed.goal_id
         )
+        if parsed.source_signal_id is not None:
+            with self.session_factory() as db:
+                record = db.execute(query).scalar_one_or_none()
+                if record is not None:
+                    bound = _decode_goal(record)
+                    if all(bound.get(key) == value for key, value in data.items()):
+                        return bound
+        source = self._source(parsed, actor)
+        if parsed.source_signal_id is not None:
+            from app.application.enterprise_cognition.perception import receivable_goal
+
+            signal = receivable_goal(snapshot, tenant_id=tenant, actor_id=actor, mod_id=mod)
+            if signal is None or any(data.get(k) != v for k, v in signal["goal"].items()):
+                raise GoalBindingError("operating_signal_changed_or_unavailable")
+            if source["kind"] == "user_goal":
+                source["kind"] = "erp_operating_signal"
+            source["operating_signal"] = {
+                key: signal[key] for key in ("kind", "signal_id", "source_version")
+            }
+        data["source"] = source
+        data.update(tenant_id=tenant, actor_id=actor, mod_id=mod)
+        binding = canonical_hash(data)
         with self.session_factory() as db:
             existing = db.execute(query).scalar_one_or_none()
             if existing is None:
@@ -152,9 +173,22 @@ class GoalService:
                     existing = db.execute(query).scalar_one_or_none()
                     if existing is None:
                         raise
-            if existing.binding_sha256 != binding:
-                raise GoalBindingError("goal_id_already_bound")
-            return _decode_goal(existing)
+            bound = _decode_goal(existing)
+            if existing.binding_sha256 == binding:
+                return bound
+            # A newer partial payment can support the same original objective.
+            # Keep the first verified signal as immutable provenance.
+            if (
+                parsed.source_signal_id
+                and bound.get("source_signal_id")
+                and all(
+                    bound.get(key) == data.get(key)
+                    for key in GoalDefinition.model_fields
+                    if key != "source_signal_id"
+                )
+            ):
+                return bound
+            raise GoalBindingError("goal_id_already_bound")
 
     def get(self, goal_id, *, tenant_id, actor_id, mod_id="") -> dict[str, Any]:
         query = self._query(tenant_id, actor_id, mod_id).where(
