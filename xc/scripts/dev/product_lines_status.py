@@ -374,8 +374,24 @@ def build_status() -> dict:
 
     tracked = set(_tracked_files())
     tracked_dirs = {parent.as_posix() for name in tracked for parent in Path(name).parents}
+    drift, census = detect_drift(cfg, version, train, download)
     lines = []
     for line in cfg["lines"]:
+        workflows = []
+        for workflow in line.get("workflows", []):
+            path = Path(workflow)
+            if (
+                path.parent == Path(".github/workflows")
+                and path.suffix in {".yml", ".yaml"}
+                and workflow in tracked
+                and (REPO_ROOT / path).is_file()
+            ):
+                workflows.append(workflow)
+            else:
+                drift.append(
+                    _drift("product-line-workflow", "error", workflow,
+                           f"{line['id']} 声明的 CI 入口未对应本仓根工作流")
+                )
         releases = {}
         for platform, doc in (line.get("releases") or {}).items():
             releases[platform] = (
@@ -392,12 +408,11 @@ def build_status() -> dict:
                 "paths_ok": all(p.rstrip("/") in tracked or p.rstrip("/") in tracked_dirs for p in line["paths"]),
                 "entry": line.get("entry"),
                 "entry_ok": line.get("entry") in tracked,
-                "workflows": line.get("workflows", []),
+                "workflows": workflows,
+                "workflow_evidence_source": line.get("workflow_evidence_source"),
                 "releases": releases,
             }
         )
-
-    drift, census = detect_drift(cfg, version, train, download)
 
     return {
         "schema": "xcagi.product_lines_status/v1",
@@ -470,7 +485,7 @@ def render_doc(status: dict) -> str:
     out.append(f"> 生成时间：{status['generated_at']} ｜ 生成器：`{status['generator']}`")
     out.append("")
     out.append(
-        "> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，"
+        "> 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，"
         "全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。"
     )
     out.append("")
@@ -544,7 +559,10 @@ def render_doc(status: dict) -> str:
         out.append("")
         out.append(f"- 代码路径：{'、'.join(f'`{p}`' for p in line['paths'])}（存在：{'是' if line['paths_ok'] else '否'}）")
         out.append(f"- 日常入口：`{line['entry']}`（存在：{'是' if line['entry_ok'] else '否'}）")
-        out.append(f"- CI 主 workflow：{'、'.join(f'`{w}`' for w in line['workflows']) or '—'}")
+        workflow_sources = "、".join(f"`{w}`" for w in line["workflows"])
+        out.append(f"- 本仓 CI 工作流：{workflow_sources or '无登记'}")
+        if line.get("workflow_evidence_source"):
+            out.append(f"- 外部验收来源：{line['workflow_evidence_source']}")
         for platform, gate in line["releases"].items():
             if "gates" not in gate:
                 continue

@@ -4,9 +4,9 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-05 13:50 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-05 19:48 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
-> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
+> 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
 本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。
 
@@ -53,7 +53,7 @@
 
 - 代码路径：`xc/`（存在：是）
 - 日常入口：`xc/docs/START_HERE.md`（存在：是）
-- CI 主 workflow：`.github/workflows/fhd-ci-cd.yml`、`.github/workflows/fhd-release-desktop.yml`、`.github/workflows/fhd-release-desktop-mac-ota.yml`
+- 本仓 CI 工作流：`.github/workflows/engineering-checks.yml`、`.github/workflows/fhd-windows-backend-runtime.yml`、`.github/workflows/fhd-release-convergence-readback.yml`
 - macos Release Gate（来源 `xc/docs/MACOS_RELEASE_SSOT.md`，小节「6. Release Gate 状态（最终候选待构建；历史 EDF 证据仅作工程组件结果）」）：G1 YELLOW、G10 YELLOW、G11 UNKNOWN、G12 UNKNOWN、G13 YELLOW、G2 YELLOW、G3 YELLOW、G4 YELLOW、G5 UNKNOWN、G6 YELLOW、G7 UNKNOWN、G8 UNKNOWN、G9 YELLOW
 - windows Release Gate（来源 `xc/docs/WINDOWS_RELEASE_SSOT.md`，小节「4. Release Gate 状态」）：G1 YELLOW、G10 UNKNOWN、G11 UNKNOWN、G12 UNKNOWN、G13 UNKNOWN、G2 YELLOW、G3 YELLOW、G4 RED、G5 YELLOW、G6 RED、G7 RED、G8 YELLOW、G9 YELLOW
 
@@ -61,13 +61,14 @@
 
 - 代码路径：`成都修茈科技有限公司/MODstore_deploy/`（存在：否）
 - 日常入口：`成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md`（存在：否）
-- CI 主 workflow：`.github/workflows/modstore-ci-backend-python.yml`、`.github/workflows/market-ci.yml`、`.github/workflows/corp-marketing-site.yml`
+- 本仓 CI 工作流：无登记
+- 外部验收来源：统一商店的 CI 和部署回执由部署方核对。
 
 #### XCAGI 移动客户端（`mobile-app` · P2 · 移动交互交付）
 
 - 代码路径：`xc/mobile-flutter-poc/`（存在：是）
 - 日常入口：`xc/mobile-flutter-poc/README.md`（存在：是）
-- CI 主 workflow：`.github/workflows/fhd-ci-mobile-flutter.yml`、`.github/workflows/fhd-release-android.yml`
+- 本仓 CI 工作流：`.github/workflows/fhd-ci-mobile-flutter.yml`
 
 ## 6. 覆盖率历史证据（`coverage` 域，唯一数字源）
 

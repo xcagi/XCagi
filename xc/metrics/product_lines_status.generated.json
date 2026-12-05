@@ -1,6 +1,6 @@
 {
   "schema": "xcagi.product_lines_status/v1",
-  "generated_at": "2026-12-05 13:50 UTC",
+  "generated_at": "2026-12-05 19:48 UTC",
   "generator": "xc/scripts/dev/product_lines_status.py",
   "config": "xc/config/product_lines.yaml",
   "policy": "本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。",
@@ -384,10 +384,11 @@
       "entry": "xc/docs/START_HERE.md",
       "entry_ok": true,
       "workflows": [
-        ".github/workflows/fhd-ci-cd.yml",
-        ".github/workflows/fhd-release-desktop.yml",
-        ".github/workflows/fhd-release-desktop-mac-ota.yml"
+        ".github/workflows/engineering-checks.yml",
+        ".github/workflows/fhd-windows-backend-runtime.yml",
+        ".github/workflows/fhd-release-convergence-readback.yml"
       ],
+      "workflow_evidence_source": null,
       "releases": {
         "macos": {
           "source": "xc/docs/MACOS_RELEASE_SSOT.md",
@@ -454,11 +455,8 @@
       "paths_ok": false,
       "entry": "成都修茈科技有限公司/MODstore_deploy/docs/developer/README.md",
       "entry_ok": false,
-      "workflows": [
-        ".github/workflows/modstore-ci-backend-python.yml",
-        ".github/workflows/market-ci.yml",
-        ".github/workflows/corp-marketing-site.yml"
-      ],
+      "workflows": [],
+      "workflow_evidence_source": "统一商店的 CI 和部署回执由部署方核对。",
       "releases": {
         "web": {
           "source": "成都修茈科技有限公司/release/VERSION"
@@ -477,9 +475,9 @@
       "entry": "xc/mobile-flutter-poc/README.md",
       "entry_ok": true,
       "workflows": [
-        ".github/workflows/fhd-ci-mobile-flutter.yml",
-        ".github/workflows/fhd-release-android.yml"
+        ".github/workflows/fhd-ci-mobile-flutter.yml"
       ],
+      "workflow_evidence_source": null,
       "releases": {
         "android": {
           "source": "xc/config/download_release.json"
