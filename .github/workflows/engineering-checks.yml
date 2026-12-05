@@ -379,6 +379,9 @@ jobs:
           tests/test_services/test_xcmax_sync_service.py
           tests/test_phase4_p16_backend.py::test_push_outbox_sends_item
           tests/test_im_sync.py
+          tests/test_services/test_xcmax_sync_pull_page.py
+          tests/test_services/test_xcmax_sync_service.py::TestPullFromRemote
+          tests/test_phase4_p16_backend.py::test_pull_from_remote_with_changes
           tests/test_routes/test_mobile_sync_ai_changes.py
           tests/test_security/test_public_exception_boundaries.py::test_sync_failure_stays_visible_without_exposing_database_error
           tests/routes/test_xcmax_admin.py::TestSyncChanges
