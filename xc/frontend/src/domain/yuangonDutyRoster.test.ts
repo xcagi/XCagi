@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import coreMaintainer from '../../../mods_admin/_employees/fhd-core-maintainer/manifest.json'
 import {
   ALL_PLANNED_YUANGON_PKG_IDS,
   YUANGON_AREAS,
@@ -17,7 +18,7 @@ describe('yuangonDutyRoster', () => {
   })
 
   it('has role labels for known pkg ids', () => {
-    expect(YUANGON_PKG_ROLE_LABELS['fhd-core-maintainer']).toContain('xc')
+    expect(YUANGON_PKG_ROLE_LABELS['fhd-core-maintainer']).toBe(coreMaintainer.name)
     expect(YUANGON_PKG_ROLE_LABELS['intent-analyst']).toBeTruthy()
   })
 

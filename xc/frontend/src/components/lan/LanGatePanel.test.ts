@@ -126,11 +126,11 @@ describe('LanGatePanel', () => {
     expect(wrapper.find('.lan-gate-panel').exists()).toBe(true)
   })
 
-  it('renders page brand with FHD title when variant is page', async () => {
+  it('renders the XCAGI title when variant is page', async () => {
     setStatus({ enabled: false, in_whitelist: false })
     const wrapper = await mountPanel({ variant: 'page' })
     await flushPromises()
-    expect(wrapper.find('.brand h1').text()).toContain('xc')
+    expect(wrapper.find('.brand h1').text()).toBe('XCAGI · 局域网授权')
   })
 
   it('renders compact brand when variant is modal', async () => {
