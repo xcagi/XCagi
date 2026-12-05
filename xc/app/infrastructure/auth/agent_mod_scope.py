@@ -208,13 +208,17 @@ def _bound_actor(context: dict[str, Any], *, session: Any = None) -> Any:
         return row.user
 
 
-def validate_actor_context(runtime_context: dict[str, Any]) -> dict[str, Any] | None:
-    from app.utils.operational_errors import RECOVERABLE_ERRORS
+def validate_actor_context(
+    runtime_context: dict[str, Any], *, raise_on_unavailable: bool = False
+) -> dict[str, Any] | None:
+    from app.utils.operational_errors import INFRA_TRANSIENT, RECOVERABLE_ERRORS
 
     actor_errors: tuple[type[Exception], ...] = (AgentModAuthorizationError,) + RECOVERABLE_ERRORS
     try:
         _bound_actor(runtime_context)
-    except actor_errors:
+    except actor_errors as exc:
+        if raise_on_unavailable and isinstance(exc, INFRA_TRANSIENT):
+            raise
         return {
             "success": False,
             "error_code": "tool_identity_required",
