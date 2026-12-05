@@ -11,6 +11,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
@@ -101,8 +102,10 @@ class ComputerUseService:
     def _read_effect(self, path: Path) -> dict[str, Any]:
         try:
             record = self._read(path, allow_empty=False)
+            fingerprint = record.get("fingerprint")
             if record and (
-                not isinstance(record.get("fingerprint"), str)
+                not isinstance(fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
                 or record.get("state") not in ("running", "finished")
             ):
                 raise ValueError("invalid effect envelope")

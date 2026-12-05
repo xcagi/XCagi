@@ -116,6 +116,8 @@ def test_replays_only_original_receipt_without_repeating_input(setup):
     service, adapter, params, context, *_ = setup
     assert service.invoke("computer_execute", params, context)["verified"] is True
     reloaded = ComputerUseService(service.root)
+    lookup = reloaded.invoke("computer_result", {"request_id": params["request_id"]}, context)
+    assert lookup["success"] and lookup["verified"]
     replay = reloaded.invoke("computer_execute", params, context)
     assert replay["replayed"] is True and replay["verified"] is True
     assert len(adapter.calls) == 1
@@ -144,6 +146,32 @@ def test_unreadable_effect_cannot_repeat_input_after_restart(setup, monkeypatch,
         assert not result["success"] and not result["verified"] and not result["retryable"]
     assert len(adapter.calls) == 1
     assert path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    ["", "a" * 63, "a" * 65, "g" * 64, "A" * 64],
+    ids=["empty", "short", "long", "nonhex", "uppercase"],
+)
+def test_malformed_effect_fingerprint_requires_reconciliation(setup, fingerprint):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"]
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    service._write(path, {**service._read(path), "fingerprint": fingerprint})
+    damaged = path.read_bytes()
+    restarted = ComputerUseService(service.root)
+
+    query = {"request_id": params["request_id"]}
+    for action, body in (
+        ("computer_result", query),
+        ("computer_stop", query),
+        ("computer_execute", params),
+    ):
+        result = restarted.invoke(action, body, context)
+        assert result["error_code"] == "computer_outcome_unknown"
+        assert result["reconciliation_required"]
+        assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert path.read_bytes() == damaged and len(adapter.calls) == 1
 
 
 @pytest.mark.parametrize(
