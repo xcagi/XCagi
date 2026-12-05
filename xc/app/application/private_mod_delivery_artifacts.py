@@ -101,6 +101,11 @@ async def install_custom_delivery_artifact(
     requested_id = str(artifact_id or "").strip()
     if kind not in {"module", "employee"}:
         raise ValueError("artifact_kind 必须是 module 或 employee")
+    # Private employees are produced by the store as an account-scoped RuntimeMod.
+    # Retain the old request spelling, not the old global employee installation.
+    employee_alias = kind == "employee"
+    if employee_alias:
+        kind = "module"
     if not token:
         raise PermissionError("缺少市场登录凭证")
     if not owner_scope:
@@ -131,6 +136,8 @@ async def install_custom_delivery_artifact(
             except ValueError:
                 err = {}
             detail = str(err.get("detail") or "").strip() if isinstance(err, dict) else ""
+            if employee_alias and response.status_code == 404:
+                raise DeliveryRemoteError("旧式私有员工包须在原工单重新签发账号专属 RuntimeMod")
             raise RuntimeError(detail or f"定制产物下载返回 HTTP {response.status_code}")
         receipt_token = str(response.headers.get("X-Delivery-Receipt-Token") or "").strip()
         if len(receipt_token) < 16:
@@ -156,6 +163,28 @@ async def install_custom_delivery_artifact(
             raise RuntimeError("定制产物身份或版本与下载凭证不匹配")
         if requested_id and artifact_id != requested_id:
             raise RuntimeError("定制产物身份与所选交付项目不匹配")
+        from app.infrastructure.mods.artifact_constants import (
+            ARTIFACT_EMPLOYEE_PACK,
+            normalize_artifact,
+        )
+
+        if normalize_artifact(manifest) == ARTIFACT_EMPLOYEE_PACK:
+            raise ValueError("定制员工不能安装为全局员工包，须重新签发账号专属 RuntimeMod")
+        if employee_alias:
+            source_employee = manifest.get("source_employee")
+            runtime = manifest.get("private_employee_runtime")
+            probe = manifest.get("delivery_verification")
+            if (
+                manifest.get("scope") != "account"
+                or not isinstance(source_employee, dict)
+                or source_employee.get("pack_id") != artifact_id
+                or not isinstance(runtime, dict)
+                or runtime.get("sdk_version") != 1
+                or not isinstance(probe, dict)
+                or probe.get("handler") != "verify_delivery"
+                or not probe.get("case_id")
+            ):
+                raise ValueError("员工交付必须使用账号专属、带业务探针的签名 RuntimeMod")
         from app.application.mod_delivery_receipt_outbox import record_installed_delivery
 
         def persist_grant() -> str:
@@ -169,53 +198,37 @@ async def install_custom_delivery_artifact(
                 receipt_token=receipt_token,
             )
 
-        receipt_id = ""
-        if kind == "employee":
-            from app.infrastructure.mods.artifact_constants import ARTIFACT_EMPLOYEE_PACK
-            from app.infrastructure.mods.artifact_package import peek_artifact
-            from app.infrastructure.mods.employee_registry import get_employee_registry
+        from app.infrastructure.mods.mod_manager import get_mod_manager
+        from app.infrastructure.mods.package import ModPackage
 
-            if peek_artifact(str(tmp_path)) != ARTIFACT_EMPLOYEE_PACK:
-                raise ValueError("产物类型校验失败：期望 AI 员工包")
-            ok, message = get_employee_registry().install_from_package(
-                str(tmp_path), verify_signature=True
+        with tempfile.TemporaryDirectory(prefix="xcagi-custom-delivery-check-") as check_dir:
+            _, manifest = ModPackage.extract_package(
+                str(tmp_path), check_dir, verify_signature=True
             )
-            if not ok:
-                raise RuntimeError(message)
-        else:
-            from app.infrastructure.mods.mod_manager import get_mod_manager
-            from app.infrastructure.mods.package import ModPackage
+        artifact_id = str(manifest.get("id") or "").strip()
+        installed_version = str(manifest.get("version") or "").strip()
+        if installed_version != expected_version:
+            raise RuntimeError("定制产物版本与下载凭证不匹配")
+        # Persist the grant before mutation; the sender separately verifies
+        # the actual installation, including recovery after process death.
+        receipt_id = persist_grant()
+        ok, message, metadata = get_mod_manager().install_mod_package(
+            str(tmp_path), verify_signature=True, activate=True, owner_scope=owner_scope
+        )
+        if not ok:
+            raise RuntimeError(message)
+        try:
+            from app.infrastructure.mods.mod_manager import ensure_mod_api_ready
 
-            with tempfile.TemporaryDirectory(prefix="xcagi-custom-delivery-check-") as check_dir:
-                _, manifest = ModPackage.extract_package(
-                    str(tmp_path), check_dir, verify_signature=True
-                )
-            artifact_id = str(manifest.get("id") or "").strip()
-            installed_version = str(manifest.get("version") or "").strip()
-            if installed_version != expected_version:
-                raise RuntimeError("定制产物版本与下载凭证不匹配")
-            # Persist the grant before mutation; the sender separately verifies
-            # the actual installation, including recovery after process death.
-            receipt_id = persist_grant()
-            ok, message, metadata = get_mod_manager().install_mod_package(
-                str(tmp_path), verify_signature=True, activate=True, owner_scope=owner_scope
-            )
-            if not ok:
-                raise RuntimeError(message)
-            try:
-                from app.infrastructure.mods.mod_manager import ensure_mod_api_ready
-
-                ensure_mod_api_ready(artifact_id)
-            except RECOVERABLE_ERRORS:
-                logger.warning("定制 Mod %s API 路由刷新失败", artifact_id, exc_info=True)
-            installed_version = str(getattr(metadata, "version", "") or installed_version)
+            ensure_mod_api_ready(artifact_id)
+        except RECOVERABLE_ERRORS:
+            logger.warning("定制 Mod %s API 路由刷新失败", artifact_id, exc_info=True)
+        installed_version = str(getattr(metadata, "version", "") or installed_version)
         if not artifact_id:
             raise ValueError("定制产物缺少 ID")
 
         if installed_version != expected_version:
             raise RuntimeError("定制产物版本与下载凭证不匹配")
-        if not receipt_id:
-            receipt_id = persist_grant()
         return {
             "success": True,
             "artifact_kind": kind,
