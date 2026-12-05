@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+import os
+import threading
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -199,6 +201,17 @@ def _apply_job_outcome(
         job.next_run_at = _facade()._next_daily_run(datetime.now(tz), job.hour, job.minute)
 
 
+def _slot_admitted(row: dict[str, Any], scheduled_for: datetime | None) -> bool:
+    result = row.get("result") or {}
+    if not result.get("run_id") or scheduled_for is None:
+        return False
+    try:
+        saved = datetime.fromisoformat(result["scheduled_for"])
+        return saved.tzinfo is not None and saved >= scheduled_for
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def run_employee_cron_job(
     job_id: str,
     *,
@@ -227,7 +240,12 @@ def run_employee_cron_job(
         configured = _facade()._jobs.get(jid)
         if configured is None:
             return {"success": False, "error": f"unknown employee cron job: {jid}"}
-        if source == "cron" and not configured.enabled:
+        if source == "cron" and (
+            not configured.enabled
+            or not _facade()._truthy(
+                os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True
+            )
+        ):
             return {
                 "success": False,
                 "error_code": "employee_cron_disabled",
@@ -245,24 +263,58 @@ def run_employee_cron_job(
             if isinstance(repository, SQLAlchemyAgentRunRepository)
             else []
         )
-        results = [
-            run_employee_cron_job(
-                jid,
-                source="cron",
-                user_id=int(context["user_id"]),
-                runtime_context=context,
-                workspace_root=context.get("workspace_root"),
+        results = []
+        interrupted = False
+        for context in contexts:
+            with _facade()._lock:
+                current = _facade()._jobs.get(jid)
+                if (
+                    current is None
+                    or not current.enabled
+                    or current.next_run_at != configured.next_run_at
+                    or current.task != job.task
+                    or (
+                        threading.current_thread() is _facade()._thread
+                        and _facade()._stop_event.is_set()
+                    )
+                ):
+                    interrupted = True
+                    break
+            results.append(
+                run_employee_cron_job(
+                    jid,
+                    source="cron",
+                    user_id=int(context["user_id"]),
+                    runtime_context=context,
+                    workspace_root=context.get("workspace_root"),
+                )
             )
-            for context in contexts
-        ]
+        # A queued, approval-waiting or completed original SQL run is an admission
+        # receipt, not a business-success signal. An earlier run or a refusal
+        # without the exact slot does not prove that today's occurrence exists.
+        admitted = all(_slot_admitted(row, job.next_run_at) for row in results)
         with _facade()._lock:
-            configured.next_run_at = _facade()._next_daily_run(
-                datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute
-            )
+            current = _facade()._jobs.get(jid)
+            if (
+                current is not None
+                and current.enabled
+                and current.next_run_at == configured.next_run_at
+                and current.task == job.task
+            ):
+                now = datetime.now(ZoneInfo(job.timezone or "UTC"))
+                if not interrupted and admitted:
+                    current.next_retry_at = None
+                    current.next_run_at = _facade()._next_daily_run(now, job.hour, job.minute)
+                elif not interrupted:
+                    # Reconcile the same frozen slot through the existing SQL
+                    # admission path; do not retry business effects.
+                    current.next_retry_at = now + timedelta(seconds=60)
+            snapshot = (current or configured).to_dict()
         return {
             "success": bool(results) and all(row["success"] for row in results),
-            "job": configured.to_dict(),
+            "job": snapshot,
             "registered_scopes": len(results),
+            "admission_complete": not interrupted and admitted,
         }
     started = datetime.now(UTC)
     ok, result, error = _facade()._execute_job_task(
