@@ -302,7 +302,7 @@ async def templates_analyze(
                 source="templates_analyze_auto_save",
             )
         else:
-            from app.legacy.routes.document_templates_compat import (
+            from app.application.document_template_operations import (
                 run_archive_template_analyze,
             )
 

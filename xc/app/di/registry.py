@@ -126,6 +126,13 @@ class ServiceContainer:
 
     # --- application services (formerly module-level singletons) ---
 
+    def resolve_purchase_unit_name(self, supplied_name: str) -> str | None:
+        """Resolve against the active tenant on each call."""
+        from app.infrastructure.lookups.purchase_unit_resolver import resolve_purchase_unit
+
+        unit = resolve_purchase_unit(supplied_name)
+        return unit.unit_name if unit is not None else None
+
     @property
     def customer_application_service(self) -> CustomerApplicationService:
         from app.application.customer_app_service import CustomerApplicationService

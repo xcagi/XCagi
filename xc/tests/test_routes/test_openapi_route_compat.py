@@ -1,14 +1,12 @@
-"""Tests for app.legacy.routes.openapi_route_compat."""
+"""Tests for app.http.route_inventory."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
 
-from app.legacy.routes.openapi_route_compat import (
+from app.http.route_inventory import (
     hide_trailing_slash_openapi_duplicates,
-    include_router_with_slash_compat,
 )
 
 
@@ -29,27 +27,3 @@ class TestHideTrailingSlashOpenapiDuplicates:
         ):
             result = hide_trailing_slash_openapi_duplicates(app)
             assert result == 0
-
-
-class TestIncludeRouterWithSlashCompat:
-    def test_includes_router(self):
-        app = MagicMock()
-        router = MagicMock()
-        include_router_with_slash_compat(app, router, hide_slash_in_schema=False)
-        app.include_router.assert_called_once_with(router)
-
-    def test_hides_slash_duplicates_by_default(self):
-        app = MagicMock()
-        router = MagicMock()
-        with patch(
-            "app.legacy.routes.openapi_route_compat.hide_trailing_slash_openapi_duplicates",
-            return_value=0,
-        ) as mock_hide:
-            include_router_with_slash_compat(app, router)
-            mock_hide.assert_called_once_with(app)
-
-    def test_extra_kwargs_passed(self):
-        app = MagicMock()
-        router = MagicMock()
-        include_router_with_slash_compat(app, router, prefix="/api", hide_slash_in_schema=False)
-        app.include_router.assert_called_once_with(router, prefix="/api")

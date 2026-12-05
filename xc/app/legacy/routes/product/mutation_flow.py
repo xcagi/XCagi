@@ -12,24 +12,6 @@ from fastapi.responses import JSONResponse
 from .port_contracts import Payload, ProductAgentCall, ProductServiceFacade
 
 
-def _normalize_products_create_payload(payload: Payload) -> Payload:
-    data = dict(payload or {})
-    name = str(
-        data.get("name")
-        or data.get("product_name")
-        or data.get("name_or_model")
-        or data.get("model_number")
-        or data.get("product_code")
-        or ""
-    ).strip()
-    if name:
-        data.setdefault("name", name)
-        data.setdefault("product_name", name)
-        data.setdefault("name_or_model", name)
-    data.setdefault("unit_name", data.get("unit") or "个")
-    return data
-
-
 def service_enabled(
     factory: Callable[[], ProductServiceFacade],
     recoverable_errors: tuple[type[Exception], ...],

@@ -1,10 +1,10 @@
 """Commit approval consumption, run state and dispatch as one durable operation."""
 
 import json
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator.approval_grant import (
     _EVIDENCE_KEY,
@@ -104,6 +104,7 @@ def enqueue_claimed_workspace_approval(
         LEASED_STATES,
         execution_requeue_allowed,
     )
+    from app.domain.task_lifecycle.control import SessionBook
 
     receipt = run.metadata["approval_receipt"]
     if not approved_by:
@@ -150,6 +151,8 @@ def enqueue_claimed_workspace_approval(
             if db.get_bind() is not queue_db.get_bind():
                 raise ApprovalGrantStorageError("审批和任务队列必须使用同一数据库")
         current = db.get(AgentTaskExecutionRecord, run.run_id)
+        if queue.expire_approval_if_due_in_session(db, current, SessionBook(db), utc_now_iso()):
+            return False
         if current is not None and (
             current.state in LEASED_STATES
             or not execution_requeue_allowed(current.state)
@@ -170,6 +173,65 @@ def enqueue_claimed_workspace_approval(
             return False
         queue.enqueue_in_session(db, run, requested_by=approved_by)
     return True
+
+
+def _consume_and_enqueue(
+    db: Session,
+    runs: SQLAlchemyAgentRunRepository,
+    queue: SQLAlchemyTaskExecutionRepository,
+    run: AgentRun,
+    *,
+    token: str,
+    claims: dict[str, Any],
+    old_payload: str,
+    principal_id: str,
+    runtime_context: dict[str, Any],
+) -> None:
+    db.add(
+        AgentApprovalConsumption(
+            jti=str(claims["jti"]),
+            run_id=run.run_id,
+            step_id=str(claims["step_id"]),
+            consumed_at=utc_now_iso(),
+        )
+    )
+    db.flush()
+    # The payload comparison also protects SQLite, where FOR UPDATE is ignored.
+    changed = (
+        db.query(AgentRunRecord)
+        .filter(
+            AgentRunRecord.run_id == run.run_id,
+            AgentRunRecord.payload_json == old_payload,
+        )
+        .update({AgentRunRecord.status: "queued"}, synchronize_session=False)
+    )
+    if changed != 1:
+        raise ApprovalGrantError("审批任务已变化")
+    if claims["tool_id"] == "catalog_products_v1":
+        evidence = dict(run.metadata.get(_EVIDENCE_KEY) or {})
+        step_id = str(claims["step_id"])
+        if step_id in evidence and evidence[step_id] != token:
+            raise ApprovalGrantError("目录审批原始凭据不可替换")
+        evidence[step_id] = token
+        run.metadata[_EVIDENCE_KEY] = evidence
+    apply_approved_step(
+        run,
+        waiting_step(run),
+        approved_by=principal_id,
+        runtime_context=runtime_context,
+        approval_claims=claims,
+    )
+    run.metadata["approval_receipt"] = {
+        **run.metadata["approval_receipt"],
+        "grant_id": str(claims["jti"]),
+        "step_id": str(claims["step_id"]),
+        "tool_id": str(claims["tool_id"]),
+        "action": str(claims["action"]),
+        "approved_by": principal_id,
+        "params_sha256": str(claims["params_sha256"]),
+    }
+    runs.save_in_session(db, run)
+    queue.enqueue_in_session(db, run, requested_by=principal_id)
 
 
 def approve_and_enqueue(
@@ -214,21 +276,6 @@ def approve_and_enqueue(
             book = SessionBook(db)
             tenant = str(execution.tenant_id or "") if execution is not None else ""
             body = book.get("agent", tenant, run_id)
-            if execution is not None and execution.state in {
-                "waiting_approval",
-                "paused",
-                "blocked",
-            }:
-                started = str(body.get("approval_requested_at") or execution.updated_at or "")
-                if started:
-                    moment = datetime.fromisoformat(utc_now_iso().replace("Z", "+00:00"))
-                    age = (
-                        moment - datetime.fromisoformat(started.replace("Z", "+00:00"))
-                    ).total_seconds()
-                    if age >= float(getattr(queue, "_approval_timeout_seconds", 86400.0)):
-                        execution.state = "rejected"
-                        execution.last_error_code = "approval_timeout"
-                        raise ApprovalGrantError("审批已超时")
             if not approval_actor_allowed(body, principal_id):
                 raise ApprovalGrantError("无权审批该任务")
             old_payload = record.payload_json
@@ -236,59 +283,28 @@ def approve_and_enqueue(
             if _legacy_tail_metadata(run) is not None:
                 raise ApprovalGrantError("原导入续接需在审批工作台重新核对附件回执")
             claims = validate_approval_grant(token, run=run, principal_id=principal_id)
-            renew_approval_session(
-                run,
-                principal_id=principal_id,
-                authenticated_binding=authenticated_binding,
-                authenticated_actor_binding=authenticated_actor_binding,
-            )
-            jti = str(claims["jti"])
-            db.add(
-                AgentApprovalConsumption(
-                    jti=str(claims["jti"]),
-                    run_id=run_id,
-                    step_id=str(claims["step_id"]),
-                    consumed_at=utc_now_iso(),
+            if not queue.expire_approval_if_due_in_session(db, execution, book, utc_now_iso()):
+                jti = str(claims["jti"])
+                renew_approval_session(
+                    run,
+                    principal_id=principal_id,
+                    authenticated_binding=authenticated_binding,
+                    authenticated_actor_binding=authenticated_actor_binding,
                 )
-            )
-            db.flush()
-            # The payload comparison also protects SQLite, where FOR UPDATE is ignored.
-            changed = (
-                db.query(AgentRunRecord)
-                .filter(
-                    AgentRunRecord.run_id == run_id,
-                    AgentRunRecord.payload_json == old_payload,
+                _consume_and_enqueue(
+                    db,
+                    runs,
+                    queue,
+                    run,
+                    token=token,
+                    claims=claims,
+                    old_payload=old_payload,
+                    principal_id=principal_id,
+                    runtime_context=runtime_context,
                 )
-                .update({AgentRunRecord.status: "queued"}, synchronize_session=False)
-            )
-            if changed != 1:
-                raise ApprovalGrantError("审批任务已变化")
-            if claims["tool_id"] == "catalog_products_v1":
-                evidence = dict(run.metadata.get(_EVIDENCE_KEY) or {})
-                step_id = str(claims["step_id"])
-                if step_id in evidence and evidence[step_id] != token:
-                    raise ApprovalGrantError("目录审批原始凭据不可替换")
-                evidence[step_id] = token
-                run.metadata[_EVIDENCE_KEY] = evidence
-            apply_approved_step(
-                run,
-                waiting_step(run),
-                approved_by=principal_id,
-                runtime_context=runtime_context,
-                approval_claims=claims,
-            )
-            run.metadata["approval_receipt"] = {
-                **run.metadata["approval_receipt"],
-                "grant_id": jti,
-                "step_id": str(claims["step_id"]),
-                "tool_id": str(claims["tool_id"]),
-                "action": str(claims["action"]),
-                "approved_by": principal_id,
-                "params_sha256": str(claims["params_sha256"]),
-            }
-            runs.save_in_session(db, run)
-            queue.enqueue_in_session(db, run, requested_by=principal_id)
-        return run
+                return run
+        # Commit the original queue and run expiry before signalling a late decision.
+        raise ApprovalGrantError("审批已超时")
     except IntegrityError as exc:
         # Only an existing consumption proves replay; unrelated constraints are
         # storage failures. The enclosing scope has already rolled everything back.

@@ -16,11 +16,11 @@ from app.fastapi_routes.mounts import (
     register_infrastructure_routes,
     register_lan_routes,
     register_legacy_compat_routes,
+    register_legacy_gap_routers,
     register_neuro_migration_routes,
     register_neuro_routes,
 )
 from app.fastapi_routes.registry import RouteRegistry, detect_app_route_conflicts
-from app.legacy.routes.legacy_gap import register_legacy_gap_routers
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.runtime_integrity import record_runtime_component
 

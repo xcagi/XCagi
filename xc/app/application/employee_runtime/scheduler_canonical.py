@@ -36,17 +36,13 @@ if TYPE_CHECKING:
 SOURCE = "employee_cron"
 
 
+def _series_task_id(tenant: Any, owner: Any, job_id: str, employee_id: str) -> str:
+    return "employee_cron_" + canonical_hash([str(tenant), str(owner), job_id, employee_id])[:40]
+
+
 def task_id(job: EmployeeCronJob, context: dict[str, Any]) -> str:
-    return (
-        "employee_cron_"
-        + canonical_hash(
-            [
-                str(context.get("tenant_id")),
-                str(context.get("user_id")),
-                job.job_id,
-                job.employee_id,
-            ]
-        )[:40]
+    return _series_task_id(
+        context.get("tenant_id"), context.get("user_id"), job.job_id, job.employee_id
     )
 
 
@@ -70,17 +66,8 @@ def cron_task_correlation(run: AgentRun, context: dict[str, Any], plan: Any) -> 
             return False
     except ValueError:
         return False
-    # Same frozen series/occurrence derivation as scheduler_canonical._candidate.
-    identity = (
-        "employee_cron_"
-        + canonical_hash(
-            [
-                str(original.get("tenant_id")),
-                run.user_id,
-                occurrence["job_id"],
-                occurrence["employee_id"],
-            ]
-        )[:40]
+    identity = _series_task_id(
+        original.get("tenant_id"), run.user_id, occurrence["job_id"], occurrence["employee_id"]
     )
     key = canonical_hash([identity, occurrence["scheduled_for"]])
     node, step = plan.nodes[0], run.steps[0]

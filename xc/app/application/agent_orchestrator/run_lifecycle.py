@@ -415,6 +415,13 @@ def validate_safe_retry_update(run: AgentRun, previous: AgentRun) -> None:
         raise ValueError("续跑不能重置已完成步骤的回执")
 
 
+def resumed_run_status(run: AgentRun) -> RunStatus:
+    saved = (run.metadata.get("control") or {}).get("resume_status")
+    if saved in {"waiting_user", "waiting_approval", "waiting_input", "waiting_auth"}:
+        return cast("RunStatus", saved)
+    return "waiting_user" if any(step.status == "waiting_user" for step in run.steps) else "queued"
+
+
 class RunLifecycleMixin(DurableExecutionLeaseMixin):
     """Cooperative pause, resume, and cancellation for an agent orchestrator."""
 
@@ -666,8 +673,9 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         run = self._repo.get(run_id)
         if run is None:
             return None
-        if run.status in AGENT_TERMINAL_STATES or not legacy_transition_allowed(
-            "agent", run.status, "cancelled"
+        if run.status != "cancelled" and (
+            run.status in AGENT_TERMINAL_STATES
+            or not legacy_transition_allowed("agent", run.status, "cancelled")
         ):
             return cast("AgentRun | None", run)
         command = self._repo.latest_task_control(run_id)
@@ -677,6 +685,19 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             or command.action != "cancel"
             or command.status not in {"requested", "applied"}
         ):
+            return cast("AgentRun | None", run)
+        if run.status == "cancelled":
+            # A crash can leave the original run committed before its queue and command.
+            self._cancel_queued_execution(run_id)
+            if (
+                command is not None
+                and command.status == "requested"
+                and command.action == "cancel"
+                and (run.metadata.get("control") or {}).get("command_id") == command.command_id
+            ):
+                self._repo.mark_task_control(
+                    command.command_id, "applied", applied_at=utc_now_iso()
+                )
             return cast("AgentRun | None", run)
         if (
             command is None
@@ -717,6 +738,9 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         *,
         requested_by: str = "",
         runtime_context: dict[str, Any] | None = None,
+        execution_queue: Any = None,
+        authenticated_binding: dict[str, Any] | None = None,
+        authenticated_actor_binding: dict[str, Any] | None = None,
     ) -> AgentRun | None:
         run = self._repo.get(run_id)
         if run is None:
@@ -725,29 +749,101 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             return cast("AgentRun | None", run)
         if requires_retry_reconciliation(run):
             raise ValueError("任务执行结果尚需人工核对，不能恢复执行")
+        from app.application.agent_orchestrator.approval_grant import ApprovalGrantStorageError
+        from app.application.agent_orchestrator.run_sql_repository import (
+            SQLAlchemyAgentRunRepository,
+        )
+        from app.application.agent_orchestrator.task_execution_sql_repository import (
+            SQLAlchemyTaskExecutionRepository,
+        )
+
+        if isinstance(self._repo, SQLAlchemyAgentRunRepository):
+            from app.application.agent_orchestrator.resume_transaction import resume_and_enqueue
+
+            if execution_queue is None:
+                execution_queue = SQLAlchemyTaskExecutionRepository(
+                    session_factory=self._repo._session_factory,
+                    auto_create=self._repo.allows_schema_setup,
+                )
+            if not isinstance(execution_queue, SQLAlchemyTaskExecutionRepository):
+                raise ApprovalGrantStorageError("持久化恢复需要持久化队列")
+            return resume_and_enqueue(
+                self._repo,
+                execution_queue,
+                run_id=run_id,
+                principal_id=requested_by,
+                runtime_context=runtime_context or {},
+                authenticated_binding=authenticated_binding,
+                authenticated_actor_binding=authenticated_actor_binding,
+            )
+        if execution_queue is not None:
+            from app.application.agent_orchestrator.worker_repository import (
+                TaskStorageMismatch,
+                execution_queue_for_runs,
+            )
+
+            try:
+                execution_queue = execution_queue_for_runs(
+                    self._repo, execution_queue=execution_queue
+                )
+            except TaskStorageMismatch as exc:
+                raise ApprovalGrantStorageError("内存恢复需要绑定原任务的执行队列") from exc
+        from app.application.agent_orchestrator.session_renewal import renew_approval_session
+
         previous = copy.deepcopy(run)
-        control = run.metadata.get("control")
-        resume_status = str(control.get("resume_status") or "") if isinstance(control, dict) else ""
+        next_status = resumed_run_status(run)
+        renew_approval_session(
+            run,
+            principal_id=requested_by,
+            authenticated_binding=authenticated_binding,
+            authenticated_actor_binding=authenticated_actor_binding,
+            operation="resume",
+        )
         context = merge_runtime_context(run, runtime_context)
-        command = self._repo.request_task_control(run_id, "resume", requested_by=requested_by)
+        if execution_queue is not None:
+            from app.application.agent_orchestrator.task_context import task_id_of_run
+            from app.application.agent_orchestrator.task_models import TaskControlCommand
+
+            command = TaskControlCommand(
+                task_id=task_id_of_run(run),
+                run_id=run_id,
+                action="resume",
+                requested_by=requested_by,
+                status="applied",
+                applied_at=utc_now_iso(),
+            )
+        else:
+            command = self._repo.request_task_control(run_id, "resume", requested_by=requested_by)
         run.metadata["runtime_context"] = context
         run.metadata["control"] = {
-            "state": "running",
+            "state": "queued" if execution_queue is not None else "running",
             "requested_by": requested_by,
             "command_id": command.command_id,
         }
-        run.status = cast(
-            "RunStatus",
-            resume_status
-            if resume_status
-            in {"waiting_user", "waiting_approval", "waiting_input", "waiting_auth"}
-            else "queued",
-        )
+        run.status = next_status
+        if execution_queue is not None and run.status == "queued":
+            run.metadata["dispatch"] = {
+                "state": "queued",
+                "approved_step_id": "",
+                "requested_by": requested_by,
+                "queued_at": utc_now_iso(),
+            }
         run.add_event(
             "run.resumed",
             "Agent run 已恢复",
             {"requested_by": requested_by, "command_id": command.command_id},
         )
+        if execution_queue is not None:
+            from app.application.agent_orchestrator.approval_grant import ApprovalGrantError
+            from app.domain.task_lifecycle.adapters import LegacyTransitionError
+
+            try:
+                self._repo.save_if_unchanged(
+                    run, previous, queue=execution_queue, resume_command=command
+                )
+            except LegacyTransitionError as exc:
+                raise ApprovalGrantError(str(exc)) from exc
+            return cast("AgentRun | None", self._repo.get(run_id))
         if not self._repo.save_if_unchanged(run, previous):
             self._repo.mark_task_control(command.command_id, "rejected", applied_at=utc_now_iso())
             return cast("AgentRun | None", self._repo.get(run_id))
@@ -836,26 +932,23 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             command.command_id, "applied" if applied else "rejected", applied_at=utc_now_iso()
         )
         if applied and command.action == "cancel":
-            self._cancel_queued_execution(run.run_id)
+            from app.application.agent_orchestrator.task_dispatcher import (
+                current_worker_execution_repository,
+            )
+
+            # The worker still owns its claim until its final fenced save and settlement.
+            if current_worker_execution_repository() is None:
+                self._cancel_queued_execution(run.run_id)
             self._cancel_bound_children(run.run_id, requested_by=command.requested_by)
         return True
 
-    @staticmethod
-    def _cancel_queued_execution(run_id: str) -> None:
-        from app.application.agent_orchestrator.task_execution_repository import (
-            get_task_execution_repository,
-        )
+    def _cancel_queued_execution(self, run_id: str) -> None:
+        from app.application.agent_orchestrator.worker_repository import execution_queue_for_runs
 
-        queue = get_task_execution_repository()
-        current = queue.get(run_id)
-        if current is None or current.state not in {
-            "queued",
-            "waiting_approval",
-            "paused",
-            "blocked",
-        }:
-            return
-        queue.transition(run_id, "cancelled", error_code="cancelled")
+        # The canonical queue transition preserves terminal receipts and open effects.
+        queue = execution_queue_for_runs(self._repo)
+        if queue is not None:
+            queue.transition(run_id, "cancelled", error_code="cancelled")
 
     @staticmethod
     def _mark_controlled(

@@ -114,9 +114,12 @@ class UnifiedTaskPlanMixin:
     def save_run(self, run: AgentRun) -> AgentRun:
         return cast("AgentRun", self._repo.save(run))
 
-    def create_task_run(self, run: AgentRun, *, initial_only: bool = True) -> tuple[AgentRun, bool]:
+    def create_task_run(
+        self, run: AgentRun, *, initial_only: bool = True, queue: Any = None
+    ) -> tuple[AgentRun, bool]:
         return cast(
-            "tuple[AgentRun, bool]", self._repo.create_task_run(run, initial_only=initial_only)
+            "tuple[AgentRun, bool]",
+            self._repo.create_task_run(run, initial_only=initial_only, queue=queue),
         )
 
     def start_task_from_plan(

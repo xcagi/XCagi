@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.fastapi_routes import lan_admin_routes
 from app.fastapi_routes.mounts.lan import register_lan_routes
-from app.legacy.routes.openapi_route_compat import iter_effective_routes
+from app.http.route_inventory import iter_effective_routes
 from app.security import lan_settings_store
 
 

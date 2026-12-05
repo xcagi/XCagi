@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.application.planner_compat.persona import resolve_persona_owner_id
+from app.application.ai_chat.compat.persona import resolve_persona_owner_id
 
 
 def _request(headers: dict[str, str] | None = None) -> MagicMock:

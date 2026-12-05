@@ -59,6 +59,8 @@ CROSS_CUTTING = {
     "openapi_path",
     "operational_errors",
     "process_lock",
+    # Shared by billing, orchestration, inventory events and autonomy projections.
+    "scalars",
     "time",
     "user_memory",
 }

@@ -2015,7 +2015,7 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
                     "template": {"id": "db:1", "db_id": 1, "name": body.get("name")},
                 }
             )
-            patch_target = "app.legacy.routes.document_templates_compat.run_archive_template_update"
+            patch_target = "app.application.document_template_operations.run_archive_template_update"
         elif action == "delete":
             body.setdefault("id", "db:1")
             mocked_response = dict(
@@ -2026,7 +2026,7 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
                     "deleted": {"id": body.get("id"), "db_id": 1},
                 }
             )
-            patch_target = "app.legacy.routes.document_templates_compat.run_archive_template_delete"
+            patch_target = "app.application.document_template_operations.run_archive_template_delete"
         else:
             body.setdefault("name", "发货模板")
             body.setdefault("template_type", "Excel")
@@ -2038,7 +2038,7 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
                     "template": {"id": "db:1", "db_id": 1, "name": body.get("name")},
                 }
             )
-            patch_target = "app.legacy.routes.document_templates_compat.run_archive_template_create"
+            patch_target = "app.application.document_template_operations.run_archive_template_create"
         mocked_status = int(task.get("mock_status_code") or 200)
         with (
             _route_auth_fixture(client, repo),

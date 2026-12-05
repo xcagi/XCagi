@@ -685,7 +685,7 @@ class TestTemplatesDelete:
 
     def test_delete_handler_is_not_called_before_approval(self, client: TestClient):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete",
+            "app.application.document_template_operations.run_archive_template_delete",
             side_effect=RuntimeError("fail"),
         ) as delete:
             r = client.request(
@@ -702,7 +702,7 @@ class TestTemplatesDelete:
 class TestTemplatesCreate:
     def test_success(self, client: TestClient, local_tools):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create",
+            "app.application.document_template_operations.run_archive_template_create",
             return_value=({"success": True}, 200),
         ):
             r = client.post("/api/templates/create", json={"name": "test"})
@@ -712,7 +712,7 @@ class TestTemplatesCreate:
 class TestTemplatesUpdate:
     def test_success(self, client: TestClient, local_tools):
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_update",
+            "app.application.document_template_operations.run_archive_template_update",
             return_value=({"success": True}, 200),
         ):
             r = client.post("/api/templates/update", json={"id": 1, "name": "updated"})

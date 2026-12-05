@@ -13,7 +13,7 @@ import pytest
 from fastapi import Request
 
 from app.application import chat_business_safety as safety
-from app.application import planner_compat_service as planner_compat
+from app.application.ai_chat.compat import entry as planner_compat
 from app.domain.app_pure import chat_business_safety_attendance as attendance_safety
 from app.domain.app_pure import chat_business_safety_leave as leave_safety
 from app.domain.app_pure import chat_business_safety_output as output_safety

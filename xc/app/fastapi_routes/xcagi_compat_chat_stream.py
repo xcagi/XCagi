@@ -306,7 +306,7 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
     encode = facade._sse_event_line
     control = _is_workflow_control(str(body.message or ""))
     if is_offline(body.mode):
-        from app.application.planner_compat_service import execute_compat_chat
+        from app.application.ai_chat.compat.entry import execute_compat_chat
 
         # The sync producer runs in its owned worker. Reuse JSON admission,
         # authorization, local handlers and receipts rather than a second lane.
@@ -327,7 +327,7 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
         return
     from app.application import get_ai_chat_app_service
     from app.application.agent_task_context import scoped_conversation_user_id
-    from app.application.planner_compat.runtime import resolve_file_context
+    from app.application.ai_chat.compat.runtime import resolve_file_context
     from app.fastapi_routes.xcagi_compat_chat_helpers import (
         create_modstore_openai_client_from_request,
     )

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import fastapi
 import pytest
 
-from app.application import planner_compat_service as _pcs
+from app.application.ai_chat.compat import entry as _pcs
 
 # Convenience aliases
 _derive_industry_from_session = _pcs._derive_industry_from_session
@@ -18,7 +18,7 @@ execute_compat_chat = _pcs.execute_compat_chat
 execute_compat_chat_batch = _pcs.execute_compat_chat_batch
 compat_chat_stream_async = _pcs.compat_chat_stream_async
 
-MOD = "app.application.planner_compat_service"
+MOD = "app.application.ai_chat.compat.entry"
 
 
 # Test helpers

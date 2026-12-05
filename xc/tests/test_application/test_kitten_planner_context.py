@@ -131,7 +131,7 @@ async def test_kitten_single_entry_preserves_runtime_receipt(monkeypatch, case):
     """
     from starlette.requests import Request
 
-    from app.application import planner_compat_service as compat
+    from app.application.ai_chat.compat import entry as compat
     from app.application.ai_chat import chat_evidence
     from app.infrastructure import web_search
 

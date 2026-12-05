@@ -721,7 +721,7 @@ class TestDocumentTemplateRouter:
 
     def test_create(self) -> None:
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create"
+            "app.application.document_template_operations.run_archive_template_create"
         ) as mock_fn:
             mock_fn.return_value = ({"success": True}, 200)
             result = _registered_router_document_template(
@@ -732,7 +732,7 @@ class TestDocumentTemplateRouter:
 
     def test_update(self) -> None:
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_update"
+            "app.application.document_template_operations.run_archive_template_update"
         ) as mock_fn:
             mock_fn.return_value = ({"success": False}, 400)
             result = _registered_router_document_template("update", {"id": 1}, _ctx(), "normal", "")
@@ -740,7 +740,7 @@ class TestDocumentTemplateRouter:
 
     def test_delete_ignores_untrusted_base_dir(self) -> None:
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete"
+            "app.application.document_template_operations.run_archive_template_delete"
         ) as mock_fn:
             mock_fn.return_value = ({"success": True}, 200)
             result = _registered_router_document_template(
@@ -751,7 +751,7 @@ class TestDocumentTemplateRouter:
 
     def test_delete_without_base_dir(self) -> None:
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_delete"
+            "app.application.document_template_operations.run_archive_template_delete"
         ) as mock_fn:
             mock_fn.return_value = ({"success": True}, 200)
             _registered_router_document_template("delete", {"id": 1}, _ctx(), "normal", "")
@@ -763,7 +763,7 @@ class TestDocumentTemplateRouter:
 
     def test_status_code_fallback_when_none(self) -> None:
         with patch(
-            "app.legacy.routes.document_templates_compat.run_archive_template_create"
+            "app.application.document_template_operations.run_archive_template_create"
         ) as mock_fn:
             mock_fn.return_value = ({"success": True}, None)
             result = _registered_router_document_template("create", {}, _ctx(), "normal", "")

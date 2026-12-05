@@ -26,6 +26,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
 from app.application.agent_orchestrator.task_execution_repository import (
+    InMemoryTaskExecutionRepository,
     get_task_execution_repository,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -490,16 +491,29 @@ def answer_agent_clarification(
         )
     try:
         with run_operation_lock(run_id):
-            orchestrator = AgentOrchestrator()
+            runs = get_agent_run_repository()
+            orchestrator = AgentOrchestrator(repository=runs)
             _, error = _owned_run(orchestrator, run_id, principal)
             if error is not None:
                 return error
+            queue = get_task_execution_repository()
+            durable = isinstance(runs, SQLAlchemyAgentRunRepository)
+            if durable != isinstance(queue, SQLAlchemyTaskExecutionRepository):
+                return JSONResponse(
+                    {"success": False, "message": "任务与执行队列存储不匹配"}, status_code=503
+                )
             run = orchestrator.stage_clarification_answer(
-                run_id, step_id=step_id, parameters=parameters, requested_by=principal.user_id
+                run_id,
+                step_id=step_id,
+                parameters=parameters,
+                requested_by=principal.user_id,
+                queue=queue,
             )
-        if run is None:
-            return JSONResponse({"success": False, "message": "agent run 不存在"}, status_code=404)
-        _enqueue_run(run, requested_by=principal.user_id)
+            if run is None:
+                return JSONResponse(
+                    {"success": False, "message": "任务状态已变化，请刷新原任务"}, status_code=409
+                )
+        notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
     except ClarificationAnswerError as exc:
         return JSONResponse({"success": False, "message": str(exc)}, status_code=400)
@@ -576,6 +590,10 @@ def continue_agent_run(
                     authenticated_binding=principal.mod_authorization,
                     authenticated_actor_binding=principal.actor_authorization,
                 )
+                if isinstance(
+                    queue, InMemoryTaskExecutionRepository
+                ) and queue.expire_approval_if_due(run_id):
+                    raise ApprovalGrantError("审批已超时")
                 claims = consume_approval_grant(
                     str(data.get("approval_grant") or ""),
                     run=current,
@@ -626,7 +644,6 @@ def _control_agent_run(
 ) -> dict[str, Any] | JSONResponse:
     def apply_control() -> dict[str, Any] | JSONResponse:
         orchestrator = AgentOrchestrator()
-        durable_resume = False
         current, error = _owned_run(orchestrator, run_id, principal)
         if error is not None:
             return error
@@ -663,41 +680,21 @@ def _control_agent_run(
         elif action == "cancel":
             run = orchestrator.cancel_run(run_id, requested_by=principal.user_id)
         else:
-            runs = get_agent_run_repository()
-            queue = get_task_execution_repository()
-            if isinstance(runs, SQLAlchemyAgentRunRepository):
-                from app.application.agent_orchestrator.resume_transaction import resume_and_enqueue
-
-                if not isinstance(queue, SQLAlchemyTaskExecutionRepository):
-                    raise ApprovalGrantStorageError("持久化恢复需要持久化队列")
-                run = resume_and_enqueue(
-                    runs,
-                    queue,
-                    run_id=run_id,
-                    principal_id=principal.user_id,
-                    runtime_context=runtime_context or {},
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
-                durable_resume = True
-            else:
-                run = orchestrator.stage_resume_run(
-                    run_id,
-                    requested_by=principal.user_id,
-                    runtime_context=runtime_context,
-                    authenticated_binding=principal.mod_authorization,
-                    authenticated_actor_binding=principal.actor_authorization,
-                )
+            run = orchestrator.resume_run(
+                run_id,
+                requested_by=principal.user_id,
+                runtime_context=runtime_context or {},
+                execution_queue=get_task_execution_repository(),
+                authenticated_binding=principal.mod_authorization,
+                authenticated_actor_binding=principal.actor_authorization,
+            )
         if run is None:
             return JSONResponse(
                 {"success": False, "message": "agent run 不存在"},
                 status_code=404,
             )
-        if run.status == "queued":
-            if durable_resume:
-                notify_agent_task_dispatcher()
-            else:
-                _enqueue_run(run, requested_by=principal.user_id)
+        if run.status == "queued" and action == "resume":
+            notify_agent_task_dispatcher()
         else:
             _sync_execution_terminal_state(run)
         response = _run_response(run, principal=principal)

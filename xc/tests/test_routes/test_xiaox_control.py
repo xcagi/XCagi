@@ -152,7 +152,7 @@ def test_pause_resume_uses_saved_instructions_and_original_xiaox_run(control_set
 
     monkeypatch.setattr("app.application.agent_runtime.gateway.run_runtime_task", runtime)
     monkeypatch.setattr(
-        AgentOrchestrator, "stage_resume_run", lambda *a, **k: pytest.fail("native parent resume")
+        AgentOrchestrator, "resume_run", lambda *a, **k: pytest.fail("native parent resume")
     )
     assert setup.client.post(f"/api/agent/runs/{setup.run.run_id}/pause").status_code == 200
     response = setup.client.post(

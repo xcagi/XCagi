@@ -514,6 +514,18 @@ def test_prompt_injection_cannot_change_permission_approval_or_tenant(
     assert source.read_bytes() == original
 
 
+def _expire_run_approval(repo, run):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    queue = InMemoryTaskExecutionRepository(run_repository=repo, approval_timeout_seconds=0)
+    queue.enqueue_waiting_approval(run, approver=run.user_id)
+    assert queue.claim("worker", lease_seconds=30) is None
+    assert queue.get(run.run_id).last_error_code == "approval_timeout"
+    return repo.get(run.run_id)
+
+
 def test_approval_reject_cancel_timeout_and_param_fingerprint(business, local_tools):
     actor, _other, repo, factory = business
     orchestrator = AgentOrchestrator(repository=repo)
@@ -607,7 +619,7 @@ def test_approval_reject_cancel_timeout_and_param_fingerprint(business, local_to
     expired = jwt.encode(claims, os.environ["SECRET_KEY"], algorithm="HS256")
     with pytest.raises(ApprovalGrantError):
         validate_approval_grant(expired, run=expired_run, principal_id=str(actor.user_id))
-    noted = orchestrator.note_approval_timeout(expired_run.run_id)
+    noted = _expire_run_approval(repo, expired_run)
     assert noted.status == "waiting_user"
     assert noted.metadata["approval_timeout"]["auto_approved"] is False
     assert noted.tool_calls == []
