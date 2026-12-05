@@ -1,0 +1,100 @@
+name: ETL actual CSV and SQLite main a29ade99
+on:
+  push:
+    branches: [qa/etl-152-a29ade99-main]
+    paths: [.github/workflows/qa-etl-152-a29ade99.yml]
+permissions:
+  contents: read
+jobs:
+  preview:
+    name: ETL preview ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: main
+            sha: a29ade9975ee9099e6313f4660f95b4c98863471
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked product dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run exact-source real CSV and SQLite contracts
+        working-directory: xc
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+          CASE_LABEL: ${{ matrix.label }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          rc=0
+          uv run --no-sync pytest -q tests/test_application/test_etl_preview_task_boundaries.py --basetemp="$RUNNER_TEMP/etl-sql" --junitxml="$RUNNER_TEMP/proof/preview.xml" || rc=$?
+          if [[ "$CASE_LABEL" == original ]]; then
+            test "$rc" = 1
+            python - <<'PY'
+          from pathlib import Path
+          import os, xml.etree.ElementTree as E
+          root = E.parse(Path(os.environ['RUNNER_TEMP'])/'proof/preview.xml')
+          failed = [(t.get('name'), t.find('failure').get('message')) for t in root.iter('testcase') if t.find('failure') is not None]
+          assert len(failed) == 1 and failed[0][0] == 'test_no_account_or_app_configuration_still_finishes_preview' and 'cannot import name' in failed[0][1] and 'ai_conversation_service' in failed[0][1], failed
+          PY
+          else
+            test "$rc" = 0
+          fi
+      - name: Reopen each real SQLite file independently
+        if: always()
+        run: |
+          python - <<'PY'
+          import os, json, sqlite3
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          receipts = []
+          for dbfile in sorted((root / 'etl-sql').glob('*/etl.db')):
+              if dbfile.parent.is_symlink():
+                  continue
+              with sqlite3.connect(dbfile.as_uri() + '?mode=ro', uri=True) as db:
+                  db.row_factory = sqlite3.Row
+                  runs = []
+                  for run in db.execute('SELECT id, owner_user_id, status, total_rows, operation_kind, operation_token IS NULL AS token_released, operation_lease_until, source_features_json FROM elt_runs ORDER BY id'):
+                      features = json.loads(run['source_features_json'])
+                      entry = {k:run[k] for k in run.keys() if k != 'source_features_json'}
+                      mapping = features.get('llm_mapping', {})
+                      entry['mapping'] = {k:mapping.get(k) for k in ('degraded', 'degradation_code', 'model')}
+                      entry['rows'] = []
+                      for row in db.execute('SELECT normalized_json, final_action, llm_suggestion_json FROM elt_run_rows WHERE run_id=? ORDER BY id', (run['id'],)):
+                          data, advice = json.loads(row[0]), json.loads(row[2])
+                          entry['rows'].append([data.get('customer_name'), data.get('contact_phone'), row[1], advice.get('degradation_code')])
+                      runs.append(entry)
+                  receipts.append({'file':dbfile.parent.name, 'owner_session_count':db.execute('SELECT COUNT(*) FROM sessions WHERE user_id=7').fetchone()[0], 'owner_has_token':bool(db.execute('SELECT COUNT(*) FROM sessions WHERE user_id=7 AND market_access_token IS NOT NULL').fetchone()[0]), 'other_session_count':db.execute('SELECT COUNT(*) FROM sessions WHERE user_id=8').fetchone()[0], 'customers':db.execute('SELECT COUNT(*) FROM purchase_units').fetchone()[0], 'runs':runs})
+          offline = [x for x in receipts if x['file'].startswith('test_no_account_or_app_configu')]
+          assert sorted(x['owner_session_count'] for x in offline) == [0, 1], offline
+          for sample in offline:
+              assert not sample['owner_has_token'] and sample['other_session_count'] == 1 and sample['customers'] == 0
+              run, = sample['runs']
+              assert run['status'] == 'preview_ready' and run['total_rows'] == 2 and run['token_released'] and run['operation_kind'] is None and run['operation_lease_until'] is None
+              assert run['mapping']['degradation_code'] == 'ELT_LLM_UNAVAILABLE' and run['mapping']['degraded'] is True
+              assert run['rows'] == [['隔离客户甲', '13000000001', 'new', 'ELT_LLM_UNAVAILABLE'], ['隔离客户乙', '13000000002', 'new', 'ELT_LLM_UNAVAILABLE']]
+              print(json.dumps(sample, ensure_ascii=False))
+          import xml.etree.ElementTree as ET
+          nodes = list(ET.parse(root/'proof'/'preview.xml').iter('testcase'))
+          assert len(nodes) >= 21 and not any(c.find(k) is not None for c in nodes for k in ('error', 'failure', 'skipped'))
+          print(f'Original complete ETL module: {len(nodes)}/{len(nodes)} passed')
+          (root/'proof'/'sqlite-readback.json').write_text(json.dumps(receipts, ensure_ascii=False, indent=2))
+          PY
+      - name: Preserve source, original JUnit and SQLite readback
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: etl-152-a29ade99-${{ matrix.label }}
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
