@@ -284,20 +284,27 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
             continue
         if row.get("owner") != owner or row.get("runtime_reported") or row.get("failure_reported"):
             continue
+        if row["payload"].get("artifact_kind") != "module":
+            # Legacy global employee installs never had owner-scoped installed
+            # proof. Preserve their historical receipt without claiming success.
+            if row.get("last_error") != "private_employee_runtime_mod_required":
+                row["last_error"] = "private_employee_runtime_mod_required"
+                _save(path, row)
+            summary["pending"] += 1
+            continue
         endpoint = f"/api/customer-service/custom-deliveries/{ticket_id}/installed"
         try:
             if not row.get("installed_reported"):
                 payload = row["payload"]
-                if payload["artifact_kind"] == "module":
-                    installed = read_verified_install(payload["artifact_id"])
-                    if (
-                        not installed
-                        or installed.get("owner_scope") != owner
-                        or installed.get("package_sha256") != payload["package_sha256"]
-                        or installed.get("package_version") != payload["installed_version"]
-                    ):
-                        summary["pending"] += 1
-                        continue
+                installed = read_verified_install(payload["artifact_id"])
+                if (
+                    not installed
+                    or installed.get("owner_scope") != owner
+                    or installed.get("package_sha256") != payload["package_sha256"]
+                    or installed.get("package_version") != payload["installed_version"]
+                ):
+                    summary["pending"] += 1
+                    continue
                 response = await custom_delivery_remote_json(
                     market_token,
                     endpoint,
