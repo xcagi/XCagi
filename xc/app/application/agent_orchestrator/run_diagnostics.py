@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -20,6 +19,7 @@ from app.application.agent_orchestrator.run_diagnostic_evidence import (
 )
 from app.application.agent_orchestrator.run_diagnostic_evidence import (
     diagnostic_digest as _digest,
+    normalize_diagnostic_timestamp,
 )
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -54,23 +54,6 @@ _LAYERS = {
 
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
-
-
-def _timestamp(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        if isinstance(value, str):
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            value = (
-                parsed.replace(tzinfo=UTC).timestamp()
-                if parsed.tzinfo is None
-                else parsed.timestamp()
-            )
-        result = float(value)
-        return result if math.isfinite(result) and result > 0 else None
-    except (TypeError, ValueError, OverflowError):
-        return None
 
 
 def _waiting_layer(run: AgentRun) -> str:
@@ -122,9 +105,9 @@ def diagnose_run(
     if run.status in _TERMINAL and queue_state in _TERMINAL:
         from app.domain.task_lifecycle.adapters import canonical_execution_state
 
-        updated = _timestamp(run.updated_at)
-        queue_updated = _timestamp(getattr(execution, "updated_at", None))
-        lease = _timestamp(getattr(execution, "lease_expires_at", None))
+        updated = normalize_diagnostic_timestamp(run.updated_at)
+        queue_updated = normalize_diagnostic_timestamp(getattr(execution, "updated_at", None))
+        lease = normalize_diagnostic_timestamp(getattr(execution, "lease_expires_at", None))
         if (
             updated is not None
             and queue_updated is not None
@@ -149,7 +132,7 @@ def diagnose_run(
     stage, code = diagnostics["failure_stage"], diagnostics["failure_kind"]
     waiting = _waiting_layer(run)
     if waiting:
-        updated = _timestamp(run.updated_at)
+        updated = normalize_diagnostic_timestamp(run.updated_at)
         if (
             waiting == "collaboration"
             and missing_child_refs
@@ -162,7 +145,11 @@ def diagnose_run(
                 "code": "child_receipt_missing",
                 "missing_child_refs": missing_child_refs,
             }
-        lease = _timestamp(recovery.get("lease_until")) if waiting == "verification" else None
+        lease = (
+            normalize_diagnostic_timestamp(recovery.get("lease_until"))
+            if waiting == "verification"
+            else None
+        )
         if lease is not None and lease + 5 < now:
             return {
                 "layer": waiting,
@@ -196,17 +183,17 @@ def diagnose_run(
         }
     runtime = _dict(run.metadata.get("xiaox_runtime"))
     deadline = (
-        _timestamp(runtime.get("deadline_at"))
+        normalize_diagnostic_timestamp(runtime.get("deadline_at"))
         if runtime.get("coordinator_active") is True
         else None
     )
     if deadline is not None and deadline + 5 < now:
         return {"layer": "runtime", "kind": "deadline_exceeded", "code": "active_deadline_exceeded"}
-    lease = _timestamp(getattr(execution, "lease_expires_at", None))
+    lease = normalize_diagnostic_timestamp(getattr(execution, "lease_expires_at", None))
     if queue_state in {"running", "claimed"} and lease is not None and lease + 5 < now:
         return {"layer": "runtime", "kind": "lease_expired", "code": "worker_lease_expired"}
-    updated = _timestamp(run.updated_at)
-    available = _timestamp(getattr(execution, "available_at", None))
+    updated = normalize_diagnostic_timestamp(run.updated_at)
+    available = normalize_diagnostic_timestamp(getattr(execution, "available_at", None))
     threshold = max(30.0, float(stale_after_seconds))
     if queue_state == "queued" or run.status == "queued":
         if available is not None and now - available > threshold:

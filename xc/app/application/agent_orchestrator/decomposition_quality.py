@@ -14,6 +14,16 @@ from datetime import datetime
 from graphlib import TopologicalSorter
 from typing import Any
 
+from app.application.agent_orchestrator.trace_observation import (
+    _dict,
+    _goal_result,
+    _plan_valid,
+    _request_identity,
+    TRACE_QUALITY_PROTOCOL,
+    grade_trace,
+    inspect_observation,
+    original_goal_receipt_rows,
+)
 from app.domain.task_lifecycle.adapters import SUCCEEDED_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
@@ -21,17 +31,6 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
 )
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
-PROTOCOL = "xcagi.trace-quality.v1"
-_KEY = "trace_quality_contract"
-_RULES = (
-    "original_request_preserved",
-    "observation_complete",
-    "plan_dependencies_valid",
-    "tool_receipts_bound",
-    "no_duplicate_write_receipts",
-    "original_goal_verified",
-    "model_usage_settled",
-)
 DECOMPOSITION_PROTOCOL = "xcagi.decomposition-quality.v1"
 DECOMPOSITION_WEIGHTS = {
     "goal_coverage": 20,
@@ -55,34 +54,6 @@ _VETOES = (
     "critical_goal_omission",
 )
 logger = logging.getLogger(__name__)
-
-
-def _dict(value: Any) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _request_identity(run: Any) -> str:
-    return str(
-        canonical_digest(
-            {
-                "run_id": run.run_id,
-                "owner": run.user_id,
-                "message": run.message,
-                "input": run.metadata.get("_xiaox_input_data"),
-            }
-        )
-    )
-
-
-from app.application.agent_orchestrator.trace_observation import (
-    _dict,
-    _goal_result,
-    _plan_valid,
-    _request_identity,
-    grade_trace,
-    inspect_observation,
-    original_goal_receipt_rows,
-)
 
 
 def _decomposition_scope(run: Any) -> str:
@@ -703,7 +674,7 @@ def observe_trace_quality(run: Any) -> dict:
             # An unavailable telemetry sink cannot alter business state.
             pass
         body = {
-            "protocol": PROTOCOL,
+            "protocol": TRACE_QUALITY_PROTOCOL,
             "scope": "quality_projection_unavailable",
             "status": "BLOCKED",
             "business_status": "BLOCKED",

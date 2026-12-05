@@ -156,7 +156,7 @@ def _revision(value: Any) -> str | None:
     return text if re.fullmatch(r"[0-9a-f]{40}", text) else None
 
 
-def _clock(value: Any) -> float | None:
+def normalize_diagnostic_timestamp(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     try:
@@ -221,8 +221,8 @@ def _inputs(run, execution, *, now, stale_after_seconds, missing_child_refs):
         "missing_child_refs": sorted({_reference(value) for value in missing_child_refs}),
         "run": {
             "status": _enum(run.status, _STATES),
-            "created_at": _clock(run.created_at),
-            "updated_at": _clock(run.updated_at),
+            "created_at": normalize_diagnostic_timestamp(run.created_at),
+            "updated_at": normalize_diagnostic_timestamp(run.updated_at),
             "failure_stage": _enum(metadata.get("runtime_failure_stage"), _STAGES),
             "failure_kind": _code(metadata.get("runtime_failure_kind")),
             "goal_error_code": _code(
@@ -237,7 +237,7 @@ def _inputs(run, execution, *, now, stale_after_seconds, missing_child_refs):
             "xiaox": {
                 "coordinator_active": runtime.get("coordinator_active") is True,
                 "waiting_input": bool(runtime.get("waiting_input")),
-                "deadline_at": _clock(runtime.get("deadline_at")),
+                "deadline_at": normalize_diagnostic_timestamp(runtime.get("deadline_at")),
                 **_model_states(runtime),
             },
             "codex": _model_states(_dict(metadata.get("codex_runtime"))),
@@ -252,7 +252,7 @@ def _inputs(run, execution, *, now, stale_after_seconds, missing_child_refs):
                 {"status": status, "verification_status": verification}
                 for status, verification in sorted(checks)
             ],
-            "verification_lease_until": _clock(
+            "verification_lease_until": normalize_diagnostic_timestamp(
                 _dict(metadata.get("verification_recovery")).get("lease_until")
             ),
         },
@@ -261,7 +261,7 @@ def _inputs(run, execution, *, now, stale_after_seconds, missing_child_refs):
         else {
             "state": _enum(execution.state, _STATES),
             **{
-                key: _clock(getattr(execution, key, None))
+                key: normalize_diagnostic_timestamp(getattr(execution, key, None))
                 for key in ("heartbeat_at", "lease_expires_at", "available_at", "updated_at")
             },
         },
@@ -487,10 +487,10 @@ def build_diagnostic_evidence(
         "missing_child_refs": [
             _reference(value) for value in finding.get("missing_child_refs", ())
         ],
-        "created_at": _clock(run.created_at),
-        "updated_at": _clock(run.updated_at),
+        "created_at": normalize_diagnostic_timestamp(run.created_at),
+        "updated_at": normalize_diagnostic_timestamp(run.updated_at),
         "execution": {
-            key: _clock(getattr(execution, key, None))
+            key: normalize_diagnostic_timestamp(getattr(execution, key, None))
             for key in ("heartbeat_at", "lease_expires_at", "available_at", "updated_at")
         },
         "business_replay_allowed": False,
