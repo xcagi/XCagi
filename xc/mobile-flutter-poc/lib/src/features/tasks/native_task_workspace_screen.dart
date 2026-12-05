@@ -401,7 +401,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
               ),
               Semantics(
                 identifier: action == 'approve'
-                    ? 'xc_approval_${runId}:${step['step_id']}'
+                    ? 'xc_approval_$runId:${step['step_id']}'
                     : null,
                 child: FilledButton(
                   onPressed: () => Navigator.pop(context, true),
