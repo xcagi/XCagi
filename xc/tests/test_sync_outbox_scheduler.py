@@ -61,3 +61,15 @@ def test_interval_respects_env_and_minimum(monkeypatch):
     assert scheduler._interval_seconds() == 300
     monkeypatch.delenv("XCMAX_SYNC_PUSH_INTERVAL_SECONDS")
     assert scheduler._interval_seconds() == 120
+
+
+def test_shutdown_timeout_keeps_thread_ownership(monkeypatch):
+    from unittest.mock import Mock
+
+    worker, stop = Mock(), Mock()
+    worker.is_alive.return_value = True
+    monkeypatch.setattr(scheduler, "_thread", worker)
+    monkeypatch.setattr(scheduler, "_stop_event", stop)
+    scheduler.stop_sync_outbox_scheduler(timeout=0)
+    assert scheduler._thread is worker and scheduler._stop_event is stop
+    stop.set.assert_called_once()

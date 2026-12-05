@@ -69,7 +69,14 @@ async def poll_asset_install_commands_once() -> dict[str, Any]:
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        command_id = int(raw.get("id") or 0)
+        raw_id = raw.get("id")
+        if type(raw_id) not in {int, str}:
+            continue
+        try:
+            command_id = int(raw_id)
+        except ValueError:
+            logger.warning("ignoring malformed asset installation command id")
+            continue
         if command_id <= 0:
             continue
         claimed = await _proxy_json(
@@ -136,7 +143,11 @@ async def poll_asset_install_commands_once() -> dict[str, Any]:
             {
                 "command_id": command_id,
                 "status": result_body["status"],
-                "reported": isinstance(completed, dict) and not completed.get("__proxy_error__"),
+                "reported": isinstance(completed, dict)
+                and not completed.get("__proxy_error__")
+                and (completed.get("ok") is True or completed.get("success") is True)
+                and completed.get("ok") is not False
+                and completed.get("success") is not False,
             }
         )
     return {"processed": len(outcomes), "installation_id": installation_id, "outcomes": outcomes}
@@ -181,9 +192,12 @@ async def stop_asset_install_scheduler() -> None:
         _stop_event.set()
     if _task is not None:
         try:
-            await asyncio.wait_for(_task, timeout=5.0)
+            await asyncio.wait_for(asyncio.shield(_task), timeout=5.0)
         except TimeoutError:
-            _task.cancel()
+            # Do not interrupt publication between local install and remote receipt.
+            # Retain the handle so a second scheduler cannot take over prematurely.
+            logger.warning("asset install worker still settling its current command")
+            return
     _task = None
     _stop_event = None
 

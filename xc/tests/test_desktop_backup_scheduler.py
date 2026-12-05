@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,7 +40,8 @@ def _make_backup_file(backups_dir: Path, version: str, stamp: str) -> Path:
     """在 backups/ 创建一个名为 xcagi-{version}-{stamp}.db 的占位备份。"""
     backups_dir.mkdir(parents=True, exist_ok=True)
     p = backups_dir / f"xcagi-{version}-{stamp}.db"
-    p.write_bytes(b"placeholder")
+    with sqlite3.connect(p) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS backup_fixture (id INTEGER)")
     return p
 
 
@@ -61,7 +62,7 @@ class TestHasBackupToday:
     def test_returns_true_when_today_backup_exists(self, tmp_path, monkeypatch):
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        today = datetime.now().strftime("%Y%m%d")
+        today = datetime.now(UTC).strftime("%Y%m%d")
         _make_backup_file(dirs["backups"], "v1", f"{today}120000")
 
         assert _has_backup_today(dirs["backups"]) is True
@@ -83,7 +84,7 @@ class TestHasBackupToday:
     def test_ignores_non_xcagi_prefixed_files(self, tmp_path, monkeypatch):
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        today = datetime.now().strftime("%Y%m%d")
+        today = datetime.now(UTC).strftime("%Y%m%d")
         # 不匹配 xcagi-*.db 模式的文件不应被当作定时备份
         (dirs["backups"] / f"other-{today}120000.db").write_bytes(b"x")
 
@@ -374,7 +375,7 @@ class TestHasBackupTodayWeekly:
         """今天的 weekly 备份也应算"今天已备份"，避免周日重复跑 daily。"""
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        today = datetime.now().strftime("%Y%m%d")
+        today = datetime.now(UTC).strftime("%Y%m%d")
         (dirs["backups"] / f"xcagi-10.0.0-weekly-{today}120000.db").write_bytes(b"x")
 
         assert _has_backup_today(dirs["backups"]) is True
@@ -384,7 +385,7 @@ class TestVersionedBackupNameParsing:
     def test_has_backup_today_supports_hyphenated_version(self, tmp_path, monkeypatch):
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        today = datetime.now().strftime("%Y%m%d")
+        today = datetime.now(UTC).strftime("%Y%m%d")
         _make_backup_file(dirs["backups"], "1.0.0-rc.1", f"{today}120000")
 
         assert _has_backup_today(dirs["backups"]) is True
@@ -392,7 +393,7 @@ class TestVersionedBackupNameParsing:
     def test_has_backup_today_rejects_missing_version(self, tmp_path, monkeypatch):
         _reset_desktop_env(monkeypatch)
         dirs = ensure_desktop_dirs(tmp_path)
-        today = datetime.now().strftime("%Y%m%d")
+        today = datetime.now(UTC).strftime("%Y%m%d")
         (dirs["backups"] / f"xcagi-{today}120000.db").write_bytes(b"x")
 
         assert _has_backup_today(dirs["backups"]) is False
@@ -411,3 +412,39 @@ class TestVersionedBackupNameParsing:
         from app.desktop_runtime.backup_scheduler import _INITIAL_DELAY_SECONDS
 
         assert _INITIAL_DELAY_SECONDS == 10
+
+
+def test_corrupt_named_snapshot_is_not_a_recovery_point(tmp_path):
+    today = datetime.now(UTC).strftime("%Y%m%d")
+    (tmp_path / f"xcagi-v1-{today}120000.db").write_bytes(b"corrupt")
+    assert not _has_backup_today(tmp_path)
+
+
+def test_external_copy_retries_retained_snapshot(tmp_path, monkeypatch):
+    from app.desktop_runtime import backup_scheduler as scheduler
+
+    backups = tmp_path / "backups"
+    source = _make_backup_file(backups, "v1", "20261206120000")
+    unavailable = tmp_path / "external"
+    unavailable.write_text("not a directory")
+    monkeypatch.setenv("XCAGI_EXTERNAL_BACKUP_DIR", str(unavailable))
+    scheduler._retry_external_backups(backups)
+    unavailable.unlink()
+    scheduler._retry_external_backups(backups)
+    assert (unavailable / source.name).read_bytes() == source.read_bytes()
+
+
+def test_scheduler_retries_weekly_copy_with_existing_daily(tmp_path, monkeypatch):
+    from app.desktop_runtime import backup_scheduler as scheduler
+
+    dirs = ensure_desktop_dirs(tmp_path)
+    sunday = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    source = _make_backup_file(dirs["backups"], "v1", "20261206110000")
+    monkeypatch.setattr(scheduler, "datetime", type("Sunday", (), {"now": staticmethod(lambda tz=None: sunday)}))
+    monkeypatch.setattr(scheduler, "_cleanup_old_backups", lambda *a, **kw: None)
+    monkeypatch.delenv("XCAGI_EXTERNAL_BACKUP_DIR", raising=False)
+    with patch.object(scheduler, "_make_weekly_copy", return_value=None) as copy:
+        scheduler._run_once(tmp_path)
+        copy.assert_called_once_with(source)
+    scheduler._run_once(tmp_path)
+    assert list(dirs["backups"].glob("*-weekly-*.db"))
