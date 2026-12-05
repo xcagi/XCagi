@@ -33,8 +33,14 @@ else:
         BertIntentClassifier = None
 from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
 from app.ai_engines.rasa.nlu_service import RasaNLUService, get_rasa_nlu_service
-from app.bootstrap import get_unified_intent_recognizer
-from app.di.registry import get_service_registry
+from app.bootstrap import (
+    get_ai_product_parser,
+    get_extract_log_service,
+    get_materials_service,
+    get_product_import_service,
+    get_products_service,
+    get_unified_intent_recognizer,
+)
 from app.domain.shared_services.unified_intent_recognizer import (
     UnifiedIntentRecognizer,
 )
@@ -101,11 +107,6 @@ if TYPE_CHECKING:
     )
 
 
-def get_ai_product_parser() -> AIProductParser:
-    """获取 AI 产品解析器单例"""
-    return AIProductParser()
-
-
 from app.infrastructure.skills import execute_skill, get_skill_registry
 
 
@@ -154,31 +155,11 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def get_products_service() -> ProductsService:
-    """获取产品服务单例"""
-    return get_service_registry().products_service
-
-
 def get_printer_service() -> PrinterService:
     """获取打印机服务单例 (lazy to avoid circular imports)"""
     from app.domain.shared_services.printer_service import PrinterService
 
     return PrinterService()
-
-
-def get_materials_service() -> MaterialsService:
-    """获取材质服务单例"""
-    return get_service_registry().materials_service
-
-
-def get_product_import_service() -> ProductImportService:
-    """获取产品导入服务单例"""
-    return get_service_registry().product_import_service
-
-
-def get_extract_log_service() -> ExtractLogService:
-    """获取提取日志服务单例"""
-    return get_service_registry().extract_log_service
 
 
 from app.domain.shared_services.products_service import ProductsService
