@@ -271,7 +271,8 @@ class LearningStore:
                         NeuroEventLog.correlation_id == event_id,
                     )
                     .limit(1)
-                ) is None
+                )
+                is None
             )
         if inserted:
             session.add(

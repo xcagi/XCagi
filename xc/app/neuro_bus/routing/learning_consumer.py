@@ -364,7 +364,9 @@ def _rollback(scope: str, state: dict[str, Any], candidate: dict[str, Any], reas
     candidate["stage"] = "rolled_back"
     pending = state.get("candidate")
     if pending and pending.get("lineage_status") != "INVALID":
-        pending["stage"] = "rolled_back" if pending["version"] == candidate["version"] else "rejected"
+        pending["stage"] = (
+            "rolled_back" if pending["version"] == candidate["version"] else "rejected"
+        )
     state.update(monitor_window=[], monitor_after_sequence=state.get("offset", 0))
     state["release_epoch"] = digest(["rollback", state.get("offset"), state.get("release_epoch")])
 

@@ -309,9 +309,11 @@ def test_legacy_acknowledged_feedback_recovers_missing_events_once(native_source
             TaskLifecycleIdempotency.idem_key.in_(ids),
         )
         assert keys.count() == 2
-        ack = db.query(TaskLifecycleIdempotency).filter_by(
-            tenant_id=run.user_id, idem_key=run.run_id, task_id=run.run_id
-        ).one()
+        ack = (
+            db.query(TaskLifecycleIdempotency)
+            .filter_by(tenant_id=run.user_id, idem_key=run.run_id, task_id=run.run_id)
+            .one()
+        )
         ack.module = storage.SOURCE_MODULE
         postgres = db.get_bind().dialect.name == "postgresql"
     if postgres:
