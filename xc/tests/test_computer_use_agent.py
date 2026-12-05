@@ -1,4 +1,4 @@
-"""Real Agent approval/executor/dispatch/service chain; only browser and actor are fake."""
+"""Real Agent approval, execution and authenticated session with a simulated browser."""
 
 from __future__ import annotations
 
@@ -82,9 +82,8 @@ class FakeBrowser:
 
 
 @pytest.fixture
-def agent_setup(tmp_path, monkeypatch):
-    from app.infrastructure.auth import agent_mod_scope
-    from app.utils.path_io import path_utils
+def agent_setup(tmp_path, monkeypatch, trusted_actor):
+    actor = trusted_actor(user_id=7, tenant_id=9, role="admin", tier="admin")
 
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model_usage_ledger.json"))
     monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
@@ -95,14 +94,7 @@ def agent_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_COMPUTER_USE_TENANT_ID", "9")
     monkeypatch.setenv("XCAGI_MCP_ENABLED", "0")
     monkeypatch.delenv("XCAGI_AGENT_TOOL_HARD_TIMEOUT_REQUIRED", raising=False)
-    monkeypatch.setattr(path_utils, "get_app_data_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(
-        agent_mod_scope,
-        "_bound_actor",
-        lambda context: SimpleNamespace(
-            id=context["user_id"], tenant_id=context["tenant_id"], role="admin"
-        ),
-    )
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(
         "app.application.workflow.tool_profile.resolve_tool_execution_profile",
         lambda *_args, **_kwargs: "pro_default",
@@ -113,14 +105,14 @@ def agent_setup(tmp_path, monkeypatch):
     # real executor runs in this interpreter so the fake browser is visible.
     executor = SimpleNamespace(execute=AgentToolExecutor().execute)
     agent = AgentOrchestrator(repository=repository, tool_executor=executor)
-    return agent, repository
+    return agent, repository, actor.context
 
 
 @pytest.mark.parametrize("verified", [True, False], ids=["verified", "needs_reconciliation"])
 def test_computer_use_runs_only_after_persisted_agent_approval(
     agent_setup, tmp_path, monkeypatch, verified
 ):
-    agent, repository = agent_setup
+    agent, repository, actor_context = agent_setup
     browser = FakeBrowser(verified=verified, repository=repository)
     monkeypatch.setattr(ComputerUseService, "_browser", staticmethod(lambda: browser))
     params = {
@@ -129,12 +121,7 @@ def test_computer_use_runs_only_after_persisted_agent_approval(
         "steps": [{"action": "navigate", "url": "https://example.com"}],
         "verification": {"kind": "url", "expected": "https://example.com/"},
     }
-    context = {
-        "source": "computer-use-agent-contract",
-        "user_id": "7",
-        "tenant_id": "9",
-        "_actor_authorization": {"test_actor": True},
-    }
+    context = {**actor_context, "source": "computer-use-agent-contract"}
     plan = PlanGraph(
         plan_id="computer-use-approval-contract",
         intent="computer_use",
