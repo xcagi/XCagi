@@ -1,0 +1,30 @@
+name: Read original native recovery queue evidence
+on:
+  push:
+    branches: [verification/read-native-queue-15960570142]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  read:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify the original digest and read the queue diagnostic
+        env:
+          READ_ACTIONS_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib, io, json, os, urllib.request, zipfile
+          req=urllib.request.Request("https://api.github.com/repos/xcagi/XCagi/actions/artifacts/15960570142/zip")
+          req.add_unredirected_header("Authorization","Bearer "+os.environ.pop("READ_ACTIONS_TOKEN"))
+          blob=urllib.request.urlopen(req,timeout=60).read()
+          assert "sha256:"+hashlib.sha256(blob).hexdigest()=="sha256:8d087eb99f488e9063641009f800ff21802c930fda28ff6f7648cecfbf6f6ccb"
+          with zipfile.ZipFile(io.BytesIO(blob)) as z:
+              print("FILES",z.namelist())
+              assert z.read("tested-commit.txt").decode().strip()=="d257525b0c8d5a7fa3b0864139425ab04e4ed5a9"
+              for l in z.read("diagnostics.jsonl").decode().splitlines():
+                  x=json.loads(l)
+                  print("NATIVE_DIAG",json.dumps(x,ensure_ascii=False))
+          
+          PY
