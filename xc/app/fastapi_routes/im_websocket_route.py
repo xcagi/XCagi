@@ -77,6 +77,7 @@ async def im_websocket(ws: WebSocket):
 
     await host.im_ws_hub.connect(uid, ws, authorize=authorize)
     try:
+        await _drain_proactive(ws, uid)
         while True:
             try:
                 raw = await asyncio.wait_for(ws.receive_text(), timeout=5)
