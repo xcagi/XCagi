@@ -288,6 +288,7 @@ jobs:
           tests/application/test_employee_runtime_scheduler.py::test_fall_back_restart_reuses_daily_sql_run
           tests/application/test_employee_runtime_scheduler.py::test_daily_schedule_recovers_across_spring_gap
           tests/application/test_employee_runtime_scheduler.py::test_fall_back_admission_recheck_uses_elapsed_seconds
+          tests/test_services/test_replenishment_service.py
           tests/test_application/test_proactive_service.py
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
