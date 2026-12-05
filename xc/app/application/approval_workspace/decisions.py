@@ -566,7 +566,10 @@ class ApprovalDecisions:
         )
         # Agent continuation first commits its exact execution claim. A separate
         # approved state here would strand an unclaimed run after process exit.
-        if snapshot is not None and not uses_agent_claim:
+        cross_module = bool(
+            snapshot and snapshot["runtime_context"].get("cross_module_http") is True
+        )
+        if snapshot is not None and not (uses_agent_claim or cross_module):
             if mark_durable_request_approved_and_load(request_no) is None:
                 return JSONResponse(
                     {"success": False, "message": "审批决定未能先于执行落库"},
@@ -587,14 +590,18 @@ class ApprovalDecisions:
                 },
                 status_code=409,
             )
-        if uses_agent_claim or (
-            isinstance(business, dict)
-            and (business.get("tool_id"), business.get("action"))
-            in {
-                ("customers", "batch_delete"),
-                ("products", "batch_delete"),
-                ("data_docking", "auto_ingest"),
-            }
+        if (
+            uses_agent_claim
+            or cross_module
+            or (
+                isinstance(business, dict)
+                and (business.get("tool_id"), business.get("action"))
+                in {
+                    ("customers", "batch_delete"),
+                    ("products", "batch_delete"),
+                    ("data_docking", "auto_ingest"),
+                }
+            )
         ):
             # Preserve the committed claim and its decision actor in the final
             # outcome, instead of overwriting them with this session's old JSON.

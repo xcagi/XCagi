@@ -1,29 +1,56 @@
-"""Compat entry: debt19 renamed blueprints → pack_surface; keep this path for manifest/tests."""
+"""HTTP routes for the deterministic top-architect employee pack."""
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
+import logging
+from typing import Any
 
-_PACK = Path(__file__).with_name("pack_surface.py")
-_SPEC = importlib.util.spec_from_file_location("_top_architect_pack_surface", _PACK)
-if _SPEC is None or _SPEC.loader is None:  # pragma: no cover
-    raise ImportError(f"cannot load pack_surface from {_PACK}")
-_MOD = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_MOD)
+from fastapi import APIRouter, Request
 
-register_fastapi_routes = _MOD.register_fastapi_routes
-mod_init = _MOD.mod_init
-_dispatch_run = _MOD._dispatch_run
-_resolve_mod_path = _MOD._resolve_mod_path
-_load_employee = _MOD._load_employee
-_error = _MOD._error
+logger = logging.getLogger(__name__)
 
-__all__ = [
-    "register_fastapi_routes",
-    "mod_init",
-    "_dispatch_run",
-    "_resolve_mod_path",
-    "_load_employee",
-    "_error",
-]
+EMPLOYEE_ID = "top-architect"
+EMPLOYEE_STEM = "top_architect"
+EMPLOYEE_LABEL = "顶级架构师员工"
+
+
+def register_fastapi_routes(app: Any, mod_id: str) -> None:
+    """Register discovery, execution, and health routes for the employee."""
+    router = APIRouter(prefix=f"/api/mod/{mod_id}", tags=[f"emp-pack-{mod_id}"])
+
+    @router.get("/employees")
+    async def list_employees() -> dict[str, Any]:
+        """List the deterministic architecture reviewer exposed by this pack."""
+        return {
+            "success": True,
+            "data": [
+                {
+                    "id": EMPLOYEE_ID,
+                    "label": EMPLOYEE_LABEL,
+                    "summary": "确定性、只读的架构依赖边界审查",
+                }
+            ],
+        }
+
+    @router.post(f"/employees/{EMPLOYEE_ID}/run")
+    def employee_run(request: Request, payload: dict[str, Any] | None = None):
+        """Run a read-only architecture dependency review."""
+        from app.mod_sdk.employee_pack_runtime import run_employee_pack_request
+
+        return run_employee_pack_request(request, EMPLOYEE_ID, EMPLOYEE_STEM, payload or {})
+
+    @router.get(f"/employees/{EMPLOYEE_ID}/status")
+    async def employee_status() -> dict[str, Any]:
+        """Report whether the stateless reviewer is ready."""
+        return {
+            "success": True,
+            "data": {"employee_id": EMPLOYEE_ID, "status": "ready", "read_only": True},
+        }
+
+    app.include_router(router)
+    logger.info("top-architect routes registered mod_id=%s", mod_id)
+
+
+def mod_init() -> None:
+    """Initialize the stateless employee pack."""
+    logger.info("top-architect employee pack initialized")

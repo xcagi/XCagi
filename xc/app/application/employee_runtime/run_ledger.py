@@ -14,8 +14,15 @@ from app.domain.task_lifecycle.adapters import (
     assert_legacy_transition,
     canonicalize,
 )
+from app.domain.task_lifecycle.control import SessionBook
 
 logger = logging.getLogger(__name__)
+
+EMPLOYEE_APPROVAL_TIMEOUT_SECONDS = 86400
+
+
+class EmployeeRunNotFound(LookupError):
+    """No log in the caller's employee and tenant scope."""
 
 
 def create_employee_run_log(
@@ -25,6 +32,7 @@ def create_employee_run_log(
     tenant_id: int | None = None,
     session_id: str | None = None,
     user_id: int | None = None,
+    agent_admission: dict[str, str] | None = None,
 ) -> int:
     tenant_id = _require_tenant(tenant_id)
     with get_db() as db:
@@ -39,6 +47,11 @@ def create_employee_run_log(
         db.add(row)
         db.flush()
         run_id = int(row.id)
+        if agent_admission:
+            book = SessionBook(db)
+            body = book.get("employee", str(tenant_id), str(run_id))
+            body["agent_admission"] = agent_admission
+            book.put("employee", str(tenant_id), str(run_id), body)
         db.commit()
         return run_id
 
@@ -59,7 +72,6 @@ def finish_employee_run_log(
     tenant_id = _require_tenant(tenant_id)
     with get_db() as db:
         from app.domain.task_lifecycle.control import (
-            SessionBook,
             failure_retries,
             jittered_delay,
             remember,
@@ -131,8 +143,6 @@ def finish_employee_run_log(
 def employee_lifecycle(run_id: int, *, tenant_id: int) -> dict[str, Any]:
     tenant_id = _require_tenant(tenant_id)
     with get_db() as db:
-        from app.domain.task_lifecycle.control import SessionBook
-
         row = db.get(EmployeeRunLog, int(run_id))
         if row is None or row.tenant_id != tenant_id:
             return {}
@@ -145,50 +155,90 @@ def decide_employee_run_log(
     tenant_id: int,
     decision: str,
     actor: str,
-) -> None:
-    tenant_id = _require_tenant(tenant_id)
-    with get_db() as db:
-        from app.domain.task_lifecycle.control import (
-            SessionBook,
-            TaskLifecycleError,
-            approval_actor_allowed,
-            remember,
-        )
+    employee_id: str | None = None,
+    original_key: str = "",
+) -> dict[str, str]:
+    """Record an idempotent historical decision or identify the original Agent authority."""
+    from app.domain.task_lifecycle.control import approval_actor_allowed, remember
 
-        row = db.get(EmployeeRunLog, int(run_id))
-        if row is None or row.tenant_id != tenant_id:
-            return
+    tenant_id = _require_tenant(tenant_id)
+    target = {"approve": "pending", "reject": "rejected"}.get(decision)
+    if target is None:
+        raise ValueError("未知审批决定")
+    with get_db() as db:
+        query = db.query(EmployeeRunLog).filter_by(id=int(run_id), tenant_id=tenant_id)
+        if employee_id is not None:
+            query = query.filter_by(employee_id=employee_id)
+        row = query.with_for_update().one_or_none()
+        if row is None:
+            raise EmployeeRunNotFound("员工执行记录不存在")
         book = SessionBook(db)
-        body = book.get("employee", str(tenant_id), str(run_id))
+        scope = ("employee", str(tenant_id), str(run_id))
+        body = book.get(*scope)
         if not approval_actor_allowed(body, actor):
             raise ValueError("无权审批该任务")
-        target = {"approve": "pending", "reject": "rejected"}.get(decision)
-        if target is None:
-            raise ValueError("未知审批决定")
-        current = row.status or "running"
-        try:
-            assert_legacy_transition("employee", current, target)
-        except (LegacyTransitionError, TaskLifecycleError) as exc:
-            raise ValueError(str(exc)) from exc
-        row.status = target
-        row.finished_at = None if target == "pending" else datetime.now(UTC).replace(tzinfo=None)
+        admission = body.get("agent_admission")
+        if admission is not None or original_key:
+            if admission is not None and (
+                not isinstance(admission, dict)
+                or not admission.get("run_id")
+                or not admission.get("call_id")
+                or not admission.get("request_key")
+                or original_key
+                and admission["request_key"] != original_key
+            ):
+                raise ValueError("原执行绑定无效")
+            return admission or {"request_key": original_key}
+
+        assert_legacy_transition("employee", "awaiting_approval", target)
+        # The compare-and-set also fences SQLite, where SELECT FOR UPDATE is a no-op.
+        now = datetime.now(UTC)
+        if row.status == "awaiting_approval" and _expire_employee_approval(
+            query, book, scope, body, now, EMPLOYEE_APPROVAL_TIMEOUT_SECONDS
+        ):
+            db.commit()
+            raise ValueError("审批已经到期")
+        changed = query.filter_by(status="awaiting_approval").update(
+            {
+                EmployeeRunLog.status: target,
+                EmployeeRunLog.finished_at: now.replace(tzinfo=None)
+                if target == "rejected"
+                else None,
+            },
+            synchronize_session=False,
+        )
+        if not changed:
+            db.rollback()
+            row = query.one_or_none()
+            history = book.get(*scope).get("history") or []
+            last = history[-1] if history else {}
+            if not (
+                row
+                and row.status == target
+                and isinstance(last, dict)
+                and last.get("from") == "awaiting_approval"
+                and last.get("to") == target
+                and last.get("code") == decision
+                and last.get("actor") == actor
+            ):
+                raise ValueError("原审批不存在或已经改变")
+            return {}
         remember(
             body,
-            at=datetime.now(UTC).isoformat(),
-            source=current,
+            at=now.isoformat(),
+            source="awaiting_approval",
             target=target,
             code=decision,
             actor=actor,
         )
-        book.put("employee", str(tenant_id), str(run_id), body)
+        book.put(*scope, body)
         db.commit()
+        return {}
 
 
 def request_employee_approval(run_id: int, *, tenant_id: int, approver: str) -> None:
     tenant_id = _require_tenant(tenant_id)
     with get_db() as db:
-        from app.domain.task_lifecycle.control import SessionBook
-
         row = db.get(EmployeeRunLog, int(run_id))
         if row is None or row.tenant_id != tenant_id:
             return
@@ -203,46 +253,57 @@ def request_employee_approval(run_id: int, *, tenant_id: int, approver: str) -> 
     )
 
 
-def expire_employee_approvals(*, tenant_id: int, timeout_seconds: float) -> int:
+def _expire_employee_approval(query, book, scope, body, now, timeout_seconds) -> bool:
+    from app.domain.task_lifecycle.control import remember
+
+    started = body.get("approval_requested_at")
+    if not started or "agent_admission" in body:
+        return False
+    if (now - datetime.fromisoformat(started)).total_seconds() < timeout_seconds:
+        return False
+    changed = query.filter_by(status="awaiting_approval").update(
+        {
+            EmployeeRunLog.status: "rejected",
+            EmployeeRunLog.error_text: "approval_timeout",
+            EmployeeRunLog.finished_at: now.replace(tzinfo=None),
+        },
+        synchronize_session=False,
+    )
+    if not changed:
+        return False
+    remember(
+        body,
+        at=now.isoformat(),
+        source="awaiting_approval",
+        target="rejected",
+        code="approval_timeout",
+        actor="",
+    )
+    book.put(*scope, body)
+    return True
+
+
+def expire_employee_approvals(
+    *,
+    tenant_id: int,
+    timeout_seconds: float = EMPLOYEE_APPROVAL_TIMEOUT_SECONDS,
+    employee_id: str | None = None,
+) -> int:
     tenant_id = _require_tenant(tenant_id)
     now = datetime.now(UTC)
-    expired = 0
     with get_db() as db:
-        from app.domain.task_lifecycle.control import SessionBook, remember
-
-        rows = (
-            db.query(EmployeeRunLog)
-            .filter(
-                EmployeeRunLog.tenant_id == tenant_id,
-                EmployeeRunLog.status == "awaiting_approval",
-            )
-            .all()
-        )
+        query = db.query(EmployeeRunLog).filter_by(tenant_id=tenant_id, status="awaiting_approval")
+        if employee_id is not None:
+            query = query.filter_by(employee_id=employee_id)
         book = SessionBook(db)
-        for row in rows:
-            body = book.get("employee", str(tenant_id), str(row.id))
-            started = str(body.get("approval_requested_at") or "")
-            if not started:
-                continue
-            age = (now - datetime.fromisoformat(started)).total_seconds()
-            if age < timeout_seconds:
-                continue
-            current = row.status
-            row.status = "rejected"
-            row.error_text = "approval_timeout"
-            row.finished_at = now.replace(tzinfo=None)
-            remember(
-                body,
-                at=now.isoformat(),
-                source=current,
-                target="rejected",
-                code="approval_timeout",
-                actor="",
+        expired = 0
+        for row in query.all():
+            scope = ("employee", str(tenant_id), str(row.id))
+            expired += _expire_employee_approval(
+                query.filter_by(id=row.id), book, scope, book.get(*scope), now, timeout_seconds
             )
-            book.put("employee", str(tenant_id), str(row.id), body)
-            expired += 1
         db.commit()
-    return expired
+        return expired
 
 
 def employee_result_validation(
@@ -277,8 +338,6 @@ def list_employee_run_logs(
     if not eid:
         return []
     with get_db() as db:
-        from app.domain.task_lifecycle.control import SessionBook
-
         rows = (
             db.query(EmployeeRunLog)
             .filter(EmployeeRunLog.employee_id == eid, EmployeeRunLog.tenant_id == tenant_id)

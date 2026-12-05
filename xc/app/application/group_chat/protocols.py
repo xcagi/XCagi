@@ -125,34 +125,6 @@ class DispatchWork(Protocol):
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]: ...
 
 
-class ExecuteWork(Protocol):
-    async def __call__(
-        self,
-        *,
-        group: dict[str, Any],
-        member: dict[str, Any],
-        task: str,
-        assigned_task: str,
-        assignment_focus: str,
-        work_order_id: str,
-        user_id: int,
-        sender_name: str,
-        branch_context: str = "",
-    ) -> dict[str, Any]: ...
-
-
-class InvokeSuperTask(Protocol):
-    def __call__(
-        self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int
-    ) -> dict[str, Any]: ...
-
-
-class CreateRelayTask(Protocol):
-    def __call__(
-        self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int
-    ) -> dict[str, Any] | None: ...
-
-
 class AppendReport(Protocol):
     def __call__(self, *, task: dict[str, Any]) -> dict[str, Any] | None: ...
 

@@ -311,7 +311,7 @@ void main() {
     await tester
         .pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('整理考勤'));
+    await tester.tap(find.bySemanticsIdentifier('xc_task_task/a'));
     await tester.pumpAndSettle();
     expect(find.byType(NativeTaskWorkspaceScreen), findsOneWidget);
     expect(

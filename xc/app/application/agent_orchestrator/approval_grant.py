@@ -375,7 +375,15 @@ def _action_claims(run: AgentRun, step: AgentStep, principal_id: str) -> dict[st
 
 
 def waiting_step(run: AgentRun) -> AgentStep | None:
-    return next((step for step in run.steps if step.status == "waiting_user"), None)
+    step = next((step for step in run.steps if step.status == "waiting_user"), None)
+    if step is not None and step.tool_id == "elt_import" and run.metadata.get("task_request"):
+        from app.application.agent_orchestrator.cross_module_chain import (
+            is_cross_module_client_task,
+        )
+
+        if is_cross_module_client_task({**run.metadata["task_request"], "message": run.message}):
+            return None  # This original import requires its durable Approval Workspace decision.
+    return step
 
 
 def issue_approval_grant(
@@ -444,17 +452,21 @@ def validate_approval_grant(token: str, *, run: AgentRun, principal_id: str) -> 
 
 def consume_approval_grant(token: str, *, run: AgentRun, principal_id: str) -> dict[str, Any]:
     claims = validate_approval_grant(token, run=run, principal_id=principal_id)
-    jti = str(claims.get("jti") or "")
+    _consume_validated_approval(claims, run_id=run.run_id)
+    return claims
+
+
+def _consume_validated_approval(claims: dict[str, Any], *, run_id: str) -> None:
+    jti = str(claims["jti"])
     try:
         consumed = _consumption_repository().consume(
-            jti=jti, run_id=run.run_id, step_id=str(claims["step_id"])
+            jti=jti, run_id=run_id, step_id=str(claims["step_id"])
         )
     except (SQLAlchemyError, OSError) as exc:
         logger.exception("approval consumption storage unavailable")
         raise ApprovalGrantStorageError("审批存储暂时不可用，请稍后重试") from exc
     if not consumed:
         raise ApprovalGrantError("approval_grant 已使用")
-    return claims
 
 
 def clear_consumed_approval_grants_for_tests() -> None:

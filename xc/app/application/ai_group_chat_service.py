@@ -48,13 +48,11 @@ from app.application.group_chat.constants import (
     SUPER_DISCUSSION_MAX_ROUNDS as SUPER_DISCUSSION_MAX_ROUNDS,
 )
 from app.application.group_chat.constants import CompletionFn as CompletionFn
-from app.application.group_chat.constants import EmployeeExecutorFn as EmployeeExecutorFn
 from app.application.group_chat.constants import _env_float as _env_float
 from app.application.group_chat.conversation import GroupConversation
 from app.application.group_chat.directory import GroupDirectory
 from app.application.group_chat.discussion_router import GroupDiscussion
 from app.application.group_chat.dispatch_targeting import DispatchTargeting
-from app.application.group_chat.employee_execution import EmployeeExecution
 from app.application.group_chat.employee_registry import (
     _FALLBACK_DEPARTMENTS as _FALLBACK_DEPARTMENTS,
 )
@@ -70,9 +68,6 @@ from app.application.group_chat.employee_registry import (
 )
 from app.application.group_chat.employee_registry import (
     _default_duty_employee_loader as _default_duty_employee_loader,
-)
-from app.application.group_chat.employee_registry import (
-    _default_employee_executor as _default_employee_executor,
 )
 from app.application.group_chat.employee_registry import (
     _default_enterprise_departments as _default_enterprise_departments,
@@ -151,7 +146,6 @@ class AiGroupChatService:
         self,
         storage_root: str | Path | None = None,
         completion_fn: CompletionFn | None = None,
-        employee_executor_fn: EmployeeExecutorFn | None = None,
         department_loader: Callable[[], dict[str, Any]] | None = None,
         employee_loader: Callable[[], list[dict[str, Any]]] | None = None,
         mode: str = "admin",
@@ -163,10 +157,6 @@ class AiGroupChatService:
         self._completion_fn = completion_fn or partial(
             _default_completion, runtime_context=runtime_context
         )
-        self._employee_executor_fn = employee_executor_fn or partial(
-            _default_employee_executor, runtime_context=runtime_context
-        )
-        self._has_custom_employee_executor = employee_executor_fn is not None
         self._department_loader = (
             department_loader
             if department_loader is not None
@@ -229,18 +219,6 @@ class AiGroupChatService:
             mode=self._mode,
         )
         self._targeting = DispatchTargeting(self._mode)
-        self._employee_transport = EmployeeTransport(
-            providers,
-            lambda **kw: self._create_super_employee_relay_task(**kw),
-            runtime_context=runtime_context,
-        )
-        self._employee_execution = EmployeeExecution(
-            execute=lambda employee_id, task, data, uid: self._employee_executor_fn(
-                employee_id, task, data, uid
-            ),
-            has_custom_executor=lambda: self._has_custom_employee_executor,
-            invoke_super=lambda **kw: self._invoke_super_employee_task(**kw),
-        )
         self._replies = ChatReplies(
             complete=lambda messages: self._completion_fn(messages),
             providers=providers,
@@ -292,47 +270,6 @@ class AiGroupChatService:
     def _deny_unscoped(self) -> bool:
 
         return bool(getattr(self, "_unscoped_denied", False))
-
-    async def _execute_employee_work(
-        self,
-        *,
-        group: dict[str, Any],
-        member: dict[str, Any],
-        task: str,
-        assigned_task: str,
-        assignment_focus: str,
-        work_order_id: str,
-        user_id: int,
-        sender_name: str,
-        branch_context: str = "",
-    ) -> dict[str, Any]:
-        return await self._employee_execution.execute_employee_work(
-            group=group,
-            member=member,
-            task=task,
-            assigned_task=assigned_task,
-            assignment_focus=assignment_focus,
-            work_order_id=work_order_id,
-            user_id=user_id,
-            sender_name=sender_name,
-            branch_context=branch_context,
-        )
-
-    def _invoke_super_employee_task(
-        self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int
-    ) -> dict[str, Any]:
-        return self._employee_transport.invoke_super_employee_task(
-            employee_id=employee_id, task=task, input_data=input_data, user_id=user_id
-        )
-
-    def _create_super_employee_relay_task(
-        self, *, employee_id: str, task: str, input_data: dict[str, Any], user_id: int
-    ) -> dict[str, Any] | None:
-        return self._employee_transport.create_super_employee_relay_task(
-            employee_id=employee_id, task=task, input_data=input_data, user_id=user_id
-        )
-
-    _latest_relay_desktop = staticmethod(EmployeeTransport.latest_relay_desktop)
 
     @staticmethod
     def _mobile_relay_service() -> MobileRelay:

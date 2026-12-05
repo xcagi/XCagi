@@ -171,6 +171,15 @@ def _register_with_guard(tools: dict[str, Any]) -> None:
 def _discover(
     configs: list[McpServerConfig],
 ) -> tuple[dict[str, Any], dict[str, McpServerConfig]]:
+    # The configured identity must not depend on transport availability.
+    # Reject aliases before starting any server or publishing any capability.
+    configured_ids: set[str] = set()
+    for config in configs:
+        tool_id = tool_id_for(config.name)
+        if tool_id in configured_ids:
+            raise ValueError(f"Ambiguous MCP server identity: {config.name}")
+        configured_ids.add(tool_id)
+
     tools: dict[str, Any] = {}
     servers: dict[str, McpServerConfig] = {}
     for config in configs:
@@ -183,8 +192,6 @@ def _discover(
         if not infos and not resource_actions:
             continue
         tool_id = tool_id_for(config.name)
-        if tool_id in servers:
-            raise ValueError(f"Ambiguous MCP server identity: {config.name}")
         actions: dict[str, Any] = {}
         for info in infos:
             if info.name in actions or info.name in RESOURCE_ACTIONS:

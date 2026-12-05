@@ -101,6 +101,28 @@ def approve(task, binding):
     )
 
 
+def test_postgres_signed_approval_releases_queue_when_run_is_locked(waiting_task):
+    from app.application.agent_orchestrator.approval_grant import ApprovalGrantStorageError
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    runs, queue, factory, run, binding, _ = waiting_task
+    with factory.begin() as expiry:
+        if expiry.get_bind().dialect.name != "postgresql":
+            pytest.skip("Requires independently locked PostgreSQL rows")
+        queue.enqueue_waiting_approval(run, approver="owner")
+        expiry.get(AgentRunRecord, run.run_id, with_for_update=True)
+        before = runs.get(run.run_id).to_dict()
+        with pytest.raises(ApprovalGrantStorageError) as rejected:
+            approve(waiting_task, binding)
+        assert rejected.value.__cause__.orig.sqlstate == "55P03"
+        parked = expiry.get(AgentTaskExecutionRecord, run.run_id, with_for_update={"nowait": True})
+        assert parked.state == "waiting_approval"
+        assert expiry.query(AgentApprovalConsumption).count() == 0
+        assert runs.get(run.run_id).to_dict() == before
+    assert approve(waiting_task, binding).status == "queued"
+    assert queue.get(run.run_id).state == "queued"
+
+
 def test_same_identity_session_renewal_commits_with_approval(waiting_task):
     runs, queue, factory, original, previous, _ = waiting_task
     replacement = {**previous, "session_row_id": 2}
@@ -250,11 +272,10 @@ def test_resume_cannot_replace_an_outstanding_worker_claim(waiting_task):
 
 
 def test_http_resume_renews_session_without_bypassing_approval(waiting_task, monkeypatch):
-    from types import SimpleNamespace
-
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from app.application.agent_orchestrator import AgentOrchestrator
     from app.fastapi_routes.domains.agent import route_support, routes
     from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 
@@ -270,10 +291,7 @@ def test_http_resume_renews_session_without_bypassing_approval(waiting_task, mon
     monkeypatch.setattr(
         routes,
         "AgentOrchestrator",
-        lambda: SimpleNamespace(
-            get_run=runs.get,
-            latest_task_control=runs.latest_task_control,
-        ),
+        lambda repository=runs: AgentOrchestrator(repository=repository),
     )
     app = FastAPI()
     app.include_router(routes.router)
@@ -471,16 +489,19 @@ def _real_session_client(task, monkeypatch, *, durable=True):
     queue = (
         SQLAlchemyTaskExecutionRepository(session_factory=task.first.factory)
         if durable
-        else InMemoryTaskExecutionRepository()
+        else InMemoryTaskExecutionRepository(run_repository=runs)
     )
     runs.save(task.run)
     monkeypatch.setattr(routes, "get_agent_run_repository", lambda: runs)
     monkeypatch.setattr(routes, "get_task_execution_repository", lambda: queue)
     monkeypatch.setattr(route_support, "get_agent_run_repository", lambda: runs)
     monkeypatch.setattr(route_support, "get_task_execution_repository", lambda: queue)
-    monkeypatch.setattr(routes, "AgentOrchestrator", lambda: AgentOrchestrator(repository=runs))
+    monkeypatch.setattr(
+        routes,
+        "AgentOrchestrator",
+        lambda repository=runs: AgentOrchestrator(repository=repository),
+    )
     monkeypatch.setattr(routes, "notify_agent_task_dispatcher", lambda: None)
-    monkeypatch.setattr(routes, "_enqueue_run", lambda *args, **kwargs: None)
     app = FastAPI()
     app.include_router(routes.router)
     return runs, queue, TestClient(app)
@@ -558,8 +579,11 @@ def test_http_renews_real_actor_and_mod_sessions(
         assert db.query(AgentApprovalConsumption).count() == (1 if operation == "continue" else 0)
 
 
+@pytest.mark.parametrize("durable", [True, False])
 @pytest.mark.parametrize("change", ["role", "tier", "tenant_id", "expired", "revoked_mod"])
-def test_real_session_renewal_rejects_changed_authority(real_session_task, monkeypatch, change):
+def test_real_session_renewal_rejects_changed_authority(
+    real_session_task, monkeypatch, change, durable
+):
     from datetime import timedelta
 
     from app.db.models.user import Session as UserSession
@@ -569,7 +593,7 @@ def test_real_session_renewal_rejects_changed_authority(real_session_task, monke
     task = real_session_task
     if change == "revoked_mod" and task.second.principal.mod_authorization is None:
         pytest.skip("Host session has no Mod entitlement to revoke")
-    runs, queue, client = _real_session_client(task, monkeypatch)
+    runs, queue, client = _real_session_client(task, monkeypatch, durable=durable)
     grant = issue_approval_grant(task.run, principal_id="1")["grant"]
     before = runs.get(task.run.run_id).to_dict()
     with task.first.factory.begin() as db:

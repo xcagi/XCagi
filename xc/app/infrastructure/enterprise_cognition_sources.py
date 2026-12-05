@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -164,6 +164,23 @@ def json_value(value: Any) -> Any:
     return value
 
 
+def _matches_source_id(column, entity_id: str | int):
+    """Bind a public reference in the mapped authority column's native type."""
+    if column.type.python_type is int:
+        if isinstance(entity_id, str):
+            if not (0 < len(entity_id) <= 160 and entity_id.isascii() and entity_id.isdigit()):
+                return false()
+            entity_id = int(entity_id)
+        # SQLite's INTEGER binding accepts at most a signed 64-bit value.
+        if type(entity_id) is not int or not 0 < entity_id < 2**63:
+            return false()
+    elif type(entity_id) is int:
+        entity_id = str(entity_id)
+    elif not isinstance(entity_id, str) or "\0" in entity_id:
+        return false()
+    return column == entity_id
+
+
 class AuthorityReader:
     def __init__(
         self, host_session_factory=None, permission_loader=None, business_session_factory=None
@@ -254,22 +271,23 @@ class AuthorityReader:
         except (ValueError, KeyError, TypeError, AttributeError):
             return False
 
-    def visible(self, db, definition: EntityDefinition, scope: SourceScope, entity_id: str) -> bool:
+    def visible(
+        self, db, definition: EntityDefinition, scope: SourceScope, entity_id: str | int
+    ) -> bool:
         model = _MODELS[definition.entity_type]
         column = getattr(model, definition.id_field)
+        match = _matches_source_id(column, entity_id)
         if definition.entity_type == "task":
             return self._in_source(
                 db,
                 definition,
                 lambda source: self._task_visible(
                     source,
-                    source.scalar(self._statement(definition, scope).where(column == entity_id)),
+                    source.scalar(self._statement(definition, scope).where(match)),
                     scope,
                 ),
             )
-        statement = (
-            self._statement(definition, scope).with_only_columns(column).where(column == entity_id)
-        )
+        statement = self._statement(definition, scope).with_only_columns(column).where(match)
         return self._in_source(db, definition, lambda source: source.scalar(statement) is not None)
 
     def list_refs(self, db, definition: EntityDefinition, scope: SourceScope, limit: int) -> dict:
@@ -315,12 +333,12 @@ class AuthorityReader:
         }
 
     def read(
-        self, db, definition: EntityDefinition, scope: SourceScope, entity_id: str
+        self, db, definition: EntityDefinition, scope: SourceScope, entity_id: str | int
     ) -> dict | None:
         model = _MODELS[definition.entity_type]
         statement = (
             self._statement(definition, scope)
-            .where(getattr(model, definition.id_field) == entity_id)
+            .where(_matches_source_id(getattr(model, definition.id_field), entity_id))
             .execution_options(populate_existing=True)
         )
 

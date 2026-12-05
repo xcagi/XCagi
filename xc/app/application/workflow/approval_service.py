@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from app.application.workflow.approval_persistence_writes import ApprovalRegistration
 from app.application.workflow.workflow_types import (
     ApprovalRequest,
     ApprovalStatus,
@@ -134,6 +135,7 @@ class ApprovalService:
         require_persistence: bool = False,
         title: str | None = None,
         request_id: str | None = None,
+        registration: ApprovalRegistration | None = None,
     ) -> ApprovalRequest:
         request_id = request_id or uuid.uuid4().hex
         request = ApprovalRequest(
@@ -155,10 +157,15 @@ class ApprovalService:
 
         plan = freeze_approval_plan(plan, request.node_id)
         metadata = self._persist_request_to_db(
-            request, runtime_context=runtime_context, plan=plan, title=title
+            request,
+            runtime_context=runtime_context,
+            plan=plan,
+            title=title,
+            **({"registration": registration} if registration is not None else {}),
         )
         if metadata is None and require_persistence:
             raise ApprovalPersistenceError("审批请求未能持久化，已阻止数据库写入")
+        request_id = request.request_id
         self._pending_requests[request_id] = request
         if plan is not None:
             self._pending_workflows[request_id] = {
@@ -177,6 +184,7 @@ class ApprovalService:
         *,
         plan: PlanGraph | None = None,
         title: str | None = None,
+        registration: ApprovalRegistration | None = None,
     ) -> dict[str, Any] | None:
         """将内存审批请求写入 DB approval_requests 表（幂等且外键完整）。
 
@@ -191,6 +199,7 @@ class ApprovalService:
             flow_key=self._AI_WORKFLOW_FLOW_KEY,
             plan=plan,
             title=title,
+            **({"registration": registration} if registration is not None else {}),
         )
 
     def get_request_metadata(self, request_id: str) -> dict[str, Any] | None:

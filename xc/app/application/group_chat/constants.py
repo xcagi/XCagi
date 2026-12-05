@@ -215,10 +215,6 @@ _REQUIRED_GROUP_MEMBER_IDS: frozenset[str] = frozenset({_XIAOC_ASSISTANT_ID})
 _BRANCH_SAFE_RE = re.compile(r"[^A-Za-z0-9._/-]+")
 
 CompletionFn = Callable[[list[dict[str, str]]], Awaitable[dict[str, Any]]]
-EmployeeExecutorFn = Callable[
-    [str, str, dict[str, Any], int],
-    dict[str, Any] | Awaitable[dict[str, Any]],
-]
 
 __all__ = [
     "MAX_RESPONDERS",
@@ -251,5 +247,4 @@ __all__ = [
     "_REQUIRED_GROUP_MEMBER_IDS",
     "_BRANCH_SAFE_RE",
     "CompletionFn",
-    "EmployeeExecutorFn",
 ]

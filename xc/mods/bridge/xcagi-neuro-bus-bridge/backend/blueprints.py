@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from starlette.requests import Request
+
 logger = logging.getLogger(__name__)
 
 DOMAIN_IDS = [
@@ -86,7 +88,7 @@ def register_fastapi_routes(app, mod_id: str) -> None:
         return {"success": True, "data": stats, "source": f"mod:{mod_id}"}
 
     @router.post("/events/publish")
-    async def mod_publish_event(body: dict = Body(default_factory=dict)):
+    async def mod_publish_event(request: Request, body: dict = Body(default_factory=dict)):
         """里程碑 M+：经 Mod 门面发布领域事件（委托宿主 NeuroBus）。"""
         payload_in = body if isinstance(body, dict) else {}
         event_type = str(payload_in.get("event_type") or "").strip()
@@ -96,9 +98,27 @@ def register_fastapi_routes(app, mod_id: str) -> None:
             event_payload = {}
         if not event_type:
             return {"success": False, "message": "event_type_required"}
-        from app.mod_sdk.host_services import publish_neuro_event
+        from app.mod_sdk.host_services import (
+            TRIGGER_KEY_EVENT_MAP,
+            AgentModAuthorizationError,
+            publish_neuro_event,
+            request_runtime_context,
+        )
 
-        ok = publish_neuro_event(event_type, event_payload, domain=domain)
+        if event_type in TRIGGER_KEY_EVENT_MAP.values():
+            from fastapi import HTTPException
+
+            try:
+                ok = publish_neuro_event(
+                    event_type,
+                    event_payload,
+                    domain=domain,
+                    runtime_context=request_runtime_context(request),
+                )
+            except AgentModAuthorizationError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+        else:
+            ok = publish_neuro_event(event_type, event_payload, domain=domain)
         return {
             "success": True,
             "data": {

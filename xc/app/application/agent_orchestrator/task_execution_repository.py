@@ -139,7 +139,9 @@ class InMemoryTaskExecutionRepository:
             return copy.deepcopy(row)
 
     @contextmanager
-    def staged_execution(self, run: AgentRun, *, initial: bool) -> Iterator[None]:
+    def staged_execution(
+        self, run: AgentRun, *, initial: bool, retry: bool = False
+    ) -> Iterator[None]:
         """Publish the queue state together with the in-process run update."""
         with self._lock:
             key = ("agent", tenant_id_of_run(run), run.run_id)
@@ -147,15 +149,29 @@ class InMemoryTaskExecutionRepository:
             row = copy.deepcopy(self._rows.get(run.run_id))
             if initial and (row is not None or (previous is not None and any(previous.values()))):
                 raise ValueError("原任务已存在执行记录，不能再次首次入队")
+            if run.status == "paused":
+                from app.application.agent_orchestrator.task_execution_models import (
+                    can_park_unclaimed_execution,
+                )
+
+                if not can_park_unclaimed_execution(row):
+                    # The current worker settles a claimed execution. Terminal receipts stay final.
+                    yield
+                    return
             if row is not None and (
                 row.state in LEASED_STATES or row.lease_owner or row.lease_expires_at
             ):
                 raise LegacyTransitionError("任务执行器仍持有执行权，请等待结果核对")
             try:
                 if run.status == "queued":
-                    if row is not None and not execution_requeue_allowed(row.state):
+                    if retry and (previous or {}).get("effects"):
+                        raise LegacyTransitionError("原任务仍有待核对的业务写入")
+                    if row is not None and not execution_requeue_allowed(
+                        row.state, retryable=retry
+                    ):
                         raise LegacyTransitionError("当前执行状态不能恢复入队")
-                    self.enqueue(run, requested_by=run.user_id)
+                    if self.enqueue(run, requested_by=run.user_id).state != "queued":
+                        raise LegacyTransitionError("执行队列未接受恢复请求")
                 elif row is not None:
                     target = "waiting_approval" if run.status == "waiting_user" else run.status
                     if self.transition(run.run_id, target) is None:

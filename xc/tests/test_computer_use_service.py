@@ -380,3 +380,69 @@ def test_catalog_declares_approval_no_automatic_input_retry():
         registry["tools"]["desktop_automation"]["actions"]["computer_execute"]["approval"]
         == "always"
     )
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_control_observation_binds_only_eligible_ids_in_original_receipt(
+    setup, monkeypatch, truncated
+):
+    service, adapter, params, context, run, _ = setup
+    screenshot = adapter.observe()
+    tree = {
+        "window_handle": 301,
+        "process_id": 22,
+        "truncated": truncated,
+        "controls": [
+            {
+                "automation_id": "save",
+                "name": "private label",
+                "control_type": "Button",
+                "enabled": True,
+            },
+            {"automation_id": "off", "control_type": "Button", "enabled": False},
+            {"automation_id": "edit", "control_type": "Edit", "enabled": True},
+        ],
+    }
+
+    def observe(*, include_controls):
+        assert include_controls is True
+        return {**screenshot, "native_controls": tree}
+
+    monkeypatch.setattr(adapter, "observe", observe)
+    observed = service.invoke("computer_observe", {"include_controls": True}, context)
+    assert observed["native_controls"] == tree
+    snapshot_path = service._path(service._owner(context), "observation", observed["snapshot_id"])
+    saved = json.loads(snapshot_path.read_text())
+    assert "private label" not in snapshot_path.read_text()
+    if truncated:
+        assert "button_ids" not in saved
+    else:
+        assert (saved["window_handle"], saved["process_id"], saved["button_ids"]) == (
+            301,
+            22,
+            ["save"],
+        )
+
+    params.update(
+        target="desktop",
+        snapshot_id=observed["snapshot_id"],
+        steps=[{"action": "invoke_button", "automation_id": "save"}],
+    )
+    run.steps[0].params = copy.deepcopy(params)
+    run.metadata.pop("approval_receipt")
+    assert (
+        service.invoke("computer_execute", params, context)["error_code"]
+        == "computer_permission_denied"
+    )
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize(
+    "params", [{"include_controls": "true"}, {"window_handle": 3}, {"include_controls": 1}]
+)
+def test_native_observe_rejects_unrecognised_parameters(setup, params):
+    service, _, _, context, *_ = setup
+    assert (
+        service.invoke("computer_observe", params, context)["error_code"]
+        == "computer_params_invalid"
+    )

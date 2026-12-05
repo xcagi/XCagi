@@ -18,7 +18,6 @@ from app.application.agent_orchestrator.run_lifecycle import requires_retry_reco
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
 from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
@@ -145,42 +144,8 @@ def project_execution_failure(
     return replace(result, **changes)
 
 
-def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
-    """Discard caller identity fields before resolving any server principal."""
-    context = dict(raw)
-    for key in (
-        "workspace_root",
-        "node_outputs",
-        "active_skills",
-        "tenant_id",
-        "execution_autonomy_level",
-        "user_id",
-        "actor_id",
-        "local_user_id",
-        "authenticated_local_user_id",
-        "_mod_authorization",
-        "_actor_authorization",
-        "_credential_authorization",
-        "_tool_approval_scope",
-        "_workbook_write_review",
-        "_bulk_preview_scope",
-        "_bulk_preview_scopes",
-        "mutation_policy",
-        "service_source",
-        "template_base_dir",
-        "route_module",
-        "mod_id",
-        "active_mod_id",
-        "authenticated_username",
-        "authenticated_display_name",
-        "_dataset_access_context_trusted",
-        "dataset_access_context",
-    ):
-        context.pop(key, None)
-    return context
-
-
 def authenticated_runtime_context(raw: dict[str, Any], principal: AgentPrincipal) -> dict[str, Any]:
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.infrastructure.workspace import workspace_root
 
     context = without_runtime_identity(raw)
@@ -355,14 +320,8 @@ def owned_run(
     return run, None
 
 
-def enqueue_run(run: Any, *, requested_by: str) -> None:
-    get_task_execution_repository().enqueue(run, requested_by=requested_by)
-    notify_agent_task_dispatcher()
-
-
 def sync_execution_terminal_state(run: Any) -> None:
     state = {
-        "paused": "paused",
         "blocked": "blocked",
         "completed": "completed",
         "failed": "failed",
@@ -672,7 +631,6 @@ __all__ = [
     "PUBLIC_APPROVAL_ERROR",
     "control_xiaox_run",
     "guard_xiaox_child_control",
-    "enqueue_run",
     "internal_error_response",
     "owned_run",
     "project_execution_failure",

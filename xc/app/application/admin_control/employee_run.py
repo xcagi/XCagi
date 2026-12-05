@@ -157,6 +157,70 @@ def _assert_employee_identity(
     )
 
 
+def _same_employee_call(run: AgentRun, original: AgentRun) -> bool:
+    from app.application.agent_orchestrator.run_sql_repository import same_run_generation
+
+    def binding(candidate: AgentRun):
+        if len(candidate.steps) != 1 or len(candidate.tool_calls) != 1:
+            return None
+        step, call = candidate.steps[0], candidate.tool_calls[0]
+        identity = (step.step_id, step.node_id, step.tool_id, step.action, step.params)
+        if identity != (call.step_id, call.node_id, call.tool_id, call.action, call.params):
+            return None
+        return call.call_id, identity
+
+    observed = binding(run)
+    return (
+        observed is not None
+        and observed == binding(original)
+        and same_run_generation(run, original)
+    )
+
+
+def _delivery_closed(run: AgentRun) -> bool:
+    return (
+        run.status in {"completed", "failed", "cancelled", "rejected", "unknown"}
+        or (run.metadata.get("control") or {}).get("state") in {"paused", "cancelled"}
+        or (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
+    )
+
+
+def _late_employee_receipt(
+    service: AgentOrchestrator, original: AgentRun, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep a late producer observation on its original call, preserving the control decision."""
+    from app.application.agent_orchestrator.task_models import control_stops_execution
+
+    current = service.get_run(original.run_id)
+    if current is not None and _same_employee_call(current, original):
+        call = current.tool_calls[0]
+        if not call.output and (
+            _delivery_closed(current)
+            or control_stops_execution(service.latest_task_control(original.run_id))
+        ):
+            previous = copy.deepcopy(current)
+            call.output = copy.deepcopy(result)
+            if not _delivery_closed(current):
+                # The command is committed and its projection is still pending.
+                current.metadata["recovery"] = {
+                    **(current.metadata.get("recovery") or {}),
+                    "state": "manual_reconciliation_required",
+                    "error_code": "employee_call_in_flight",
+                }
+            current.add_event("employee.receipt_after_control", "原调用已返回，保留当前任务状态")
+            try:
+                if service._repo.save_if_unchanged(current, previous):
+                    return _receipt(current, replay=False)
+            except RECOVERABLE_ERRORS:
+                logger.warning(
+                    "Late employee receipt not saved for %s", current.run_id, exc_info=True
+                )
+    receipt = _receipt(service.get_run(original.run_id) or original, replay=False)
+    if not current or not _delivery_closed(current):
+        receipt.update(success=False, execution_state="unknown", requires_reconciliation=True)
+    return receipt
+
+
 def _settle_receipt(run: AgentRun, result: dict[str, Any]) -> None:
     state = execution_result_pending_state(result) or _payload_status(result)
     terminal = state in {"completed", "failed", "cancelled", "rejected"}
@@ -214,7 +278,9 @@ def _refresh_receipt(service: AgentOrchestrator, run: AgentRun) -> AgentRun:
     """Reconcile only this one-call wrapper via the existing run/task snapshot CAS."""
     stored = run.final_output.get("admin_employee_receipt")
     child_id = str(run.metadata.get("admin_employee_child_run_id") or "")
-    if run.status in {"completed", "failed", "cancelled", "rejected"}:
+    if run.status in {"completed", "failed", "cancelled", "rejected", "unknown"} or (
+        run.metadata.get("control") or {}
+    ).get("state") in {"paused", "cancelled"}:
         return run
     result: dict[str, Any] | None = None
     if child_id:
@@ -406,9 +472,12 @@ def _receipt(run: AgentRun, *, replay: bool) -> dict[str, Any]:
     state = execution_result_pending_state(result) or _payload_status(
         {"agent_status": run.status, "output": result}
     )
-    if (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required":
+    if (
+        run.status == "unknown"
+        or (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
+    ):
         state = "unknown"
-    if not stored:
+    if not stored and not _delivery_closed(run):
         deadline = str(run.metadata.get("admin_employee_receipt_deadline") or "")
         if not deadline or deadline <= utc_now_iso():
             state = "unknown"
@@ -446,6 +515,8 @@ def read_employee_receipt(
     context: dict[str, Any],
     *,
     orchestrator: AgentOrchestrator | None = None,
+    employee_log_id: int | None = None,
+    admission: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     service = orchestrator or AgentOrchestrator()
     task = service.get_task(
@@ -461,6 +532,25 @@ def read_employee_receipt(
         # route returns an unavailable/unknown receipt, never another active run.
         return None
     _assert_employee_identity(run, employee_id, key, context)
+    if employee_log_id is not None:
+        stored = run.final_output.get("admin_employee_receipt")
+        if not (
+            isinstance(stored, dict)
+            and type(stored.get("employee_run_id")) is int
+            and stored["employee_run_id"] == employee_log_id
+            and len(run.steps) == len(run.tool_calls) == 1
+            and run.steps[0].step_id == run.tool_calls[0].step_id
+            and run.steps[0].output == run.tool_calls[0].output == stored
+            and (
+                not admission
+                or not admission.get("run_id")
+                or (
+                    admission["run_id"] == run.run_id
+                    and admission.get("call_id") == run.tool_calls[0].call_id
+                )
+            )
+        ):
+            return None
     return _receipt(_refresh_receipt(service, run), replay=True)
 
 
@@ -519,9 +609,7 @@ def execute_admitted_employee(
         ).isoformat(),
     )
     apply_task_context(run, context)
-    step = AgentStep(
-        "employee", "employee", "execute", params=params, risk="high", status="running"
-    )
+    step = AgentStep("employee", "employee", "execute", params=params, risk="high")
     denial = actor_tool_denial(step.tool_id, step.action, scope, step.params)
     if denial is not None:
         return {**denial, "execution_state": "blocked", "execution_status": "not_started"}
@@ -543,9 +631,20 @@ def execute_admitted_employee(
         return _receipt(_refresh_receipt(service, publication.run), replay=True)
     run = publication.run
     try:
-        admitted = service.get_run(run.run_id)
-        if admitted is None or len(admitted.steps) != 1 or len(admitted.tool_calls) != 1:
-            raise ValueError("员工执行缺少已登记的原调用")
+        # The first publisher must still own the original untouched snapshot.
+        # The step grant and already-committed controls share the run's CAS fence.
+        admitted = copy.deepcopy(run)
+        step = admitted.steps[0]
+        step.status = "running"
+        step.started_at = utc_now_iso()
+        step.attempt_count = 1
+        if step.started_at >= admitted.metadata[
+            "admin_employee_receipt_deadline"
+        ] or not service._repo.save_if_unchanged(admitted, run, require_uncontrolled=True):
+            current = service.get_run(run.run_id)
+            if current is None:
+                raise ValueError("员工执行缺少已登记的原调用")
+            return _receipt(_refresh_receipt(service, current), replay=False)
         invocation = admitted.tool_calls[0]
         receipt_context = copy.deepcopy(
             {
@@ -593,32 +692,9 @@ def execute_admitted_employee(
         result = _receipt(run, replay=False)
         result.update(success=False, execution_state="unknown", requires_reconciliation=True)
         return result
-    if current.status in {"completed", "failed", "cancelled", "rejected"}:
-        # A late producer result cannot replace an already settled task receipt.
-        return _receipt(current, replay=False)
-    original_call = run.tool_calls[0]
-    original_step = run.steps[0]
-    original_admission = (
-        len(current.tool_calls) == len(current.steps) == 1
-        and (
-            current.steps[0].step_id,
-            current.steps[0].tool_id,
-            current.steps[0].action,
-            current.steps[0].params,
-        )
-        == (
-            original_step.step_id,
-            original_step.tool_id,
-            original_step.action,
-            original_step.params,
-        )
-        and (
-            current.tool_calls[0].call_id,
-            current.tool_calls[0].step_id,
-            current.tool_calls[0].params,
-        )
-        == (original_call.call_id, original_call.step_id, original_call.params)
-    )
+    if _delivery_closed(current):
+        return _late_employee_receipt(service, run, result)
+    original_admission = _same_employee_call(current, run)
     run = current
     previous = copy.deepcopy(current)
     if not original_admission:
@@ -666,10 +742,8 @@ def execute_admitted_employee(
     _settle_receipt(run, result)
     run.add_event("employee.receipt", "原员工调用回执已返回", {"execution_state": state})
     try:
-        if service._repo.save_if_unchanged(run, previous):
+        if service._repo.save_if_unchanged(run, previous, require_uncontrolled=True):
             return _receipt(_refresh_receipt(service, run), replay=False)
     except RECOVERABLE_ERRORS:
         pass
-    result = _receipt(service.get_run(run.run_id) or previous, replay=False)
-    result.update(success=False, execution_state="unknown", requires_reconciliation=True)
-    return result
+    return _late_employee_receipt(service, publication.run, result)

@@ -8,12 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import os
 from collections.abc import Callable
 from typing import Any, Literal
-
-from sqlalchemy.exc import IntegrityError
 
 from app.application.agent_orchestrator.run_lifecycle import continuation_conversation_error
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
@@ -202,42 +199,6 @@ def _validate_model_routes(run: AgentRun, identities: list[str]) -> None:
         )
     ):
         raise XiaoxBindingError("runtime_changed", "原任务的模型路由及备用授权不能改变")
-
-
-def _insert_parent(
-    repository: SQLAlchemyAgentRunRepository, run: AgentRun, *, queue: Any = None
-) -> tuple[AgentRun, bool]:
-    """Insert the request identity once; use the existing transaction for Task projection."""
-    from app.application.agent_orchestrator.run_terminal_metrics import record_state_transition
-    from app.db.models.agent import AgentRunRecord
-
-    try:
-        with repository.transaction() as db:
-            from app.application.agent_orchestrator.subtask_contract_sql import bind_new_subtask
-
-            bind_new_subtask(db, repository, run)
-            record = AgentRunRecord(
-                run_id=run.run_id,
-                user_id=run.user_id,
-                status=run.status,
-                intent=run.intent,
-                message=run.message,
-                created_at=run.created_at,
-                updated_at=run.updated_at,
-            )
-            db.add(record)  # Begin the owning transaction before registering rollback cleanup.
-            record_state_transition(run, None, requested_status=run.status, session=db)
-            record.payload_json = json.dumps(run.to_dict(), ensure_ascii=False)
-            db.flush()  # The database primary key fences workers in other processes.
-            repository.save_in_session(db, run)
-            if queue is not None:
-                queue.enqueue_in_session(db, run, requested_by=run.user_id)
-    except IntegrityError:
-        previous = repository.get(run.run_id)
-        if previous is None:
-            raise
-        return previous, False
-    return repository.get(run.run_id) or run, True
 
 
 def _duplicate_result(
@@ -680,7 +641,16 @@ async def run_runtime_task_async(
             apply_ai_budget_metadata(parent, context)
             if error := continuation_conversation_error(parent, context):
                 raise XiaoxBindingError("conversation_changed", error)
-            parent, created = _insert_parent(repository, parent, queue=queue)
+            from app.domain.task_lifecycle.control import TaskLifecycleError
+
+            try:
+                parent, created = repository.create_task_run(
+                    parent, initial_only=False, queue=queue
+                )
+            except TaskLifecycleError as exc:
+                raise XiaoxBindingError(
+                    "runtime_identity_conflict", "原执行队列已有记录，须核对原始回执"
+                ) from exc
             _same_owner(parent, context, owner)
             if parent.intent != "xiaox.runtime" or parent.metadata.get("runtime_type") != "xiaox":
                 raise XiaoxBindingError(

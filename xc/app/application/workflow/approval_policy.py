@@ -7,6 +7,7 @@ from typing import Any
 
 from app.domain.autonomy.risk_types import RiskLevel
 
+from .approval_persistence_writes import ApprovalRegistration
 from .approval_service import ApprovalService, get_approval_service
 from .risk_gate import HybridRiskGate, RiskDecision
 from .workflow_types import PlanGraph
@@ -87,6 +88,9 @@ class WorkflowApprovalPolicy:
         self,
         plan: PlanGraph,
         runtime_context: dict[str, Any] | None = None,
+        *,
+        require_review: bool = False,
+        registration: ApprovalRegistration | None = None,
     ) -> GatedPlanDecision:
         context = dict(runtime_context or {})
         if not plan.nodes:
@@ -95,6 +99,9 @@ class WorkflowApprovalPolicy:
             risk = self._risk_gate.evaluate(plan=plan, context=context)
         except (TypeError, ValueError) as exc:
             return self._rejected_plan(plan, f"计划风险审核失败：{type(exc).__name__}")
+
+        if require_review and risk.decision == "blocked":
+            return self._rejected_plan(plan, risk.reason)
 
         decision = GatedPlanDecision(plan_id=plan.plan_id, risk_decision=risk)
         denied_nodes = set(risk.denied_nodes or [])
@@ -105,7 +112,7 @@ class WorkflowApprovalPolicy:
                 tool_id=node.tool_id,
                 action=node.action,
                 risk=node.risk,
-                requires_approval=node.node_id in blocking_nodes,
+                requires_approval=require_review or node.node_id in blocking_nodes,
             )
             if node.node_id in denied_nodes:
                 item.rejected = True
@@ -123,6 +130,7 @@ class WorkflowApprovalPolicy:
                     runtime_context=context,
                     plan=plan,
                     require_persistence=self._require_persistence,
+                    **({"registration": registration} if registration is not None else {}),
                 )
                 item.approval_request_id = str(request.request_id or "")
                 if not item.approval_request_id:

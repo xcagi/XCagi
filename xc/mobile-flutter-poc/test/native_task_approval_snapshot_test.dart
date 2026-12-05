@@ -109,10 +109,12 @@ void main() {
       findsOneWidget,
     );
     expect(api.snapshots, 1);
-    await tester.tap(find.text('确认'));
+    await tester.tap(find.bySemanticsIdentifier('xc_approval_run-a:step-1'));
     await tester.pumpAndSettle();
     expect(api.submitted, ['run-a:original']);
     expect(api.snapshots, 1);
+    expect(find.bySemanticsIdentifier('xc_status_task-1:run-a:waiting_user'),
+        findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

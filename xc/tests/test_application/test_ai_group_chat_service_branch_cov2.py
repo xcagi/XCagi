@@ -40,6 +40,7 @@ from app.application.ai_group_chat_service import (
     SUPER_DISCUSSION_MAX_ROUNDS,
     AiGroupChatService,
 )
+from app.application.group_chat.employee_transport import EmployeeTransport
 from tests.pure_builders import department_catalog as fake_departments
 from tests.pure_builders import enterprise_department_catalog as fake_enterprise_departments
 from tests.test_application.test_ai_group_chat_components import install_presentation_dispatch
@@ -116,13 +117,12 @@ def make_service(
     service = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=completion_fn or make_completion(seen),
-        employee_executor_fn=executor,
         department_loader=department_loader
         or (fake_enterprise_departments if mode == "enterprise" else fake_departments),
         employee_loader=(employees if callable(employees) else (lambda: employees or [])),
         mode=mode,
     )
-    return install_presentation_dispatch(service) if executor is not None else service
+    return install_presentation_dispatch(service, executor) if executor is not None else service
 
 
 def _make_super_members() -> list[dict]:
@@ -2196,32 +2196,32 @@ class TestLatestRelayDesktopExtraEdge:
     """_latest_relay_desktop 的补充分支覆盖。"""
 
     def test_latest_relay_desktop_empty_list(self):
-        assert AiGroupChatService._latest_relay_desktop([]) is None
+        assert EmployeeTransport.latest_relay_desktop([]) is None
 
     def test_latest_relay_desktop_no_paired(self):
         desktops = [
             {"relay_id": "r1", "status": "offline"},
             {"relay_id": "r2", "status": "pending"},
         ]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_no_relay_id(self):
         desktops = [
             {"status": "paired"},  # 无 relay_id
         ]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_empty_relay_id(self):
         desktops = [
             {"relay_id": "", "status": "paired"},
         ]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_single_paired(self):
         desktops = [
             {"relay_id": "r1", "status": "paired", "last_seen_at": "2026-01-01"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r1"
 
     def test_latest_relay_desktop_multiple_paired_returns_latest(self):
@@ -2229,7 +2229,7 @@ class TestLatestRelayDesktopExtraEdge:
             {"relay_id": "r1", "status": "paired", "last_seen_at": "2026-01-01"},
             {"relay_id": "r2", "status": "paired", "last_seen_at": "2026-01-02"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r2"
 
     def test_latest_relay_desktop_falls_back_to_updated_at(self):
@@ -2237,7 +2237,7 @@ class TestLatestRelayDesktopExtraEdge:
             {"relay_id": "r1", "status": "paired", "updated_at": "2026-01-01"},
             {"relay_id": "r2", "status": "paired", "updated_at": "2026-01-02"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r2"
 
     def test_latest_relay_desktop_falls_back_to_paired_at(self):
@@ -2245,7 +2245,7 @@ class TestLatestRelayDesktopExtraEdge:
             {"relay_id": "r1", "status": "paired", "paired_at": "2026-01-01"},
             {"relay_id": "r2", "status": "paired", "paired_at": "2026-01-02"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r2"
 
     def test_latest_relay_desktop_falls_back_to_created_at(self):
@@ -2253,7 +2253,7 @@ class TestLatestRelayDesktopExtraEdge:
             {"relay_id": "r1", "status": "paired", "created_at": "2026-01-01"},
             {"relay_id": "r2", "status": "paired", "created_at": "2026-01-02"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r2"
 
     def test_latest_relay_desktop_filters_non_dict(self):
@@ -2261,7 +2261,7 @@ class TestLatestRelayDesktopExtraEdge:
             "not-a-dict",
             {"relay_id": "r1", "status": "paired", "last_seen_at": "2026-01-01"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r1"
 
     def test_latest_relay_desktop_mixed_statuses(self):
@@ -2270,12 +2270,12 @@ class TestLatestRelayDesktopExtraEdge:
             {"relay_id": "r2", "status": "paired", "last_seen_at": "2026-01-01"},
             {"relay_id": "r3", "status": "paired", "last_seen_at": "2026-01-02"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r3"
 
     def test_latest_relay_desktop_uppercase_paired(self):
         desktops = [
             {"relay_id": "r1", "status": "PAIRED", "last_seen_at": "2026-01-01"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r1"

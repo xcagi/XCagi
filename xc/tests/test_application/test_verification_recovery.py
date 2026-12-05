@@ -591,15 +591,19 @@ def test_two_verifiers_cannot_overwrite_each_others_observation(monkeypatch):
 
 @pytest.fixture
 def api(monkeypatch):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
     from app.fastapi_routes.domains.agent import agent_routes as routes
 
     repo = InMemoryAgentRunRepository()
     orchestrator = AgentOrchestrator(repository=repo)
-    queued = []
+    queue = InMemoryTaskExecutionRepository(run_repository=repo)
     principal = AgentPrincipal(user_id="17", tenant_id="7")
     monkeypatch.setattr(routes, "AgentOrchestrator", lambda: orchestrator)
     monkeypatch.setattr(routes, "get_agent_run_repository", lambda: repo)
-    monkeypatch.setattr(routes, "_enqueue_run", lambda run, **kwargs: queued.append(run.run_id))
+    monkeypatch.setattr(routes, "get_task_execution_repository", lambda: queue)
+    monkeypatch.setattr(routes, "notify_agent_task_dispatcher", lambda: None)
     monkeypatch.setattr(
         routes,
         "_run_response",
@@ -609,7 +613,7 @@ def api(monkeypatch):
     app.include_router(routes.router)
     app.dependency_overrides[require_agent_principal] = lambda: principal
     with TestClient(app) as client:
-        yield client, repo, queued, app
+        yield client, repo, queue, app
 
 
 @pytest.mark.parametrize("method,suffix", [("get", "verification"), ("post", "verify")])
@@ -622,35 +626,35 @@ def api(monkeypatch):
     ],
 )
 def test_api_preserves_owner_tenant_and_mod_boundaries(api, method, suffix, principal, readback):
-    client, repo, queued, app = api
+    client, repo, queue, app = api
     run = _run(mod_id="company")
     repo.save(run)
     app.dependency_overrides[require_agent_principal] = lambda: principal
     response = getattr(client, method)(f"/api/agent/runs/{run.run_id}/{suffix}")
     assert response.status_code == 403
-    assert not readback and not queued
+    assert not readback and queue.get(run.run_id) is None
 
 
 def test_api_returns_not_verified_for_legacy_run(api):
-    client, repo, queued, _ = api
+    client, repo, queue, _ = api
     run = _run()
     run.tool_calls[0].metadata.clear()
     repo.save(run)
     response = client.get(f"/api/agent/runs/{run.run_id}/verification")
     assert response.status_code == 200
     assert response.json()["data"]["verification"]["status"] == "not_verified"
-    assert not queued
+    assert queue.get(run.run_id) is None
 
 
 def test_api_only_requeues_finalization_of_already_completed_actions(api, readback):
-    client, repo, queued, _ = api
+    client, repo, queue, _ = api
     run = _run()
     repo.save(run)
     response = client.post(f"/api/agent/runs/{run.run_id}/verify")
     assert response.status_code == 200, response.text
     assert response.json()["verification"]["accepted"] is True
     assert repo.get(run.run_id).status == "queued"
-    assert queued == [run.run_id]
+    assert queue.get(run.run_id).state == "queued"
     assert repo.get(run.run_id).steps[0].attempt_count == 1
     assert len(readback) == 1
     finished = AgentOrchestrator(repository=repo).execute_dispatched_run(run.run_id)
@@ -661,7 +665,7 @@ def test_api_only_requeues_finalization_of_already_completed_actions(api, readba
 
 
 def test_api_does_not_dispatch_remaining_business_actions(api, readback):
-    client, repo, queued, _ = api
+    client, repo, queue, _ = api
     run = _run()
     run.steps.append(
         AgentStep(
@@ -678,11 +682,11 @@ def test_api_does_not_dispatch_remaining_business_actions(api, readback):
     assert response.json()["verification"]["accepted"] is True
     assert repo.get(run.run_id).steps[-1].status == "pending"
     assert repo.get(run.run_id).status == "blocked"
-    assert not queued
+    assert queue.get(run.run_id) is None
 
 
 def test_api_failed_readback_never_requeues_execution(api, monkeypatch):
-    client, repo, queued, _ = api
+    client, repo, queue, _ = api
     run = _run()
     repo.save(run)
     monkeypatch.setattr(
@@ -697,11 +701,11 @@ def test_api_failed_readback_never_requeues_execution(api, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["verification"]["accepted"] is False
     assert repo.get(run.run_id).status == "blocked"
-    assert not queued
+    assert queue.get(run.run_id) is None
 
 
 def test_api_mixed_receipts_only_observes_completed_action_without_requeue(api, readback):
-    client, repo, queued, _ = api
+    client, repo, queue, _ = api
     run = _run()
     _add_failed_read(run)
     repo.save(run)
@@ -718,7 +722,7 @@ def test_api_mixed_receipts_only_observes_completed_action_without_requeue(api, 
     assert result.steps[0].attempt_count == result.steps[1].attempt_count == 1
     assert safe_continuation_error(result) == ""
     assert len(readback) == 1
-    assert not queued
+    assert queue.get(run.run_id) is None
 
 
 @pytest.mark.parametrize("storage", ["sql", "memory"])
