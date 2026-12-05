@@ -47,6 +47,11 @@ def _fail_closed_without_redis() -> bool:
     return env_flag("XCAGI_REQUIRE_REDIS_RATE_LIMIT")
 
 
+def _requires_redis_backend() -> bool:
+    """Honor both the explicit legacy switch and the production deployment contract."""
+    return _fail_closed_without_redis() or distributed_rate_limit_required()
+
+
 class ToolConcurrencyLimitError(RuntimeError):
     """Per-process tool execution capacity is full; the call did not start."""
 
@@ -154,7 +159,7 @@ class _RedisRateLimiter:
     def is_allowed(self, key: str) -> bool:
         if self._redis is None:
             # 无 Redis：按 fail-closed/open 策略决定放行
-            return not _fail_closed_without_redis()
+            return not _requires_redis_backend()
         rk = self._window_key(key)
         try:
             pipe = self._redis.pipeline()
@@ -164,7 +169,7 @@ class _RedisRateLimiter:
             return int(count) <= self._max_requests
         except RECOVERABLE_ERRORS as exc:
             logger.warning("Rate limiter Redis request failed: %s", type(exc).__name__)
-            if distributed_rate_limit_required():
+            if _requires_redis_backend():
                 raise RateLimitBackendError("分布式限流 Redis 请求失败，已拒绝调用") from exc
             return True
 
@@ -421,10 +426,15 @@ def get_rate_limiter(
     name: str, max_requests: int = 100, window_seconds: int = 60
 ) -> _InMemoryRateLimiter | _RedisRateLimiter:
     with _limiter_lock:
-        if name not in _rate_limiters:
+        cached = _rate_limiters.get(name)
+        requires_redis = _requires_redis_backend()
+        if cached is None or (requires_redis and isinstance(cached, _InMemoryRateLimiter)):
             if _get_redis_client() is not None:
+                if cached is not None:
+                    # Preserve the endpoint policy already registered by its first caller.
+                    max_requests, window_seconds = cached._max_requests, cached._window_seconds
                 _rate_limiters[name] = _RedisRateLimiter(max_requests, window_seconds)
-            elif _fail_closed_without_redis():
+            elif requires_redis:
                 raise RateLimitBackendError(f"分布式限流后端不可用（Redis 缺失）: {name}")
             else:
                 _rate_limiters[name] = _InMemoryRateLimiter(max_requests, window_seconds)

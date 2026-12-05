@@ -257,6 +257,51 @@ def test_get_rate_limiter_fails_closed_without_redis(monkeypatch: pytest.MonkeyP
         rl.get_rate_limiter("ep_strict", max_requests=10, window_seconds=60)
 
 
+def test_required_distributed_limiter_refuses_missing_redis(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rl, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(rl, "_fail_closed_without_redis", lambda: False)
+    monkeypatch.setattr(rl, "distributed_rate_limit_required", lambda: True)
+    with pytest.raises(rl.RateLimitBackendError):
+        rl.check_rate_limit("u", "production", max_requests=10, window_seconds=60)
+    assert "production" not in rl._rate_limiters
+
+
+def test_required_distributed_limiter_rejects_cached_local_backend(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rl, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(rl, "_fail_closed_without_redis", lambda: False)
+    monkeypatch.setattr(rl, "distributed_rate_limit_required", lambda: False)
+    local = rl.get_rate_limiter("production", max_requests=7, window_seconds=30)
+    assert isinstance(local, rl._InMemoryRateLimiter)
+    monkeypatch.setattr(rl, "distributed_rate_limit_required", lambda: True)
+    with pytest.raises(rl.RateLimitBackendError):
+        rl.get_rate_limiter("production")
+    backend = MagicMock()
+    monkeypatch.setattr(rl, "_get_redis_client", lambda: backend)
+    restored = rl.get_rate_limiter("production")
+    assert isinstance(restored, rl._RedisRateLimiter)
+    assert restored._max_requests == 7
+    assert restored._window_seconds == 30
+
+
+def test_required_redis_limiter_denies_missing_client(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rl, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(rl, "_fail_closed_without_redis", lambda: False)
+    monkeypatch.setattr(rl, "distributed_rate_limit_required", lambda: True)
+    limiter = rl._RedisRateLimiter(max_requests=5, window_seconds=60)
+    assert limiter.is_allowed("u") is False
+
+
+def test_explicit_redis_policy_denies_runtime_failure(monkeypatch: pytest.MonkeyPatch):
+    backend = MagicMock()
+    backend.pipeline.side_effect = RedisConnectionError("redis unavailable")
+    monkeypatch.setattr(rl, "_get_redis_client", lambda: backend)
+    monkeypatch.setattr(rl, "_fail_closed_without_redis", lambda: True)
+    monkeypatch.setattr(rl, "distributed_rate_limit_required", lambda: False)
+    limiter = rl._RedisRateLimiter(max_requests=5, window_seconds=60)
+    with pytest.raises(rl.RateLimitBackendError):
+        limiter.is_allowed("u")
+
+
 def test_get_rate_limiter_uses_in_memory(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(rl, "_get_redis_client", lambda: None)
     monkeypatch.setattr(rl, "_fail_closed_without_redis", lambda: False)
