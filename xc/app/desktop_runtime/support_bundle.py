@@ -27,11 +27,21 @@ logger = logging.getLogger(__name__)
 SUPPORT_BUNDLE_MAX_BYTES = 256_000
 _SCREENSHOT_BUDGET = 128_000
 _SCREENSHOT_MAX_PIXELS = 40_000_000
+_CUSTOMER_LOG_MAX_BYTES = 80_000
 
 
 def _redact_log_bytes(chunk: bytes) -> bytes:
     text = chunk.decode("utf-8", errors="replace")
-    return redact_log_text(text).encode("utf-8", errors="replace")[-250_000:]
+    return redact_log_text(text).encode("utf-8", errors="replace")
+
+
+def _customer_log_prefix(name: str, data: bytes, limit: int) -> bytes:
+    if len(data) <= limit:
+        return data
+    prefix = data[:limit]
+    if name.lower().endswith((".jsonl", ".ndjson")):
+        return prefix[: prefix.rfind(b"\n") + 1]
+    return prefix.decode("utf-8", errors="ignore").encode("utf-8")
 
 
 def _tail_bytes(path: Path, max_bytes: int = 250_000) -> bytes | None:
@@ -137,7 +147,7 @@ def build_support_bundle_zip(
             logger.warning("customer screenshots unavailable for support bundle", exc_info=True)
         manifest["screenshots"] = {"selected": len(screenshots), "included": len(shots)}
     logs = [
-        (f"logs/{name}", _redact_log_bytes(chunk))
+        (f"logs/{name}", _redact_log_bytes(chunk)[-250_000:])
         for name in (
             "xcagi.log",
             "xcagi.log.1",
@@ -149,10 +159,14 @@ def build_support_bundle_zip(
         if (chunk := _tail_bytes(logs_dir / name))
     ]
     if updater_chunk:
-        logs.append(("logs/updater-events.jsonl", _redact_log_bytes(updater_chunk)))
+        logs.append(("logs/updater-events.jsonl", _redact_log_bytes(updater_chunk)[-250_000:]))
     readme = "清单不含密钥。平台日志和客户随工单提交的日志都先脱敏再写入压缩包；数据库和崩溃转储不随包提供。\n"
     attached_logs = [
-        (f"customer-logs/{name or f'log-{index}.log'}", _redact_log_bytes(data)[:80_000])
+        # The extra byte records whether the original redacted prefix was truncated.
+        (
+            f"customer-logs/{name or f'log-{index}.log'}",
+            _redact_log_bytes(data)[: _CUSTOMER_LOG_MAX_BYTES + 1],
+        )
         for index, (name, data) in enumerate(customer_logs, 1)
         if data
     ]
@@ -162,23 +176,38 @@ def build_support_bundle_zip(
     if shots:
         readme += "screenshots/ 是客户报障时所选的截图，已压缩。\n"
 
-    def pack(keep: int) -> bytes:
+    def pack(keep: int, customer_limit: int) -> bytes:
+        customer_entries = []
+        trimmed = []
+        for name, data in attached_logs:
+            prefix = _customer_log_prefix(name, data, customer_limit)
+            customer_entries.append((name, prefix))
+            if len(prefix) < len(data):
+                trimmed.append({"name": name, "includedBytes": len(prefix)})
+        if trimmed:
+            manifest["truncatedCustomerLogs"] = trimmed
         return _zip_entries(
             [
                 ("README.txt", readme.encode()),
                 ("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode()),
                 *((name, data[-keep:]) for name, data in logs),
                 *((f"screenshots/{index}.jpg", shot) for index, shot in enumerate(shots, 1)),
-                *attached_logs,
+                *customer_entries,
             ]
         )
 
     keep = 250_000
-    blob = pack(keep)
-    while len(blob) > SUPPORT_BUNDLE_MAX_BYTES and keep >= 4_000:
+    customer_limit = _CUSTOMER_LOG_MAX_BYTES
+    blob = pack(keep, customer_limit)
+    while len(blob) > SUPPORT_BUNDLE_MAX_BYTES and logs and keep >= 4_000:
         keep //= 2
         manifest["logTailBytes"] = keep
-        blob = pack(keep)
+        blob = pack(keep, customer_limit)
+    while len(blob) > SUPPORT_BUNDLE_MAX_BYTES and attached_logs and customer_limit:
+        customer_limit //= 2
+        blob = pack(keep, customer_limit)
+    if len(blob) > SUPPORT_BUNDLE_MAX_BYTES:
+        raise RuntimeError("诊断包超过工单接收上限")
     return blob
 
 
