@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
 from app.application.facades.inventory_facade import InventoryService
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -43,24 +45,37 @@ class InventoryAppService:
         return self._facade.get_inventory_alert()
 
     def get_combined_alert(self, threshold: float | None = None) -> dict:
-        inv_result = self.get_inventory_alert()
-        inv_items = inv_result.get("data") or inv_result.get("alerts") or []
-        mat_items: list = []
+        try:
+            inventory = self.get_inventory_alert()
+        except (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS):
+            inventory = {}
         try:
             from app.application import get_material_application_service
 
-            mat_result = get_material_application_service().get_low_stock_materials(
-                threshold=threshold
-            )
-            mat_items = mat_result.get("data") or []
-        except RECOVERABLE_ERRORS:
-            pass
-        return {
-            "success": True,
-            "inventory_alerts": inv_items,
-            "material_low_stock": mat_items,
-            "total_alerts": len(inv_items) + len(mat_items),
-        }
+            materials = get_material_application_service().get_low_stock_materials(threshold=threshold)
+        except (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS):
+            materials = {}
+
+        alerts: dict[str, list] = {}
+        unavailable = []
+        for name, result in (("inventory_alerts", inventory), ("material_low_stock", materials)):
+            if isinstance(result, dict) and result.get("success") is True:
+                rows = result.get("data")
+                if rows is None and name == "inventory_alerts":
+                    rows = result.get("alerts")
+                if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+                    alerts[name] = rows
+                    continue
+            alerts[name] = []
+            unavailable.append(name)
+
+        known_count = sum(len(rows) for rows in alerts.values())
+        if unavailable:
+            return {
+                "success": False, **alerts, "unavailable_sources": unavailable,
+                "known_alert_count": known_count, "total_alerts": None,
+            }
+        return {"success": True, **alerts, "total_alerts": known_count}
 
     def get_storage_locations(self, **kwargs: Any) -> dict:
         return self._facade.get_storage_locations(**kwargs)

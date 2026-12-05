@@ -236,6 +236,8 @@ jobs:
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
           tests/test_application/test_task_complexity_runtime.py
+          tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
+          tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
