@@ -735,7 +735,7 @@ class AgentTaskDispatcher:
                 continue
             if now < item.next_heartbeat_at:
                 continue
-            delay = self._heartbeat_seconds
+            next_heartbeat_at = time.monotonic() + self._heartbeat_seconds
             try:
                 self._execution_repo.heartbeat(
                     run_id,
@@ -746,11 +746,11 @@ class AgentTaskDispatcher:
             except _HEARTBEAT_ERRORS:
                 # Retry the same fenced claim before the normal interval. A
                 # failed renewal must not suppress heartbeats for its peers.
-                delay = min(1.0, self._heartbeat_seconds / 2)
+                next_heartbeat_at = time.monotonic() + min(1.0, self._heartbeat_seconds / 2)
                 logger.warning("worker heartbeat unavailable for %s", run_id, exc_info=True)
             with self._active_lock:
                 if self._active.get(run_id) is item:
-                    item.next_heartbeat_at = time.monotonic() + delay
+                    item.next_heartbeat_at = next_heartbeat_at
 
     def _execute_claim(self, execution: AgentTaskExecution, owner_id: str) -> None:
         from contextlib import nullcontext

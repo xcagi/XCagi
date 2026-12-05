@@ -1479,12 +1479,17 @@ def test_worker_heartbeat_fault_isolated_to_original_claim(
     attempts = []
 
     def heartbeat(run_id, owner_id, **kwargs):
+        nonlocal elapsed
         attempts.append(run_id)
         if run_id == failed.run_id and attempts.count(run_id) == 1:
             if replace_expired:
                 raise SQLAlchemyTimeoutError("injected pool timeout")
             raise OSError("injected connection loss")
-        return renew(run_id, owner_id, **kwargs)
+        result = renew(run_id, owner_id, **kwargs)
+        if run_id == failed.run_id and not replace_expired and attempts.count(run_id) == 2:
+            # The SQL deadline is anchored before I/O. Delay delivery of its ACK.
+            elapsed += 2.5
+        return result
 
     monkeypatch.setattr(queue, "heartbeat", heartbeat)
     try:
@@ -1522,6 +1527,9 @@ def test_worker_heartbeat_fault_isolated_to_original_claim(
                 first.lease_owner,
                 first.execution_count,
             )
+            # A slow ACK must leave the next attempt due before the SQL lease expires.
+            dispatcher._prune_and_heartbeat()
+            assert queue.get(failed.run_id).lease_expires_at > current.lease_expires_at
     finally:
         release.set()
         dispatcher.stop(timeout=5)
