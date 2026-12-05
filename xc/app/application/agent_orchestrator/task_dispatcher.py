@@ -150,6 +150,7 @@ class AgentTaskDispatcher:
         self._feedback_started_at = 0.0
         self._feedback_completed_at = 0.0
         self._recovery_learning_cursor: dict[str, str] = {}
+        self._billing_refund_cursor: dict[str, str] = {}
 
     @property
     def instance_id(self) -> str:
@@ -395,6 +396,12 @@ class AgentTaskDispatcher:
                 "app.application.agent_orchestrator.recovery_learning",
                 "reconcile_recovery_learning",
                 self._recovery_learning_cursor,
+            ),
+            (
+                "billing_refund",
+                "app.application.agent_orchestrator.run_usage",
+                "reconcile_pending_tool_refunds",
+                self._billing_refund_cursor,
             ),
             (
                 "outcome",
@@ -834,13 +841,12 @@ class AgentTaskDispatcher:
         except WorkerLeaseLost:
             error_code = "worker_lease_lost"
             logger.info("worker stopped after lease loss for run %s", execution.run_id)
-        except TimeoutError:
-            error_code = "timeout"
-            logger.exception("agent task worker timed out for run %s", execution.run_id)
-        except BOUNDARY_ERRORS:  # The worker has no request boundary to settle unexpected faults.
+        except BOUNDARY_ERRORS:  # Includes timeout; settle the original run before the queue.
             logger.exception("agent task worker failed for run %s", execution.run_id)
             error_code = "needs_verification" if xiaox_run else "worker_execution_failed"
-            if not xiaox_run:
+            if xiaox_run:
+                state = "unknown"
+            else:
                 try:
                     lifecycle = self._execution_repo.lifecycle(execution.run_id)
                     failed_run = self._orchestrator_factory(repository).fail_dispatched_run(

@@ -589,6 +589,9 @@ class StepExecution:
                     "message": run.error or "AI tool billing failed",
                     "tool_id": step.tool_id,
                     "action": step.action,
+                    "execution_status": "not_started",
+                    "execution": {"outcome": "not_executed", "committed": False, "effect": "none"},
+                    **({"retryable": False} if run.metadata.get("non_retryable") else {}),
                 }
             else:
                 from app.application.agent_orchestrator.elt_checkpoint_recovery import (
