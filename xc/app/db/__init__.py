@@ -2,6 +2,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from importlib import import_module
 from pathlib import Path
 from typing import cast
@@ -39,6 +40,30 @@ def _get_test_db_manager():
         return None
 
 
+def _enable_desktop_wal(cursor: sqlite3.Cursor) -> None:
+    # A journal-mode upgrade can report SQLITE_BUSY immediately, even when
+    # sqlite3.connect(timeout=...) would wait for an ordinary write lock.
+    budget_ms = cursor.execute("PRAGMA busy_timeout").fetchone()[0]
+    deadline = time.monotonic() + budget_ms / 1000
+    while True:
+        try:
+            mode = cursor.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if mode == "wal":
+                return
+            if mode == "memory" and not cursor.execute("PRAGMA database_list").fetchone()[2]:
+                return
+            raise sqlite3.OperationalError(f"desktop database did not enter WAL mode: {mode}")
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            remaining = deadline - time.monotonic()
+            if code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED} or remaining <= 0:
+                raise
+            time.sleep(min(0.05, remaining))
+            # A second SQLite-internal wait must not start a fresh timeout.
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            cursor.execute(f"PRAGMA busy_timeout={remaining_ms}")
+
+
 @event.listens_for(Engine, "connect")
 def set_sqlite_pragma(dbapi_connection, connection_record):
     """SQLite 连接级 PRAGMA 配置。
@@ -55,7 +80,7 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     try:
         if _sqlite_desktop_mode():
-            cursor.execute("PRAGMA journal_mode=WAL")
+            _enable_desktop_wal(cursor)
             cursor.execute("PRAGMA synchronous=FULL")
             cursor.execute("PRAGMA wal_autocheckpoint=1000")
             cursor.execute("PRAGMA busy_timeout=45000")

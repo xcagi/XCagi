@@ -7,15 +7,19 @@ Both DDL checkfirst and the read-before-insert RBAC seed must be serialized.
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
 import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 
 import pytest
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -29,11 +33,13 @@ import sys
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
+from app.db import _create_engine_for_url
 from app.db.init_db import ensure_sqlite_auth_bootstrap, ensure_sqlite_rbac_bootstrap
 
-engine = create_engine(
-    sys.argv[1], connect_args={"timeout": 15}, poolclass=NullPool
-)
+if sys.argv[2] == "1":
+    engine = _create_engine_for_url(sys.argv[1])
+else:
+    engine = create_engine(sys.argv[1], connect_args={"timeout": 15}, poolclass=NullPool)
 print("READY", flush=True)
 if sys.stdin.readline().strip() != "GO":
     raise RuntimeError("bootstrap worker was not released")
@@ -58,12 +64,16 @@ def _assert_default_graph(session: Session) -> None:
     assert all("model_payment.refund" not in grants for grants in actual.values())
 
 
-def test_concurrent_sqlite_bootstrap_seeds_one_consistent_permission_graph(tmp_path: Path):
+@pytest.mark.parametrize("desktop_mode", ["0", "1"])
+def test_concurrent_sqlite_bootstrap_seeds_one_consistent_permission_graph(
+    tmp_path: Path, desktop_mode: str
+):
     url = f"sqlite+pysqlite:///{tmp_path / 'concurrent.sqlite3'}"
     root = Path(__file__).resolve().parents[2]
     env = {
         **os.environ,
         "DATABASE_URL": url,
+        "XCAGI_DESKTOP_MODE": desktop_mode,
         "ADMIN_USERNAME": "sqlite-bootstrap-test",
         "ADMIN_PASSWORD": "test-only-bootstrap-password",
     }
@@ -72,7 +82,7 @@ def test_concurrent_sqlite_bootstrap_seeds_one_consistent_permission_graph(tmp_p
         for _ in range(4):
             processes.append(
                 subprocess.Popen(
-                    [sys.executable, "-c", _WORKER, url],
+                    [sys.executable, "-c", _WORKER, url, desktop_mode],
                     cwd=root,
                     env=env,
                     stdin=subprocess.PIPE,
@@ -176,5 +186,65 @@ def test_rbac_seed_waits_for_external_writer_without_expanding_grants(tmp_path: 
             future.result(timeout=30)
         with Session(engine) as session:
             _assert_default_graph(session)
+    finally:
+        engine.dispose()
+
+
+
+def test_desktop_first_connect_waits_for_original_writer(tmp_path, monkeypatch):
+    from app.db import _create_engine_for_url
+
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    file = tmp_path / "stock.db"
+    engine = _create_engine_for_url(f"sqlite:///{file}")
+    attempted = Event()
+    event.listen(engine, "do_connect", lambda *_: attempted.set())
+
+    def read_stock():
+        with engine.connect() as reader:
+            return (
+                reader.exec_driver_sql("SELECT qty FROM stock").scalars().all(),
+                reader.exec_driver_sql("PRAGMA journal_mode").scalar_one(),
+            )
+
+    try:
+        with closing(sqlite3.connect(file)) as owner, ThreadPoolExecutor(max_workers=1) as pool:
+            owner.execute("CREATE TABLE stock(qty INTEGER)")
+            owner.execute("INSERT INTO stock VALUES (1)")
+            owner.commit()
+            owner.execute("BEGIN IMMEDIATE")
+            owner.execute("INSERT INTO stock VALUES (2)")
+            try:
+                pending = pool.submit(read_stock)
+                assert attempted.wait(5)
+                with pytest.raises(TimeoutError):
+                    pending.result(timeout=0.15)
+            finally:
+                owner.rollback()
+            assert pending.result(timeout=5) == ([1], "wal")
+            owner.execute("BEGIN IMMEDIATE")
+            try:
+                engine.dispose()  # require another physical reader while already in WAL
+                assert pool.submit(read_stock).result(timeout=5) == ([1], "wal")
+            finally:
+                owner.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_desktop_journal_lock_respects_connection_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    file = tmp_path / "busy.db"
+    engine = create_engine(f"sqlite:///{file}", connect_args={"timeout": 0.15})
+    try:
+        with closing(sqlite3.connect(file)) as writer:
+            writer.execute("CREATE TABLE stock(qty INTEGER)")
+            writer.execute("BEGIN IMMEDIATE")
+            start = time.monotonic()
+            with pytest.raises(OperationalError) as failure, engine.connect():
+                pass
+            assert 0.10 <= time.monotonic() - start < 4
+            code = failure.value.orig.sqlite_errorcode & 0xFF
+            assert code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
     finally:
         engine.dispose()
