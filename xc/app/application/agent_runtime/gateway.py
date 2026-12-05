@@ -38,6 +38,7 @@ from app.application.agent_runtime.instructions import (
 )
 from app.application.agent_runtime.instructions import goal_instructions as _goal_instructions
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
+from app.application.agent_task_context import publish_admitted_chat_run
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
 )
@@ -242,6 +243,7 @@ def _insert_parent(
 def _duplicate_result(
     run: AgentRun, request: dict[str, Any], repository: SQLAlchemyAgentRunRepository
 ) -> dict[str, Any]:
+    publish_admitted_chat_run(run.run_id, str(request.get("turn_id") or ""))
     if request.get("state") == "queued":
         from app.infrastructure.xiaox.queued_runtime import recover_interrupted_queue_request
 
@@ -692,6 +694,8 @@ async def run_runtime_task_async(
             raise XiaoxBindingError("request_conflict", "同一请求标识已绑定不同任务内容")
         if request is not None and not admitted:
             return _duplicate_result(parent, request, repository)
+        if not is_resume and admitted:
+            publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
         if start_paused:
             return dict(public_runtime_result(parent.final_output["xiaox_result"]))
         if start_queued and not is_resume:
@@ -749,6 +753,7 @@ async def run_runtime_task_async(
 
                 queued = enqueue_resume(store, parent, claim)
                 admitted = True
+                publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
                 notify_agent_task_dispatcher()
                 return dict(public_runtime_result(queued.final_output["xiaox_result"]))
             claimed = store.update(resolved_id, claim)
@@ -756,16 +761,15 @@ async def run_runtime_task_async(
                 return _duplicate_result(
                     claimed.run, claimed.run.metadata["runtime_requests"][request_key], repository
                 )
+            publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
         from fastapi import FastAPI
 
-        from app.application.planner_compat.runtime import publish_admitted_chat_run
         from app.infrastructure.xiaox import XiaoxTransportConfig
         from app.infrastructure.xiaox.mcp_server import MCP_PATH
         from app.infrastructure.xiaox.mcp_server import router as mcp_router
         from app.infrastructure.xiaox.model_gateway import MODEL_PATH
         from app.infrastructure.xiaox.model_gateway import router as model_router
 
-        publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         app.state.xiaox_binding_store = store
         app.state.xiaox_run_id = resolved_id

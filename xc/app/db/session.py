@@ -12,9 +12,8 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
-_query_cache = ThreadSafeLRUCache(max_size=128, ttl_seconds=300.0)
-_CACHE_MAX_SIZE = 128
 _CACHE_TTL_SECONDS = 300
+_query_cache = ThreadSafeLRUCache(max_size=128, ttl_seconds=_CACHE_TTL_SECONDS)
 
 
 def _make_cache_key(query_func_name: str, *args, **kwargs) -> str:
@@ -42,17 +41,16 @@ def _redis_cache_backend():
 def get_cached_query(cache_key: str):
     redis_cache = _redis_cache_backend()
     if redis_cache is not None:
-        val = redis_cache.get(f"query:{cache_key}")
-        if val is not None:
-            return val
+        return redis_cache.get(f"query:{cache_key}", use_local=False)
     return _query_cache.get(cache_key)
 
 
 def set_cached_query(cache_key: str, value, ttl: int = _CACHE_TTL_SECONDS):
-    _query_cache.set(cache_key, value)
+    ttl = ttl if ttl > 0 else _CACHE_TTL_SECONDS
+    _query_cache.set(cache_key, value, ttl=ttl)
     redis_cache = _redis_cache_backend()
     if redis_cache is not None:
-        redis_cache.set(f"query:{cache_key}", value, ttl=ttl)
+        redis_cache.set(f"query:{cache_key}", value, ttl=ttl, use_local=False)
 
 
 def clear_query_cache():

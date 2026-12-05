@@ -111,7 +111,7 @@ domains:
       - xc/config/industry_presets.json
       - xc/config/industry_baseline.json
       - xc/config/industry_mod_aliases.json
-      - xc/app/application/account_tier_derivation.py
+      - xc/app/domain/app_pure/account_tier_derivation.py
       - xc/frontend/src/api/auth.ts
       - xc/frontend/src/api/modelPayment.ts
       - xc/frontend/src/views/RegisterView.vue

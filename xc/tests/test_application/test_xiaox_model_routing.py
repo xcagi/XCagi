@@ -280,15 +280,13 @@ def test_explicit_disable_stops_new_discovery_but_keeps_frozen_recovery(account,
 
 def test_explicit_model_preference_is_not_replaced_by_automatic_routing(account, monkeypatch):
     _, alternate, discovery = qualified_routes(account, monkeypatch)
-    monkeypatch.setattr(
-        configuration,
-        "enterprise_model_for_actor",
-        lambda _owner: ("litellm", "large-qualified", "platform"),
-    )
+    lookup = Mock(return_value=("litellm", "large-qualified", "platform"))
+    monkeypatch.setattr(configuration, "enterprise_model_for_actor", lookup)
     discovery.side_effect = AssertionError("Explicit model choice is exact")
     selected = configuration.get_account_runtime_settings(
         "41", task_routing=True, routing_request=RoutingRequest("你好")
     )
+    lookup.assert_called_once_with("41")
     assert selected.route.identity == alternate.route.identity
     assert selected.authorized_fallbacks == ()
     assert len(account.attempts) == 2

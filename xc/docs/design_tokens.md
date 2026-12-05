@@ -14,10 +14,10 @@ node xc/scripts/design/generate-design-tokens.mjs
 node xc/scripts/design/generate-design-tokens.mjs --check
 ```
 
-JSON 与三个生成文件必须同次提交，禁止手改生成物。漂移门禁校验所有生成输出、桌面兼容别名、Market 主题变量、全局主题颜色的登记与消费。Flutter 组件契约及 Market 系统主题测试需要各自运行测试套件。
+本仓校验桌面 CSS、Flutter Dart、桌面兼容别名与样式。变更 JSON 时一并更新两个生成文件。独立的 MODstore 工程在运行生成器和对比度检查时将环境变量 `XCAGI_MARKET_SRC` 指向其 `market/src`，同一入口随之生成或校验 Market CSS、主题变量、组件状态与对比度。设置的路径缺失会使检查失败。Flutter 组件和 Market 系统主题另有各自的测试套件。
 
 当前迁移覆盖全局主题变量和上述组件契约；其他页面及 scoped 组件的局部硬编码、完整平台字体/阴影/透明度/组件状态收敛、普通桌面深色主题、视觉对比度与真机仍需逐步迁移和验收。不要将生成通过当作视觉或构建通过。
 
 ### Element Plus 通用状态变量映射
 
-两端 Element Plus 均使用既有兼容语义 Token 映射成功/警告/危险状态、表单文本/填充色、禁用态和主色交互梯度；基础组件继续复用框架实现。生成器 `--check` 强制核对桌面和 Market 的状态色与主题映射，不允许组件状态散落第二套品牌变量。
+两端 Element Plus 均使用既有兼容语义 Token 映射成功/警告/危险状态、表单文本/填充色、禁用态和主色交互梯度；基础组件继续复用框架实现。生成器 `--check` 核对本仓桌面及显式提供的 Market 状态色与主题映射，不允许组件状态散落第二套品牌变量。

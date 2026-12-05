@@ -12,9 +12,6 @@ from app.infrastructure.rag.dataset_vector_index_utils import (
     _chunk_row_id as _chunk_row_id,
 )
 from app.infrastructure.rag.dataset_vector_index_utils import (
-    _cosine as _cosine,
-)
-from app.infrastructure.rag.dataset_vector_index_utils import (
     _embedding_from_metadata as _embedding_from_metadata,
 )
 from app.infrastructure.rag.dataset_vector_index_utils import (

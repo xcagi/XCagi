@@ -6,9 +6,10 @@ import logging
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, SupportsFloat, cast
+from typing import TYPE_CHECKING, Any, Protocol, SupportsFloat
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +221,7 @@ class HybridRetriever:
         elif self._mode in {"hybrid", "vector"} and self._embedder is not None and self._embeddings:
             try:
                 q_vec = self._embedder(query)
-                sims = [self._cosine(q_vec, e) for e in self._embeddings]
+                sims = [cosine_similarity(q_vec, e) for e in self._embeddings]
                 vector_ranked = sorted(
                     (i for i in range(len(self._chunks)) if sims[i] > floor),
                     key=lambda i: sims[i],
@@ -275,14 +276,3 @@ class HybridRetriever:
             chunk.char_end,
             chunk.text,
         )
-
-    @staticmethod
-    def _cosine(a: list[float], b: list[float]) -> float:
-        if not a or not b or len(a) != len(b):
-            return 0.0
-        dot = sum(x * y for x, y in zip(a, b))
-        na = sum(x * x for x in a) ** 0.5
-        nb = sum(x * x for x in b) ** 0.5
-        if na == 0 or nb == 0:
-            return 0.0
-        return cast("float", dot / (na * nb))

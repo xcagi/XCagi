@@ -166,7 +166,7 @@ def test_business_success_requires_verified_completed_receipt(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("admitted", [False, True])
 async def test_json_timeout_returns_only_original_admitted_run(admitted):
-    from app.application.planner_compat import runtime
+    from app.application.agent_task_context import publish_admitted_chat_run
 
     admission, paths = _components(Mock())
     calls = []
@@ -174,7 +174,7 @@ async def test_json_timeout_returns_only_original_admitted_run(admitted):
     def worker():
         calls.append("started")
         if admitted:
-            runtime.publish_admitted_chat_run("original-run", "test-turn")
+            publish_admitted_chat_run("original-run", "test-turn")
 
     async def mainline(*_args, **_kwargs):
         await asyncio.to_thread(worker)

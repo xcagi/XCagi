@@ -14,6 +14,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
     plan_navigation_entries,
 )
+from app.domain.task_lifecycle.goal_review_models import unique_goal_json
 
 
 class NavigationStep(BaseModel):
@@ -222,12 +223,8 @@ def verify_plan_capabilities(
 
 def render_action_plan(binding: Any, output: str) -> PlanVerdict:
     """Produce the only displayed steps, using validated identities and parameters."""
-    from app.application.agent_runtime.goal_verifier import (
-        _unique_json_object,
-    )
-
     try:
-        decoded = json.loads(output, object_pairs_hook=_unique_json_object)
+        decoded = json.loads(output, object_pairs_hook=unique_goal_json)
         json.dumps(decoded, allow_nan=False)
         plan = PlanDelivery.model_validate(decoded).plan
     except (ValueError, ValidationError):

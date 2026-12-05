@@ -11,7 +11,6 @@ on:
       product_version:
         description: Visible product version
         required: true
-        default: "1.0.0.3"
         type: string
 
 permissions:
@@ -19,6 +18,7 @@ permissions:
 
 jobs:
   readback:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:

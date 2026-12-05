@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.domain.neuro.subconscious.local_embedder import LocalEmbedder, get_local_embedder
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -49,17 +49,6 @@ class KBSearchResult:
     entry: KBEntry
     score: float  # 余弦相似度 0~1
 
-
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    """计算余弦相似度。"""
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b, strict=False))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return dot / (norm_a * norm_b)
 
 
 def _extract_search_text(raw: dict[str, Any]) -> str:
@@ -181,7 +170,7 @@ class KBRetriever:
         for entry in self._entries:
             if kind and entry.kind != kind:
                 continue
-            score = _cosine_similarity(query_vec, entry.embedding)
+            score = cosine_similarity(query_vec, entry.embedding)
             scored.append(KBSearchResult(entry=entry, score=score))
 
         scored.sort(key=lambda r: r.score, reverse=True)

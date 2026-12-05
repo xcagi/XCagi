@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
 import time
+from collections.abc import Iterable
 from typing import Any, cast
 
 import numpy as np
@@ -12,7 +12,31 @@ from app.domain.excel.ports import VectorStorePort
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
 
-logger = logging.getLogger(__name__)
+
+def rank_sqlite_vector_rows(
+    rows: Iterable[sqlite3.Row | tuple[Any, ...]], query_vector: list[float], top_k: int
+) -> list[dict[str, Any]]:
+    """Rank the selected chunk_id, content, embedding and metadata rows."""
+    query = np.array(query_vector, dtype=np.float32)
+    query_norm = np.linalg.norm(query)
+    scored = []
+    for chunk_id, content, embedding, metadata in rows:
+        try:
+            vector = np.array(json.loads(embedding), dtype=np.float32)
+            denominator = float(query_norm * np.linalg.norm(vector))
+            score = float(np.dot(query, vector) / denominator) if denominator else 0.0
+            scored.append(
+                {
+                    "chunk_id": chunk_id,
+                    "content": content,
+                    "metadata": json.loads(metadata or "{}"),
+                    "score": score,
+                }
+            )
+        except RECOVERABLE_ERRORS:
+            continue
+    scored.sort(key=lambda row: row["score"], reverse=True)
+    return scored[: max(top_k, 1)]
 
 
 class SQLiteVectorStore(VectorStorePort):
@@ -113,12 +137,6 @@ class SQLiteVectorStore(VectorStorePort):
             conn.commit()
         return len(chunks)
 
-    def _cosine_similarity(self, a: np.ndarray, b: np.ndarray) -> float:
-        denominator = float(np.linalg.norm(a) * np.linalg.norm(b))
-        if denominator == 0.0:
-            return 0.0
-        return float(np.dot(a, b) / denominator)
-
     def query(
         self,
         index_id: str,
@@ -127,8 +145,6 @@ class SQLiteVectorStore(VectorStorePort):
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         del filters  # 预留接口，当前轻量实现不做 DB 侧过滤
-        query_arr = np.array(query_vector, dtype=np.float32)
-        rows: list[sqlite3.Row] = []
         with self._get_conn() as conn:
             result = conn.execute(
                 "SELECT chunk_id, content, embedding, metadata FROM excel_vector_chunks WHERE index_id = ?",
@@ -136,24 +152,7 @@ class SQLiteVectorStore(VectorStorePort):
             )
             rows = result.fetchall()
 
-        scored: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                emb = np.array(json.loads(row["embedding"]), dtype=np.float32)
-                score = self._cosine_similarity(query_arr, emb)
-                scored.append(
-                    {
-                        "chunk_id": row["chunk_id"],
-                        "content": row["content"],
-                        "metadata": json.loads(row["metadata"] or "{}"),
-                        "score": score,
-                    }
-                )
-            except RECOVERABLE_ERRORS:
-                continue
-
-        scored.sort(key=lambda item: item["score"], reverse=True)
-        return scored[: max(top_k, 1)]
+        return rank_sqlite_vector_rows(rows, query_vector, top_k)
 
     def list_indexes(self) -> list[dict[str, Any]]:
         with self._get_conn() as conn:

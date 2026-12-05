@@ -25,7 +25,7 @@ from app.application.autonomy.approval_resume import (
     request_action,
     resume_action,
 )
-from app.application.autonomy.audit_log import (
+from app.domain.autonomy.audit_log import (
     append_autonomy_audit,
     autonomy_daily_digest_html,
     list_autonomy_audit,

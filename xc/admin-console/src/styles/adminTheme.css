@@ -1,4 +1,4 @@
-@import '../../../../docs/xcagi-dashboard/admin-tokens.css';
+@import './admin-tokens.css';
 @import './adminMotion.css';
 /* Shared /admin visual tokens. Component styles retain semantic colors and layout. */
 #app .page-content > .page-header {

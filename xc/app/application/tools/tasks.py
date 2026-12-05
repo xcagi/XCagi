@@ -6,7 +6,7 @@ from typing import Any
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
-from app.application.agent_orchestrator.task_execution_models import _task_id_of
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
@@ -52,7 +52,7 @@ def _task_row(task: Any, orchestrator: AgentOrchestrator, executions: dict, prin
         active
         if active is not None
         and run_owned_by(active, principal)
-        and _task_id_of(active) == task.task_id
+        and task_id_of_run(active) == task.task_id
         else None
     )
     row["run_id"] = active.run_id if active is not None else ""

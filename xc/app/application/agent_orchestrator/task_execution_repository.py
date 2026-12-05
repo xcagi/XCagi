@@ -16,6 +16,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import (
     AgentTaskExecution,
     ExecutionState,
@@ -23,7 +24,6 @@ from app.application.agent_orchestrator.task_execution_models import (
     _approval_timeout_run,
     _deadline,
     _same_execution_run,
-    _task_id_of,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
@@ -85,7 +85,7 @@ class InMemoryTaskExecutionRepository:
             if row is None:
                 row = AgentTaskExecution(
                     run_id=run.run_id,
-                    task_id=_task_id_of(run),
+                    task_id=task_id_of_run(run),
                     user_id=run.user_id,
                     tenant_id=tenant_id_of_run(run),
                     created_at=now,

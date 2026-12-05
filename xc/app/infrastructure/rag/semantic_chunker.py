@@ -10,9 +10,10 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class SemanticChunker:
         breakpoints: list[int] = [0]
         sentences[0]["char_start"]
         for i in range(1, len(sentences)):
-            sim = self._cosine(embeddings[i - 1], embeddings[i])
+            sim = cosine_similarity(embeddings[i - 1], embeddings[i])
             if sim < thr:
                 breakpoints.append(sentences[i]["char_start"])
         breakpoints.append(len(text))
@@ -170,17 +171,6 @@ class SemanticChunker:
         if not sentences:
             sentences.append({"text": text, "char_start": 0})
         return sentences
-
-    @staticmethod
-    def _cosine(a: list[float], b: list[float]) -> float:
-        if not a or not b or len(a) != len(b):
-            return 0.0
-        dot = sum(x * y for x, y in zip(a, b))
-        na = sum(x * x for x in a) ** 0.5
-        nb = sum(x * x for x in b) ** 0.5
-        if na == 0 or nb == 0:
-            return 0.0
-        return cast("float", dot / (na * nb))
 
     def _merge_chunks(self, chunks: list[Chunk], text: str) -> list[Chunk]:
         """过小合并 + 过大切分。"""

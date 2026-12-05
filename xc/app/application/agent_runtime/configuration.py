@@ -568,8 +568,8 @@ def _account_runtime_inputs(
     previous: dict[str, Any] | None = None,
     *,
     selected_candidate: tuple[str, str] | None = None,
-) -> tuple[RuntimeSettings, str, PreparedChatRoute]:
-    """Resolve the authoritative account route without writing local state."""
+) -> tuple[RuntimeSettings, str, PreparedChatRoute, bool]:
+    """Read account settings and whether the enterprise pinned this exact route."""
     connection = _account_connection(owner)
     validate_demo_destination(connection)
     preference = None if previous or selected_candidate else enterprise_model_for_actor(owner)
@@ -634,7 +634,7 @@ def _account_runtime_inputs(
         qualification_file=evidence_root / "qualification.json",
         turn_timeout_seconds=_turn_timeout_seconds(),
     )
-    return settings, scope, prepared
+    return settings, scope, prepared, preference is not None
 
 
 def get_account_runtime_settings(
@@ -648,8 +648,8 @@ def get_account_runtime_settings(
     routing_scope: RoutingScope | None = None,
 ) -> RuntimeSettings:
     """Called only after the gateway verifies the actor and any existing task owner."""
-    settings, scope, prepared = _account_runtime_inputs(owner, previous)
-    if task_routing:
+    settings, scope, prepared, pinned = _account_runtime_inputs(owner, previous)
+    if task_routing and not pinned:
         from app.application.agent_runtime.model_feedback import account_task_routes
 
         selected = account_task_routes(
@@ -859,5 +859,5 @@ def runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
 
 
 def get_account_runtime_status(owner: str) -> dict[str, Any]:
-    settings, _scope, _prepared = _account_runtime_inputs(owner)
+    settings, _, _, _ = _account_runtime_inputs(owner)
     return runtime_qualification_status(settings)

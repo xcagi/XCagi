@@ -7,11 +7,11 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-import numpy as np
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from app.domain.excel.ports import VectorStorePort
+from app.infrastructure.persistence.sqlite_vector_store import rank_sqlite_vector_rows
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
 from app.utils.path_io.path_utils import get_app_data_dir
@@ -492,13 +492,6 @@ class SQLiteUserMemoryVectorStore(VectorStorePort):
             conn.commit()
         return written
 
-    @staticmethod
-    def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-        denominator = float(np.linalg.norm(a) * np.linalg.norm(b))
-        if denominator == 0.0:
-            return 0.0
-        return float(np.dot(a, b) / denominator)
-
     def query(
         self,
         index_id: str,
@@ -520,7 +513,6 @@ class SQLiteUserMemoryVectorStore(VectorStorePort):
         if query_filter.get("governed_only"):
             where += " AND json_extract(metadata, '$.source_owner_id') = ? AND json_extract(metadata, '$.source_memory_id') IS NOT NULL"
             parameters.append(index_id)
-        query_arr = np.array(query_vector, dtype=np.float32)
         with self._get_conn() as conn:
             rows = conn.execute(
                 "SELECT chunk_id, content, embedding, metadata FROM user_memory_vector_chunks WHERE "
@@ -528,24 +520,7 @@ class SQLiteUserMemoryVectorStore(VectorStorePort):
                 parameters,
             ).fetchall()
 
-        scored: list[dict[str, Any]] = []
-        for chunk_id, content, embedding_text, metadata_text in rows:
-            try:
-                emb = np.array(json.loads(embedding_text), dtype=np.float32)
-                score = self._cosine_similarity(query_arr, emb)
-                scored.append(
-                    {
-                        "chunk_id": chunk_id,
-                        "content": content,
-                        "metadata": json.loads(metadata_text or "{}"),
-                        "score": score,
-                    }
-                )
-            except RECOVERABLE_ERRORS:
-                continue
-
-        scored.sort(key=lambda item: item["score"], reverse=True)
-        return scored[: max(int(top_k), 1)]
+        return rank_sqlite_vector_rows(rows, query_vector, int(top_k))
 
     def semantic_snapshot(
         self, index_id: str, fingerprint: str, cutoff: float, governed_only: bool, limit: int

@@ -30,16 +30,6 @@ class TestSemanticChunker:
         assert len(chunks) == 1
         assert chunks[0].text == "只有一句。"
 
-    def test_cosine_identical(self):
-        chunker = SemanticChunker()
-        sim = chunker._cosine([1.0, 0.0], [1.0, 0.0])
-        assert abs(sim - 1.0) < 0.001
-
-    def test_cosine_orthogonal(self):
-        chunker = SemanticChunker()
-        sim = chunker._cosine([1.0, 0.0], [0.0, 1.0])
-        assert abs(sim) < 0.001
-
     def test_semantic_split_with_embedder(self):
         def embed(text: str) -> list[float]:
             if "A" in text:
@@ -53,4 +43,4 @@ class TestSemanticChunker:
         )
         text = "A。B。C。"
         chunks = chunker.split_by_semantic(text)
-        assert len(chunks) >= 1
+        assert [chunk.text for chunk in chunks] == ["A。B。", "C。"]

@@ -476,7 +476,7 @@ def _closed_execution(
     *,
     no_effect: bool = False,
 ) -> Any:
-    from app.application.agent_orchestrator.task_execution_models import _task_id_of
+    from app.application.agent_orchestrator.task_context import task_id_of_run
     from app.application.agent_orchestrator.task_models import tenant_id_of_run
     from app.db.models.agent import AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import SessionBook
@@ -494,7 +494,7 @@ def _closed_execution(
             reject()
     elif (
         (execution.task_id, execution.user_id, execution.tenant_id)
-        != (_task_id_of(owner), owner.user_id, tenant_id_of_run(owner))
+        != (task_id_of_run(owner), owner.user_id, tenant_id_of_run(owner))
         or (
             execution.state not in states
             and not (
@@ -651,7 +651,7 @@ def _validate_settled_child_receipts(
 
 def validate_failed_retry_update(db: Any, run: AgentRun, previous: AgentRun) -> None:
     """Prove one closed Xiaox failure can resume, under the original SQL run fence."""
-    from app.application.agent_orchestrator.task_execution_models import _task_id_of
+    from app.application.agent_orchestrator.task_context import task_id_of_run
     from app.db.models.agent import AgentTaskCommandRecord
     from app.domain.task_lifecycle.adapters import LegacyTransitionError
 
@@ -715,7 +715,7 @@ def validate_failed_retry_update(db: Any, run: AgentRun, previous: AgentRun) -> 
         or not isinstance(control, dict)
         or command.action != "resume"
         or command.status != "requested"
-        or command.task_id != _task_id_of(previous)
+        or command.task_id != task_id_of_run(previous)
         or command.requested_by != previous.user_id
         or control.get("command_id") != command.command_id
         or control.get("requested_by") != command.requested_by

@@ -1,5 +1,5 @@
 import { defineConfig, loadEnv } from 'vite'
-import { materializeMediaAssets } from '../../scripts/dev/materialize_media_assets.mjs'
+import { materializeMediaAssets } from '../scripts/dev/materialize_media_assets.mjs'
 import path from 'path'
 import { buildDevProxy } from './vite/devProxy.js'
 import { createBuildOptions, resolveViteGitSha } from './vite/build.js'

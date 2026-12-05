@@ -443,12 +443,20 @@ def test_detailed_setup_failure_retains_original_chat_task(setup_gateway, monkey
 
 
 def test_staging_persists_paused_parent_without_grant_server_or_execution(setup_gateway):
+    from app.application.agent_task_context import observed_chat_run
     from app.infrastructure.xiaox.binding import XiaoxBindingStore, prepare_xiaox_resume
 
     state = setup_gateway
     options = {"start_paused": True, "completion_mode": "auto"}
-    staged = asyncio.run(state.invoke(**options))
-    duplicate = asyncio.run(state.invoke(**options))
+    receipt = {"turn_id": state.context["turn_id"]}
+    token = observed_chat_run.set(receipt)
+    try:
+        staged = asyncio.run(state.invoke(**options))
+        assert receipt.pop("run_id") == staged["run_id"]
+        duplicate = asyncio.run(state.invoke(**options))
+        assert receipt["run_id"] == staged["run_id"]
+    finally:
+        observed_chat_run.reset(token)
     assert staged["execution_state"] == "paused" and staged["resume_required"] is True
     assert duplicate["deduplicated"] is True and duplicate["run_id"] == staged["run_id"]
     assert state.calls == [] and state.servers == []

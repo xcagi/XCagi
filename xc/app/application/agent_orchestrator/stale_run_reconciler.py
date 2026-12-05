@@ -346,7 +346,7 @@ def _park_checkpoint_readback(
 ) -> bool:
     """Release only the fenced dead reader; the existing observer performs I/O."""
     from app.application.agent_orchestrator.result_verification import project_verification
-    from app.application.agent_orchestrator.task_execution_models import _task_id_of
+    from app.application.agent_orchestrator.task_context import task_id_of_run
     from app.application.agent_orchestrator.task_models import tenant_id_of_run
     from app.application.agent_orchestrator.verification_recovery import checkpoint_readback_source
     from app.domain.task_lifecycle.machine import DEFAULT_MAX_ATTEMPTS
@@ -358,7 +358,7 @@ def _park_checkpoint_readback(
         or execution.state not in {"queued", "claimed", "running"}
         or int(execution.execution_count or 0) >= DEFAULT_MAX_ATTEMPTS
         or (execution.task_id, execution.user_id, str(execution.tenant_id or ""))
-        != (_task_id_of(run), run.user_id, tenant_id_of_run(run))
+        != (task_id_of_run(run), run.user_id, tenant_id_of_run(run))
         or not any(
             (call.metadata.get("verification") or {}).get("code") == "awaiting_independent_readback"
             and (call.metadata.get("verification") or {}).get("status") == "pending"

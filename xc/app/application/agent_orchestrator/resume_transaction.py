@@ -368,7 +368,7 @@ def retry_and_enqueue(
             raise ApprovalGrantError(error)
         if verification_lease_token:
             from app.application.agent_orchestrator.stale_run_reconciler import _owns_current_task
-            from app.application.agent_orchestrator.task_execution_models import _task_id_of
+            from app.application.agent_orchestrator.task_context import task_id_of_run
             from app.application.agent_orchestrator.task_models import tenant_id_of_run
             from app.application.agent_orchestrator.verification_recovery import (
                 VERIFICATION_RECOVERY_KEY,
@@ -397,7 +397,7 @@ def retry_and_enqueue(
                 or principal_id != run.user_id
                 or execution is None
                 or (execution.task_id, execution.user_id, execution.tenant_id)
-                != (_task_id_of(run), run.user_id, tenant_id_of_run(run))
+                != (task_id_of_run(run), run.user_id, tenant_id_of_run(run))
                 or runtime_context
                 or authenticated_binding is not None
                 or authenticated_actor_binding is not None

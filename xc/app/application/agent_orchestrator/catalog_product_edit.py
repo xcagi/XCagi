@@ -728,7 +728,7 @@ def prepare_preclaim_finalization(principal, claim, revision, *, payload=None):
     the signed intent records this owner's explicit decision, not a historical lease.
     """
     from app.application.agent_orchestrator.run_models import utc_now_iso
-    from app.application.agent_orchestrator.task_execution_sql_repository import _task_id_of
+    from app.application.agent_orchestrator.task_context import task_id_of_run
     from app.db.models.agent import AgentTaskExecutionRecord
     from app.desktop_runtime.database_generation_registry import validate_owned_host_session
     from app.mod_sdk.owned_price_catalog import _context
@@ -777,7 +777,7 @@ def prepare_preclaim_finalization(principal, claim, revision, *, payload=None):
             queue is None
             or queue.user_id != run.user_id
             or queue.tenant_id != claim["binding"]["tenant_id"]
-            or queue.task_id != _task_id_of(run)
+            or queue.task_id != task_id_of_run(run)
             or queue.state not in _PRECLAIM_CANCEL_STATES
         ):
             raise ValueError("original dispatch authority unavailable")

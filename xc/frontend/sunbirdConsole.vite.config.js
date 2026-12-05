@@ -2,6 +2,7 @@
  * 太阳鸟企业壳独立 Vite 配置：base=/sunbird/，产物 templates/sunbird-vue-dist。
  */
 import { defineConfig } from 'vite'
+import { materializeMediaAssets } from '../scripts/dev/materialize_media_assets.mjs'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
@@ -11,6 +12,7 @@ import fs from 'fs'
 import { fileURLToPath } from 'url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+materializeMediaAssets('frontend')
 const hostRoot = __dirname
 const sunbirdRoot = path.resolve(hostRoot, '../sunbird-console')
 const sunbirdSrc = path.join(sunbirdRoot, 'src')

@@ -14,7 +14,6 @@ import pytest
 from app.infrastructure.rag.dataset_vector_index import (
     DatasetVectorSQLiteIndex,
     _chunk_row_id,
-    _cosine,
     _embedding_from_metadata,
     _filter_chunks,
     _index_id,
@@ -28,6 +27,7 @@ from app.infrastructure.rag.dataset_vector_index import (
     default_dataset_vector_index_path,
 )
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
+from app.utils.vector_similarity import cosine_similarity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -117,23 +117,23 @@ class TestEmbeddingFromMetadata:
 
 class TestCosine:
     def test_empty_vectors(self):
-        assert _cosine([], []) == 0.0
+        assert cosine_similarity([], []) == 0.0
 
     def test_different_lengths(self):
-        assert _cosine([1.0], [1.0, 2.0]) == 0.0
+        assert cosine_similarity([1.0], [1.0, 2.0]) == 0.0
 
     def test_zero_norm_a(self):
-        assert _cosine([0.0, 0.0], [1.0, 0.0]) == 0.0
+        assert cosine_similarity([0.0, 0.0], [1.0, 0.0]) == 0.0
 
     def test_zero_norm_b(self):
-        assert _cosine([1.0, 0.0], [0.0, 0.0]) == 0.0
+        assert cosine_similarity([1.0, 0.0], [0.0, 0.0]) == 0.0
 
     def test_identical_vectors(self):
         v = [1.0, 0.0]
-        assert abs(_cosine(v, v) - 1.0) < 1e-9
+        assert abs(cosine_similarity(v, v) - 1.0) < 1e-9
 
     def test_orthogonal(self):
-        assert abs(_cosine([1.0, 0.0], [0.0, 1.0])) < 1e-9
+        assert abs(cosine_similarity([1.0, 0.0], [0.0, 1.0])) < 1e-9
 
 
 # ---------------------------------------------------------------------------

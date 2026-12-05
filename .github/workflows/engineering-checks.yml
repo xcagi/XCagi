@@ -28,7 +28,7 @@ jobs:
       - run: python scripts/dev/docs_ssot_lint.py --strict
   runtime-contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: xc
@@ -53,6 +53,13 @@ jobs:
           tests/test_dev/test_push_preflight.py
           tests/test_dev/test_regenerate_requirements_lock.py
           tests/test_dev/test_release_inventory_contract.py
+          tests/test_application/test_xiaox_account_configuration.py
+          tests/test_application/test_xiaox_model_routing.py
+          tests/test_db/test_session_module.py
+          tests/test_infrastructure/test_user_memory_vector_store.py
+          tests/test_infrastructure/test_semantic_chunker.py
+          tests/test_product_skus.py
+          tests/release_gate/test_upgrade_rollback_evidence.py
           tests/test_application/test_run_trace_quality.py
           tests/test_application/test_loop_observation.py
           tests/test_application/test_terminal_metric_persistence.py
@@ -62,3 +69,34 @@ jobs:
           tests/test_application/test_task_execution_repository.py
           tests/test_domain/test_task_lifecycle_acceptance.py
           tests/test_db/test_task_lifecycle_migration.py
+      - name: Run business scenarios and verify receipts
+        run: |
+          uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"
+          uv run --no-sync pytest -q "@$RUNNER_TEMP/business-nodes" --junitxml="$RUNNER_TEMP/business-evidence/full.xml"
+          uv run --no-sync python scripts/dev/check_business_contract_evidence.py ci-gate --backend ran --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --shards "$RUNNER_TEMP/business-evidence" --evidence-out "$RUNNER_TEMP/business-evidence/scenarios.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: business-contract-evidence
+          path: ${{ runner.temp }}/business-evidence/
+          if-no-files-found: warn
+  web-builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - run: npm run tokens:check && npm run build:strict
+        working-directory: xc/frontend
+      - run: npm run build
+        working-directory: xc/admin-console
+      - run: npm run build
+        working-directory: xc/sunbird-console

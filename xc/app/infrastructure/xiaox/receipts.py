@@ -1109,19 +1109,3 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
         {"call_id": call_id, **saved[call_id]}
         for call_id in sorted(saved, key=lambda key: (saved[key].get("created_at", ""), key))
     ]
-
-
-def tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:
-    if name != "execute_action":
-        return result
-    # Compare business facts in the full tool output, not fresh IDs or timestamps.
-    return {
-        **{
-            key: result.get(key)
-            for key in ("success", "verified", "status", "execution", "error_code", "artifacts")
-        },
-        "tool_calls": [
-            {key: row.get(key) for key in ("tool_id", "action", "params", "output", "status")}
-            for row in result.get("tool_calls") or []
-        ],
-    }

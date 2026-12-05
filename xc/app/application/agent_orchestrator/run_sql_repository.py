@@ -44,6 +44,7 @@ from app.application.agent_orchestrator.run_state_dimensions import (
 from app.application.agent_orchestrator.run_state_dimensions import (
     valid_stream_tool_audit_update as valid_stream_tool_audit_update,
 )
+from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_models import (
     AgentTask,
     TaskControlAction,
@@ -942,7 +943,7 @@ class SQLAlchemyAgentRunRepository:
                     .filter_by(
                         tenant_id=tenant_id_of_run(run),
                         user_id=run.user_id,
-                        task_id=self._run_task_id(run),
+                        task_id=task_id_of_run(run),
                     )
                     .one()
                 )
@@ -1713,7 +1714,7 @@ class SQLAlchemyAgentRunRepository:
             # Timestamp and supersession follow lock acquisition, so a waiter
             # cannot publish an older intent after a newer command has committed.
             command = TaskControlCommand(
-                task_id=self._run_task_id(run),
+                task_id=task_id_of_run(run),
                 run_id=str(run_id or ""),
                 action=cast(TaskControlAction, str(action)),
                 requested_by=str(requested_by or ""),
@@ -1881,15 +1882,6 @@ class SQLAlchemyAgentRunRepository:
                 self._schema_bind = bind
             # DDL on a caller-owned Connection can still be rolled back later.
             self._schema_ready = isinstance(bind, Engine)
-
-    @staticmethod
-    def _run_task_id(run: AgentRun | None) -> str:
-        if run is None:
-            return ""
-        context = run.metadata.get("task_context")
-        if isinstance(context, dict):
-            return str(context.get("task_id") or run.run_id)
-        return run.run_id
 
     @staticmethod
     def _task_record_values(task: AgentTask) -> dict:

@@ -163,24 +163,20 @@ def test_readback_preflight_runs_without_checkout_and_rejects_invalid_sha(
     tmp_path,
 ) -> None:
     repo = Path(__file__).resolve().parents[3]
-    for path in (
-        repo / "xc/.github/workflows/release-convergence-readback.yml",
-        repo / ".github/workflows/fhd-release-convergence-readback.yml",
-    ):
-        workflow = yaml.safe_load(path.read_text())
-        job = workflow["jobs"]["readback"]
-        step = job["steps"][0]
-        defaults = job.get("defaults", workflow.get("defaults", {}))
-        cwd = step.get("working-directory", defaults.get("run", {}).get("working-directory", "."))
-        result = subprocess.run(
-            ["bash", "-c", step["run"]],
-            cwd=tmp_path / cwd,
-            env={**os.environ, "ADMIN_TOKEN": "fixture-only", "RELEASE_SHA": "invalid"},
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        assert result.returncode == 1, result.stdout + result.stderr
+    workflow = yaml.safe_load((repo / ".github/workflows/fhd-release-convergence-readback.yml").read_text())
+    job = workflow["jobs"]["readback"]
+    step = job["steps"][0]
+    defaults = job.get("defaults", workflow.get("defaults", {}))
+    cwd = step.get("working-directory", defaults.get("run", {}).get("working-directory", "."))
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=tmp_path / cwd,
+        env={**os.environ, "ADMIN_TOKEN": "fixture-only", "RELEASE_SHA": "invalid"},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
 
 
 def _native_windows(root, sha):
