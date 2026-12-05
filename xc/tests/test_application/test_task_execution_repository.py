@@ -913,3 +913,25 @@ def test_terminal_control_preserves_uncertainty_but_not_historical_wait(state):
         assert xiaox_queue_outcome({"execution_state": state, **receipt}) == (
             "unknown", "needs_verification"
         )
+
+def test_stale_sql_enqueue_cannot_overwrite_a_concurrent_worker_claim(tmp_path):
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.domain.task_lifecycle.control import TaskLifecycleError
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'enqueue-race.db'}")
+    factory = sessionmaker(bind=engine)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    run = AgentRun(user_id="owner", message="original admission", status="queued")
+    queue.enqueue(run, requested_by="original", priority=100)
+    try:
+        with factory() as stale:
+            observed = stale.get(AgentTaskExecutionRecord, run.run_id)
+            assert observed.state == "queued"
+            assert queue.claim("worker", lease_seconds=60) is not None
+            before = queue.get(run.run_id).to_dict()
+            with pytest.raises(TaskLifecycleError, match="执行队列已变化"):
+                queue.enqueue_in_session(stale, run, requested_by="other", priority=1)
+            stale.rollback()
+            assert queue.get(run.run_id).to_dict() == before
+    finally:
+        engine.dispose()

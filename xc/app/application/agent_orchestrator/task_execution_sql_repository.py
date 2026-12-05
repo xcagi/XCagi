@@ -225,6 +225,7 @@ class SQLAlchemyTaskExecutionRepository:
                 state="queued",
                 priority=int(priority),
                 available_at=now,
+                requested_by=str(requested_by or "") or None,
                 created_at=now,
                 updated_at=now,
             )
@@ -241,32 +242,35 @@ class SQLAlchemyTaskExecutionRepository:
             db.flush()
             from app.domain.task_lifecycle.control import TaskLifecycleError
 
-            if db.query(AgentTaskExecutionRecord).filter_by(
-                run_id=run.run_id,
-                state=record.state,
-                execution_count=record.execution_count,
-                updated_at=record.updated_at,
-                lease_owner=record.lease_owner,
-                lease_expires_at=record.lease_expires_at,
-            ).update(
-                {
-                    "state": "queued",
-                    "lease_owner": None,
-                    "lease_expires_at": None,
-                    "heartbeat_at": None,
-                    "finished_at": None,
-                    "priority": int(priority),
-                    "available_at": now,
-                    "requested_by": str(requested_by or "") or None,
-                    "last_error_code": None,
-                    "updated_at": now,
-                },
-                synchronize_session=False,
-            ) != 1:
+            changed = (
+                db.query(AgentTaskExecutionRecord)
+                .filter_by(
+                    run_id=run.run_id,
+                    state=record.state,
+                    execution_count=record.execution_count,
+                    updated_at=record.updated_at,
+                    lease_owner=record.lease_owner,
+                    lease_expires_at=record.lease_expires_at,
+                )
+                .update(
+                    {
+                        "state": "queued",
+                        "lease_owner": None,
+                        "lease_expires_at": None,
+                        "heartbeat_at": None,
+                        "finished_at": None,
+                        "priority": int(priority),
+                        "available_at": now,
+                        "requested_by": str(requested_by or "") or None,
+                        "last_error_code": None,
+                        "updated_at": now,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            if changed != 1:
                 raise TaskLifecycleError("执行队列已变化，不能覆盖当前认领")
             db.refresh(record)
-        if previous == "created" and record in db.new:
-            record.requested_by = str(requested_by or "") or None
         if previous != record.state:
             from app.domain.task_lifecycle.control import SessionBook, remember
 

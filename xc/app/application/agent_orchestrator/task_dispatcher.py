@@ -156,6 +156,7 @@ class AgentTaskDispatcher:
 
     def start(self) -> None:
         if self._coordinator is not None and self._coordinator.is_alive():
+            # A draining coordinator still owns live workers and their leases.
             return
         # A timed-out stop must not revive an older observer's in-flight scan.
         # The old worker retains its stopped event and is never replaced alive.
@@ -225,7 +226,9 @@ class AgentTaskDispatcher:
             "max_workers": self._max_workers,
             "active_count": len(active),
             "active": active,
-            "running": bool(self._coordinator and self._coordinator.is_alive() and not self._stop.is_set()),
+            "running": bool(
+                self._coordinator and self._coordinator.is_alive() and not self._stop.is_set()
+            ),
             "draining": self._stop.is_set() and bool(active),
             "recovery_observers": recovery,
             "recovery_readbacks": len(self._recovery_reads),
