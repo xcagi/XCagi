@@ -150,6 +150,17 @@ def test_wallet_reserved_before_io_and_actual_usage_settles_once(gateway, stream
     assert ledger.list_model_usage_entries(run_id=store.run.run_id)[0]["cost_units"] == 2
 
 
+def test_event_budget_caps_wire_output_and_rejects_an_oversized_followup(gateway):
+    client, store, calls, _, _ = gateway
+    store.binding.context["_employee_event_binding"] = {"max_patch_budget_tokens": 4000}
+    assert post(client).status_code == 200
+    row = next(iter(store.binding.metadata["model_requests"].values()))
+    assert row["patch_token_reservation"] == 4000
+    assert 0 < json.loads(calls[0].content)["max_output_tokens"] < 4000
+    assert post(client, input="x" * 2100).status_code == 402
+    assert len(calls) == 1
+
+
 def test_missing_or_wrong_audience_never_contacts_provider(gateway):
     client, _, calls, _, _ = gateway
     assert client.post(MODEL_PATH, json={}).status_code == 401

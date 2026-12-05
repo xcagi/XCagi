@@ -661,6 +661,13 @@ def claim_call_in_store(
                 )
             calls[call_id] = copy.deepcopy(matches[0])
             return
+        from app.domain.employee.trigger_binding import event_repair_limits
+
+        tokens, steps, _ = event_repair_limits(run.metadata.get("runtime_context") or {})
+        if (tokens or steps) and tool_id in {"employee", "super_employee", "xcmax_workflow"}:
+            raise XiaoxBindingError(
+                "employee_patch_budget_scope", "专项修复不能委派至未纳入原预算的执行循环"
+            )
         if len({row["child_task_id"] for row in calls.values()}) >= _MAX_EXECUTED_CALLS:
             raise XiaoxBindingError("call_limit", "任务工具调用已达到上限")
         from app.domain.task_lifecycle.execution_migration import (

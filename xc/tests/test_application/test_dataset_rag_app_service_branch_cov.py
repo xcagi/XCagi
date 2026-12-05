@@ -3172,3 +3172,71 @@ class TestDefaultStoragePathBoundary:
         result = _default_storage_path()
         assert "dataset_rag" in str(result)
         assert "datasets.json" in str(result)
+
+
+@pytest.mark.parametrize("failure", ["empty", "timeout", "runtime", "nonfinite"])
+def test_rebuild_failure_preserves_committed_vectors(tmp_path, failure):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    with svc._lock:
+        before = [dict(c.metadata) for c in svc._datasets["ds1"].chunks]
+
+    def bad_embedding(_):
+        if failure == "timeout":
+            raise TimeoutError("model unavailable")
+        if failure == "runtime":
+            raise RuntimeError("adapter fault")
+        if failure == "nonfinite":
+            return [float("nan")]
+        return []
+
+    svc._vector.embedder = bad_embedding
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"
+    with svc._lock:
+        assert [dict(c.metadata) for c in svc._datasets["ds1"].chunks] == before
+
+
+def test_foreground_rebuild_obeys_existing_capacity(tmp_path):
+    svc = _make_svc(tmp_path, workers=False)
+    svc._max_concurrent_rebuild_jobs = 1
+    assert _ingest(svc)["success"]
+    first = svc.start_rebuild_index(dataset_id="ds1", background=True)
+    with svc._lock:
+        assert svc._claim_next_rebuild_jobs_locked()
+        svc._persist_locked()
+    second = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert second["success"] is False
+    assert second["job"]["status"] == "queued"
+    assert svc.get_rebuild_job("ds1", first["job"]["job_id"])["job"]["status"] == "running"
+    assert second["job"]["attempt_count"] == 0
+
+
+def test_rebuild_worker_start_failure_releases_capacity(tmp_path, monkeypatch):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    svc._rebuild_workers_enabled = True
+
+    def refuse_start(_):
+        raise RuntimeError("thread limit")
+
+    monkeypatch.setattr(
+        "app.application.dataset_rag.rebuild_coordinator.threading.Thread.start", refuse_start
+    )
+    result = svc.start_rebuild_index(dataset_id="ds1", background=True)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"
+    assert svc.status("ds1")["rebuild_queue"]["running"] == 0
+
+
+def test_rebuild_vector_backend_failure_never_reports_completed(tmp_path, monkeypatch):
+    svc = _make_svc(tmp_path, workers=False)
+    assert _ingest(svc)["success"]
+    backend = MagicMock()
+    backend.replace_dataset.side_effect = OSError("vector store unavailable")
+    backend.status.return_value = {"index_exists": False, "chunk_count": 0}
+    monkeypatch.setattr(svc._vector, "backend", backend)
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False)
+    assert result["success"] is False
+    assert result["job"]["status"] == "failed"

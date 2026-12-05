@@ -24,6 +24,10 @@ _HASH_METHOD = "pbkdf2:sha256:600000"
 _KEY_FORMAT = re.compile(r"kb_([0-9a-f]{16})_[0-9a-f]{48}")
 
 
+class DatasetApiKeyCapacityError(ValueError):
+    """No capacity for another key without removing an active credential."""
+
+
 class DatasetApiKeyStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -46,9 +50,20 @@ class DatasetApiKeyStore:
         with self._lock:
             payload = load_dataset_rows(self.path)
             rows = payload.setdefault(dataset_id, [])
+            excess = len(rows) + 1 - _MAX_KEYS_PER_DATASET
+            if excess > 0:
+                reclaimable = [
+                    index
+                    for index, old in enumerate(rows)
+                    if old.get("tenant_id") == tenant_id and old.get("revoked_at")
+                ]
+                if len(reclaimable) < excess:
+                    raise DatasetApiKeyCapacityError(
+                        "dataset API key capacity reached; revoke an old key"
+                    )
+                for index in reversed(reclaimable[:excess]):
+                    del rows[index]
             rows.append(row)
-            if len(rows) > _MAX_KEYS_PER_DATASET:
-                del rows[: len(rows) - _MAX_KEYS_PER_DATASET]
             write_dataset_snapshot(self.path, payload)
         return {"key": raw, **self._public(row)}
 

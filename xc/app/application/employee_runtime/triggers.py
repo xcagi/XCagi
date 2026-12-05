@@ -30,14 +30,24 @@ logger = logging.getLogger(__name__)
 _ACTIVE_SUBSCRIPTIONS: dict[str, list[tuple[str, Any]]] = {}
 
 
+def _event_recipient_matches(event_type: str, data: dict[str, Any], employee_id: str) -> bool:
+    origin = str(data.get("origin_employee_id") or "").strip()
+    target = str(data.get("employee_id") or data.get("target_employee") or "").strip()
+    if event_type == EVENT_TASK_FAILED:
+        if data.get("retryable") is False or origin == employee_id:
+            return False
+        # The internal failure publisher historically records the failed employee
+        # in both fields. That is the source, not the remediation destination.
+        explicit_target = str(data.get("target_employee") or "").strip()
+        target = explicit_target or ("" if origin and target == origin else target)
+    return not target or target == employee_id
+
+
 def _event_matches_employee(event: Any, employee_id: str) -> bool:
     payload = getattr(event, "payload", None) or {}
     if not isinstance(payload, dict):
         return True
-    target = str(payload.get("employee_id") or payload.get("target_employee") or "").strip()
-    if not target:
-        return True
-    return target == employee_id
+    return _event_recipient_matches(getattr(event, "event_type", ""), payload, employee_id)
 
 
 _SOURCE = "employee_trigger"
@@ -70,12 +80,11 @@ def _eligible_binding(record: dict[str, Any]) -> TriggerBinding | None:
 def _trigger_recipient_bindings(
     event_type: str, data: dict[str, Any]
 ) -> dict[str, tuple[str, TriggerBinding]]:
-    target = str(data.get("employee_id") or data.get("target_employee") or "").strip()
     recipients = {}
     for record in list_installed_pack_records():
         manifest = record.get("manifest") or {}
         employee = str(record.get("pack_id") or manifest.get("id") or "").strip()
-        if target and target != employee:
+        if not _event_recipient_matches(event_type, data, employee):
             continue
         binding = _eligible_binding(record)
         if binding is not None and event_type in binding.event_types:
@@ -113,30 +122,55 @@ def _autonomy_event_allowed(context: dict[str, Any], level: int | None) -> bool:
 def queued_employee_event_allowed(
     context: dict[str, Any], params: dict[str, Any] | None
 ) -> bool:
-    """Recheck the original event subscriber before a queued employee is invoked."""
-    marker = context.get("_employee_event_binding")
-    if marker is None:
-        # Enterprise event runs queued by an older build have no frozen subscriber.
-        from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
+    """Recheck the original subscriber, manifest, budget and live autonomy."""
+    from app.domain.employee.trigger_binding import event_repair_limits
 
-        return automatic_employee_runtime_enabled()
-    if not isinstance(marker, dict) or not isinstance(params, dict):
+    policy = context.get("_employee_event_binding")
+    if not isinstance(policy, dict) or not isinstance(params, dict):
         return False
     employee = params.get("employee_id")
-    if not isinstance(employee, str) or employee != marker.get("employee_id"):
-        return False
-    event_type = marker.get("event_type")
-    if not isinstance(event_type, str):
+    event_type = policy.get("event_type")
+    if (
+        not isinstance(employee, str)
+        or employee != policy.get("employee_id")
+        or not isinstance(event_type, str)
+    ):
         return False
     try:
         current = _trigger_recipient_bindings(event_type, {"employee_id": employee}).get(employee)
-        return bool(
-            current
-            and current[0] == marker.get("manifest_sha256")
-            and _autonomy_event_allowed(context, current[1].required_autonomy_level)
-        )
+        if current is None or current[0] != policy.get("manifest_sha256"):
+            return False
+        binding = current[1]
+        if (
+            "required_autonomy_level" in policy
+            and policy["required_autonomy_level"] != binding.required_autonomy_level
+        ):
+            return False
+        if event_repair_limits(context) != (
+            binding.max_patch_budget_tokens,
+            binding.max_patch_steps,
+            binding.escalate_to_human,
+        ):
+            return False
+        return _autonomy_event_allowed(context, binding.required_autonomy_level)
     except RECOVERABLE_ERRORS:
         return False
+
+
+def recheck_employee_event_admission(run: Any) -> bool:
+    """Revalidate persisted event tasks, including their native descendants."""
+    context = run.metadata.get("runtime_context") or {}
+    policy = context.get("_employee_event_binding")
+    task_id = str(context.get("task_id") or "")
+    if policy is None:
+        return not task_id.startswith("employee_event_") and context.get("source") != _SOURCE
+    if not isinstance(policy, dict):
+        return False
+    from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+
+    if str(context.get("user_id")) != str(run.user_id) or validate_actor_context(context):
+        return False
+    return queued_employee_event_allowed(context, {"employee_id": policy.get("employee_id")})
 
 
 def bind_employee_event(
@@ -334,6 +368,13 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
         inputs.update(employee_id=employee_id, trigger_event=event_type)
         params = {"employee_id": employee_id, "task": task, "input": inputs}
         identifier = "employee_event_" + canonical_hash([locator, employee_id])
+        context["_employee_event_binding"] = {
+            "employee_id": employee_id,
+            "event_type": event_type,
+            "manifest_sha256": current[0],
+            "required_autonomy_level": current[1].required_autonomy_level,
+            **current[1].repair_limits(),
+        }
         context.update(
             source=_SOURCE,
             task_type="employee",
@@ -341,11 +382,6 @@ def _make_handler(employee_id: str, binding: TriggerBinding):
             idempotency_key=identifier,
             workspace_root=str(workspace_root()),
         )
-        context["_employee_event_binding"] = {
-            "employee_id": employee_id,
-            "event_type": event_type,
-            "manifest_sha256": current[0],
-        }
         with tenant_scope(int(context["tenant_id"])):
             if actor_tool_denial("employee", "execute", context, params):
                 return
@@ -454,7 +490,7 @@ def publish_employee_task_failed(
         from app.neuro_bus.events.events_base import NeuroEvent
 
         payload = dict(extra or {})
-        payload.setdefault("origin_employee_id", employee_id)
+        payload["origin_employee_id"] = employee_id
         payload.update(
             {
                 "employee_id": employee_id,
