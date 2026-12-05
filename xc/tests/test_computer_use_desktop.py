@@ -602,3 +602,66 @@ def test_agent_s_text_geometry_preserves_hidpi_and_ambiguity():
         {"valid": False}
     ]
     assert text_candidates([{**block, "text": "保存并退出"}], "保存", **dimensions) == []
+
+
+@pytest.mark.parametrize(
+    "labels,truncated,status",
+    [
+        ([], True, "ambiguous"),
+        ([("保存", False)], False, "unavailable"),
+        ([("保存", True), ("保存", False)], False, "ambiguous"),
+        ([("保存并退出", True)], False, "no_reliable_match"),
+        ([("保存", True)], True, "ambiguous"),
+    ],
+)
+def test_native_grounding_never_promotes_unreliable_match(
+    desktop, monkeypatch, labels, truncated, status
+):
+    computer, gui, _, _ = desktop
+    controls = [
+        {"name": name, "enabled": enabled, "control_type": "Button"} for name, enabled in labels
+    ]
+    monkeypatch.setattr(
+        module.windows_controls,
+        "inspect_window_controls",
+        lambda: {"controls": controls, "truncated": truncated, "window_handle": 1, "process_id": 2},
+    )
+    fallback = Mock(side_effect=AssertionError("unsafe native evidence cannot be bypassed"))
+    monkeypatch.setattr(module.control_grounding, "ground_text", fallback)
+    result = computer.observe(grounding_query="保存")
+    assert result["success"]
+    assert result["grounding"]["status"] == status
+    fallback.assert_not_called()
+    assert not gui.calls
+
+
+def test_ocr_failure_preserves_screen_without_candidate(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
+    monkeypatch.setattr(
+        module.control_grounding, "ground_text", Mock(side_effect=OSError("private diagnostics"))
+    )
+    result = computer.observe(grounding_query="保存")
+    assert result["success"] and result["data_url"]
+    assert result["grounding"] == {"source": "local_ocr", "status": "unavailable"}
+    assert "private diagnostics" not in str(result)
+    assert not gui.calls
+
+
+def test_native_button_rechecks_screen_at_invoke_boundary(desktop, monkeypatch):
+    computer, gui, _, snapshot = desktop
+    monkeypatch.setattr(gui, "failSafeCheck", lambda: None, raising=False)
+
+    def invoke(*args, before_invoke):
+        gui.image.putpixel((0, 0), (1, 2, 3))
+        assert not before_invoke()
+        return False
+
+    monkeypatch.setattr(module.windows_controls, "invoke_observed_button", invoke)
+    expected = {**snapshot, "button_ids": ["save"], "window_handle": 1, "process_id": 37}
+    result = computer.execute(
+        [{"action": "invoke_button", "automation_id": "save"}], None, expected, lambda: False
+    )
+    assert result["code"] == "control_unavailable"
+    assert result["executed"] is False and not result["may_have_executed"]
+    assert not gui.calls

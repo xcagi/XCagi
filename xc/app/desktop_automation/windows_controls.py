@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -114,6 +115,24 @@ def _usable_id(value: Any) -> bool:
     )
 
 
+def _button_id(node: Any) -> str:
+    """Use the same identifier rule for observations and live invocation."""
+    if node.control_type != "Button":
+        return ""
+    identity = node.automation_id
+    return identity if _usable_id(identity) else ""
+
+
+def _button_ready(window: _Window, node: Any, identity: str) -> bool:
+    return (
+        node.process_id == window.process_id
+        and node.element.CurrentIsPassword == 0
+        and _button_id(node) == identity
+        and node.enabled
+        and _bounds(node, window.size) is not None
+    )
+
+
 def inspect_window_controls() -> dict[str, Any] | None:
     """Return optional UIA control metadata; omit password subtrees and edit values."""
     if sys.platform != "win32":
@@ -121,11 +140,18 @@ def inspect_window_controls() -> dict[str, Any] | None:
     try:
         with _window() as window:
             controls = []
+            button_counts: Counter[str] = Counter()
             truncated = False
             try:
                 for node in _elements(window):
+                    if node is window.root:
+                        continue
+                    button_id = _button_id(node)
+                    if button_id:
+                        # Count hidden, disabled and off-display duplicates too.
+                        button_counts[button_id] += 1
                     bounds = _bounds(node, window.size)
-                    if bounds is None or node is window.root:
+                    if bounds is None:
                         continue
                     role = node.control_type
                     automation_id = node.automation_id or ""
@@ -140,6 +166,12 @@ def inspect_window_controls() -> dict[str, Any] | None:
                     )
             except _Incomplete:
                 truncated = True
+            for control in controls:
+                if control["control_type"] == "Button" and (
+                    truncated or button_counts[control["automation_id"]] != 1
+                ):
+                    # Preserve read-only labels and geometry, never a replayable ambiguous ID.
+                    control["automation_id"] = ""
             if window.current():
                 return {
                     "window_handle": window.handle,
@@ -172,8 +204,7 @@ def invoke_observed_button(
             for node in _elements(window):
                 if (
                     node is not window.root
-                    and node.control_type == "Button"
-                    and node.automation_id == automation_id
+                    and _button_id(node) == automation_id
                 ):
                     if target is not None:
                         return False
@@ -182,13 +213,9 @@ def invoke_observed_button(
                 return False
             pattern = window.invoke_pattern(target.element, "Invoke")
             if (
-                target.process_id != process_id
-                or target.element.CurrentIsPassword != 0
-                or target.control_type != "Button"
-                or target.automation_id != automation_id
-                or not target.enabled
-                or _bounds(target, window.size) is None
+                not _button_ready(window, target, automation_id)
                 or not before_invoke()
+                or not _button_ready(window, target, automation_id)
                 or not window.current()
             ):
                 return False

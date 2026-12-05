@@ -31,9 +31,6 @@ from app.fastapi_routes.knowledge.access import (
 from app.fastapi_routes.knowledge.access import (
     _dataset_read_tenant_scope as _dataset_read_tenant_scope,
 )
-from app.fastapi_routes.knowledge.access import (
-    _request_tenant_key as _request_tenant_key,
-)
 from app.fastapi_routes.knowledge.agent import DatasetAgent
 from app.fastapi_routes.knowledge.document_routes import DocumentRoutes
 from app.fastapi_routes.knowledge.maintenance_routes import MaintenanceRoutes
@@ -100,15 +97,7 @@ from app.fastapi_routes.knowledge.serialization import (
 )
 from app.fastapi_routes.knowledge.uploads import DocumentUpload
 from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
-from app.infrastructure.rag import (
-    HybridRetriever,
-    RetrievedChunk,
-    SemanticChunker,
-    get_default_embedder,
-    is_rag_enabled,
-)
-from app.legacy.knowledge.legacy_index import KnowledgeIndex
-from app.legacy.knowledge.legacy_ingest import mirror_legacy_ingest
+from app.infrastructure.rag import get_default_embedder, is_rag_enabled
 from app.legacy.knowledge.legacy_routes import LegacyRoutes
 
 if TYPE_CHECKING:
@@ -122,20 +111,6 @@ router = APIRouter(
     tags=["knowledge-v1"],
     dependencies=[Depends(require_desktop_knowledge_access)],
 )
-
-
-class _KnowledgeIndex(KnowledgeIndex):
-    """Compatibility constructor; all mutable retrieval state belongs to KnowledgeIndex."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            chunker=SemanticChunker(embedder=get_default_embedder()),
-            retriever=HybridRetriever(embedder=get_default_embedder()),
-            chunk_factory=RetrievedChunk,
-        )
-
-
-_index = _KnowledgeIndex()
 
 
 def _dataset_service() -> DatasetRagApplicationService:
@@ -204,41 +179,16 @@ def _run_dataset_rag_agent(
 def _knowledge_runtime_snapshot(request: Request | None = None) -> dict[str, Any]:
     return _views().snapshot(
         request,
-        legacy=_index.status(),
         embedder_available=lambda: get_default_embedder() is not None,
         rag_enabled=is_rag_enabled,
     )
 
 
-def _mirror_ingest_to_persy(
-    *,
-    text: str,
-    source: str,
-    chunk_strategy: str,
-    chunk_size: int,
-    chunk_overlap: int,
-    request: Request | None = None,
-) -> dict[str, Any]:
-    """Dual-write legacy /ingest into governed persy-knowledge dataset."""
-    return mirror_legacy_ingest(
-        text=text,
-        source=source,
-        chunk_strategy=chunk_strategy,
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        request=request,
-        writer=lambda: _dataset_service().ingest_document,
-        access_resolver=_dataset_access_context_from_request,
-        dataset_id=_PERSY_DATASET_ID,
-        logger=logger,
-    )
-
-
 # Dependencies stay on this public router; owners preserve their declaration order.
 _legacy_routes = LegacyRoutes(
-    index=lambda: _index,
-    mirror=lambda: _mirror_ingest_to_persy,
-    tenant_key=lambda request: _request_tenant_key(request),
+    service=lambda: _dataset_service(),
+    access=lambda request: _dataset_access_context_from_request(request),
+    dataset_id=_PERSY_DATASET_ID,
     rag_enabled=lambda: is_rag_enabled(),
     require_tenant=require_tenant_knowledge,
 )

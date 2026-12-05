@@ -904,6 +904,41 @@ class TestOpsStaffingInstallLocalDataConversion:
         assert resp.status_code == 200
         assert "string-result" in resp.json()["data"]["result"]
 
+    @pytest.mark.parametrize(
+        ("receipt", "installed_id", "expected"),
+        [
+            ({"success": True}, "e1", True),
+            ({"success": True}, "other", False),
+            ({"success": False}, "e1", False),
+            ({"success": "false"}, "e1", False),
+            (None, "e1", False),
+        ],
+    )
+    def test_install_requires_receipt_and_local_pack(
+        self, client: TestClient, tmp_path, receipt, installed_id, expected
+    ):
+        manager = MagicMock(mods_root=str(tmp_path))
+        manager.all_mods_roots.return_value = [str(tmp_path)]
+        manager.list_loaded_mods.return_value = []
+
+        async def install(pkg_id, version, activate):
+            pack_dir = tmp_path / "_employees" / installed_id
+            pack_dir.mkdir(parents=True)
+            (pack_dir / "manifest.json").write_text(
+                json.dumps({"artifact": "employee_pack", "id": installed_id})
+            )
+            return receipt
+
+        with (
+            _admin_session_ok(),
+            patch("app.infrastructure.mods.mod_manager.get_mod_manager", return_value=manager),
+            patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new=install),
+        ):
+            resp = client.post("/api/xcmax/ops/staffing/install-local", json={"employee_id": "e1"})
+        assert resp.status_code == 200
+        assert resp.json()["success"] is expected
+        assert resp.json()["local_installed"] is (installed_id == "e1")
+
     def test_recoverable_error_returns_500(self, client: TestClient):
         """Line 1563-1565: error → 500."""
         with (
@@ -979,7 +1014,8 @@ class TestOpsStaffingCloseGap:
             resp = client.post("/api/xcmax/ops/staffing/close-gap", json={})
         assert resp.status_code == 502
 
-    def test_install_with_model_dump(self, client: TestClient):
+    @pytest.mark.parametrize("installed_ids", [["e1"], ["other"]])
+    def test_install_with_model_dump(self, client: TestClient, installed_ids):
         """Line 1601: install result has model_dump."""
         result_obj = MagicMock()
         result_obj.model_dump.return_value = {"success": True, "message": "ok"}
@@ -988,7 +1024,11 @@ class TestOpsStaffingCloseGap:
         closure_data = [
             {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
             {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": ["e1"]},
-            {"remote_verified": True,"missing_remote_employees": [], "missing_local_employee_packs": [], "deliverable": True},
+            {
+                "remote_verified": True,
+                "local_employee_pack_ids": installed_ids,
+                "deliverable": "e1" in installed_ids,
+            },
         ]
         with (
             _admin_session_ok(),
@@ -1007,7 +1047,9 @@ class TestOpsStaffingCloseGap:
         ):
             resp = client.post("/api/xcmax/ops/staffing/close-gap", json={"skip_onboard": True})
         assert resp.status_code == 200
-        assert resp.json()["data"]["install_results"][0]["success"] is True
+        result = resp.json()["data"]["install_results"][0]
+        assert result["success"] is ("e1" in installed_ids)
+        assert result["local_installed"] is ("e1" in installed_ids)
 
     def test_install_is_dict(self, client: TestClient):
         """Line 1603: install result is dict."""

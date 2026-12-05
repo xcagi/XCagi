@@ -4,33 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 
 from app.application.dataset_rag.models import DatasetAccessContext
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _request_tenant_key(request: Request | None) -> str | None:
-    if request is None:
-        return None
-    try:
-        from app.infrastructure.auth.dependencies import get_logged_in_user
-
-        user = get_logged_in_user(request)
-    except HTTPException:
-        return None
-    except RECOVERABLE_ERRORS:
-        return None
-    tenant_id = getattr(user, "tenant_id", None)
-    if isinstance(tenant_id, bool) or not isinstance(tenant_id, int):
-        return None
-    return str(tenant_id)
-
-
-def _dataset_access_context_from_request(request: Request) -> DatasetAccessContext | None:
+def _dataset_access_context_from_request(request: Request) -> DatasetAccessContext:
     from app.fastapi_routes.dataset_access import dataset_access_context_from_request
 
-    return dataset_access_context_from_request(request)
+    return dataset_access_context_from_request(request) or DatasetAccessContext()
 
 
 def _dataset_access_payload_from_request(request: Request) -> dict[str, Any]:

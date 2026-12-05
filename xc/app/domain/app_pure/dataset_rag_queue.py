@@ -51,12 +51,15 @@ class DatasetStateLock:
         self._lock_budget = lock_budget
         self.thread_lock = threading.Lock()
         self.connection: sqlite3.Connection | None = None
-        self.revision: tuple[int, int] | None = None
+        self.revision: tuple[int, int, int, int] | None = None
         self._reload_required = False
 
-    def revision_now(self) -> tuple[int, int] | None:
-        path = self.repository.storage_path
-        return (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
+    def revision_now(self) -> tuple[int, int, int, int] | None:
+        try:
+            stat = self.repository.storage_path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size
 
     def __enter__(self) -> DatasetStateLock:
         started = time.monotonic()

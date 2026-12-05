@@ -150,11 +150,17 @@ class Operations:
         if not pkg_id:
             return JSONResponse({"success": False, "message": "employee_id 必填"}, status_code=400)
         try:
+            from app.application.ops_closure_status import _installed_employee_pack_ids
             from app.fastapi_routes.mod_store_routes import _install_from_catalog
 
             result = await _install_from_catalog(pkg_id, "", activate=True)
             data = installation_payload(result)
-            return {"success": bool(data.get("success", True)), "data": data}
+            installed = pkg_id in _installed_employee_pack_ids()
+            return {
+                "success": data.get("success") is True and installed,
+                "local_installed": installed,
+                "data": data,
+            }
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("ops_staffing_install_local failed: %s", exc)
             return JSONResponse(
@@ -222,6 +228,10 @@ class Operations:
                         }
                     )
         after = build_ops_closure_status(await self._duty_health(request))
+        installed_ids = set(after.get("local_employee_pack_ids") or [])
+        for row in install_results:
+            row["local_installed"] = row["employee_id"] in installed_ids
+            row["success"] = row["success"] and row["local_installed"]
         onboard_ok = True
         if isinstance(onboard_result, dict):
             onboard_ok = (
