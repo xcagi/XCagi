@@ -304,7 +304,7 @@ class RunUsageLedger:
             final_output["tool_usage_ledger_status"] = run.metadata.get(
                 "tool_usage_ledger_status", ""
             )
-        if "tool_usage_refund_count" in run.metadata:
+        if "tool_usage_refund_status" in run.metadata or "tool_usage_refund_count" in run.metadata:
             final_output["tool_usage_refund_count"] = run.metadata.get("tool_usage_refund_count", 0)
             final_output["tool_usage_refund_cost_units_total"] = run.metadata.get(
                 "tool_usage_refund_cost_units_total", 0
@@ -364,7 +364,12 @@ def reconcile_pending_tool_refunds(
             usage = call.metadata.get("usage_ledger") or {}
             if (
                 not isinstance(refund, dict)
-                or refund.get("status") not in {"failed", "refund_pending", "usage_not_found"}
+                or refund.get("status") not in {
+                    "failed",
+                    "refund_pending",
+                    "debit_pending",
+                    "usage_not_found",
+                }
                 or not isinstance(usage, dict)
                 or usage.get("usage_key") != f"{run.run_id}:{call.call_id}:tool_call"
                 or call.status != "failed"
