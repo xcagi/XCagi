@@ -471,16 +471,19 @@ def _real_session_client(task, monkeypatch, *, durable=True):
     queue = (
         SQLAlchemyTaskExecutionRepository(session_factory=task.first.factory)
         if durable
-        else InMemoryTaskExecutionRepository()
+        else InMemoryTaskExecutionRepository(run_repository=runs)
     )
     runs.save(task.run)
     monkeypatch.setattr(routes, "get_agent_run_repository", lambda: runs)
     monkeypatch.setattr(routes, "get_task_execution_repository", lambda: queue)
     monkeypatch.setattr(route_support, "get_agent_run_repository", lambda: runs)
     monkeypatch.setattr(route_support, "get_task_execution_repository", lambda: queue)
-    monkeypatch.setattr(routes, "AgentOrchestrator", lambda: AgentOrchestrator(repository=runs))
+    monkeypatch.setattr(
+        routes,
+        "AgentOrchestrator",
+        lambda repository=runs: AgentOrchestrator(repository=repository),
+    )
     monkeypatch.setattr(routes, "notify_agent_task_dispatcher", lambda: None)
-    monkeypatch.setattr(routes, "_enqueue_run", lambda *args, **kwargs: None)
     app = FastAPI()
     app.include_router(routes.router)
     return runs, queue, TestClient(app)
@@ -558,8 +561,11 @@ def test_http_renews_real_actor_and_mod_sessions(
         assert db.query(AgentApprovalConsumption).count() == (1 if operation == "continue" else 0)
 
 
+@pytest.mark.parametrize("durable", [True, False])
 @pytest.mark.parametrize("change", ["role", "tier", "tenant_id", "expired", "revoked_mod"])
-def test_real_session_renewal_rejects_changed_authority(real_session_task, monkeypatch, change):
+def test_real_session_renewal_rejects_changed_authority(
+    real_session_task, monkeypatch, change, durable
+):
     from datetime import timedelta
 
     from app.db.models.user import Session as UserSession
@@ -569,7 +575,7 @@ def test_real_session_renewal_rejects_changed_authority(real_session_task, monke
     task = real_session_task
     if change == "revoked_mod" and task.second.principal.mod_authorization is None:
         pytest.skip("Host session has no Mod entitlement to revoke")
-    runs, queue, client = _real_session_client(task, monkeypatch)
+    runs, queue, client = _real_session_client(task, monkeypatch, durable=durable)
     grant = issue_approval_grant(task.run, principal_id="1")["grant"]
     before = runs.get(task.run.run_id).to_dict()
     with task.first.factory.begin() as db:

@@ -340,3 +340,46 @@ def test_cross_module_requires_original_claim_and_running_cas_before_first_effec
         preview = db.get(EltRun, _task_body(env, "contract-start-fence")["params"]["run_id"])
         assert preview.status == "preview_ready" and preview.executed_rows == 0
         assert db.get(TaskLifecycleRecord, ("cross_module_import", "1", run_id)) is None
+
+
+def test_approval_dispatch_failure_rolls_back_run_and_original_queue(contract_client, monkeypatch):
+    from app.application.agent_orchestrator.cross_module_chain import resume_cross_module_http
+    from app.application.workflow.approval_persistence import load_workflow_snapshot_for_execution
+
+    env = contract_client
+    created = _post_task(env, "release-fault", _models("RELEASE")[:2])
+    run = env["runs"].get(created["data"]["run_id"])
+    number = run.metadata["approval_request_id"]
+    with tenant_scope(1):
+        workflow = load_workflow_snapshot_for_execution(number)
+        assert workflow is not None
+        enqueue = env["queue"].enqueue_in_session
+
+        def fail_after_queue_write(db, *args, **kwargs):
+            enqueue(db, *args, **kwargs)
+            db.flush()
+            raise ValueError("interrupted approval dispatch")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env["queue"], "enqueue_in_session", fail_after_queue_write)
+            failed = env["client"].post(
+                f"/api/approval/requests/{_approval_id(created)}/approve", json={"opinion": "同意"}
+            )
+        assert failed.status_code == 409, failed.text
+        _reopen(env)
+        with env["factory"]() as db:
+            original = db.get(env["approval_model"], _approval_id(created))
+            assert original.status == "pending"
+            assert "agent_execution_claim" not in json.loads(original.business_data)
+        assert not resume_cross_module_http(workflow, request_id=number, loaded_from_storage=True)[
+            "success"
+        ]
+        assert env["runs"].get(run.run_id).to_dict() == run.to_dict()
+        assert env["queue"].get(run.run_id).state == "waiting_approval"
+        assert _product_models(env) == []
+        approved = env["client"].post(
+            f"/api/approval/requests/{_approval_id(created)}/approve", json={"opinion": "同意"}
+        )
+        assert approved.status_code == 200 and approved.json()["success"] is True
+        assert env["queue"].get(run.run_id).execution_count == 1
+        assert len(_product_models(env)) == 2

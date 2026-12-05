@@ -209,6 +209,10 @@ jobs:
           tests/test_application/test_plan_revision_storage.py
           tests/test_application/test_continuity_canonical.py
           tests/test_application/test_core_execution_reliability.py
+          tests/test_application/test_cross_module_execution_contracts.py
+          tests/test_application/test_approval_transaction.py
+          tests/test_application/test_approval_session_renewal.py
+          tests/test_application/test_verification_recovery.py
           tests/test_application/test_cross_module_recovery_faults.py
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write

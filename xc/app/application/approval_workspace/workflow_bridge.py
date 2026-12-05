@@ -132,9 +132,13 @@ class WorkflowApprovalBridge:
                 )
 
                 result = resume_cross_module_http(
-                    durable, request_id=request_id, loaded_from_storage=True
+                    durable,
+                    request_id=request_id,
+                    loaded_from_storage=True,
+                    approved_by=approved_by,
                 )
-                approvals.remove_pending_workflow(request_id)
+                if not result.get("approval_claim_conflict"):
+                    approvals.remove_pending_workflow(request_id)
                 return result
             if str(workflow.get("agent_run_id") or "").strip():
                 return self._continue_agent(request_id, workflow, approved_by, approved, approvals)

@@ -18,7 +18,6 @@ from app.application.agent_orchestrator.run_lifecycle import requires_retry_reco
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
 from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
@@ -355,11 +354,6 @@ def owned_run(
     return run, None
 
 
-def enqueue_run(run: Any, *, requested_by: str) -> None:
-    get_task_execution_repository().enqueue(run, requested_by=requested_by)
-    notify_agent_task_dispatcher()
-
-
 def sync_execution_terminal_state(run: Any) -> None:
     state = {
         "blocked": "blocked",
@@ -671,7 +665,6 @@ __all__ = [
     "PUBLIC_APPROVAL_ERROR",
     "control_xiaox_run",
     "guard_xiaox_child_control",
-    "enqueue_run",
     "internal_error_response",
     "owned_run",
     "project_execution_failure",

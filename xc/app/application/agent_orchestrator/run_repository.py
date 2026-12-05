@@ -161,19 +161,29 @@ class InMemoryAgentRunRepository:
             return self._publish_queued(run, queue, previous=None), True
 
     def _publish_queued(
-        self, run: AgentRun, queue: Any, *, previous: AgentRun | None, retry: bool = False
+        self,
+        run: AgentRun,
+        queue: Any,
+        *,
+        previous: AgentRun | None,
+        retry: bool = False,
+        consume_approval: Callable[[], None] | None = None,
     ) -> AgentRun:
         # The caller holds the queue lock before the run lock, matching queue expiry.
         key = self._task_key(tenant_id_of_run(run), run.user_id, task_id_of_run(run))
         task = copy.deepcopy(self._tasks.get(key))
         with queue.staged_execution(run, initial=previous is None, retry=retry):
             try:
-                return self._save(
+                saved = self._save(
                     run,
                     allow_safe_retry=retry,
                     allow_planning_replacement=previous is not None and not retry,
                     require_requested_status=previous is not None,
                 )
+                if consume_approval is not None:
+                    # Both stores remain locked until the one-use receipt is committed.
+                    consume_approval()
+                return saved
             except BaseException:
                 if previous is None:
                     self._runs.pop(run.run_id, None)

@@ -444,17 +444,21 @@ def validate_approval_grant(token: str, *, run: AgentRun, principal_id: str) -> 
 
 def consume_approval_grant(token: str, *, run: AgentRun, principal_id: str) -> dict[str, Any]:
     claims = validate_approval_grant(token, run=run, principal_id=principal_id)
-    jti = str(claims.get("jti") or "")
+    _consume_validated_approval(claims, run_id=run.run_id)
+    return claims
+
+
+def _consume_validated_approval(claims: dict[str, Any], *, run_id: str) -> None:
+    jti = str(claims["jti"])
     try:
         consumed = _consumption_repository().consume(
-            jti=jti, run_id=run.run_id, step_id=str(claims["step_id"])
+            jti=jti, run_id=run_id, step_id=str(claims["step_id"])
         )
     except (SQLAlchemyError, OSError) as exc:
         logger.exception("approval consumption storage unavailable")
         raise ApprovalGrantStorageError("审批存储暂时不可用，请稍后重试") from exc
     if not consumed:
         raise ApprovalGrantError("approval_grant 已使用")
-    return claims
 
 
 def clear_consumed_approval_grants_for_tests() -> None:

@@ -563,7 +563,6 @@ def test_resume_explains_unreconciled_result_without_state_changes():
 def _seed_legacy_run(*, user_id="u1", runtime_context=None, write=False, enqueue=True):
     """Restore the already-frozen graph used by pre-Xiaox task control tests."""
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
-    from app.fastapi_routes.domains.agent.route_support import enqueue_run
 
     node = (
         WorkflowNode(
@@ -597,7 +596,7 @@ def _seed_legacy_run(*, user_id="u1", runtime_context=None, write=False, enqueue
     )
     if enqueue:
         run = orchestrator.stage_run_for_dispatch(run.run_id, requested_by=user_id)
-        enqueue_run(run, requested_by=user_id)
+        get_task_execution_repository().enqueue(run, requested_by=user_id)
     return run
 
 
@@ -1042,13 +1041,15 @@ def test_approval_storage_failure_preserves_waiting_run_and_allows_retry(
                 "_consumption_repository",
                 lambda: unavailable_repository,
             )
-            with patch("app.fastapi_routes.domains.agent.agent_routes._enqueue_run") as enqueue:
+            with patch(
+                "app.fastapi_routes.domains.agent.agent_routes.notify_agent_task_dispatcher"
+            ) as notify:
                 rejected = owner.post(
                     f"/api/agent/runs/{run_id}/continue", json={"approval_grant": grant}
                 )
                 assert rejected.status_code == 503
                 assert rejected.json()["message"] == "审批存储暂时不可用，请稍后重试"
-                enqueue.assert_not_called()
+                notify.assert_not_called()
             assert get_agent_run_repository().get(run_id).status == "waiting_user"
             execute.assert_not_called()
             monkeypatch.setattr(
@@ -1166,6 +1167,82 @@ def test_durable_http_approval_rolls_back_enqueue_failure_and_retries(
         engine.dispose()
 
 
+@pytest.mark.parametrize("fault", ["queue", "ledger", "consumed", "different_approver"])
+def test_memory_http_approval_preserves_waiting_state_on_failure(monkeypatch, fault):
+    from app.application.agent_orchestrator.approval_grant import (
+        _consumption_repository,
+        consume_approval_grant,
+        issue_approval_grant,
+    )
+    from app.db.models.agent_approval import AgentApprovalConsumption
+
+    runs = get_agent_run_repository()
+    queue = get_task_execution_repository()
+    run = AgentRun(
+        user_id="owner",
+        message="inbound",
+        status="waiting_user",
+        steps=[
+            AgentStep(node_id="in", tool_id="inventory", action="stock_in", status="waiting_user")
+        ],
+        metadata={"runtime_context": {"tenant_id": "1"}},
+    )
+    runs.save(run)
+    queue.enqueue_waiting_approval(
+        run, approver="other" if fault == "different_approver" else "owner"
+    )
+    token = issue_approval_grant(run, principal_id="owner")["grant"]
+    if fault == "consumed":
+        consume_approval_grant(token, run=run, principal_id="owner")
+
+    def state():
+        return (
+            runs.get(run.run_id).to_dict(),
+            runs.get_task(user_id="owner", tenant_id="1", task_id=run.run_id).to_dict(),
+            queue.get(run.run_id).to_dict(),
+            queue.lifecycle(run.run_id),
+        )
+
+    def consumption_count():
+        with _consumption_repository()._session_factory() as db:
+            return db.query(AgentApprovalConsumption).filter_by(run_id=run.run_id).count()
+
+    client = _client("owner", tenant_id="1")
+    endpoint = f"/api/agent/runs/{run.run_id}/continue"
+    body = {"approval_grant": token}
+    before = state()
+    with patch(
+        "app.fastapi_routes.domains.agent.agent_routes.notify_agent_task_dispatcher"
+    ) as notify:
+        with monkeypatch.context() as injected:
+            if fault in {"queue", "ledger"}:
+                target, method = (queue, "enqueue") if fault == "queue" else (runs, "_save")
+                write = getattr(target, method)
+
+                def fail_after_write(*args, **kwargs):
+                    write(*args, **kwargs)
+                    raise OSError("injected write failure")
+
+                injected.setattr(target, method, fail_after_write)
+            rejected = client.post(endpoint, json=body)
+            assert rejected.status_code == (500 if fault in {"queue", "ledger"} else 403), (
+                rejected.text
+            )
+            assert state() == before
+            assert consumption_count() == (1 if fault == "consumed" else 0)
+            notify.assert_not_called()
+        if fault in {"queue", "ledger"}:
+            accepted = client.post(endpoint, json=body)
+            assert accepted.status_code == 202, accepted.text
+            assert runs.get(run.run_id).status == "queued"
+            assert queue.get(run.run_id).state == "queued"
+            assert consumption_count() == 1
+            assert client.post(endpoint, json=body).status_code == 403
+            assert queue.claim("one", lease_seconds=60, run_id=run.run_id) is not None
+            assert queue.claim("two", lease_seconds=60, run_id=run.run_id) is None
+            notify.assert_called_once()
+
+
 def test_approval_cannot_replace_persisted_tenant_and_does_not_consume_grant():
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
 
@@ -1187,13 +1264,15 @@ def test_approval_cannot_replace_persisted_tenant_and_does_not_consume_grant():
     get_agent_run_repository().save(run)
     token = issue_approval_grant(run, principal_id="owner")["grant"]
     client = _client("owner", tenant_id="1")
-    with patch("app.fastapi_routes.domains.agent.agent_routes._enqueue_run") as enqueue:
+    with patch(
+        "app.fastapi_routes.domains.agent.agent_routes.notify_agent_task_dispatcher"
+    ) as notify:
         response = client.post(
             f"/api/agent/runs/{run.run_id}/continue",
             json={"approval_grant": token, "runtime_context": {"tenant_id": "2"}},
         )
         assert response.status_code == 400
-        enqueue.assert_not_called()
+        notify.assert_not_called()
         stored = get_agent_run_repository().get(run.run_id)
         assert stored.status == "waiting_user"
         assert stored.metadata["runtime_context"]["tenant_id"] == "1"
@@ -1201,7 +1280,7 @@ def test_approval_cannot_replace_persisted_tenant_and_does_not_consume_grant():
             f"/api/agent/runs/{run.run_id}/continue", json={"approval_grant": token}
         )
         assert retry.status_code == 202
-        enqueue.assert_called_once()
+        notify.assert_called_once()
 
 
 def test_resume_rejects_tenant_change_without_control_command():
@@ -1210,14 +1289,16 @@ def test_resume_rejects_tenant_change_without_control_command():
     repository = get_agent_run_repository()
     repository.save(run)
     before = repository.get(run.run_id).to_dict()
-    with patch("app.fastapi_routes.domains.agent.agent_routes._enqueue_run") as enqueue:
+    with patch(
+        "app.fastapi_routes.domains.agent.agent_routes.notify_agent_task_dispatcher"
+    ) as notify:
         response = _client("owner", tenant_id="1").post(
             f"/api/agent/runs/{run.run_id}/resume",
             json={"runtime_context": {"tenant_id": "2"}},
         )
         assert response.status_code == 400
         assert response.json()["message"] == "不能更改任务的租户范围"
-        enqueue.assert_not_called()
+        notify.assert_not_called()
     assert repository.get(run.run_id).to_dict() == before
     assert repository.latest_task_control(run.run_id) is None
 
