@@ -1,0 +1,62 @@
+name: Complete SQL learning recovery suite with locked native Torch e8cd4621
+on:
+  push:
+    branches: [qa/neuro-complete-sql-e8cd4621]
+    paths: [.github/workflows/qa-neuro-complete-sql-e8cd4621.yml]
+permissions:
+  contents: read
+jobs:
+  native-torch:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e8cd462148451785412f8d877f04c954949178dd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked test and optional PyTorch dependencies
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = e8cd462148451785412f8d877f04c954949178dd
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv export --locked --extra ml --no-emit-project --no-emit-local --no-hashes --format requirements.txt --output-file "$RUNNER_TEMP/ml-constraints.txt" > /dev/null
+          python - <<'PY'
+          import os, platform, tomllib, urllib.request, hashlib, json
+          from pathlib import Path
+          from urllib.parse import urlparse
+          assert platform.system()=='Darwin' and platform.machine()=='arm64'
+          lock=tomllib.loads(Path('uv.lock').read_text()); torch=next(x for x in lock['package'] if x['name']=='torch')
+          wheel,=[w for w in torch['wheels'] if 'cp312-cp312-macosx' in w['url'] and w['url'].endswith('_arm64.whl')]
+          root=Path(os.environ['RUNNER_TEMP']); target=root/Path(urlparse(wheel['url']).path).name
+          urllib.request.urlretrieve(wheel['url'],target)
+          with target.open('rb') as f: found='sha256:'+hashlib.file_digest(f,'sha256').hexdigest()
+          assert found==wheel['hash'] and target.stat().st_size==wheel['size']
+          evidence={'version':torch['version'],'file':target.name,'sha256':found,'bytes':target.stat().st_size,'source_commit':Path(root/'proof'/'tested-commit.txt').read_text().strip()}
+          (root/'proof'/'wheel.json').write_text(json.dumps(evidence,indent=2)); print(evidence)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print('VERIFIED_TORCH_WHEEL='+str(target),file=env)
+          PY
+      - name: Exercise the original effective-support assertion using native Torch
+        working-directory: xc
+        run: |
+          uv pip install --python .venv/bin/python --constraint "$RUNNER_TEMP/ml-constraints.txt" "$VERIFIED_TORCH_WHEEL"
+          uv run --no-sync pytest -q -rs tests/test_neuro_bus/test_learning_sql_recovery.py --junitxml="$RUNNER_TEMP/proof/torch.xml"
+          python - <<'PY'
+          import os,xml.etree.ElementTree as E
+          from pathlib import Path
+          cases=list(E.parse(Path(os.environ['RUNNER_TEMP'])/'proof'/'torch.xml').iter('testcase'))
+          assert len(cases)>=34 and not any(case.find(k) is not None for case in cases for k in ('failure','error','skipped'))
+          print(f'Original complete SQL learning recovery: {len(cases)}/{len(cases)} executed')
+          PY
+      - name: Preserve exact wheel identity and original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-sql-learning-e8cd4621
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
