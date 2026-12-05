@@ -149,8 +149,6 @@ def nightly_checkout(tmp_path, monkeypatch):
     assert not git(checkout, "for-each-ref", "refs/remotes/origin/main")
     monkeypatch.setattr(push_preflight, "REPO_ROOT", checkout)
     monkeypatch.setattr(push_preflight, "FHD_ROOT", checkout / "xc")
-    # This fixture isolates the real Git/changelog/baseline gates from the unrelated catalog.
-    monkeypatch.setattr(push_preflight, "check_capability_center", lambda _: (True, "fixture"))
     steps = yaml.load(
         (release.FHD / ".github/workflows/para-nightly-release.yml").read_text(),
         Loader=yaml.BaseLoader,
@@ -232,3 +230,140 @@ def test_consecutive_baseline_increases_record_the_batch_reason_in_the_proposal(
             },
         )
         assert reason in (tmp_path / "para-release-pr.md").read_text()
+
+
+@pytest.fixture
+def candidate_checkout(tmp_path, monkeypatch):
+    """Exercise the generator with real release inputs, a local Git HEAD and no publication."""
+    from scripts.dev import verify_version_anchors as anchors
+    from scripts.dev import version_sync
+
+    product = tmp_path / "xc"
+    paths = {name for name, _, _ in anchors.ANCHORS}
+    paths.update(
+        (
+            ".github/workflows/release-desktop.yml",
+            ".github/workflows/release-desktop-mac-ota.yml",
+            "CHANGELOG.md",
+            "desktop/resources/build-info.json",
+        )
+    )
+    for name in list(paths):
+        if name.endswith(".dart"):
+            parts = re.findall(r"part\s+'([^']+)'\s*;", (release.FHD / name).read_text())
+            paths.update(str(Path(name).parent / part) for part in parts)
+    for name in paths:
+        target = product / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(release.FHD / name, target)
+    (product / "CHANGELOG.md").write_text(
+        "## Unreleased\n- Existing entry.\n\n## Unreleased\n- Historical note.\n"
+    )
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "--initial-branch=main"], check=True, capture_output=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.name=Candidate",
+            "-c",
+            "user.email=ci@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [*git, "remote", "add", "origin", "https://github.com/xcagi/XCagi.git"], check=True
+    )
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.setattr(anchors, "REPO_ROOT", product)
+    monkeypatch.setattr(version_sync, "REPO_ROOT", product)
+    monkeypatch.setattr(release, "FHD", product)
+    monkeypatch.setattr(release, "CATALOG", product / "config/download_release.json")
+    return product, git, head
+
+
+@pytest.mark.parametrize("repository", ["xcagi/XCagi", "xcagi/XCMAX"])
+def test_candidate_uses_checked_out_repository_and_preserves_history(
+    candidate_checkout, repository
+):
+    from scripts.dev import verify_version_anchors as anchors
+
+    product, git, head = candidate_checkout
+    subprocess.run(
+        [*git, "remote", "set-url", "origin", f"git@github.com:{repository}.git"], check=True
+    )
+    mirror = product.parent / "成都修茈科技有限公司/xc/config/release_train.json"
+    if repository == "xcagi/XCMAX":
+        mirror.parent.mkdir(parents=True)
+        mirror.write_text('{"current":"old","history":["unchanged"]}')
+    before = json.loads(release.CATALOG.read_bytes())
+    build_info = (product / "desktop/resources/build-info.json").read_bytes()
+    prior = anchors.canonical_version()
+    prefix, patch = prior.rsplit(".", 1)
+    expected = f"{prefix}.{int(patch) + 1}"
+    assert release.prepare_candidate(head, "2026-12-05") == expected
+    assert anchors.verify() == []
+    after = json.loads(release.CATALOG.read_bytes())
+    assert after["release_ready"] is False
+    row, *history = after["release_history"]
+    assert row["version"] == expected
+    assert row["publication_state"] == "candidate"
+    assert row["provenance"] == {"repository": repository, "integrated_main": head}
+    assert history == before["release_history"]
+    assert after["android_version"] == before["android_version"]
+    assert after["android_git_sha"] == before["android_git_sha"]
+    assert (product / "desktop/resources/build-info.json").read_bytes() == build_info
+    changelog = (product / "CHANGELOG.md").read_text()
+    assert changelog == (
+        f"## Unreleased\n- Para 集成批次候选版本 {expected}。\n- Existing entry.\n"
+        "\n## Unreleased\n- Historical note.\n"
+    )
+    for name in ("release-desktop", "release-desktop-mac-ota"):
+        workflow = yaml.load(
+            (product / f".github/workflows/{name}.yml").read_text(), Loader=yaml.BaseLoader
+        )
+        version_choice = workflow["on"]["workflow_dispatch"]["inputs"]["version"]
+        assert version_choice["default"] == expected
+        assert version_choice["options"][:2] == [expected, prior]
+    if repository == "xcagi/XCMAX":
+        assert json.loads(mirror.read_bytes()) == {"current": expected, "history": ["unchanged"]}
+    else:
+        assert not mirror.exists()
+    with pytest.raises(ValueError, match="awaiting completion"):
+        release.prepare_candidate(head, "2026-12-05")
+
+
+def test_failed_candidate_is_retryable_and_does_not_invent_provenance(
+    candidate_checkout, monkeypatch
+):
+    from scripts.dev import version_sync
+
+    product, git, head = candidate_checkout
+    with pytest.raises(ValueError, match="verified main checkout"):
+        release.prepare_candidate("0" * 40, "2026-12-05")
+    with monkeypatch.context() as config:
+        config.setenv("GITHUB_REPOSITORY", "foreign/XCagi")
+        with pytest.raises(ValueError, match="differs from the candidate checkout"):
+            release.prepare_candidate(head, "2026-12-05")
+
+    original_replace = version_sync.replace_file_bytes
+
+    def fail_sync(path, data):
+        if path == product / "pyproject.toml":
+            raise OSError("simulated projection write failure")
+        return original_replace(path, data)
+
+    with monkeypatch.context() as config:
+        config.setattr(version_sync, "replace_file_bytes", fail_sync)
+        with pytest.raises(RuntimeError, match="version anchors did not synchronize"):
+            release.prepare_candidate(head, "2026-12-05")
+    assert subprocess.check_output([*git, "status", "--porcelain"], text=True) == ""
+    assert (
+        release.prepare_candidate(head, "2026-12-05")
+        == json.loads(release.CATALOG.read_bytes())["release_history"][0]["version"]
+    )
