@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from itertools import islice
 from typing import Callable
 
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -106,6 +107,9 @@ def _configured_worker_count() -> int:
         return 4
 
 
+_HANDOFF_RETRY_SECONDS = 30.0
+
+
 class AgentTaskDispatcher:
     def __init__(
         self,
@@ -141,6 +145,7 @@ class AgentTaskDispatcher:
         self._stop = threading.Event()
         self._coordinator: threading.Thread | None = None
         self._outcome_workers: dict[str, _RecoveryObserver] = {}
+        self._deferred_handoffs: dict[str, str] = {}
         self._recovery_reads: dict[tuple[str, str], threading.Thread] = {}
         self._xiaox_resume_cursor: dict[str, str] = {}
         self._chat_delivery_cursor: dict[str, str] = {}
@@ -443,13 +448,16 @@ class AgentTaskDispatcher:
             ),
         )
         with self._active_lock:
+            if self._deferred_handoffs:
+                scans += (("handoff", None, "_retry_deferred_handoffs", None),)
             for kind, module, function, cursor in scans:
                 observer = self._outcome_workers.setdefault(kind, _RecoveryObserver())
                 if (
                     self._stop.is_set()
                     or observer.thread is not None
                     and observer.thread.is_alive()
-                    or time.monotonic() - observer.finished_at < 30.0
+                    or time.monotonic() - observer.finished_at
+                    < (_HANDOFF_RETRY_SECONDS if kind == "handoff" else 30.0)
                 ):
                     continue
                 observer.started_at = time.monotonic()
@@ -469,6 +477,42 @@ class AgentTaskDispatcher:
                     logger.warning(
                         "agent recovery observer %s could not start (%s)", kind, type(exc).__name__
                     )
+
+    def remember_deferred_handoffs(self, pending: dict[str, str]) -> None:
+        with self._active_lock:
+            self._deferred_handoffs.update(pending)
+            self._outcome_workers.setdefault(
+                "handoff", _RecoveryObserver(finished_at=time.monotonic())
+            )
+
+    def _retry_deferred_handoffs(
+        self, *, repository: AgentRunRepository, stopped: Callable[[], bool]
+    ) -> None:
+        from app.application.agent_orchestrator.stale_run_reconciler import (
+            reconcile_stale_running_runs,
+        )
+
+        with self._active_lock:
+            batch = list(islice(self._deferred_handoffs.items(), 8))
+        for run_id, witness in batch:
+            if stopped():
+                break
+            with self._active_lock:
+                if self._deferred_handoffs.get(run_id) != witness:
+                    continue
+                # Rotate before the DB read so an outage on one row cannot monopolize a batch.
+                del self._deferred_handoffs[run_id]
+                self._deferred_handoffs[run_id] = witness
+            pending: dict[str, str] = {}
+            reconcile_stale_running_runs(
+                repository=repository,
+                retry_handoff=(run_id, witness),
+                deferred_handoffs=pending,
+                stopped=stopped,
+            )
+            with self._active_lock:
+                if not stopped() and not pending and self._deferred_handoffs.get(run_id) == witness:
+                    del self._deferred_handoffs[run_id]
 
     def _recover_outcome(
         self,
@@ -931,12 +975,16 @@ def get_agent_task_dispatcher() -> AgentTaskDispatcher:
         return _dispatcher
 
 
-def reconcile_interrupted_runs() -> int:
+def reconcile_interrupted_runs(*, deferred_handoffs: dict[str, str] | None = None) -> int:
     """启动对账：收敛上一进程遗留的 running 任务（M15）。"""
     from app.application.agent_orchestrator.stale_run_reconciler import reconcile_stale_running_runs
 
     try:
-        return reconcile_stale_running_runs()
+        observed: dict[str, str] = {}
+        result = reconcile_stale_running_runs(deferred_handoffs=observed)
+        if deferred_handoffs is not None:
+            deferred_handoffs.update(observed)
+        return result
     except RECOVERABLE_ERRORS as exc:
         logger.warning("agent run startup reconciliation skipped: %s", exc)
         return 0
@@ -944,7 +992,11 @@ def reconcile_interrupted_runs() -> int:
 
 def start_agent_task_dispatcher() -> AgentTaskDispatcher:
     dispatcher = get_agent_task_dispatcher()
-    reconciled = reconcile_interrupted_runs()
+    # Business state stays in SQL. Startup rediscovers these exact snapshots after restart.
+    pending: dict[str, str] = {}
+    reconciled = reconcile_interrupted_runs(deferred_handoffs=pending)
+    if pending:
+        dispatcher.remember_deferred_handoffs(pending)
     if reconciled:
         logger.info("agent run startup reconciliation converged %s run(s)", reconciled)
     dispatcher.start()

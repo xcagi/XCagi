@@ -169,6 +169,7 @@ jobs:
             tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
+            tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
             tests/application/test_employee_result_verifier.py \
             tests/application/test_employee_runtime_metrics.py \
             tests/test_infrastructure/test_excel_query_pipeline.py
@@ -183,6 +184,7 @@ jobs:
           prefix = "test_pending_debit_refund_reconciliation_preserves_original_key"
           names = {case.attrib["name"] for case in suite.findall("testcase")}
           for backend in ("sqlite", "postgres"):
+              assert f"test_handoff_recovery_fences_a_parent_cancelled_after_its_read[{backend}]" in names
               for uncertain_effect in (False, True):
                   assert f"{prefix}[{backend}-{uncertain_effect}]" in names
           PY
@@ -273,6 +275,7 @@ jobs:
           tests/test_application/test_task_complexity_runtime.py
           tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
           tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
+          tests/test_application/test_employee_handoff_durability.py::test_startup_recovers_original_read_under_registered_bridge
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
