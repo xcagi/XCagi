@@ -1,5 +1,6 @@
 """Independent receipt signing, exact deployment binding and host admission tests."""
 
+import base64
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,30 @@ BINDING = {
     "release_artifact_sha256": "b" * 64,
     "deployment_receipt_sha256": "c" * 64,
 }
+SCOPE = {"tenant_id": 93, "life_id": "11111111-1111-4111-8111-111111111111"}
+SCOPED_BINDING = {**BINDING, **SCOPE}
+
+
+def _status(raw, private, now=NOW, *, state="good", **updates):
+    """Synthetic auditor status only; never published to production."""
+    key = serialization.load_pem_private_key(private.read_bytes(), password=None)
+    payload = {
+        "schema": cert.STATUS_SCHEMA,
+        "certificate_sha256": hashlib.sha256(raw).hexdigest(),
+        "status": state,
+        "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+        **updates,
+    }
+    signature = base64.b64encode(key.sign(cert.canonical_payload(payload))).decode()
+    return json.dumps({"payload": payload, "signature": signature}).encode()
+
+
+def _verify(raw, public, private, *, binding=SCOPED_BINDING, now=NOW, status=None):
+    return cert.verify_certificate(
+        raw, binding=binding, public_keys=(public,), now=now,
+        revocation_raw=_status(raw, private) if status is None else status,
+    )
 
 
 @pytest.fixture
@@ -40,7 +65,7 @@ def issued(tmp_path):
         "highest_certifiable_level": "L4",
         "levels": {f"L{i}": "PASS" if i <= 4 else "BLOCKED" for i in range(1, 7)},
         "provenance": {
-            **BINDING,
+            **SCOPED_BINDING,
             "auditor_source_sha": "d" * 40,
             "manifest_sha256": "e" * 64,
             "ci_run_id": 12,
@@ -52,8 +77,8 @@ def issued(tmp_path):
 
 
 def test_independent_issuer_and_host_verify_exact_same_receipt(issued):
-    raw, public, _, _ = issued
-    assert cert.verify_certificate(raw, binding=BINDING, public_keys=(public,), now=NOW) == 4
+    raw, public, private, _ = issued
+    assert _verify(raw, public, private) == 4
     facts = autonomy_facts(
         membership=6, enterprise_active=True, execution_level=4, verified_level=4
     )
@@ -71,33 +96,62 @@ def test_independent_issuer_and_host_verify_exact_same_receipt(issued):
     assert expired["autonomy_block_reason"] == "enterprise_license_inactive"
 
 
-@pytest.mark.parametrize("field", tuple(BINDING))
-def test_other_installation_cannot_reuse_receipt(issued, field):
-    raw, public, _, _ = issued
-    assert cert.verify_certificate(
-        raw, binding={**BINDING, field: "f" * len(BINDING[field])},
-        public_keys=(public,), now=NOW,
-    ) is None
+@pytest.mark.parametrize("field", tuple(SCOPED_BINDING))
+def test_other_installation_or_life_cannot_reuse_receipt(issued, field):
+    raw, public, private, _ = issued
+    replacement = (
+        94 if field == "tenant_id" else
+        "22222222-2222-4222-8222-222222222222" if field == "life_id" else
+        "f" * len(BINDING[field])
+    )
+    assert _verify(raw, public, private, binding={**SCOPED_BINDING, field: replacement}) is None
 
 
 def test_expired_future_forged_or_untrusted_receipt_is_rejected(issued):
-    raw, public, _, _ = issued
+    raw, public, private, _ = issued
+    assert _verify(raw, public, private, now=NOW + timedelta(hours=24)) is None
+    assert _verify(raw, public, private, now=NOW - timedelta(seconds=1)) is None
     assert cert.verify_certificate(
-        raw, binding=BINDING, public_keys=(public,), now=NOW + timedelta(hours=24)
+        raw, binding=SCOPED_BINDING, public_keys=(), now=NOW,
+        revocation_raw=_status(raw, private),
     ) is None
-    assert cert.verify_certificate(
-        raw, binding=BINDING, public_keys=(public,), now=NOW - timedelta(seconds=1)
-    ) is None
-    assert cert.verify_certificate(raw, binding=BINDING, public_keys=(), now=NOW) is None
     other = Ed25519PrivateKey.generate().public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    assert cert.verify_certificate(raw, binding=BINDING, public_keys=(other,), now=NOW) is None
+    assert _verify(raw, other, private) is None
     forged = json.loads(raw)
     forged["payload"]["level"] = 6
-    assert cert.verify_certificate(
-        json.dumps(forged).encode(), binding=BINDING, public_keys=(public,), now=NOW
-    ) is None
+    forged_raw = json.dumps(forged).encode()
+    assert _verify(forged_raw, public, private) is None
+
+
+def test_missing_revoked_stale_forged_or_other_receipt_status_is_rejected(issued):
+    raw, public, private, _ = issued
+    assert cert.verify_certificate(raw, binding=SCOPED_BINDING, public_keys=(public,), now=NOW) is None
+    assert _verify(raw, public, private, status=_status(raw, private, state="revoked")) is None
+    assert _verify(raw, public, private, now=NOW + timedelta(minutes=5)) is None
+    assert _verify(raw, public, private, status=_status(raw, private, now=NOW + timedelta(seconds=1))) is None
+    assert _verify(raw, public, private, status=_status(b"other receipt", private)) is None
+    forged = json.loads(_status(raw, private, state="revoked"))
+    forged["payload"]["status"] = "good"
+    assert _verify(raw, public, private, status=json.dumps(forged).encode()) is None
+    assert _verify(raw, public, private, status=_status(
+        raw, private, expires_at=(NOW + timedelta(minutes=6)).isoformat()
+    )) is None
+
+
+@pytest.mark.parametrize("field", tuple(SCOPE))
+def test_legacy_unscoped_manifest_cannot_issue_host_certificate(issued, field):
+    _, _, private, report = issued
+    report["provenance"].pop(field)
+    with pytest.raises(ValueError, match="scope"):
+        _issue_certificate(report, private_key_path=private, now=NOW, valid_hours=24)
+
+
+@pytest.mark.parametrize("field,value", [("tenant_id", True), ("tenant_id", "93"), ("life_id", "invalid")])
+def test_invalid_scope_is_fail_closed(issued, field, value):
+    raw, public, private, _ = issued
+    assert _verify(raw, public, private, binding={**SCOPED_BINDING, field: value}) is None
 
 
 def test_blocked_gate_cannot_issue_certificate(issued):
@@ -110,23 +164,31 @@ def test_blocked_gate_cannot_issue_certificate(issued):
 def test_host_receipt_absence_and_removal_are_fail_closed(issued, tmp_path, monkeypatch):
     from app import build_identity
 
-    raw, public, _, report = issued
+    _, public, private, report = issued
     path = tmp_path / "certificate.json"
+    status = tmp_path / "certificate.json.status.json"
     # Sign with the real current clock for this host read, not a frozen test date.
-    raw = _issue_certificate(
-        report, private_key_path=issued[2], now=datetime.now(UTC), valid_hours=24
-    )
+    now = datetime.now(UTC)
+    raw = _issue_certificate(report, private_key_path=private, now=now, valid_hours=24)
     monkeypatch.setenv("XCAGI_INDEPENDENT_AUTONOMY_CERTIFICATE_PATH", str(path))
     monkeypatch.setattr(cert, "TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM", (public,))
     monkeypatch.setattr(build_identity, "verified_autonomy_deployment_binding", lambda: BINDING)
-    assert prefs._host_verified_autonomy_level() is None
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
     path.write_bytes(raw)
-    assert prefs._host_verified_autonomy_level() == 4
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
+    status.write_bytes(_status(raw, private, now=now))
+    assert prefs._host_verified_autonomy_level(SCOPE) == 4
+    assert prefs._host_verified_autonomy_level({**SCOPE, "tenant_id": 94}) is None
+    status.write_bytes(_status(raw, private, now=now, state="revoked"))
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
+    status.unlink()
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
+    status.write_bytes(_status(raw, private, now=now))
     monkeypatch.setattr(cert, "TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM", ())
-    assert prefs._host_verified_autonomy_level() is None
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
     monkeypatch.setattr(cert, "TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM", (public,))
     path.unlink()
-    assert prefs._host_verified_autonomy_level() is None
+    assert prefs._host_verified_autonomy_level(SCOPE) is None
 
 
 def test_actual_installed_stamps_and_original_deployment_receipt(tmp_path, monkeypatch):
