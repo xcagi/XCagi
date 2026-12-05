@@ -33,6 +33,7 @@ def fill_sales_contract_excel_template(
 def read_excel_sales_contract_preview(original: bytes) -> dict[str, Any]:
     """Project the first table of an admitted contract DOCX into the preview contract."""
     from docx import Document
+    from docx.table import _Cell
 
     from app.infrastructure.document_parsing.archive_safety import inspect_office_archive
 
@@ -41,12 +42,24 @@ def read_excel_sales_contract_preview(original: bytes) -> dict[str, Any]:
     if not document.tables or not document.tables[0].rows:
         raise ValueError("合同原件没有可预览的表格")
     table = document.tables[0]
-    headers = [cell.text.strip() for cell in table.rows[0].cells]
+    rows = iter(table.rows)
+
+    def row_text(row):
+        cells = row._tr.tc_lst
+        if (
+            row.grid_cols_before
+            or row.grid_cols_after
+            or any(cell.grid_span != 1 or cell.vMerge is not None for cell in cells)
+        ):
+            raise ValueError("合同表格存在合并或缺省单元格，无法核验列对应关系")
+        return [_Cell(cell, table).text for cell in cells]
+
+    headers = [value.strip() for value in row_text(next(rows))]
     if not headers or not all(headers) or len(set(headers)) != len(headers):
         raise ValueError("合同表头为空或重复，无法按列核验样例")
     samples = []
-    for row in table.rows[1:]:
-        values = [cell.text for cell in row.cells]
+    for row in rows:
+        values = row_text(row)
         if any(values):
             samples.append(dict(zip(headers, values, strict=True)))
             break

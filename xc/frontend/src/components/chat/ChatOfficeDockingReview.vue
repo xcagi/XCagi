@@ -52,7 +52,7 @@
     </div>
 
     <footer class="office-docking-review__foot">
-      <span class="office-docking-review__selection-hint">工作表模板可选。保存后进入审批，通过后才入库。</span>
+      <span class="office-docking-review__selection-hint">工作表可选。确认后，配方模板直接保存至模版库，业务数据提交入库审批。</span>
       <button type="button" class="btn" @click="$emit('close')">取消</button>
       <button type="button" class="btn btn-primary" :disabled="processing || !readyCount || committing" @click="$emit('confirm')">
         {{ committing ? '提交中' : '保存并提交入库' }}

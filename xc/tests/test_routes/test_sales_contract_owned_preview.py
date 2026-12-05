@@ -109,6 +109,11 @@ def test_preview_uses_selected_tenant_docx(contract_preview):
     assert client.get("/api/sales-contract/templates").json()["data"] == []
     assert client.get(url, params={"template_id": "db:23"}).status_code == 404
     user.tenant_id = 7
+    merged = Document()
+    row = merged.add_table(rows=1, cols=2).rows[0]
+    row.cells[0].merge(row.cells[1]).text = "合同标题"
+    merged.save(path)
+    assert client.get(url, params={"template_id": "db:19"}).status_code == 422
     path.write_bytes(b"unreadable file")
     assert client.get(url, params={"template_id": "db:19"}).status_code == 422
     path.unlink()

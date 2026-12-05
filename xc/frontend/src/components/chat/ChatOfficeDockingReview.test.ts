@@ -42,6 +42,7 @@ function item(overrides: Partial<ChatOfficeDockingReviewItem> = {}): ChatOfficeD
 describe('ChatOfficeDockingReview', () => {
   it('treats worksheet templates as optional capsules and saves into approval', async () => {
     const wrapper = mount(ChatOfficeDockingReview, { props: { items: [item()], processing: false } })
+    expect(wrapper.text()).toContain('配方模板直接保存至模版库，业务数据提交入库审批')
     expect(wrapper.text()).toContain('选择模板')
     expect(wrapper.text()).toContain('保存并提交入库')
     await wrapper.get('button.office-docking-review__capsule').trigger('click')
