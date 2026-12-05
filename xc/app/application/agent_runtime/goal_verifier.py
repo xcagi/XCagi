@@ -43,7 +43,6 @@ from app.application.agent_runtime.goal_verification_task import (
     invoke_goal_inventory as invoke_goal_inventory,
 )
 from app.application.agent_runtime.goal_verification_task import (
-    language_continuity_feedback,
     restore_review_repair,
     review_repair_checkpoint,
 )
@@ -80,6 +79,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     model_unsettled,
     receipt_state,
 )
+from app.domain.task_lifecycle.goal_review_models import language_continuity_feedback
 from app.domain.task_lifecycle.goal_review_models import (
     GoalReview,
     readonly_goal_response_text,

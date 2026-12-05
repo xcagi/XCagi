@@ -32,7 +32,6 @@ from app.application.agent_runtime.goal_admission import (
 from app.application.agent_runtime.goal_verification_task import (
     _identity,
     file_citation_catalogue,
-    language_continuity_feedback,
     resolve_file_citations,
     verbatim_blocks,
 )
@@ -48,7 +47,11 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     valid_compensation_review,
 )
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled, receipt_verified
-from app.domain.task_lifecycle.goal_review_models import GoalReview, normalize_review_provenance
+from app.domain.task_lifecycle.goal_review_models import (
+    GoalReview,
+    language_continuity_feedback,
+    normalize_review_provenance,
+)
 
 logger = logging.getLogger(__name__)
 _MAX_RECORD_BYTES = 1_048_576
