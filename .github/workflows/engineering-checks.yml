@@ -149,6 +149,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_routes/test_sales_contract_owned_preview.py
           tests/application/test_office_parse_elt.py
+          tests/test_application/test_office_reader_fact_handoff.py
       - name: Verify traditional file transfers preserve overlapping sources
         run: >-
           uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py
