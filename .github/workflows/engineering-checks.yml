@@ -63,6 +63,9 @@ jobs:
       - name: Verify worksheet selection and submission receipts
         run: npm test -- src/composables/useChatOfficeDocking.test.ts src/components/chat/ChatOfficeDockingReview.test.ts src/api/salesContract.test.ts
         working-directory: xc/frontend
+      - name: Verify LAN branding and registered duty roster labels
+        run: npm test -- src/components/lan/LanGatePanel.test.ts src/domain/yuangonDutyRoster.test.ts
+        working-directory: xc/frontend
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
