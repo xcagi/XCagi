@@ -482,6 +482,8 @@ def account_task_routes(
         try:
             candidate, _, _, _ = _account_runtime_inputs(owner, selected_candidate=candidate_choice)
             candidate.require_qualified()
+            if routing_request is not None:
+                candidate.require_capabilities(routing_request.required_capabilities)
             assert candidate.qualification_file is not None
             attempt_path = candidate.qualification_file.with_name("setup-attempt.json")
             if attempt_path.exists() and qualification_refresh_due(
@@ -494,52 +496,15 @@ def account_task_routes(
         fallbacks.append(candidate)
         if len(fallbacks) == 2:
             break
-    if fallbacks and routing_request is not None:
-        try:
-            settings.require_qualified()
-        except RuntimePolicyError:
-            pass
-        else:
-            candidates = [settings, *fallbacks]
-            quality_scores = {}
-            if routing_scope is not None:
-                from app.application.agent_runtime.model_feedback import model_quality_feedback
-
-                observations = model_quality_feedback(
-                    routing_scope.repository,
-                    user_id=owner,
-                    tenant_id=routing_scope.tenant_id,
-                    mod_id=routing_scope.mod_id,
-                    route_identities=[
-                        candidate.route.identity for candidate in candidates if candidate.route
-                    ],
-                )
-                quality_scores = {
-                    identity: observation["pass_rate"]
-                    for identity, observation in observations.items()
-                    if observation["observed"]
-                    and observation["samples"] >= 5
-                    and observation["pass_rate"] is not None
-                }
-            selected = router.select_qualified(
-                routing_request, candidates, quality_scores=quality_scores
-            )
-            compatible: list[RuntimeSettings] = []
-            for candidate in candidates:
-                if candidate is selected:
-                    continue
-                try:
-                    candidate.require_capabilities(routing_request.required_capabilities)
-                    replace(selected, authorized_fallbacks=(*compatible, candidate))
-                except RuntimePolicyError:
-                    continue
-                compatible.append(candidate)
-            return replace(selected, authorized_fallbacks=tuple(compatible))
-    if fallbacks:
+    if not fallbacks:
+        return settings
+    try:
+        settings.require_qualified()
+    except RuntimePolicyError:
         attempt = read_qualification_attempt(
             settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
         )
-        if (
+        if not (
             attempt.get("state") == "failed"
             and attempt.get("route_identity") == route.identity
             and attempt.get("host_identity") == qualification_host_identity()
@@ -551,18 +516,47 @@ def account_task_routes(
                 "runtime_model_gateway_unavailable",
             }
         ):
-            try:
-                settings.require_qualified()
-            except RuntimePolicyError:
-                # Only a new, not-yet-bound business task can choose a new primary.
-                # The failed qualification and its billing evidence stay on the original route.
-                selected, *remaining = fallbacks
-                compatible = []
-                for candidate in remaining:
-                    try:
-                        replace(selected, authorized_fallbacks=(*compatible, candidate))
-                    except RuntimePolicyError:
-                        continue
-                    compatible.append(candidate)
-                return replace(selected, authorized_fallbacks=tuple(compatible))
-    return replace(settings, authorized_fallbacks=tuple(fallbacks))
+            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+        # A confirmed refusal removes only the unqualified primary from this new task.
+        candidates = fallbacks
+    else:
+        if routing_request is None:
+            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+        candidates = [settings, *fallbacks]
+
+    if routing_request is None:
+        selected = candidates[0]
+    else:
+        quality_scores = {}
+        if routing_scope is not None:
+            observations = model_quality_feedback(
+                routing_scope.repository,
+                user_id=owner,
+                tenant_id=routing_scope.tenant_id,
+                mod_id=routing_scope.mod_id,
+                route_identities=[
+                    candidate.route.identity for candidate in candidates if candidate.route
+                ],
+            )
+            quality_scores = {
+                identity: observation["pass_rate"]
+                for identity, observation in observations.items()
+                if observation["observed"]
+                and observation["samples"] >= 5
+                and observation["pass_rate"] is not None
+            }
+        selected = router.select_qualified(
+            routing_request, candidates, quality_scores=quality_scores
+        )
+    compatible: list[RuntimeSettings] = []
+    for candidate in candidates:
+        if candidate is selected:
+            continue
+        try:
+            if routing_request is not None:
+                candidate.require_capabilities(routing_request.required_capabilities)
+            replace(selected, authorized_fallbacks=(*compatible, candidate))
+        except RuntimePolicyError:
+            continue
+        compatible.append(candidate)
+    return replace(selected, authorized_fallbacks=tuple(compatible))

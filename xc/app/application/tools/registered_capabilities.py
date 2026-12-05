@@ -75,7 +75,7 @@ def registered_capability_catalog(
                     str(action): {
                         "risk": str((spec or {}).get("risk") or "low").lower(),
                         "required_params": list((spec or {}).get("required_params") or []),
-                        "idempotent": bool((spec or {}).get("idempotent", False)),
+                        "idempotent": spec.get("idempotent") is True,
                     }
                     for action, spec in sorted(actions.items())
                     if isinstance(spec, dict)
@@ -261,7 +261,7 @@ def resolve_registered_capability_call(args: dict[str, Any] | None) -> dict[str,
         "action": action,
         "params": params,
         "risk": str(spec.get("risk") or "low").lower(),
-        "idempotent": bool(spec.get("idempotent", False)),
+        "idempotent": spec.get("idempotent") is True,
         "required_params": required,
         "description": str(tool.get("description") or ""),
     }

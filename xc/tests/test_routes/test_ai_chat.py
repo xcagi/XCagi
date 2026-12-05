@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.fastapi_routes import ai_intent
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
@@ -64,6 +65,31 @@ def test_intent_test_success(client: TestClient, mock_recognize_intents: MagicMo
     assert body["success"] is True
     assert body["data"]["primary_intent"] == "shipment_generate"
     assert body["data"]["tool_key"] == "shipment_generate"
+
+
+def test_rule_preview_receipt_uses_the_request_owner(client, trusted_actor, monkeypatch):
+    from app.application.agent_orchestrator import chat_trace
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_models import tenant_id_of_run
+    from app.db.models.user import Session as UserSession
+
+    actor = trusted_actor()
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    monkeypatch.setattr(chat_trace, "get_agent_run_repository", lambda: repo)
+    body = {"message": "查询库存", "user_id": "another-user", "tenant_id": "another-tenant"}
+    signed = client.post("/api/ai/intent/test", headers=actor.headers, json=body)
+    assert signed.status_code == 200 and signed.json()["data"]["primary_intent"] == "materials"
+    run = repo.get(signed.json()["run_id"])
+    assert (run.user_id, tenant_id_of_run(run)) == (str(actor.user_id), str(actor.tenant_id))
+    anonymous = client.post("/api/ai/intent/test", json=body)
+    assert anonymous.status_code == 200 and anonymous.json()["data"] == signed.json()["data"]
+    run = repo.get(anonymous.json()["run_id"])
+    assert run.user_id == "ai-intent-route" and not tenant_id_of_run(run)
+    with actor.factory.begin() as db:
+        db.delete(db.get(UserSession, actor.session_row_id))
+    revoked = client.post("/api/ai/intent/test", headers=actor.headers, json=body)
+    assert revoked.status_code == 401
+    assert len(repo.list_recent(limit=10)) == 2
 
 
 def test_intent_test_empty_message(client: TestClient) -> None:

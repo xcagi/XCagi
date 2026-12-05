@@ -40,6 +40,27 @@ def capability_runner(monkeypatch):
     return runner, execute
 
 
+@pytest.mark.parametrize(
+    "declared,expected", [(True, True), (False, False), ("false", False), (1, False)]
+)
+def test_registry_retry_grant_agrees_with_tool_execution(monkeypatch, declared, expected):
+    from app.application.agent_orchestrator import tool_spec
+    from app.application.tools import registered_capabilities as capabilities
+    from resources.config import risk_actions_loader
+
+    registry = {"business_db": {"actions": {"read": {"risk": "low", "idempotent": declared}}}}
+    monkeypatch.setattr(risk_actions_loader, "get_workflow_tools_from_registry", lambda: registry)
+    monkeypatch.setattr(capabilities, "_workflow_registry", lambda *args: registry)
+    spec = tool_spec.get_tool_action_spec("business_db", "read")
+    assert spec is not None and spec.idempotent is expected
+    call = capabilities.resolve_registered_capability_call(
+        {"tool_id": "business_db", "action": "read", "params": {"entity": "products"}}
+    )
+    assert call["success"] and call["idempotent"] is expected
+    [tool] = capabilities.registered_capability_catalog()["capabilities"]
+    assert tool["actions"]["read"]["idempotent"] is expected
+
+
 def test_registered_capability_atomically_binds_one_run_before_execution(
     capability_runner, batch_approval_context, monkeypatch
 ):

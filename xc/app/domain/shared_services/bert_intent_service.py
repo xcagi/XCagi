@@ -48,6 +48,25 @@ def _import_ml_stack():
     return torch, AutoModelForSequenceClassification, AutoTokenizer
 
 
+def bert_intent_scores(torch, tokenizer, model, texts, *, device: str, max_length: int):
+    """Run a single text or a batch through the configured classification head."""
+    with torch.no_grad():
+        inputs = _call_bert_sdk(
+            tokenizer,
+            texts,
+            max_length=max_length,
+            padding="max_length",
+            truncation=True,
+            return_tensors="pt",
+        )
+        # A half-precision model still takes integer token IDs and attention masks.
+        inputs = {key: _call_bert_sdk(value.to, device) for key, value in inputs.items()}
+        outputs = _call_bert_sdk(model, **inputs)
+        probabilities = _call_bert_sdk(torch.softmax, outputs.logits, dim=-1)
+        confidences, indices = _call_bert_sdk(torch.max, probabilities, dim=-1)
+    return probabilities, confidences, indices
+
+
 class BertIntentClassifier:
     """
     BERT 意图分类器
@@ -221,27 +240,14 @@ class BertIntentClassifier:
         if self.model is None or self.tokenizer is None:
             return self._dummy_predict(text, return_probs)
 
-        torch = self._torch
-        with torch.no_grad():
-            inputs = _call_bert_sdk(
-                self.tokenizer,
-                text,
-                max_length=self.max_length,
-                padding="max_length",
-                truncation=True,
-                return_tensors="pt",
-            )
-            inputs = {k: _call_bert_sdk(v.to, self.device) for k, v in inputs.items()}
-
-            if self.use_fp16:
-                inputs = {k: _call_bert_sdk(v.half) for k, v in inputs.items()}
-
-            outputs = _call_bert_sdk(self.model, **inputs)
-            logits = outputs.logits
-
-            probs = _call_bert_sdk(torch.softmax, logits, dim=-1)
-            confidence, predicted_idx = _call_bert_sdk(torch.max, probs, dim=-1)
-
+        probs, confidence, predicted_idx = bert_intent_scores(
+            self._torch,
+            self.tokenizer,
+            self.model,
+            text,
+            device=self.device,
+            max_length=self.max_length,
+        )
         predicted_idx = _call_bert_sdk(predicted_idx.item)
         confidence = _call_bert_sdk(confidence.item)
 
@@ -280,27 +286,14 @@ class BertIntentClassifier:
         if self.model is None or self.tokenizer is None:
             return [self._dummy_predict(text, return_probs) for text in texts]
 
-        torch = self._torch
-        with torch.no_grad():
-            inputs = _call_bert_sdk(
-                self.tokenizer,
-                texts,
-                max_length=self.max_length,
-                padding="max_length",
-                truncation=True,
-                return_tensors="pt",
-            )
-            inputs = {k: _call_bert_sdk(v.to, self.device) for k, v in inputs.items()}
-
-            if self.use_fp16:
-                inputs = {k: _call_bert_sdk(v.half) for k, v in inputs.items()}
-
-            outputs = _call_bert_sdk(self.model, **inputs)
-            logits = outputs.logits
-
-            probs = _call_bert_sdk(torch.softmax, logits, dim=-1)
-            confidences, predicted_indices = _call_bert_sdk(torch.max, probs, dim=-1)
-
+        probs, confidences, predicted_indices = bert_intent_scores(
+            self._torch,
+            self.tokenizer,
+            self.model,
+            texts,
+            device=self.device,
+            max_length=self.max_length,
+        )
         results = []
         for i, text in enumerate(texts):
             predicted_idx = _call_bert_sdk(predicted_indices[i].item)

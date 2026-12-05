@@ -3,7 +3,7 @@
 import pytest
 
 from app.domain.app_pure.chat_business_safety_core import classify_business_chat_intent
-from app.domain.app_pure.intent_recognition_app import recognize_intents
+from app.domain.shared_services.intent_service import recognize_intents
 
 
 @pytest.mark.parametrize("prefix", ["", "请AI员工帮我", "请AI业务员工帮我"])
@@ -45,12 +45,17 @@ def test_original_inventory_phrase_reaches_real_inventory_rule():
     assert (result["primary_intent"], result["tool_key"]) == ("materials", "materials")
 
 
-def test_scheduled_benchmark_executes_title_routing_matrix():
+def test_product_checks_execute_title_routing_matrix():
     from pathlib import Path
 
-    fhd = Path(__file__).resolve().parents[2]
-    for workflow in (
-        fhd / ".github/workflows/intent-benchmark.yml",
-        fhd.parent / ".github/workflows/fhd-intent-benchmark.yml",
-    ):
-        assert "tests/benchmarks/test_ai_title_routing.py -v --tb=short" in workflow.read_text()
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/engineering-checks.yml").read_text())
+    job = workflow["jobs"]["runtime-contracts"]
+    assert job["defaults"]["run"]["working-directory"] == "xc"
+    assert any(
+        "tests/benchmarks/test_ai_title_routing.py" in step.get("run", "").split()
+        and "pytest" in step["run"].split()
+        for step in job["steps"]
+    )

@@ -27,7 +27,7 @@ import time
 from typing import Any
 
 from app.domain.neuro.cognition.attention_selector import AttentionSelector, get_attention_selector
-from app.domain.neuro.cognition.llm_port import LLMPort, get_llm_port
+from app.domain.neuro.cognition.llm_port import LLMNotConfigured, LLMPort, get_llm_port
 from app.domain.neuro.cognition.working_memory import WorkingMemory, get_working_memory
 from app.neuro_bus.events.events_base import NeuroEvent
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -179,11 +179,27 @@ class ConsciousLLMHandler:
         messages.append({"role": "user", "content": query})
 
         # 4. 调用 LLM
-        response = await self._llm_port.chat(
-            messages,
-            temperature=_DEFAULT_TEMPERATURE,
-            max_tokens=_DEFAULT_MAX_TOKENS,
+        options = (
+            {"raise_if_unconfigured": True}
+            if getattr(type(self._llm_port), "chat", None) is LLMPort.chat
+            else {}
         )
+        try:
+            response = await self._llm_port.chat(
+                messages,
+                temperature=_DEFAULT_TEMPERATURE,
+                max_tokens=_DEFAULT_MAX_TOKENS,
+                **options,
+            )
+        except LLMNotConfigured:
+            return {
+                "success": False,
+                "response": "",
+                "error": "llm_unavailable",
+                "retryable": True,
+                "execution": {"outcome": "not_executed", "committed": False},
+                "tokens_used": 0,
+            }
 
         elapsed_ms = (time.perf_counter() - start) * 1000
 
@@ -199,6 +215,7 @@ class ConsciousLLMHandler:
                 "error": "llm_unavailable",
                 "tokens_used": 0,
                 "latency_ms": elapsed_ms,
+                "requires_reconciliation": True,
             }
 
         # 5. 写入工作记忆（best-effort）

@@ -25,17 +25,17 @@ from app.domain.shared_services.bert_intent_labels import (
 from app.domain.shared_services.bert_intent_labels import (
     LABEL_TO_ID as LABEL_TO_ID,
 )
+from app.domain.shared_services.bert_intent_service import (
+    BertIntentClassifier as HostBertIntentClassifier,
+)
+from app.domain.shared_services.bert_intent_service import bert_intent_scores
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 
 class BertIntentClassifier:
-    DEFAULT_MODELS = {
-        "bert-base-chinese": "bert-base-chinese",
-        "chinese-bert-wwm": "hfl/chinese-bert-wwm-ext",
-        "chinese-roberta": "hfl/chinese-roberta-wwm-ext",
-    }
+    DEFAULT_MODELS = HostBertIntentClassifier.DEFAULT_MODELS
 
     def __init__(
         self,
@@ -125,22 +125,14 @@ class BertIntentClassifier:
             return {"intent": "unk", "confidence": 0.0, "probabilities": {}}
 
         try:
-            inputs = self.tokenizer(
+            _, confidence, predicted_idx = bert_intent_scores(
+                torch,
+                self.tokenizer,
+                self.model,
                 text,
-                return_tensors="pt",
+                device=self.device,
                 max_length=self.max_length,
-                truncation=True,
-                padding="max_length",
             )
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-            with torch.no_grad():
-                outputs = self.model(**inputs)
-                logits = outputs.logits
-
-            probs = torch.softmax(logits, dim=-1)[0]
-            confidence, predicted_idx = torch.max(probs, dim=-1)
-
             predicted_idx = predicted_idx.item()
             confidence = confidence.item()
 

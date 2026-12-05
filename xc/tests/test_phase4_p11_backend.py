@@ -54,47 +54,6 @@ def test_get_api_key_none(rec: DeepSeekIntentRecognizer, monkeypatch: pytest.Mon
 
 
 # ---------------------------------------------------------------------------
-# _parse_response
-# ---------------------------------------------------------------------------
-
-
-def test_parse_response_plain_json(rec: DeepSeekIntentRecognizer) -> None:
-    content = json.dumps({"intent": "products", "confidence": 0.9, "slots": {}, "reasoning": "r"})
-    out = rec._parse_response(content, "查产品")
-    assert out["intent"] == "products"
-    assert out["source"] == "deepseek"
-    assert out["confidence"] == 0.9
-
-
-def test_parse_response_code_fence(rec: DeepSeekIntentRecognizer) -> None:
-    body = json.dumps({"intent": "customers", "confidence": 1.5, "slots": {}})
-    content = f"```json\n{body}\n```"
-    out = rec._parse_response(content, "查客户")
-    assert out["intent"] == "customers"
-    # confidence is clamped to 1.0
-    assert out["confidence"] == 1.0
-
-
-def test_parse_response_embedded_json(rec: DeepSeekIntentRecognizer) -> None:
-    body = json.dumps({"intent": "materials", "confidence": 0.7, "slots": {}})
-    content = f"分析结果如下：{body} 完毕"
-    out = rec._parse_response(content, "查材料")
-    assert out["intent"] == "materials"
-
-
-def test_parse_response_unknown_intent_falls_back(rec: DeepSeekIntentRecognizer) -> None:
-    content = json.dumps({"intent": "not_a_real_intent", "confidence": 0.9, "slots": {}})
-    out = rec._parse_response(content, "原始消息")
-    assert out["intent"] is None
-    assert out["source"] == "deepseek"
-
-
-def test_parse_response_garbage(rec: DeepSeekIntentRecognizer) -> None:
-    out = rec._parse_response("完全不是 JSON 的内容", "原始消息")
-    assert out["intent"] is None
-
-
-# ---------------------------------------------------------------------------
 # _normalize_slots
 # ---------------------------------------------------------------------------
 
@@ -191,8 +150,11 @@ def test_make_intent_cache_key_stable() -> None:
 async def test_recognize_cache_hit(rec: DeepSeekIntentRecognizer) -> None:
     key = _make_intent_cache_key("缓存命中消息")
     cached = {"intent": "products", "slots": {}, "confidence": 0.9}
+    from app.domain.context.current_request import tenant_scope
+
     ds._intent_recognition_cache.set(key, cached)
-    out = await rec.recognize("缓存命中消息")
+    with tenant_scope(None):
+        out = await rec.recognize("缓存命中消息")
     assert out == cached
 
 

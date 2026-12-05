@@ -373,6 +373,16 @@ class TestBertIntentClassifierPredictWithModel:
         assert "intent" in result
         assert "confidence" in result
 
+    def test_half_precision_model_receives_integer_token_ids(self):
+        classifier = self._make_classifier_with_mock_model()
+        classifier.use_fp16 = True
+        input_ids = classifier.tokenizer.return_value["input_ids"].to.return_value
+        attention_mask = classifier.tokenizer.return_value["attention_mask"].to.return_value
+        classifier.predict("你好")
+        classifier.model.assert_called_once_with(input_ids=input_ids, attention_mask=attention_mask)
+        input_ids.half.assert_not_called()
+        attention_mask.half.assert_not_called()
+
     def test_predict_batch_with_model(self):
         clf = self._make_classifier_with_mock_model()
         # Setup batch predict: torch.max returns (confidences, indices) where

@@ -300,8 +300,7 @@ def test_account_qualification_is_never_borrowed_or_automatically_probed(account
     assert len(account.attempts) == 2
 
 
-def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account, monkeypatch):
-    _, alternate, _ = qualified_routes(account, monkeypatch)
+def _refuse_new_primary_revision(account, monkeypatch):
     # A new signed revision invalidates only the default route's earlier evidence.
     original = configuration.resolve_account_route
 
@@ -316,7 +315,12 @@ def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account
     account.error_code = "runtime_model_quota_exhausted"
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings("41")
-    original_request = configuration.get_account_runtime_settings("41", qualify=False)
+    return configuration.get_account_runtime_settings("41", qualify=False)
+
+
+def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account, monkeypatch):
+    _, alternate, _ = qualified_routes(account, monkeypatch)
+    original_request = _refuse_new_primary_revision(account, monkeypatch)
     selected = configuration.get_account_runtime_settings("41", task_routing=True)
     assert selected.route.identity == alternate.route.identity
     with pytest.raises(configuration.RuntimeSetupError):
@@ -324,6 +328,57 @@ def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account
             "41", previous=original_request.route.runtime_identity(), task_routing=True
         )
     assert len(account.attempts) == 3
+
+
+@pytest.mark.parametrize("capable", [True, False])
+def test_quota_fallback_selects_only_capable_routes_and_preserves_original_on_resume(
+    account, monkeypatch, capable
+):
+    primary, first_alternate, discovery = qualified_routes(account, monkeypatch)
+    monkeypatch.setattr(
+        configuration,
+        "enterprise_model_for_actor",
+        lambda _owner: ("litellm", "second-alternate", "platform"),
+    )
+    second_alternate = configuration.get_account_runtime_settings("41")
+    monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
+    discovery.return_value = [
+        ("litellm", name) for name in ("team-model", "large-qualified", "second-alternate")
+    ]
+    original_capabilities = type(primary).qualification_capabilities
+
+    def capabilities(settings):
+        matrix = original_capabilities(settings)
+        if capable and settings.route.identity == second_alternate.route.identity:
+            matrix["vision"] = "PASS"
+        return matrix
+
+    monkeypatch.setattr(type(primary), "qualification_capabilities", capabilities)
+    assert first_alternate.qualification_capabilities()["vision"] != "PASS"
+    failed_primary = _refuse_new_primary_revision(account, monkeypatch)
+    request = RoutingRequest("read this image", required_capabilities=("vision",))
+    if capable:
+        selected = configuration.get_account_runtime_settings(
+            "41", task_routing=True, routing_request=request
+        )
+        assert selected.authorized_route_identities() == [second_alternate.route.identity]
+        selected.require_capabilities(("vision",))
+    else:
+        with pytest.raises((configuration.RuntimeSetupError, RuntimePolicyError)):
+            configuration.get_account_runtime_settings(
+                "41", task_routing=True, routing_request=request
+            )
+    discovery.side_effect = AssertionError(
+        "an existing task must retain its failed original binding"
+    )
+    with pytest.raises(configuration.RuntimeSetupError):
+        configuration.get_account_runtime_settings(
+            "41",
+            previous=failed_primary.route.runtime_identity(),
+            task_routing=True,
+            routing_request=request,
+        )
+    assert len(account.attempts) == 4
 
 
 @pytest.mark.parametrize(
