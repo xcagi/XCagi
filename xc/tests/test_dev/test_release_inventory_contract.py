@@ -105,4 +105,6 @@ def test_current_product_lines_publish_owned_workflow_sources():
     assert ".github/workflows/fhd-windows-backend-runtime.yml" in lines["desktop-erp"]["workflows"]
     assert ".github/workflows/fhd-ci-mobile-flutter.yml" in lines["mobile-app"]["workflows"]
     assert lines["ai-store"]["workflows"] == []
-    assert lines["ai-store"]["workflow_evidence_source"] in product_lines_status.render_doc(status)
+    rendered = product_lines_status.render_doc(status)
+    assert "XCAGI 三产品线状态" in rendered
+    assert lines["ai-store"]["workflow_evidence_source"] in rendered

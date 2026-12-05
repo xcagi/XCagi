@@ -485,7 +485,7 @@ def render_doc(status: dict) -> str:
     out.append(f"> 生成时间：{status['generated_at']} ｜ 生成器：`{status['generator']}`")
     out.append("")
     out.append(
-        "> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，"
+        "> 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，"
         "全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。"
     )
     out.append("")

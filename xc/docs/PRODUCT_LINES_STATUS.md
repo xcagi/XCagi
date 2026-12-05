@@ -4,9 +4,9 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-05 19:36 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-05 19:48 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
-> 本文件是 XCMAX 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
+> 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
 本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。
 
