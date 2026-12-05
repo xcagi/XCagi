@@ -1,4 +1,3 @@
-# CI SSOT: edit this file, then run: python scripts/dev/publish_ci_workflows_to_root.py
 name: ci-mobile-flutter
 
 on:
@@ -6,22 +5,20 @@ on:
     branches: [main, develop, master]
     tags: ['**']
     paths:
-      - "mobile-flutter-poc/**"
-      - "config/download_release.json"
-      - "VERSION.md"
-      - "scripts/dev/verify_version_anchors.py"
-      - ".github/workflows/ci-mobile-flutter.yml"
-      - "xc/.github/workflows/ci-mobile-flutter.yml"
-      - "scripts/dev/publish_ci_workflows_to_root.py"
+      - "xc/mobile-flutter-poc/**"
+      - "xc/config/download_release.json"
+      - "xc/VERSION.md"
+      - "xc/scripts/dev/verify_version_anchors.py"
+      - "xc/scripts/dev/materialize_media_assets.mjs"
+      - ".github/workflows/fhd-ci-mobile-flutter.yml"
   pull_request:
     paths:
-      - "mobile-flutter-poc/**"
-      - "config/download_release.json"
-      - "VERSION.md"
-      - "scripts/dev/verify_version_anchors.py"
-      - ".github/workflows/ci-mobile-flutter.yml"
-      - "xc/.github/workflows/ci-mobile-flutter.yml"
-      - "scripts/dev/publish_ci_workflows_to_root.py"
+      - "xc/mobile-flutter-poc/**"
+      - "xc/config/download_release.json"
+      - "xc/VERSION.md"
+      - "xc/scripts/dev/verify_version_anchors.py"
+      - "xc/scripts/dev/materialize_media_assets.mjs"
+      - ".github/workflows/fhd-ci-mobile-flutter.yml"
   workflow_dispatch:
 
 concurrency:
@@ -31,24 +28,16 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CI_TEST_SCOPE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/'))) && format('{0}/xc/pr-test-scope.json', github.workspace) || '' }}
-
 jobs:
   test-and-apk:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: mobile-flutter-poc
+        working-directory: xc/mobile-flutter-poc
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
-      - name: Bind the shared scope to the actual PR merge or push event
-        if: env.CI_TEST_SCOPE != ''
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 ../scripts/ci/pr_test_scope.py create --source "$GITHUB_SHA" --head "$PR_HEAD_SHA" --output "$CI_TEST_SCOPE"
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -63,41 +52,67 @@ jobs:
       - name: Flutter version
         run: flutter --version
       - name: Flutter pub get
-        run: flutter pub get
+        id: dependencies
+        run: flutter pub get --enforce-lockfile
       - name: Flutter analyze
         run: flutter analyze
-      - name: Flutter test
-        run: env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy NO_PROXY=127.0.0.1,localhost python3 ../scripts/ci/pr_test_scope.py run-mobile --output "${RUNNER_TEMP}/mobile-scope"
-      - name: Preserve scoped test evidence
-        if: always() && env.CI_TEST_SCOPE != ''
+      - name: Build Android release-mode candidate with the runner debug key
+        run: |
+          set -euo pipefail
+          for file in android/{,app/}{key,keystore}.properties; do test ! -e "$file"; done
+          test -z "${XCAGI_ANDROID_KEYSTORE:-}"
+          flutter build apk --release --no-pub
+      - name: Verify APK bytes and the generated test certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          unzip -tq "$apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          test -x "$apksigner"
+          mkdir "$RUNNER_TEMP/android-candidate"
+          "$apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/android-candidate/signer.txt"
+          debug_digest="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f1)"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $debug_digest" "$RUNNER_TEMP/android-candidate/signer.txt"
+          cp "$apk" "$RUNNER_TEMP/android-candidate/xcagi-debug-signed.apk"
+          cd "$RUNNER_TEMP/android-candidate"
+          sha256sum xcagi-debug-signed.apk > SHA256SUMS
+          echo "$GITHUB_SHA" > source-commit.txt
+      - name: Preserve test-signed Android candidate
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-scope-${{ runner.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mobile-scope/
+          name: xcagi-android-debug-signed-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/android-candidate/
           if-no-files-found: error
-      - name: Flutter build apk (release)
-        run: flutter build apk --release
-      - name: Upload release APK
+      - name: Test the complete Flutter suite
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mobile-full-tests"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/mobile-full-tests/source-commit.txt"
+          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy NO_PROXY=127.0.0.1,localhost \
+            flutter test --no-pub --machine > "$RUNNER_TEMP/mobile-full-tests/events.jsonl" || {
+              tail -30 "$RUNNER_TEMP/mobile-full-tests/events.jsonl"
+              exit 1
+            }
+      - name: Preserve full test evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xcagi-flutter-release-apk
-          path: mobile-flutter-poc/build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: error
+          name: mobile-full-tests-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mobile-full-tests/
+          if-no-files-found: warn
 
   test-and-ios:
     runs-on: macos-26
     defaults:
       run:
-        working-directory: mobile-flutter-poc
+        working-directory: xc/mobile-flutter-poc
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
-      - name: Bind the shared scope to the actual PR merge or push event
-        if: env.CI_TEST_SCOPE != ''
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 ../scripts/ci/pr_test_scope.py create --source "$GITHUB_SHA" --head "$PR_HEAD_SHA" --output "$CI_TEST_SCOPE"
+          persist-credentials: false
       - name: Verify Xcode SDK
         run: |
           xcodebuild -version
@@ -112,25 +127,57 @@ jobs:
       - name: Flutter version
         run: flutter --version
       - name: Flutter pub get
-        run: flutter pub get
-      - name: Flutter test
-        run: env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy NO_PROXY=127.0.0.1,localhost python3 ../scripts/ci/pr_test_scope.py run-mobile --output "${RUNNER_TEMP}/mobile-scope"
-      - name: Preserve scoped test evidence
-        if: always() && env.CI_TEST_SCOPE != ''
+        id: dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Flutter build ios (release, no codesign)
+        run: flutter build ios --release --no-codesign --no-pub
+      - name: Preserve the original unsigned iOS application bundle
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          app=build/ios/iphoneos/Runner.app
+          test -x "$app/Runner"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" | grep -Fx com.xiuci.xcagi.mobile.enterprise
+          if codesign -dv "$app" 2> "$RUNNER_TEMP/ios-signature.txt"; then
+            echo "::error::Unexpected signature on iOS candidate"
+            exit 1
+          fi
+          grep -Fi 'not signed at all' "$RUNNER_TEMP/ios-signature.txt"
+          mkdir "$RUNNER_TEMP/ios-candidate"
+          tar -C "$(dirname "$app")" -czf "$RUNNER_TEMP/ios-candidate/Runner.app.tar.gz" Runner.app
+          cd "$RUNNER_TEMP/ios-candidate"
+          shasum -a 256 Runner.app.tar.gz > SHA256SUMS
+          echo "$GITHUB_SHA" > source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-ios-unsigned-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/ios-candidate/
+          if-no-files-found: error
+      - name: Test the complete Flutter suite
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mobile-full-tests"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/mobile-full-tests/source-commit.txt"
+          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy NO_PROXY=127.0.0.1,localhost \
+            flutter test --no-pub --machine > "$RUNNER_TEMP/mobile-full-tests/events.jsonl" || {
+              tail -30 "$RUNNER_TEMP/mobile-full-tests/events.jsonl"
+              exit 1
+            }
+      - name: Preserve full test evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-scope-${{ runner.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mobile-scope/
-          if-no-files-found: error
-      - name: Flutter build ios (release, no codesign)
-        run: flutter build ios --release --no-codesign
+          name: mobile-full-tests-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mobile-full-tests/
+          if-no-files-found: warn
 
   harmony-hap-candidate:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: mobile-flutter-poc
+        working-directory: xc/mobile-flutter-poc
     env:
       CPF_FLUTTER_TAG: 3.44.9+ohos-1.0.0-beta
       CPF_FLUTTER_COMMIT: 744cbb4f08e577787774c04033cc19a9d318d0d2

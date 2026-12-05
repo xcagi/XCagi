@@ -14,7 +14,6 @@ from tests.test_dev.test_publish_ci_workflows import publisher
 
 ROOT = Path(__file__).resolve().parents[3]
 DUPLICATE_SOURCES = (
-    "xc/.github/workflows/ci-mobile-flutter.yml",
     "xc/.github/workflows/ci-mobile-android-smoke.yml",
     "成都修茈科技有限公司/MODstore_deploy/.github/workflows/market-e2e.yml",
     ".github/workflows/retort-engine.yml",

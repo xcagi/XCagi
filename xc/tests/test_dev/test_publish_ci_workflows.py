@@ -22,7 +22,6 @@ SPEC.loader.exec_module(publisher)
 @pytest.mark.parametrize(
     "renderer,component,source_name,out_name",
     [
-        ("_render_fhd", "xc", "ci-mobile-flutter.yml", "fhd-ci-mobile-flutter.yml"),
         ("_render_fhd", "xc", "release-gate-ci.yml", "fhd-release-gate-ci.yml"),
         (
             "_render_mod",

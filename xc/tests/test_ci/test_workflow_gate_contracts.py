@@ -283,33 +283,45 @@ def test_pr_and_push_collection_and_aggregation_share_the_original_scope(path):
     )
 
 
-@pytest.mark.parametrize(
-    "path",
-    ["xc/.github/workflows/ci-mobile-flutter.yml", ".github/workflows/fhd-ci-mobile-flutter.yml"],
-)
-def test_both_mobile_platforms_use_the_same_scope_and_keep_builds(path):
-    workflow = yaml.safe_load((ROOT / path).read_text())
-    assert "github.event_name == 'pull_request'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "github.event_name == 'push'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "startsWith(github.ref, 'refs/heads/')" in workflow["env"]["CI_TEST_SCOPE"]
+def test_standalone_mobile_workflow_runs_the_full_flutter_suite_and_preserves_candidates():
+    path = ".github/workflows/fhd-ci-mobile-flutter.yml"
+    body = (ROOT / path).read_text()
+    workflow = yaml.load(body, Loader=yaml.BaseLoader)
+    assert workflow["permissions"] == {"contents": "read"}
+    for event in ("pull_request", "push"):
+        assert {path, "xc/mobile-flutter-poc/**", "xc/VERSION.md"} <= set(
+            workflow["on"][event]["paths"]
+        )
+    assert (
+        workflow["concurrency"]["cancel-in-progress"]
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+    assert "secrets." not in body
     jobs = workflow["jobs"]
-    for name in ("test-and-apk", "test-and-ios"):
-        steps = jobs[name]["steps"]
+    for name, runner in (
+        ("test-and-apk", "ubuntu-latest"),
+        ("test-and-ios", "macos-26"),
+        ("harmony-hap-candidate", "ubuntu-latest"),
+    ):
+        job = jobs[name]
+        assert job["runs-on"] == runner
+        assert job["defaults"]["run"]["working-directory"] == "xc/mobile-flutter-poc"
         checkout = next(
-            step for step in steps if step.get("uses", "").startswith("actions/checkout@")
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
         )
-        assert checkout["with"]["fetch-depth"] == "${{ github.event_name == 'push' && '0' || '2' }}"
-        binding = next(step for step in steps if "Bind the shared scope" in step.get("name", ""))
-        assert binding["if"] == "env.CI_TEST_SCOPE != ''"
-        commands = "\n".join(step.get("run", "") for step in steps)
-        assert (
-            'pr_test_scope.py create --source "$GITHUB_SHA" --head "$PR_HEAD_SHA" --output "$CI_TEST_SCOPE"'
-            in commands
+        assert checkout["with"]["persist-credentials"] == "false"
+        assert any(
+            step.get("uses", "").startswith("actions/upload-artifact@") for step in job["steps"]
         )
-        assert 'pr_test_scope.py run-mobile --output "${RUNNER_TEMP}/mobile-scope"' in commands
-        assert "flutter test --no-pub" not in commands
+    for name in ("test-and-apk", "test-and-ios"):
+        commands = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
+        assert "flutter test --no-pub --machine >" in commands
+        assert "pr_test_scope.py" not in commands
         assert "flutter build " in commands
+        assert "source-commit.txt" in commands and "SHA256SUMS" in commands
     assert any(step.get("run") == "flutter analyze" for step in jobs["test-and-apk"]["steps"])
+    assert "apksigner" in body and "keytool -exportcert" in body
+    assert "flutter build ios --release --no-codesign" in body
 
 
 @pytest.mark.parametrize("guard", ["GUARD", "SSOT"])

@@ -301,7 +301,6 @@
         "xc/tests/test_ci/frontend_shards.test.mjs",
         "xc/tests/test_ci/backend_shard_fixtures.py",
         "xc/tests/test_ci/conftest.py",
-        "xc/.github/workflows/ci-mobile-flutter.yml",
         ".github/workflows/fhd-ci-mobile-flutter.yml",
         "xc/scripts/dev/para_issue_dispatch.py",
         "xc/scripts/dev/para_pr_repair.py",

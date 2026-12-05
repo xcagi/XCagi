@@ -114,10 +114,10 @@ def client(monkeypatch):
             "mod_ids": {"private-b"} if sid == "b" else {"private-a"},
         },
     )
-    from app.fastapi_routes.mobile_api import router as mobile_router
+    from app.fastapi_routes.mounts.business import _load_mobile_api_router
 
     app = FastAPI()
-    app.include_router(mobile_router)
+    app.include_router(_load_mobile_api_router())
     app.include_router(router)
     app.include_router(system_router)
     with TestClient(app) as api:
