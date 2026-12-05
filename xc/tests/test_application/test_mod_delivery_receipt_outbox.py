@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -452,3 +453,116 @@ async def test_revoked_probe_entitlement_stays_pending_and_does_not_trigger_rewo
     monkeypatch.setattr(outbox, "_runtime_payload", denied)
     assert (await outbox.retry_delivery_receipts(request, "token"))["pending"] == 1
     assert sent == ["installed"]
+
+
+@pytest.mark.asyncio
+async def test_fresh_download_after_reported_failure_has_new_immutable_receipts(pending, monkeypatch):
+    request, root = pending
+    old_path = next(root.glob("mod-delivery-receipts/*/*.json"))
+    old = json.loads(old_path.read_text())
+    old["installed_reported"] = True
+    old["failure_reported"] = True
+    old["runtime_payload"] = {"stage": "verification_failed", "receipt_id": "original-failure"}
+    outbox._save(old_path, old)
+    before = old_path.read_bytes()
+    grant = dict(
+        owner="tenant:1",
+        ticket_id=9,
+        artifact_kind="module",
+        artifact_id="fixture-mod",
+        version="1.1.0",
+        package_sha256="b" * 64,
+        receipt_token="new-server-delivery-grant",
+    )
+    new_id = outbox.record_installed_delivery(**grant)
+    assert new_id != old["payload"]["receipt_id"].removesuffix(":installed")
+    assert outbox.record_installed_delivery(**grant) == new_id
+    assert old_path.read_bytes() == before
+    sent = []
+
+    async def post(token, path, *, method, payload):
+        sent.append(payload.copy())
+        return {
+            "record": {
+                "receipt_id": payload["receipt_id"],
+                "stage": payload["stage"],
+                "verified": payload["stage"] == "running",
+            }
+        }
+
+    async def runtime(request, row):
+        return dict(row["payload"], stage="running", receipt_id=new_id + ":running")
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", post
+    )
+    monkeypatch.setattr(outbox, "_runtime_payload", runtime)
+    assert await outbox.retry_delivery_receipts(request, "token") == {
+        "installed_reported": 1,
+        "runtime_reported": 1,
+        "pending": 0,
+    }
+    assert [row["stage"] for row in sent] == ["installed", "running"]
+    assert all(row["receipt_token"] == grant["receipt_token"] for row in sent)
+    assert old_path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_legacy_global_employee_grant_does_not_claim_installation(pending, monkeypatch):
+    request, root = pending
+    path = next(root.glob("mod-delivery-receipts/*/*.json"))
+    row = json.loads(path.read_text())
+    row["payload"]["artifact_kind"] = "employee"
+    outbox._save(path, row)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("legacy global employee grant is not owner-scoped installation proof")
+
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", unexpected
+    )
+    assert await outbox.retry_delivery_receipts(request, "current-token") == {
+        "installed_reported": 0,
+        "runtime_reported": 0,
+        "pending": 1,
+    }
+    saved = json.loads(path.read_text())
+    assert saved["last_error"] == "private_employee_runtime_mod_required"
+    assert saved["payload"] == row["payload"]
+    assert saved["installed_reported"] is False
+
+
+@pytest.mark.asyncio
+async def test_install_waits_for_receipt_refresh_lock(pending, monkeypatch):
+    from app.infrastructure.mods.state_lock import state_lock
+
+    _, root = pending
+    directory = next(root.glob("mod-delivery-receipts/*"))
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    record = outbox.record_installed_delivery
+
+    def observed_record(**grant):
+        try:
+            return record(**grant)
+        except BlockingIOError:
+            loop.call_soon_threadsafe(attempted.set)
+            raise
+
+    monkeypatch.setattr(outbox, "record_installed_delivery", observed_record)
+    with state_lock(directory):
+        install = asyncio.create_task(
+            outbox.wait_to_record_installed_delivery(
+                owner="tenant:1",
+                ticket_id=10,
+                artifact_kind="module",
+                artifact_id="new-mod",
+                version="1.0",
+                package_sha256="d" * 64,
+                receipt_token="new-grant-token",
+            )
+        )
+        await asyncio.wait_for(attempted.wait(), timeout=5)
+        assert not install.done()
+    identity = await asyncio.wait_for(install, timeout=5)
+    assert json.loads((directory / (identity + ".json")).read_text())["ticket_id"] == 10

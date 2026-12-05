@@ -142,6 +142,8 @@ class EmployeeCronJob:
             "success_count": self.success_count,
             "failure_count": self.failure_count,
             "max_retries": self.max_retries,
+            "execution_retry_policy": "canonical_agent_run_only",
+            "admission_recheck_policy": "bounded_backoff",
             "retry_count": self.retry_count,
             "next_retry_at": next_retry,
             "pending_execution": dict(self.pending_execution),
@@ -208,6 +210,7 @@ def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
     ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
         job.next_retry_at = previous.next_retry_at
+        job.retry_count = previous.retry_count
 
 
 def _discover_jobs() -> dict[str, EmployeeCronJob]:

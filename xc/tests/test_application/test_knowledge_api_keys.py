@@ -203,3 +203,32 @@ def test_public_route_requires_valid_header(monkeypatch) -> None:
     assert missing.status_code == 401
     assert ok.status_code == 200 and ok.json()["dataset_id"] == "kb-refund"
     assert calls[0]["api_key"] == "kb_demo" and calls[0]["top_k"] == 3
+
+
+def test_key_capacity_never_discards_active_credentials(tmp_path, monkeypatch):
+    from app.application.dataset_rag import api_keys
+
+    monkeypatch.setattr(api_keys, "_MAX_KEYS_PER_DATASET", 2)
+    store = DatasetApiKeyStore(tmp_path / "keys.json")
+    first = store.create(dataset_id="kb", tenant_id="a")
+    second = store.create(dataset_id="kb", tenant_id="b")
+    with pytest.raises(api_keys.DatasetApiKeyCapacityError):
+        store.create(dataset_id="kb", tenant_id="a")
+    assert store.resolve(first["key"]) and store.resolve(second["key"])
+    assert store.revoke(dataset_id="kb", token_id=first["token_id"])
+    replacement = store.create(dataset_id="kb", tenant_id="a")
+    assert store.resolve(first["key"]) is None
+    assert store.resolve(second["key"]) and store.resolve(replacement["key"])
+
+
+def test_key_capacity_returns_structured_failure(tmp_path, monkeypatch):
+    from app.application.dataset_rag import api_keys
+
+    monkeypatch.setattr(api_keys, "_MAX_KEYS_PER_DATASET", 1)
+    service = _service(tmp_path)
+    first = service.create_api_key("kb", access_context=_ctx())
+    denied = service.create_api_key("kb", access_context=_ctx())
+    assert first["success"]
+    assert denied["success"] is False
+    assert denied["error_code"] == "dataset_api_key_capacity_reached"
+    assert service._api_keys.resolve(first["key"])

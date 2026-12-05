@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import sys
 import time
@@ -382,9 +383,6 @@ class ComputerUseService:
             run = get_agent_run_repository().get(str(context.get("run_id") or ""))
             record["binding"] = execution_surface_binding(run, params, context) if run else {}
             self._write(path, record)
-            if expected is not None:
-                self._write(observed_path, {**expected, "used_by": request_id})
-
             def cancelled() -> bool:
                 from app.application.agent_orchestrator.business_write_guard import (
                     recheck_worker_claim,
@@ -407,12 +405,16 @@ class ComputerUseService:
                 )
 
             try:
+                if expected is not None:
+                    self._write(observed_path, {**expected, "used_by": request_id})
                 result = adapter.execute(
                     steps,
                     verification,
                     cancelled=cancelled,
                     **({"expected": expected} if expected is not None else {}),
                 )
+                if not isinstance(result, dict):
+                    raise ValueError("invalid computer adapter receipt")
             except BOUNDARY_ERRORS:  # adapter boundary; input may already have occurred
                 result = _failure(
                     "computer_outcome_unknown",
@@ -421,27 +423,41 @@ class ComputerUseService:
                 )
             # A replacement snapshot is evidence for a separately approved step. Issue it
             # only at a known zero-input boundary while the original device lock is held.
-            fresh = result.pop("fresh_observation", None)
-            if (
-                fresh
-                and target == "desktop"
-                and result.get("code") == "stale_observation"
-                and result.get("executed") is False
-                and not result.get("may_have_executed")
-                and len(steps) == 1
-                and steps[0].get("action") == "click_text"
-                and not cancelled()
-            ):
-                saved = self._save_observation(owner, fresh, steps[0]["text"])
-                result["recovery"] = {
-                    "status": "new_approval_required",
-                    "snapshot_id": saved["snapshot_id"],
-                    "expires_in_seconds": saved["expires_in_seconds"],
-                    "data_url": fresh["data_url"],
-                }
-            result = normalize_computer_effect(
-                {**result, "request_id": request_id, "run_id": context.get("run_id")}
-            )
+            try:
+                fresh = result.pop("fresh_observation", None)
+                if (
+                    fresh
+                    and target == "desktop"
+                    and result.get("code") == "stale_observation"
+                    and result.get("executed") is False
+                    and not result.get("may_have_executed")
+                    and len(steps) == 1
+                    and steps[0].get("action") == "click_text"
+                    and not cancelled()
+                ):
+                    saved = self._save_observation(owner, fresh, steps[0]["text"])
+                    result["recovery"] = {
+                        "status": "new_approval_required",
+                        "snapshot_id": saved["snapshot_id"],
+                        "expires_in_seconds": saved["expires_in_seconds"],
+                        "data_url": fresh["data_url"],
+                    }
+            except BOUNDARY_ERRORS as exc:
+                # Recovery evidence is optional; it must not erase the original
+                # no-input receipt or strand its durable device effect as running.
+                result.pop("recovery", None)
+                logging.getLogger(__name__).warning(
+                    "computer recovery observation unavailable (%s)", type(exc).__name__
+                )
+            try:
+                result = normalize_computer_effect(
+                    {**result, "request_id": request_id, "run_id": context.get("run_id")}
+                )
+            except BOUNDARY_ERRORS:
+                result = _failure(
+                    "computer_outcome_unknown", "动作回执无效，须核对原执行", uncertain=True
+                )
+                result.update(request_id=request_id, run_id=context.get("run_id"))
             try:
                 self._write(
                     path,
@@ -452,7 +468,7 @@ class ComputerUseService:
                         "result": _metadata(result),
                     },
                 )
-            except OSError:
+            except BOUNDARY_ERRORS:
                 return _failure(
                     "computer_receipt_unknown", "动作后回执未持久化，须核对原执行", uncertain=True
                 )

@@ -379,6 +379,32 @@ class EmployeeAgent:
                 maybe_continue_employee_task,
             )
 
+            from app.domain.employee.trigger_binding import event_repair_limits
+
+            patch_tokens, patch_steps, _escalate = event_repair_limits(trusted_context)
+            if patch_tokens or patch_steps:
+                from app.application.employee_runtime.orchestrator import EmployeeOrchestrator
+
+                # Only the durable native Agent runtime has a verifiable lifetime
+                # model/tool budget. Do not escape into direct code or a second loop.
+                if (
+                    handler_list != ["agent"]
+                    or pack_entry
+                    or scoped_workbook
+                    or "assignments" in payload
+                    or continuity_requested(task, payload)
+                    or EmployeeOrchestrator().depends_on(employee_id, manifest, config)
+                ):
+                    return self._cognition_failed_result(
+                        pack, task, handler_list,
+                        {
+                            "error_code": "employee_patch_budget_runtime_unsupported",
+                            "error": "当前修复执行器不能证明专项预算，需人工核对",
+                            "retryable": False,
+                        },
+                        t0,
+                    )
+
             if not pack_entry and "assignments" in payload:
                 if (
                     not isinstance(payload["assignments"], list)
@@ -669,7 +695,13 @@ class EmployeeAgent:
                         employee_id,
                         task=task,
                         message=self._summarize(result),
-                        extra={"duration_ms": duration_ms},
+                        extra={
+                            "duration_ms": duration_ms,
+                            # A failed remediation is evidence for escalation, not
+                            # a new unbounded chain of employee repair events.
+                            "retryable": trusted_context.get("source") != "employee_trigger"
+                            and not trusted_context.get("_employee_event_binding"),
+                        },
                         runtime_context=trusted_context,
                     )
                 except RECOVERABLE_ERRORS:

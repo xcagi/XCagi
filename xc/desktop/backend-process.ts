@@ -41,6 +41,8 @@ let backendRestartTimer: NodeJS.Timeout | null = null
 let migrationStopInProgress = false
 let rollbackAttempt: Promise<RollbackTriggerResult | null> | null = null
 let backendStopAttempt: Promise<void> | null = null
+// Invalidate an in-flight start even when stop completes before its port probe.
+let backendStartGeneration = 0
 
 // The upstream file transport rotates during use and closes each synchronous write;
 // no process-lifetime stream, unbounded async queue, or competing log writer remains.
@@ -430,9 +432,10 @@ export async function startBackend(): Promise<void> {
 
   // 桌面模式不做端口避让：启动前预检 DEFAULT_PORT，被占则直接引导用户，避免后端
   // 启动后立即退出再触发无意义的自动重启。先等待数秒，给上一实例的收尾让路。
+  const generation = backendStartGeneration
   const portFree = await waitForPortAvailable(DEFAULT_PORT)
-  // The port probe yields; rollback/quit or another start may have won meanwhile.
-  if (migrationStopInProgress || backendStopAttempt || desktopRuntime.backendMigrationProcess || app.isQuitting || desktopRuntime.backendProcess) return
+  // A completed stop or migration also invalidates this earlier start intent.
+  if (generation !== backendStartGeneration || migrationStopInProgress || backendStopAttempt || desktopRuntime.backendMigrationProcess || app.isQuitting || desktopRuntime.backendProcess) return
   if (!portFree) {
     const hint = portOccupiedHint(DEFAULT_PORT)
     writeBackendLog(`[error] port ${DEFAULT_PORT} occupied after retry, abort backend spawn\n`)
@@ -483,11 +486,26 @@ export async function startBackend(): Promise<void> {
   child.stdout.on('data', data => relayBackendOutput('stdout', data, isDesktopPackaged(), writeBackendLog))
   child.stderr.on('data', data => relayBackendOutput('stderr', data, isDesktopPackaged(), writeBackendLog))
   child.on('error', error => {
+    // A delayed event from an old owner cannot clear a replacement or quit it.
+    if (desktopRuntime.backendProcess !== child) {
+      writeBackendLog(`[error] ignoring stale backend error: ${error.message}\n`)
+      return
+    }
+    // Node also emits 'error' when a spawned process cannot be killed. Retain
+    // ownership until its actual exit; never allow another writer on that signal.
+    if (typeof child.pid === 'number' && child.pid > 0) {
+      writeBackendLog(`[error] owned backend process error: ${error.message}\n`)
+      return
+    }
     if (desktopRuntime.verifiedBackendProcess === child) desktopRuntime.verifiedBackendProcess = null
     handleBackendSpawnError(error)
   })
   child.on('exit', code => {
     if (desktopRuntime.verifiedBackendProcess === child) desktopRuntime.verifiedBackendProcess = null
+    if (desktopRuntime.backendProcess !== child) {
+      writeBackendLog(`[exit] stale or intentionally stopped backend exited code=${code}\n`)
+      return
+    }
     const uptimeMs = Date.now() - (desktopRuntime.startupMarks.backendSpawnMs ?? Date.now())
     writeBackendLog(`[exit] backend process exited code=${code} uptime=${uptimeMs}ms\n`)
     if (desktopRuntime.backendProcess === child) desktopRuntime.backendProcess = null
@@ -534,6 +552,7 @@ export async function runBackendMigrationWithRollback(toVersion: string): Promis
   const fullRollback = process.platform === 'win32' || process.platform === 'darwin'
   const platformName = process.platform === 'win32' ? 'Windows' : 'macOS'
   const resumeBackendAfterPrepareFailure = desktopRuntime.backendProcess !== null || backendRestartTimer !== null
+  backendStartGeneration += 1
   migrationStopInProgress = true
   if (resumeBackendAfterPrepareFailure) {
     if (backendRestartTimer) { clearTimeout(backendRestartTimer); backendRestartTimer = null }
@@ -700,6 +719,7 @@ function runBackendMigration(): Promise<string> {
 }
 
 export function stopBackend(): Promise<void> {
+  backendStartGeneration += 1
   if (backendStopAttempt) return backendStopAttempt
   backendStopAttempt = stopBackendProcess().finally(() => { backendStopAttempt = null })
   return backendStopAttempt

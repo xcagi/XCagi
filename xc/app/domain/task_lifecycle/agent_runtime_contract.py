@@ -95,6 +95,10 @@ def goal_scope(run: Any) -> dict[str, Any]:
         "allowed_actions": copy.deepcopy(run.metadata.get("runtime_allowed_actions")),
         "entity_binding_digest": canonical_digest(context.get("enterprise_cognition")),
         **{key: copy.deepcopy(context.get(key)) for key in _SCOPE_FIELDS},
+        **(
+            {"_employee_event_binding": copy.deepcopy(context["_employee_event_binding"])}
+            if "_employee_event_binding" in context else {}
+        ),
         "constraints": copy.deepcopy(context.get("_runtime_goal_constraints") or {}),
         **(
             {
