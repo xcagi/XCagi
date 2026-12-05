@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import logging
+import uuid
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+
+if TYPE_CHECKING:
+    from app.domain.task_lifecycle.employee_work import EmployeeWork
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +40,7 @@ def _execute_pack(work, *, pack_entry: str):
     return result
 
 
-def _pack_response(receipt: dict[str, Any]) -> JSONResponse:
+def _pack_response(receipt: dict[str, Any], *, member_result: bool = False) -> JSONResponse:
     business = receipt.get("result")
     business = business if isinstance(business, dict) else {}
     outputs = business.get("outputs") if isinstance(business, dict) else None
@@ -70,8 +75,14 @@ def _pack_response(receipt: dict[str, Any]) -> JSONResponse:
         "artifacts",
     )
     body = {key: receipt[key] for key in fields if key in receipt}
-    body.update(success=ok, data=native)
-    if not ok:
+    delivered = ok or (
+        member_result
+        and receipt.get("execution_state") == "failed"
+        and business.get("member_returned") is True
+        and native.get("ok") is False
+    )
+    body.update(success=delivered, data=native)
+    if not delivered:
         body["error"] = native.get("error") or message
     code = 200
     if receipt.get("error_code") in {
@@ -95,7 +106,12 @@ def _pack_response(receipt: dict[str, Any]) -> JSONResponse:
 
 
 def run_employee_pack_request(
-    request: Request, employee_id: str, stem: str, payload: dict[str, Any]
+    request: Request,
+    employee_id: str,
+    stem: str,
+    payload: dict[str, Any],
+    *,
+    member: tuple[str, Callable[[EmployeeWork], dict[str, Any]]] | None = None,
 ):
     from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.fastapi_routes.domains.agent.route_support import request_runtime_context
@@ -156,7 +172,16 @@ def run_employee_pack_request(
         inputs.get("task") or inputs.get("user_request") or inputs.get("action") or employee_id
     )
     # Legacy clients send flat bodies. An exact repeat reads its original receipt.
-    key = key or "pack_" + canonical_hash([request.url.path, inputs])
+    if member is None:
+        execute = partial(_execute_pack, pack_entry=stem)
+        source = "employee_pack"
+        key = key or "pack_" + canonical_hash([request.url.path, inputs])
+    else:
+        mod_id, execute = member
+        source = "workflow_mod_employee"
+        # The same query can observe new shipment or file state. Only an explicit
+        # retry key refers to the previous observation for this mounted member.
+        key = "member_" + canonical_hash([mod_id, employee_id, key or uuid.uuid4().hex])
     work = EmployeeWork(
         employee_id=employee_id,
         task=task,
@@ -170,9 +195,7 @@ def run_employee_pack_request(
     )
     try:
         with owned_tenant_scope(int(tenant)) if tenant else tenant_scope(None):
-            receipt = execute_admitted_employee(
-                work, partial(_execute_pack, pack_entry=stem), source="employee_pack"
-            )
+            receipt = execute_admitted_employee(work, execute, source=source)
     except UnifiedTaskConflictError:
         return JSONResponse(
             {
@@ -182,7 +205,7 @@ def run_employee_pack_request(
             },
             status_code=409,
         )
-    return _pack_response(receipt)
+    return _pack_response(receipt, member_result=member is not None)
 
 
 def build_employee_pack(mod_id: str, stem: str, label: str, backend_dir: str) -> dict[str, Any]:

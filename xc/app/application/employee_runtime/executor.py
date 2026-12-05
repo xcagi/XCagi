@@ -298,6 +298,15 @@ def _action_direct_python_module(
         return {
             "handler": "direct_python",
             "ok": bool(out.get("ok", out.get("success", True))),
+            # The envelope is created by the host from the installed action
+            # contract. Never infer this flag from the employee's return value.
+            **(
+                {"read_only": True}
+                if direct_cfg.get("read_only") is True
+                and direct_cfg.get("execution_mode") == "deterministic"
+                and direct_cfg.get("module") == module_path.stem
+                else {}
+            ),
             "output": out,
         }
     return {"handler": "direct_python", "ok": True, "output": out}

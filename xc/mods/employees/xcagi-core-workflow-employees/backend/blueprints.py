@@ -7,11 +7,14 @@ xcagi-core-workflow-employees — Mod（房子）HTTP 面。
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from functools import partial
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.mod_sdk.errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
@@ -28,27 +31,14 @@ EMPLOYEES: List[Tuple[str, str, str]] = [
 ]
 
 
-def _resolve_mod_path(_mod_id: str) -> Optional[str]:
-    here = os.path.dirname(os.path.abspath(__file__))
-    guess = os.path.dirname(here)
-    if os.path.isfile(os.path.join(guess, "manifest.json")):
-        return guess
-    return None
+def _installed_member(mod_id: str, employee_id: str) -> dict[str, Any]:
+    from app.mod_sdk.mods_bus import resolve_mod_directory, workflow_employee_entry
 
-
-def _load_employee_module(mod_id: str, stem: str):
-    try:
-        from app.mod_sdk.mods_bus import import_mod_backend_py  # type: ignore
-    except ImportError:
-        return None
-    mod_path = _resolve_mod_path(mod_id)
-    if not mod_path:
-        return None
-    try:
-        return import_mod_backend_py(mod_path, mod_id, f"employees/{stem}")
-    except RECOVERABLE_ERRORS:
-        logger.exception("load employee module failed")  # 不记录 mod_id/stem（CodeQL）
-        return None
+    root = Path(__file__).resolve().parents[1]
+    installed = resolve_mod_directory(mod_id)
+    if mod_id != MOD_ID or not installed or Path(installed).resolve() != root:
+        return {}
+    return workflow_employee_entry(root, employee_id)
 
 
 def _unified_err(msg: str, **meta: Any) -> Dict[str, Any]:
@@ -66,90 +56,121 @@ def _unified_err(msg: str, **meta: Any) -> Dict[str, Any]:
     }
 
 
-async def _build_ctx(mod_id: str, employee_id: str) -> Dict[str, Any]:
-    ctx: Dict[str, Any] = {
+def _missing(employee_id: str):
+    return _unified_err(
+        "employee module not loaded; expected backend/employees/%s.py with async def run",
+        employee_id=employee_id,
+        stem=employee_id,
+    )
+
+
+def _failed(envelope):
+    return {
+        "success": False,
+        "error": envelope["error"],
+        "result": {"outputs": [{"output": envelope["data"]}]},
+    }
+
+
+def _member_context(request: Request, mod_id: str, employee_id: str) -> dict[str, Any]:
+    import httpx
+
+    from app.mod_sdk.mod_employee_llm import mod_employee_complete
+
+    remote = os.environ.get("XCAGI_HOST_BASE_URL")
+    base = (remote or "http://127.0.0.1:5000").rstrip("/")
+
+    async def fetch(method, url, *, headers=None, timeout=30, json_body=None, data=None):
+        target = url
+        client_options = {"timeout": timeout}
+        credentials = dict(headers or {})
+        if (
+            not remote
+            and method == "GET"
+            and employee_id == "shipment_mgmt"
+            and url == base + "/api/shipment/list?limit=5"
+        ):
+            # Only this mounted, same-host read reuses the original authenticated session.
+            target = "/api/shipment/list?limit=5"
+            client_options.update(
+                transport=httpx.ASGITransport(app=request.app), base_url="http://xcagi-host"
+            )
+            credentials.update(
+                {
+                    key: request.headers[key]
+                    for key in ("authorization", "cookie", "x-session-id")
+                    if key in request.headers
+                }
+            )
+        try:
+            async with httpx.AsyncClient(**client_options) as client:
+                response = await client.request(
+                    method, target, headers=credentials, json=json_body, data=data
+                )
+            return {
+                "ok": response.status_code < 400,
+                "status": response.status_code,
+                "text": response.text,
+                "error": "",
+            }
+        except RECOVERABLE_ERRORS:
+            logger.debug("workflow employee HTTP request failed", exc_info=True)
+            return {"ok": False, "status": 0, "text": "", "error": "request failed"}
+
+    return {
         "mod_id": mod_id,
         "employee_id": employee_id,
+        "host_base_url": base,
         "logger": logging.getLogger(f"mod.{mod_id}.emp.{employee_id}"),
-        "host_base_url": os.environ.get("XCAGI_HOST_BASE_URL", "http://127.0.0.1:5000"),
-        "call_llm": None,
-        "http_get": None,
-        "http_post": None,
+        "call_llm": mod_employee_complete,
+        "http_get": partial(fetch, "GET"),
+        "http_post": partial(fetch, "POST"),
     }
-    try:
-        from app.mod_sdk.mod_employee_llm import mod_employee_complete  # type: ignore
 
-        async def _call_llm(messages, *, max_tokens=1024, temperature=0.2, response_format=None):
-            return await mod_employee_complete(
-                messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                response_format=response_format,
-            )
 
-        ctx["call_llm"] = _call_llm
-    except RECOVERABLE_ERRORS:
-        logger.warning("mod_employee_complete unavailable", exc_info=True)
+def _attach_employee(router: APIRouter, mod_id: str, employee_id: str) -> None:
+    from app.mod_sdk.employee_pack_runtime import run_employee_pack_request
 
-    try:
-        import httpx as _httpx
+    @router.get(f"/employees/{employee_id}/status")
+    def emp_status(request: Request):
+        member = _installed_member(mod_id, employee_id)
+        if not member:
+            return _missing(employee_id)
+        if isinstance(member.get("status"), dict):
+            return {"success": True, "data": member["status"]}
+        # Older installations can compute live status inside their original run().
+        return emp_run(request, {"action": "status"})
 
-        async def _http_get(url, *, headers=None, timeout=30):
+    @router.post(f"/employees/{employee_id}/run")
+    def emp_run(request: Request, payload: Dict[str, Any] | None = None):
+        if not _installed_member(mod_id, employee_id):
+            return _missing(employee_id)
+
+        def execute(work):
+            # Re-read the registered installation immediately before the original call.
+            from app.mod_sdk.mods_bus import import_mod_backend_py
+
+            if not _installed_member(mod_id, employee_id):
+                return _failed(_missing(employee_id))
+            root = Path(__file__).resolve().parents[1]
             try:
-                async with _httpx.AsyncClient(timeout=float(timeout)) as client:
-                    r = await client.get(url, headers=headers or {})
-                    return {
-                        "ok": r.status_code < 400,
-                        "status": r.status_code,
-                        "text": r.text,
-                        "error": "",
-                    }
-            except RECOVERABLE_ERRORS:  # noqa: BLE001
-                logger.debug("employee http GET failed", exc_info=True)
-                return {"ok": False, "status": 0, "text": "", "error": "request failed"}
+                current = import_mod_backend_py(str(root), mod_id, f"employees/{employee_id}")
+                if not callable(getattr(current, "run", None)):
+                    return _failed(_missing(employee_id))
+                output = current.run(work.payload, _member_context(request, mod_id, employee_id))
+                if inspect.isawaitable(output):
+                    output = asyncio.run(output)
+            except BOUNDARY_ERRORS:
+                logger.exception("workflow employee run failed")
+                return _failed(_unified_err("employee run failed", employee_id=employee_id))
+            return {
+                "success": output.get("ok") is True,
+                "result": {"member_returned": True, "outputs": [{"output": output}]},
+            }
 
-        async def _http_post(url, *, json_body=None, data=None, headers=None, timeout=30):
-            try:
-                async with _httpx.AsyncClient(timeout=float(timeout)) as client:
-                    r = await client.post(url, json=json_body, data=data, headers=headers or {})
-                    return {
-                        "ok": r.status_code < 400,
-                        "status": r.status_code,
-                        "text": r.text,
-                        "error": "",
-                    }
-            except RECOVERABLE_ERRORS:  # noqa: BLE001
-                logger.debug("employee http POST failed", exc_info=True)
-                return {"ok": False, "status": 0, "text": "", "error": "request failed"}
-
-        ctx["http_get"] = _http_get
-        ctx["http_post"] = _http_post
-    except ImportError:
-        logger.warning("httpx not installed; http_get/http_post disabled")
-
-    return ctx
-
-
-async def _dispatch_run(mod_id: str, emp_id: str, stem: str, payload: Optional[Dict[str, Any]]):
-    module = _load_employee_module(mod_id, stem)
-    if module is None or not hasattr(module, "run"):
-        return _unified_err(
-            "employee module not loaded; expected backend/employees/%s.py with async def run",
-            employee_id=emp_id,
-            stem=stem,
+        return run_employee_pack_request(
+            request, employee_id, employee_id, payload or {}, member=(mod_id, execute)
         )
-    ctx = await _build_ctx(mod_id, emp_id)
-    try:
-        run_fn = module.run
-        out = run_fn(payload or {}, ctx)
-        if asyncio.iscoroutine(out):
-            out = await out
-        return {"success": True, "data": out}
-    except BOUNDARY_ERRORS:  # noqa: BLE001
-        # Employee identifiers can originate from account-scoped workflow data.
-        # Keep the traceback for operators without copying that identifier into logs.
-        logger.exception("employee run failed")
-        return _unified_err("employee run failed", employee_id=emp_id)
 
 
 def register_fastapi_routes(app, mod_id: str) -> None:
@@ -175,18 +196,8 @@ def register_fastapi_routes(app, mod_id: str) -> None:
             ],
         }
 
-    for emp_id, stem, label in EMPLOYEES:
-
-        @router.post(f"/employees/{emp_id}/run")
-        async def emp_run(
-            payload: Dict[str, Any] | None = None, _eid: str = emp_id, _stem: str = stem
-        ):
-            return await _dispatch_run(mod_id, _eid, _stem, payload)
-
-        @router.get(f"/employees/{emp_id}/status")
-        async def emp_status(_eid: str = emp_id, _stem: str = stem):
-            out = await _dispatch_run(mod_id, _eid, _stem, {"action": "status"})
-            return out
+    for employee_id, _stem, _label in EMPLOYEES:
+        _attach_employee(router, mod_id, employee_id)
 
     app.include_router(router)
     logger.info(

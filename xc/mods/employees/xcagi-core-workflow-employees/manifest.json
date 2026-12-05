@@ -47,21 +47,55 @@
       "label": "标签打印 AI 员工",
       "panel_title": "工作流 · 标签打印 AI 员工",
       "panel_summary": "星标微信 → 意图命中「标签/打印」→ 对话执行打印。执行业务链在宿主；本员工提供 Mod 侧 run/status 与平台可编辑实现。",
-      "api_base_path": "employees/label_print"
+      "api_base_path": "employees/label_print",
+      "status": {
+        "ok": true,
+        "summary": "标签打印员工就绪；星标命中标签/打印意图后宿主派发 xcagi:workflow-label-print-signal。",
+        "items": [],
+        "warnings": [],
+        "error": "",
+        "meta": {
+          "employee_id": "label_print",
+          "action": "status",
+          "mod_role": "furniture"
+        }
+      }
     },
     {
       "id": "shipment_mgmt",
       "label": "出货管理 AI 员工",
       "panel_title": "工作流 · 出货管理 AI 员工",
       "panel_summary": "对话开单 → 确认执行 → 开始打印 → 出货记录审计建议。",
-      "api_base_path": "employees/shipment_mgmt"
+      "api_base_path": "employees/shipment_mgmt",
+      "status": {
+        "ok": true,
+        "summary": "出货管理员工就绪；对话开单与打印后审计由宿主工作流驱动。",
+        "items": [],
+        "warnings": [],
+        "error": "",
+        "meta": {
+          "employee_id": "shipment_mgmt",
+          "action": "status"
+        }
+      }
     },
     {
       "id": "receipt_confirm",
       "label": "收货确认 AI 员工",
       "panel_title": "工作流 · 收货确认 AI 员工",
       "panel_summary": "星标意图 → 收货/对账类客户反馈写入工作流进程；对话跟进确认。",
-      "api_base_path": "employees/receipt_confirm"
+      "api_base_path": "employees/receipt_confirm",
+      "status": {
+        "ok": true,
+        "summary": "收货确认员工就绪；星标命中收货/对账意图后宿主派发 xcagi:workflow-receipt-feedback-signal。",
+        "items": [],
+        "warnings": [],
+        "error": "",
+        "meta": {
+          "employee_id": "receipt_confirm",
+          "action": "status"
+        }
+      }
     }
   ]
 }

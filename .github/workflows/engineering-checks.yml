@@ -212,6 +212,8 @@ jobs:
           tests/test_application/test_cross_module_execution_contracts.py
           tests/application/test_employee_runtime_triggers_unit.py
           tests/test_application/test_employee_pack_http_admission.py
+          tests/test_top_architect_blueprints.py
+          tests/test_core_workflow_mod.py
           tests/test_routes/test_agent_workspace_authority.py::test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee
           tests/test_application/test_approval_transaction.py
           tests/test_application/test_approval_session_renewal.py
@@ -220,9 +222,8 @@ jobs:
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
           tests/test_routes/test_agent_routes.py
-          tests/test_routes/test_admin_employee_admission.py::test_integer_employee_history_decision_is_scoped_and_idempotent
-          tests/test_routes/test_admin_employee_admission.py::test_employee_integer_decision_returns_original_authority_without_modifying_it
-          tests/test_routes/test_admin_employee_admission.py::test_historical_employee_decision_honors_expiry_before_history_is_read
+          tests/test_routes/test_admin_employee_admission.py
+          tests/test_routes/test_private_employee_admission.py
           tests/test_domain
       - name: Run business scenarios and verify receipts
         run: |

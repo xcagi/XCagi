@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 
@@ -37,10 +38,9 @@ EMPLOYEE_ID = "receipt_confirm"
 async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
     act = _action(payload)
     if act == "status":
-        return _ok(
-            "收货确认员工就绪；星标命中收货/对账意图后宿主派发 xcagi:workflow-receipt-feedback-signal。",
-            meta={"employee_id": EMPLOYEE_ID, "action": act},
-        )
+        from app.mod_sdk.mods_bus import workflow_employee_entry
+
+        return workflow_employee_entry(Path(__file__).resolve().parents[2], EMPLOYEE_ID)["status"]
     if act == "feedback_ack":
         detail = str((payload or {}).get("detail") or (payload or {}).get("line") or "")[:300]
         return _ok(
