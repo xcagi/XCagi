@@ -387,7 +387,27 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
         run = repository.get(db.query(AgentRunRecord.run_id).scalar())
         assert run.status == "waiting_user" and not run.tool_calls
+    from app.application.agent_orchestrator.runtime_context import (
+        RuntimeContextOwnershipError,
+        merge_runtime_context,
+    )
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+
+    queued = run.metadata["runtime_context"]
+    params = run.steps[0].params
+    assert queued["_employee_event_binding"]["employee_id"] == "emp-a"
+    assert actor_tool_denial("employee", "execute", queued, params) is None
+    with pytest.raises(RuntimeContextOwnershipError):
+        merge_runtime_context(run, {"_employee_event_binding": None})
+    gate.side_effect = ValueError("independent_certification_missing")
+    assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
+        "employee_event_authority_changed"
+    )
+    gate.side_effect = None
     pack["manifest"]["triggers"]["required_autonomy_level"] = 6 if level != 6 else 5
+    assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
+        "employee_event_authority_changed"
+    )
     handle(event)
     new_event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)

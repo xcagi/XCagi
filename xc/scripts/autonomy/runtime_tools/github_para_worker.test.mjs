@@ -30,7 +30,7 @@ test('GitHub shared identity fails closed before network/model launch and emits 
 });
 
 test('workflow isolates the publisher in a fresh hosted job and uses trusted entry points', () => {
-  const source = readFileSync(new URL('../../../.github/workflows/para-github-worker.yml', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../../../../.github/workflows/fhd-para-github-worker.yml', import.meta.url), 'utf8');
   const execute = source.split('  employee-workspace:')[1].split('  publish-candidate:')[0];
   const publisher = source.split('  publish-candidate:')[1].split('  resume-verification:')[0];
   const resume = source.split('  resume-verification:')[1].split('  independent-verification:')[0];

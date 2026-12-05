@@ -68,7 +68,9 @@ def _goal_progress(goal: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, 
             "derivation": "deterministic_metric_target_comparison",
             "source_knowledge_kind": "fact",
             "goal_assertion_kind": (
-                declared_kind if declared_kind in {"user_goal", "strategic_plan"} else "unknown"
+                declared_kind
+                if declared_kind in {"user_goal", "strategic_plan", "erp_operating_signal"}
+                else "unknown"
             ),
             "evidence": source["evidence"],
             "current": str(value),
@@ -90,10 +92,20 @@ def _goal_progress(goal: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, 
         }
 
 
-def _goal_gap(
-    goal: dict[str, Any], snapshot: dict[str, Any], progress: dict[str, Any]
+def operating_gap(
+    goal: dict[str, Any], snapshot: dict[str, Any], progress: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """A read-only candidate on an existing actor-bound objective, never a new approval."""
+    if (goal.get("source") or {}).get("operating_signal"):
+        from app.application.enterprise_cognition.perception import receivable_goal
+
+        current = receivable_goal(
+            snapshot, tenant_id=goal["tenant_id"], actor_id=goal["actor_id"], mod_id=goal["mod_id"]
+        )
+        if current is None or current["goal"]["goal_id"] != goal["goal_id"]:
+            return None
+    if progress is None:
+        progress = _goal_progress(goal, snapshot)
     if (
         progress.get("target_met") is not False
         or progress.get("goal_id") != goal.get("goal_id")
@@ -140,13 +152,19 @@ def _goal_gap(
         "unit": progress["unit"],
         "gap": str(gap),
     }
+    candidate_id = "erp-gap:" + canonical_hash([binding, version])
     return {
-        "candidate_id": "erp-gap:" + canonical_hash([binding, version]),
+        "candidate_id": candidate_id,
         "goal_id": goal["goal_id"],
         "entity_type": goal["entity_type"],
         "entity_id": goal["entity_id"],
         "status": "review_only",
         "reason": "bound_objective_not_met",
+        "plan_request": {
+            "goal_id": goal["goal_id"],
+            "request_id": candidate_id,
+            "message": goal["objective"],
+        },
         "deadline_missed": progress.get("goal_deadline_missed"),
         "deadline_source": progress.get("deadline_source"),
         "evidence": evidence,
@@ -308,11 +326,22 @@ class EnterpriseCognitionService:
             else [
                 candidate
                 for goal, measured in zip(goals, progress, strict=True)
-                if (candidate := _goal_gap(goal, states[goal["entity_id"]], measured)) is not None
+                if (candidate := operating_gap(goal, states[goal["entity_id"]], measured))
+                is not None
             ]
         )
+        from app.application.enterprise_cognition.perception import receivable_goal
+
+        signals = []
+        if entity_type == "order" and (
+            fact_verification is None or fact_verification["status"] == "current"
+        ):
+            signals = [
+                signal for snapshot in snapshots if (signal := receivable_goal(snapshot, **scope))
+            ]
         return {
             "snapshots": snapshots,
+            "operating_goal_signals": signals,
             "fact_references": fact_references,
             "fact_verification": fact_verification,
             "remembered_fact_current": (

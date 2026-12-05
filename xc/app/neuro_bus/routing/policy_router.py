@@ -266,6 +266,8 @@ def decide_processor_with_policy(
             features=feats,
             policy=policy,
         )
+    if (release or {}).get("active_policy") and not original_decision:
+        return None
     append_routing_decision(
         trace_id=tid,
         features=feats,
