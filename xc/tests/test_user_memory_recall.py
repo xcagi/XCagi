@@ -77,3 +77,65 @@ def test_compat_recall_isolates_tenant_and_respects_budget(authority):
 )
 def test_normalization_compatibility(raw, expected):
     assert normalize_memory_text(raw) == expected
+
+
+def test_legacy_and_memory_v2_share_configured_snapshot_and_lock(authority, monkeypatch):
+    from app.domain.shared_services import user_memory_service as canonical
+    from app.utils import user_memory as legacy
+
+    service, path = authority
+    monkeypatch.setattr(legacy.UserMemoryStore, "_instance", None)
+    monkeypatch.setattr(legacy.UserMemoryService, "_instance", None)
+    monkeypatch.setattr(legacy, "JSON_MEMORY_PATH", str(path.parent / "old-default.json"))
+    legacy_service = legacy.UserMemoryService()
+    record = remember("客户偏好蓝色包装", scope="user", owner_id=owner())
+    assert service.confirm_memory_candidate(owner(), record["id"])["success"]
+    legacy_service.add_preference(owner(), "theme", "blue")
+    assert service.get_preference(owner(), "theme") == "blue"
+    assert service.list_memories(owner())[0]["memory_id"] == record["id"]
+    assert legacy_service._store._repository._lock_path == (
+        canonical.UserMemoryStore()._repository._lock_path
+    )
+    assert not (path.parent / "old-default.json").exists()
+
+
+def test_memory_directory_override_is_shared_when_explicit_path_is_absent(
+    tmp_path, monkeypatch
+):
+    from app.domain.shared_services import user_memory_service as canonical
+    from app.utils import user_memory as legacy
+
+    monkeypatch.delenv("XCAGI_USER_MEMORY_JSON_PATH", raising=False)
+    monkeypatch.setenv("XCAGI_USER_MEMORY_DIR", str(tmp_path))
+    monkeypatch.setattr(canonical.UserMemoryStore, "_instance", None)
+    monkeypatch.setattr(legacy.UserMemoryStore, "_instance", None)
+    current = canonical.UserMemoryStore()
+    compatible = legacy.UserMemoryStore()
+    expected = tmp_path / "memory_store.json"
+    assert current._repository._backend.path == expected
+    assert compatible._repository._backend.path == expected
+    assert current._repository._lock_path == compatible._repository._lock_path
+
+
+def test_posix_memory_publication_syncs_parent_directory(authority, monkeypatch):
+    import os
+    import stat
+
+    if os.name != "posix":
+        pytest.skip("POSIX directory fsync")
+    service, path = authority
+    backend = service._store._repository._backend
+    calls = []
+    real_fsync = os.fsync
+
+    def observe_sync(fd):
+        calls.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", observe_sync)
+    memory = service._store.get_memory(owner())
+    calls.clear()
+    with backend.lock():
+        backend.write({owner(): memory})
+    assert calls[-2:] == [False, True]
+    assert json.loads(path.read_text())[owner()]["user_id"] == owner()
