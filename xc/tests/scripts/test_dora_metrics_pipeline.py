@@ -253,19 +253,6 @@ def test_product_view_separates_recorded_gate_from_current_verification(monkeypa
         "_load_json",
         lambda path: snapshot if path == source else load_json(path),
     )
-    # Isolate the coverage-projection test from unrelated acceptance history.
-    # A shallow Actions checkout cannot resolve every historical evidence commit.
-    builder = product_lines_status._capability_builder()
-    # Keep the complete capability-summary contract while isolating unrelated evidence Git history.
-    empty_stats = {
-        "total": 0,
-        "modules": 0,
-        "domains": 0,
-        "by_status": dict.fromkeys(("verified", "partial", "implemented", "planned"), 0),
-        "platform_counts": {},
-    }
-    monkeypatch.setattr(builder, "build", lambda: ({"stats": empty_stats}, [], []))
-    monkeypatch.setattr(product_lines_status, "_capability_builder", lambda: builder)
     status = product_lines_status.build_status()
     coverage = status["coverage"]
     assert coverage["recorded_quality_gate"] == snapshot["quality_gate"]

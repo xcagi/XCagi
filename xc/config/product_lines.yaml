@@ -19,13 +19,11 @@ version: 1
 generated:
   json: xc/metrics/product_lines_status.generated.json
   doc: xc/docs/PRODUCT_LINES_STATUS.md
-  history: 成都修茈科技有限公司/data/release-history.json
 
 sources:
   version: xc/VERSION.md
   release_train: xc/config/release_train.json
   download_release: xc/config/download_release.json
-  capability_catalog: 成都修茈科技有限公司/data/capabilities/catalog.json
   coverage: xc/metrics/coverage-dual-summary.json
   desktop_platform_parity: xc/docs/desktop_platform_parity_ssot.md
 
@@ -104,7 +102,6 @@ version_scan:
     - xc/docs/PROJECT_STATE.md
     - xc/docs/DELIVERABLE_PRODUCT.md
     - xc/docs/SSOT_INDEX.md
-    - docs/workmap.md
     - README.md
 
 # 打包/发布脚本写死版本默认值即漂移：应为动态读取（`xc/scripts/deploy/lib/version.sh`
