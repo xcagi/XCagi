@@ -345,6 +345,7 @@ jobs:
           tests/test_dev/test_version_single_source.py
           tests/release_gate/test_para_nightly_release.py
           tests/test_dev/test_release_inventory_contract.py
+          tests/test_dev/test_signed_mod_build.py
           tests/test_application/test_xiaox_account_configuration.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_intent.py
