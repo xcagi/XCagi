@@ -107,8 +107,10 @@ class Synchronization:
             rows = db.get_changes(since_cursor=since_cursor, limit=limit)
             return {"success": True, "data": rows, "count": len(rows)}
         except self._errors.recoverable() as exc:
-            self._errors.logger.debug("sync_changes read failed: %s", exc)
-            return {"success": True, "data": [], "count": 0, "note": "同步变更暂时无法读取"}
+            self._errors.logger.warning("sync_changes read failed: %s", exc)
+            return JSONResponse(
+                {"success": False, "message": "同步变更暂时无法读取"}, status_code=503
+            )
 
     async def sync_receive(self, body: dict | list = Body(default=None)):
         """接收远端推来的变更，写入 inbox，立即尝试应用，并记录审计日志。

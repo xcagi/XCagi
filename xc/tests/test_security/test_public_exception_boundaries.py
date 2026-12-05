@@ -57,7 +57,9 @@ def test_sync_failure_stays_visible_without_exposing_database_error():
         stream=None,
     )
     result = asyncio.run(sync.sync_changes(0, 10))
-    assert result == {"success": True, "data": [], "count": 0, "note": "同步变更暂时无法读取"}
+    assert result.status_code == 503
+    assert json.loads(result.body) == {"success": False, "message": "同步变更暂时无法读取"}
+    assert PRIVATE not in result.body.decode()
     response = asyncio.run(sync.sync_receive({"entity": "fixture"}))
     assert response.status_code == 500
     assert json.loads(response.body)["success"] is False
