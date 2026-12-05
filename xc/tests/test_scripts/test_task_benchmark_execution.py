@@ -312,3 +312,38 @@ def test_native_answer_cannot_resume_while_a_child_write_needs_approval(execute_
     assert receipt["steps"][-1]["status"] == "waiting_user"
     assert receipt["steps"][-1]["params"] == {"unit_name": "客户甲"}
     assert not receipt["tool_calls"]
+
+
+@pytest.mark.parametrize(("tool_id", "action"), [("products", "query"), ("business_db", "read")])
+def test_holdout_product_lookup_checks_actual_model_rows(
+    tool_id, action, trusted_actor, monkeypatch
+):
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    from app.db.models import Product
+    from app.infrastructure.tenant_scope import tenant_scope
+    from scripts.dev.task_benchmark_assertions import check_returned_records
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    actor = trusted_actor(tenant_id=7, permissions=["product.view"])
+    dataset = Path(__file__).parents[1] / "benchmarks" / "task_holdout_set.json"
+    tasks = json.loads(dataset.read_text(encoding="utf-8"))["tasks"]
+    case = next(task for task in tasks if task["task_id"] == "products.query.by_model.holdout_003")
+    with tenant_scope(7), actor.factory.begin() as db:
+        for fixture in case["fixtures"]:
+            db.add(Product(tenant_id=7, **fixture["values"]))
+
+    for keyword, accepted in (("C300", True), ("D400", False), ("missing", False), ("", False)):
+        params = {"keyword": keyword} if keyword else {}
+        if tool_id == "business_db":
+            params["entity"] = "products"
+        step = AgentStep(node_id="lookup", tool_id=tool_id, action=action, params=params)
+        output = AgentToolExecutor().execute(step, runtime_context=actor.context)
+        assert output["success"] is True
+        receipt = {
+            "steps": [
+                {"status": "completed", "tool_id": tool_id, "action": action, "output": output}
+            ]
+        }
+        valid, reason = check_returned_records(receipt, case["expect"].get("returned_records", []))
+        assert valid is accepted, (keyword, output["data"], reason)
