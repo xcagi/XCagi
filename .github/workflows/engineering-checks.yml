@@ -151,6 +151,12 @@ jobs:
           name: workbook-recalculation-${{ github.sha }}
           path: ${{ runner.temp }}/workbook-recalculation.xml
           if-no-files-found: error
+      - name: Verify independent autonomy receipt and existing identity gates
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_independent_autonomy_certification.py
+          tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_scripts/test_autonomy_operating_gate.py
       - name: Verify product employee archives
         env:
           PYTHONPATH: packages/xcagi_common
