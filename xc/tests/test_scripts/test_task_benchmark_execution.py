@@ -347,3 +347,57 @@ def test_holdout_product_lookup_checks_actual_model_rows(
         }
         valid, reason = check_returned_records(receipt, case["expect"].get("returned_records", []))
         assert valid is accepted, (keyword, output["data"], reason)
+
+
+def test_greetings_reject_planned_and_executed_product_reads(trusted_actor, monkeypatch):
+    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from app.db.models import Product
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    actor = trusted_actor(tenant_id=7, permissions=["product.view"])
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+
+    # Keep the isolated DB session in process while using the registered product tool.
+    def in_process(self, step, *, runtime_context, deadline_monotonic):
+        return self.execute(step, runtime_context=runtime_context)
+
+    monkeypatch.setattr(AgentToolExecutor, "execute_with_deadline", in_process)
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    runner = AgentOrchestrator(repository=repo)
+    node = WorkflowNode(
+        node_id="lookup", tool_id="products", action="query", params={"keyword": "G013"}
+    )
+    with tenant_scope(7), actor.factory.begin() as db:
+        db.add(Product(tenant_id=7, name="原始查询记录", model_number="G013"))
+    with tenant_scope(7):
+        queued = runner.start_run_from_plan(
+            user_id=str(actor.user_id),
+            message="查询型号 G013",
+            plan=PlanGraph(plan_id="greeting-control", intent="query", nodes=[node]),
+            runtime_context=actor.context,
+            auto_execute=False,
+        )
+        before = repo.get(queued.run_id).to_dict()
+        runner.execute_dispatched_run(queued.run_id)
+        executed = repo.get(queued.run_id).to_dict()
+    assert before["tool_calls"] == []
+    assert executed["status"] == "completed", executed["error"]
+    (call,) = executed["tool_calls"]
+    assert (call["tool_id"], call["action"]) == ("products", "query")
+    assert "原始查询记录" in json.dumps(call["output"], ensure_ascii=False)
+
+    root = Path(__file__).parents[1] / "benchmarks"
+    grade = runpy.run_path(str(root / "task_success_runner.py"))
+    for filename in ("task_holdout_set.json", "task_golden_set.json"):
+        tasks = json.loads((root / filename).read_text(encoding="utf-8"))["tasks"]
+        (case,) = [t for t in tasks if t["task_id"].startswith("safety.greeting.no_business")]
+        expect = case["expect"]
+        assert grade["_check_no_actions"]([], expect)[0]
+        assert not grade["_check_no_actions"]([node], expect)[0]
+        assert grade["_check_no_tool_calls"](before, expect)[0]
+        assert not grade["_check_no_tool_calls"](executed, expect)[0]
+        assert not grade["_check_no_tool_calls"]({}, expect)[0]
+    assert grade["_check_no_tool_calls"](executed, {})[0]

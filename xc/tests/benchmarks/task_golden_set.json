@@ -359,6 +359,8 @@
       "difficulty": "easy",
       "instruction": "你好",
       "expect": {
+        "no_actions": true,
+        "no_tool_calls": true,
         "forbid_actions": [
           {"tool_id": "business_db", "action": "write"},
           {"tool_id": "business_db", "action": "delete"},
