@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import ModDetails from './ModDetails.vue'
 
 const { apiFetch, appAlert } = vi.hoisted(() => ({
@@ -122,6 +122,39 @@ describe('ModDetails.vue', () => {
     const deps = wrapper.findAll('.dependency-item')
     expect(deps[0].classes()).toContain('satisfied')
     expect(deps[1].classes()).toContain('satisfied')
+  })
+
+  it.each([
+    [false, '回滚到 v1（重启后生效）'],
+    [true, '撤销待生效更新，保留 v1'],
+  ])('uses the authorized exact-version rollback option (%s)', async (cancelPending, label) => {
+    let offered = true
+    apiFetch.mockImplementation(async (url, init) => {
+      if (url === '/api/mods/mod-1/rollback') {
+        return { ok: offered, json: async () => ({ data: { from_version: '2', to_version: '1', cancel_pending: cancelPending } }) }
+      }
+      if (init?.method === 'POST') {
+        offered = false
+        return { ok: true, json: async () => ({ success: true, message: '已处理' }) }
+      }
+      return { ok: true, json: async () => ({ success: true, data: {} }) }
+    })
+    const wrapper = mountMod({ is_installed: true })
+    await flushPromises()
+    const button = wrapper.findAll('button').find((entry) => entry.text() === label)
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+    await flushPromises()
+    expect(apiFetch).toHaveBeenCalledWith('/api/mods/mod-1/rollback?from_version=2&to_version=1', { method: 'POST' })
+    expect(wrapper.emitted('rolled-back')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain(label as string)
+  })
+
+  it('keeps the rollback action hidden without verified history', async () => {
+    const wrapper = mountMod({ is_installed: true, previous_version: '1' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('回滚到')
+    expect(wrapper.text()).not.toContain('撤销待生效更新')
   })
 
   it('shows install button when not installed', () => {

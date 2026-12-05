@@ -61,6 +61,8 @@ jobs:
           tests/test_dev/test_build_mod.py
           tests/test_infrastructure/test_mod_install_receipts.py
           tests/test_infrastructure/test_mod_runtime_lifecycle.py
+          tests/test_infrastructure/test_mod_bundle_lifecycle.py
+          tests/test_deep_mods/test_mod_http_uninstall.py
           tests/test_deep_mods/test_mod_rollback.py
           tests/test_deep_mods/test_mod_uninstall_authorization.py
           tests/test_application/test_mod_update_discovery.py
@@ -333,6 +335,9 @@ jobs:
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - name: Verify Mod store and rollback controls
+        run: npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
         working-directory: xc/frontend
       - run: npm run tokens:check && npm run build:strict
         working-directory: xc/frontend

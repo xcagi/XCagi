@@ -7,6 +7,7 @@ from types import ModuleType
 from typing import Any, Protocol
 
 from fastapi import FastAPI
+from starlette.routing import BaseRoute
 
 from ..manifest import ModMetadata
 
@@ -70,6 +71,7 @@ class LifecycleState(PackageState, Protocol):
 
 class MountRuntime(PackageState, Protocol):
     _http_routes_registered: set[str]
+    _mounted_mod_routes: dict[str, dict[FastAPI, list[BaseRoute]]]
     _blueprint_failures: list[dict[str, str]]
 
     def resolve_mod_directory(self, mod_id: str) -> str | None: ...

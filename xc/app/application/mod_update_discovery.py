@@ -30,7 +30,7 @@ def available_updates(
     private_rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Private identities never fall back to a public package of the same name."""
-    private_ids = {str(row.get("id") or row.get("pkg_id") or "") for row in private_rows}
+    private_ids = {str(row.get("id") or row.get("pkg_id") or "").strip() for row in private_rows}
     choices: dict[str, dict[str, Any]] = {}
     for source, rows in (("public_catalog", public_rows), ("private_mod_sync", private_rows)):
         for row in rows:

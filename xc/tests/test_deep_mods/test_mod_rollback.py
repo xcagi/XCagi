@@ -33,8 +33,10 @@ def rollback(signed_runtime_mod, monkeypatch):
     with TestClient(app) as client:
         client.cookies.set("csrf_token", "fixture-csrf-token")
 
-        def post(version="2", target="1", session="mod-session-1"):
+        def post(version="2", target="1", session="mod-session-1", preview=False):
             client.cookies.set("session_id", session)
+            if preview:
+                return client.get(f"/api/mods/{MID}/rollback")
             return client.post(
                 f"/api/mods/{MID}/rollback",
                 params={"from_version": version, "to_version": target},
@@ -51,6 +53,11 @@ def test_signed_rollback_keeps_running_version_until_restart(
     target = signed_runtime_mod.install(version="1", content="old")
     initial = installs.read_verified_install(MID, mods_root=root)
     signed_runtime_mod.install(version="2", content="new")
+    assert rollback(preview=True).json()["data"] == {
+        "from_version": "2",
+        "to_version": "1",
+        "cancel_pending": False,
+    }
     result = rollback()
     assert result.status_code == 200, result.text
     assert result.json()["data"]["requires_restart"] is True
@@ -92,6 +99,7 @@ def test_signed_rollback_cancels_unactivated_update(rollback, signed_runtime_mod
     target = signed_runtime_mod.install(version="1", content="old")
     signed_runtime_mod.install(version="2", content="new", loaded=True)
     pending = Path(installs.read_verified_install(MID, mods_root=root)["installed_root"])
+    assert rollback(preview=True).json()["data"]["cancel_pending"] is True
     result = rollback()
     assert result.status_code == 200, result.text
     assert result.json()["data"]["requires_restart"] is False
@@ -144,7 +152,50 @@ def test_rollback_rejections_leave_verified_current_version(
         session="mod-session-2" if case == "wrong-owner" else "mod-session-1",
     )
     assert result.status_code == expected, result.text
+    if case not in {"stale", "unknown"}:
+        preview = rollback(
+            session="mod-session-2" if case == "wrong-owner" else "mod-session-1", preview=True
+        )
+        assert preview.status_code == expected
+        assert "data" not in preview.json()
     assert (target / "frontend/runtime/index.js").read_text() == "new"
     verified = installs.read_verified_install(MID, mods_root=root)
     assert verified["package_sha256"] == current["package_sha256"]
     assert verified["requires_restart"] is False
+
+
+def test_cancelled_update_preserves_the_active_versions_prior_rollback(
+    rollback, signed_runtime_mod
+):
+    signed_runtime_mod.install(version="1", content="old")
+    signed_runtime_mod.install(version="2", content="active")
+    signed_runtime_mod.install(version="3", content="pending", loaded=True)
+    assert rollback(version="3", target="2").json()["data"]["requires_restart"] is False
+    assert rollback(preview=True).json()["data"] == {
+        "from_version": "2",
+        "to_version": "1",
+        "cancel_pending": False,
+    }
+    assert rollback().json()["data"]["requires_restart"] is True
+
+
+def test_only_host_admin_can_roll_back_unowned_global_install(
+    rollback, signed_runtime_mod, mod_accounts, tmp_path
+):
+    from sqlalchemy import update
+
+    from app.db.models.user import User
+
+    for version in ("1", "2"):
+        source = tmp_path / ("global-" + version)
+        source.mkdir()
+        (source / "manifest.json").write_text(
+            json.dumps({"id": MID, "name": "Global", "version": version, "scope": "global"})
+        )
+        signed_runtime_mod.install(version=version, owner="", source=source)
+    assert rollback(preview=True).status_code == 403
+    assert rollback().status_code == 403
+    with mod_accounts.sessions.begin() as db:
+        db.execute(update(User).where(User.id == 1).values(tier="admin", role="admin"))
+    assert rollback(preview=True).status_code == 200
+    assert rollback().json()["data"]["requires_restart"] is True

@@ -189,12 +189,11 @@ class ModLifecycle:
                         try:
                             self._ports.init(init_fn, mod_id=mod_id)
                         except TypeError as exc:
-                            self._ports.logger.warning(
-                                "mod init hook %s for %s failed: %s",
-                                metadata.backend_init,
-                                mod_id,
-                                exc,
-                            )
+                            # Signature adaptation occurs before the call. A TypeError
+                            # from initialization must fail admission and clear its hooks.
+                            raise ValueError(
+                                f"Mod {mod_id} init hook {metadata.backend_init} failed: {exc}"
+                            ) from exc
             except RECOVERABLE_ERRORS as e:
                 self._ports.logger.error(
                     "Failed to load backend entry for %s: %s", mod_id, e, exc_info=True
@@ -224,6 +223,9 @@ class ModLifecycle:
         return True
 
     def load_all(self) -> list[str]:
+        from app.infrastructure.mods.install_receipts import recover_before_discovery
+
+        recover_before_discovery(self._state.mods_root)
         self._state._recent_load_failures = []
         self._state._blueprint_failures = []
         mods = self._ports.scan()

@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
+from ..install_receipts import _LOCK
 from ..manifest import ModMetadata
 from ..registry import ModRegistry
 from .ports import ImportBackend, MountRuntime, ParseManifest, RegisterModRoutes, RegisterRoutes
@@ -33,6 +34,20 @@ class HttpPorts:
     registered_employees: set[str]
     short_error: Callable[[BaseException], str]
     logger: logging.Logger
+
+
+def _remove_routes(app: FastAPI, added: set[int]) -> None:
+    from app.http.route_inventory import restore_host_aliases
+
+    app.router.routes[:] = [route for route in app.router.routes if id(route) not in added]
+    restore_host_aliases(app)
+    app.openapi_schema = None
+
+
+def unload_mod_routes(mod_manager: MountRuntime, mod_id: str) -> None:
+    for app, added in mod_manager._mounted_mod_routes.pop(mod_id, {}).items():
+        _remove_routes(app, {id(route) for route in added})
+    mod_manager._http_routes_registered.discard(mod_id)
 
 
 class ModHttpRoutes:
@@ -63,6 +78,12 @@ class ModHttpRoutes:
 
     def register_employee(
         self, app: FastAPI, mod_manager: MountRuntime | None, pack_id: str, *, force: bool = False
+    ) -> bool:
+        with _LOCK:
+            return self._register_employee(app, mod_manager, pack_id, force=force)
+
+    def _register_employee(
+        self, app: FastAPI, mod_manager: MountRuntime | None, pack_id: str, *, force: bool
     ) -> bool:
         """为单个 employee_pack 挂载 FastAPI 路由（安装后热加载）。"""
         pid = (pack_id or "").strip()
@@ -181,66 +202,87 @@ class ModHttpRoutes:
         mid = (mod_id or "").strip()
         if not mid:
             return False
-        if not force and mid in mod_manager._http_routes_registered:
-            return True
+        try:
+            with _LOCK:
+                registered = mod_manager._mounted_mod_routes.get(mid)
+                if (
+                    not force
+                    and mid in mod_manager._http_routes_registered
+                    and (not isinstance(app, FastAPI) or not registered or app in registered)
+                ):
+                    return True
+                if not isinstance(app, FastAPI):
+                    return self._register_mod(app, mod_manager, mid)
+                before = {id(route) for route in app.router.routes}
+                try:
+                    result = self._register_mod(app, mod_manager, mid)
+                except BaseException:
+                    _remove_routes(app, {id(route) for route in app.router.routes} - before)
+                    raise
+                added = [route for route in app.router.routes if id(route) not in before]
+                if added:
+                    mod_manager._mounted_mod_routes.setdefault(mid, {}).setdefault(app, []).extend(
+                        added
+                    )
+                    app.openapi_schema = None
+                return result
+        except RECOVERABLE_ERRORS as e:
+            self._ports.logger.error("Failed to register routes for %s: %s", mid, e, exc_info=True)
+            mod_manager.record_blueprint_failure(mid, self._ports.short_error(e))
+            return False
+
+    def _register_mod(self, app: FastAPI, mod_manager: MountRuntime, mid: str) -> bool:
         metadata = self._ports.resolve_metadata(mod_manager, mid)
         if not metadata:
             self._ports.logger.warning(
                 "Mod %s has no backend_entry; skip HTTP route registration", mid
             )
             return False
-        try:
-            mod_fs_path = metadata.mod_path
-            if not mod_fs_path:
-                mod_manager.record_blueprint_failure(mid, "manifest 缺少 mod_path，无法注册路由")
-                return False
-            module = mod_manager._backend_entry_modules.get(mid)
-            if module is None:
-                module = self._ports.import_backend(mod_fs_path, mid, metadata.backend_entry)
-                mod_manager._backend_entry_modules[mid] = module
-            registered = False
-            if hasattr(module, "register_fastapi_routes"):
-                register_fastapi_fn = module.register_fastapi_routes
-                if callable(register_fastapi_fn):
-                    from app.http.route_inventory import (
-                        iter_effective_routes,
-                        remove_superseded_host_aliases,
+        mod_fs_path = metadata.mod_path
+        if not mod_fs_path:
+            mod_manager.record_blueprint_failure(mid, "manifest 缺少 mod_path，无法注册路由")
+            return False
+        module = mod_manager._backend_entry_modules.get(mid)
+        if module is None:
+            module = self._ports.import_backend(mod_fs_path, mid, metadata.backend_entry)
+            mod_manager._backend_entry_modules[mid] = module
+        registered = False
+        if hasattr(module, "register_fastapi_routes"):
+            register_fastapi_fn = module.register_fastapi_routes
+            if callable(register_fastapi_fn):
+                from app.http.route_inventory import (
+                    iter_effective_routes,
+                    remove_superseded_host_aliases,
+                )
+
+                app_router = getattr(app, "router", None)
+                root_routes = getattr(app_router, "routes", []) or []
+                routes_before = list(iter_effective_routes(root_routes))
+                register_fastapi_fn(app, mid)
+                for removed_path in remove_superseded_host_aliases(app, routes_before):
+                    self._ports.logger.info(
+                        "Removed superseded host alias after loading Mod %s: %s",
+                        mid,
+                        removed_path,
                     )
+                self._ports.logger.info("FastAPI routes registered for mod: %s", mid)
+                registered = True
+        if hasattr(module, "register_websocket_routes"):
+            ws_register_fn = module.register_websocket_routes
+            if callable(ws_register_fn):
+                ws_result = ws_register_fn(app)
+                if ws_result is False:
+                    self._ports.logger.warning("WebSocket routes not registered for mod: %s", mid)
+                else:
+                    self._ports.logger.info("WebSocket routes registered for mod: %s", mid)
+        if registered:
+            from app.infrastructure.mods.install_receipts import mark_runtime_loaded
 
-                    app_router = getattr(app, "router", None)
-                    root_routes = getattr(app_router, "routes", []) or []
-                    routes_before = list(iter_effective_routes(root_routes))
-                    register_fastapi_fn(app, mid)
-                    for removed_path in remove_superseded_host_aliases(app, routes_before):
-                        self._ports.logger.info(
-                            "Removed superseded host alias after loading Mod %s: %s",
-                            mid,
-                            removed_path,
-                        )
-                    self._ports.logger.info("FastAPI routes registered for mod: %s", mid)
-                    registered = True
-            if hasattr(module, "register_websocket_routes"):
-                ws_register_fn = module.register_websocket_routes
-                if callable(ws_register_fn):
-                    ws_result = ws_register_fn(app)
-                    if ws_result is False:
-                        self._ports.logger.warning(
-                            "WebSocket routes not registered for mod: %s", mid
-                        )
-                    else:
-                        self._ports.logger.info("WebSocket routes registered for mod: %s", mid)
-            if registered:
-                mod_manager._http_routes_registered.add(mid)
-                from app.infrastructure.mods.install_receipts import mark_runtime_loaded
-
-                mark_runtime_loaded(mid, mods_root=mod_manager.mods_root, api_registered=True)
-                return True
-            self._ports.logger.info("Mod %s has no HTTP route registrar, skip", mid)
-            return False
-        except RECOVERABLE_ERRORS as e:
-            self._ports.logger.error("Failed to register routes for %s: %s", mid, e, exc_info=True)
-            mod_manager.record_blueprint_failure(mid, self._ports.short_error(e))
-            return False
+            mark_runtime_loaded(mid, mods_root=mod_manager.mods_root, api_registered=True)
+            mod_manager._http_routes_registered.add(mid)
+            return True
+        self._ports.logger.info("Mod %s has no HTTP route registrar, skip", mid)
+        return False
 
     def load_all(self, app: FastAPI, mod_manager: MountRuntime | None = None) -> None:
         """加载 Mod 路由到 FastAPI 应用"""

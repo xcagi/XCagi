@@ -13,7 +13,7 @@ from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.mods import install_receipts
 from app.infrastructure.mods.state_lock import state_lock
-from app.infrastructure.mods.uninstall_state import recover_uninstall, retire_signed_install
+from app.infrastructure.mods.uninstall_state import retire_signed_install
 
 
 def _is_admin(user: object) -> bool:
@@ -122,7 +122,7 @@ def uninstall_mod_for_request(request: Request, mod_id: str) -> tuple[bool, str]
             return False, f"MOD {mod_id} 未加载或不存在"
         state = install_receipts._state_dir(root, mod_id)
         with install_receipts._LOCK, state_lock(state):
-            recover_uninstall(state)
+            install_receipts.recover_mod_state(state)
             mod_dir = _child_entry(root, mod_id)
             employee_dir = _child_entry(root / "_employees", mod_id)
             if mod_dir is not None and employee_dir is not None:
@@ -151,7 +151,9 @@ def uninstall_mod_for_request(request: Request, mod_id: str) -> tuple[bool, str]
             elif not admin or not _is_global_or_legacy_manifest(
                 _read_manifest(Path(install["installed_root"]), mod_id)
             ):
-                raise HTTPException(status_code=403, detail="扩展归属或卸载权限未通过校验，拒绝删除")
+                raise HTTPException(
+                    status_code=403, detail="扩展归属或卸载权限未通过校验，拒绝删除"
+                )
             if install.get("requires_restart") and mod_dir is not None:
                 if not install_receipts.read_verified_active_install(mod_id, mods_root=str(root)):
                     raise HTTPException(status_code=409, detail="无法核验当前运行版本，拒绝卸载")

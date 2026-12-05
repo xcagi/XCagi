@@ -7,7 +7,6 @@ the retained archive must pass the host's trusted-key verification on every read
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -18,8 +17,20 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from app.infrastructure.mods.publication_state import (
+    JOURNAL,
+    recover_mod_state,
+)
+from app.infrastructure.mods.publication_state import (
+    publish_tree as _publish_tree,
+)
+from app.infrastructure.mods.publication_state import (
+    read_receipt as _read,
+)
+from app.infrastructure.mods.publication_state import (
+    write_receipt as _write,
+)
 from app.infrastructure.mods.state_lock import state_lock
-from app.infrastructure.mods.uninstall_state import recover_uninstall
 
 PROCESS_ID = uuid.uuid4().hex
 _LOCK = RLock()
@@ -44,43 +55,24 @@ def _state_dir(root: Path, mod_id: str) -> Path:
     return path
 
 
-def _write(path: Path, row: dict[str, Any]) -> None:
-    fd, name = tempfile.mkstemp(prefix=".receipt-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(row, stream, ensure_ascii=False, sort_keys=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
-
-
-def _read(path: Path) -> dict[str, Any] | None:
-    try:
-        row = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return row if isinstance(row, dict) else None
-
-
-def _publish_tree(source: Path, destination: Path, state: Path, row: dict[str, Any]) -> None:
-    """Keep the previous tree and receipt usable if either rename or receipt write fails."""
-    backup = state / ("previous-" + uuid.uuid4().hex)
-    if destination.exists():
-        os.replace(destination, backup)
-    try:
-        os.replace(source, destination)
-        try:
-            _write(state / "receipt.json", row)
-        except OSError:
-            # Activation needs its staged package back at the receipt's pending path.
-            os.replace(destination, source)
-            raise
-    except OSError:
-        if backup.exists():
-            os.replace(backup, destination)
-        raise
+def recover_before_discovery(mods_root: str) -> None:
+    """Recover Mods temporarily missing from the filesystem scan after a writer died."""
+    receipts = _root(mods_root) / ".install-receipts"
+    if not receipts.is_dir() or receipts.is_symlink():
+        return
+    for state in receipts.iterdir():
+        if state.is_symlink() or not state.is_dir() or not _ID.fullmatch(state.name):
+            continue
+        if any(
+            os.path.lexists(state / name) for name in (JOURNAL, ".uninstalling", ".uninstalled")
+        ):
+            try:
+                with _LOCK, state_lock(state):
+                    recover_mod_state(state)
+            except OSError:
+                # A live writer or an inconsistent journal cannot authorize a load;
+                # activate_pending_install checks again under the same lock.
+                continue
 
 
 def _signed_files(package: Path) -> tuple[dict[str, Any], dict[str, str]] | None:
@@ -131,7 +123,7 @@ def install_extracted(
     mid = str(manifest.get("id") or "")
     state = _state_dir(root, mid)
     with _LOCK, state_lock(state):
-        recover_uninstall(state)
+        recover_mod_state(state)
         target = root / mid
         if target.is_symlink():
             raise ValueError("Mod destination must not be a symlink")
@@ -190,7 +182,7 @@ def install_extracted(
         if signed and current and current.get("signature_verified"):
             active = read_verified_active_install(mid, mods_root=mods_root)
             if active and active["package_sha256"] != digest:
-                row["previous_active"] = _receipt_snapshot(active)
+                row["previous_active"] = _receipt_snapshot(active, keep_previous=was_loaded)
         with tempfile.TemporaryDirectory(prefix=".mod-install-", dir=root) as staging:
             staged = Path(staging) / mid
             shutil.copytree(extracted_root, staged)
@@ -203,7 +195,7 @@ def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
     root = _root(mods_root)
     state = _state_dir(root, mod_id)
     with _LOCK, state_lock(state):
-        recover_uninstall(state)
+        recover_mod_state(state)
         row = _read(state / "receipt.json")
         if not row or not row.get("requires_restart"):
             return True
@@ -229,8 +221,11 @@ def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[
     return _verified_tree(root, mod_id, state, _read(state / "receipt.json"))
 
 
-def _receipt_snapshot(row: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in {"file_sha256", "previous_active"}}
+def _receipt_snapshot(row: dict[str, Any], *, keep_previous: bool = False) -> dict[str, Any]:
+    snapshot = {k: v for k, v in row.items() if k not in {"file_sha256", "previous_active"}}
+    if keep_previous and (previous := _previous_active(row)):
+        snapshot["previous_active"] = _receipt_snapshot(previous)
+    return snapshot
 
 
 def _previous_active(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -312,7 +307,7 @@ def _verified_tree(
 def mark_runtime_loaded(mod_id: str, *, mods_root: str, api_registered: bool = False) -> None:
     state = _state_dir(_root(mods_root), mod_id)
     with _LOCK, state_lock(state):
-        recover_uninstall(state)
+        recover_mod_state(state)
         row = read_verified_install(mod_id, mods_root=mods_root)
         if not row or row.get("requires_restart"):
             return

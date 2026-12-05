@@ -9,12 +9,14 @@ import shutil
 import tempfile
 import zipfile
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
 from .artifact_package import validate_employee_pack_manifest
+from .install_receipts import _ID, _state_dir
 from .management.paths import is_package_directory_name, trusted_child_path
 from .package import (
     ModPackage,
@@ -22,6 +24,7 @@ from .package import (
     ModSignatureError,
     compute_directory_hash,
 )
+from .state_lock import state_lock
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,17 @@ class EmployeeRegistry:
 
     def _root(self) -> str:
         return employees_root(self.mods_root)
+
+    def _write_lock(self, pack_id: str):
+        # Historical employee directory names allow more characters than Mod receipt IDs.
+        if _ID.fullmatch(pack_id):
+            directory = _state_dir(Path(self.mods_root), pack_id)
+        else:
+            directory = Path(self.mods_root) / ".install-receipts"
+            if directory.is_symlink():
+                raise OSError("Invalid employee lock directory")
+            directory.mkdir(parents=True, exist_ok=True)
+        return state_lock(directory, join_caller=True)
 
     def _pack_roots(self) -> list[str]:
         """本机安装根 + 管理端专用员工根（仅非企业平面可见）。"""
@@ -198,32 +212,33 @@ class EmployeeRegistry:
                     return False, "缺少 id"
                 if not is_package_directory_name(pack_id):
                     return False, "非法 pack id"
-                if os.path.islink(self._root()):
-                    return False, "员工包目录不能是符号链接"
-                os.makedirs(self._root(), exist_ok=True)
-                root = trusted_child_path(self.mods_root, _EMP_DIR, directory=True)
-                if root is None:
-                    return False, "员工包目录无效"
-                dest = os.path.join(root, pack_id)
-                if os.path.lexists(dest):
-                    if trusted_child_path(root, pack_id, directory=True) is None:
-                        return False, "员工包目标不是本地目录"
-                    shutil.rmtree(dest)
-                shutil.copytree(extract_path, dest)
-                receipt = {
-                    "schema_version": 1,
-                    "pack_id": pack_id,
-                    "version": str(manifest.get("version") or ""),
-                    "signature_verified": bool(signature_verified),
-                    "content_sha256": compute_directory_hash(dest),
-                    "installed_at": datetime.now(UTC).isoformat(),
-                }
-                with open(
-                    os.path.join(dest, ".xcagi-install-receipt.json"),
-                    "w",
-                    encoding="utf-8",
-                ) as receipt_file:
-                    json.dump(receipt, receipt_file, ensure_ascii=False, sort_keys=True)
+                with self._write_lock(pack_id):
+                    if os.path.islink(self._root()):
+                        return False, "员工包目录不能是符号链接"
+                    os.makedirs(self._root(), exist_ok=True)
+                    root = trusted_child_path(self.mods_root, _EMP_DIR, directory=True)
+                    if root is None:
+                        return False, "员工包目录无效"
+                    dest = os.path.join(root, pack_id)
+                    if os.path.lexists(dest):
+                        if trusted_child_path(root, pack_id, directory=True) is None:
+                            return False, "员工包目标不是本地目录"
+                        shutil.rmtree(dest)
+                    shutil.copytree(extract_path, dest)
+                    receipt = {
+                        "schema_version": 1,
+                        "pack_id": pack_id,
+                        "version": str(manifest.get("version") or ""),
+                        "signature_verified": bool(signature_verified),
+                        "content_sha256": compute_directory_hash(dest),
+                        "installed_at": datetime.now(UTC).isoformat(),
+                    }
+                    with open(
+                        os.path.join(dest, ".xcagi-install-receipt.json"),
+                        "w",
+                        encoding="utf-8",
+                    ) as receipt_file:
+                        json.dump(receipt, receipt_file, ensure_ascii=False, sort_keys=True)
                 logger.info("Installed employee_pack")
                 cfg = manifest.get("config") if isinstance(manifest.get("config"), dict) else {}
                 if not isinstance(cfg, dict):
@@ -273,7 +288,11 @@ class EmployeeRegistry:
         if dest is None:
             return False, f"员工包未安装：{pack_id}"
         if remove_files:
-            shutil.rmtree(dest, ignore_errors=True)
+            try:
+                with self._write_lock(pack_id):
+                    shutil.rmtree(dest)
+            except OSError as exc:
+                return False, f"员工包卸载失败：{exc}"
         try:
             from app.mod_sdk.employee_runtime import refresh_employee_pack_runtime
 

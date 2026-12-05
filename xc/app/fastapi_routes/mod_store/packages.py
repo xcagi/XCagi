@@ -22,7 +22,7 @@ from app.application.mod_store.http_port_contracts import (
     JsonGet,
     ModPackageWriter,
 )
-from app.infrastructure.mods.artifact_constants import ARTIFACT_EMPLOYEE_PACK
+from app.infrastructure.mods.artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .projection import safe_text
@@ -79,7 +79,8 @@ class PackageInstaller:
     def _install(
         self, path: str, *, verify_signature: bool, activate: bool, owner_scope: str = ""
     ) -> ModStoreInstallResult:
-        if self._artifact(path) == ARTIFACT_EMPLOYEE_PACK:
+        artifact = self._artifact(path)
+        if artifact == ARTIFACT_EMPLOYEE_PACK:
             ok, message = self._employees().install_from_package(
                 path, verify_signature=verify_signature
             )
@@ -89,6 +90,8 @@ class PackageInstaller:
         ok, message, metadata = self._mods().install_mod_package(
             path, verify_signature=verify_signature, activate=activate, owner_scope=owner_scope
         )
+        if ok and artifact == ARTIFACT_BUNDLE:
+            message = f"{message}。本次只安装组合包清单，未展开成员。"
         data = (
             dataclasses.asdict(metadata)
             if metadata and dataclasses.is_dataclass(metadata)

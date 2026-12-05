@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
 import logging
@@ -20,6 +21,29 @@ _MOD_IMPORT_LOCK = RLock()
 _MOD_IMPORT_ERRORS = (BaseException,)  # Never publish a partly initialized module.
 
 
+def _module_prefix(mod_path: str, mod_id: str) -> str:
+    safe_id = "".join(c if c.isalnum() else "_" for c in mod_id)
+    normalized = os.path.normpath(os.path.abspath(mod_path))
+    digest = hashlib.sha256(normalized.encode()).hexdigest()[:16]
+    return f"_xcagi_mod_{safe_id}_{digest}_"
+
+
+def release_backend(mod_path: str, mod_id: str) -> None:
+    """Evict entry points and their legacy sibling imports owned by this physical Mod."""
+    prefix = _module_prefix(mod_path, mod_id)
+    directory = os.path.join(os.path.abspath(mod_path), "backend")
+    with _MOD_IMPORT_LOCK:
+        for name, module in list(sys.modules.items()):
+            source = vars(module).get("__file__") if isinstance(module, ModuleType) else None
+            if name.startswith(prefix) or (
+                isinstance(source, str) and os.path.abspath(source).startswith(directory + os.sep)
+            ):
+                sys.modules.pop(name, None)
+        if directory in sys.path:
+            sys.path.remove(directory)
+        importlib.invalidate_caches()
+
+
 def import_backend(
     mod_path: str,
     mod_id: str,
@@ -35,12 +59,7 @@ def import_backend(
         path = relative_file(backend_path, "pack_surface.py")
     if path is None:
         raise FileNotFoundError(f"Mod {mod_id} backend file missing")
-    safe = "".join(c if c.isalnum() else "_" for c in mod_id)
-    import hashlib
-
-    normalized_path = os.path.normpath(os.path.abspath(mod_path))
-    path_digest = hashlib.sha256(normalized_path.encode()).hexdigest()[:16]
-    spec_name = f"_xcagi_mod_{safe}_{path_digest}_{stem}"
+    spec_name = _module_prefix(mod_path, mod_id) + stem
     with _MOD_IMPORT_LOCK:
         existing = sys.modules.get(spec_name)
         if existing is not None:

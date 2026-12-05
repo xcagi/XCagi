@@ -120,3 +120,24 @@ def test_dynamic_init_subscription_follows_its_mod(runtime, fail):
         calls.clear()
         get_hook_manager().trigger("change", calls)
         assert calls == []
+
+
+def test_plugin_type_error_during_init_never_registers_a_working_plugin(runtime):
+    root, manager = runtime
+    directory = _package(root, "broken-init", backend={"entry": "entry", "init": "initialize"})
+    backend = directory / "backend"
+    backend.mkdir()
+    (backend / "entry.py").write_text(
+        "from app.infrastructure.mods.hooks import subscribe\n"
+        "def initialize(app, mod_id):\n"
+        "    subscribe('change', lambda seen: seen.append(mod_id))\n"
+        "    raise TypeError('unusable plugin configuration')\n",
+        encoding="utf-8",
+    )
+    assert manager.load_mod("broken-init") is False
+    assert manager.get_mod("broken-init") is None
+    assert manager.get_recent_load_failures()[0]["stage"] == "backend"
+    assert "unusable plugin configuration" in manager.get_recent_load_failures()[0]["message"]
+    calls = []
+    get_hook_manager().trigger("change", calls)
+    assert calls == []

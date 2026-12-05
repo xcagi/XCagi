@@ -16,6 +16,7 @@ from pathlib import Path as Path
 from types import ModuleType
 
 from fastapi import FastAPI
+from starlette.routing import BaseRoute
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -104,6 +105,7 @@ class ModManager:
         self._last_ensure_at: float = 0.0
         self._ensure_attempts: int = 0
         self._http_routes_registered: set[str] = set()
+        self._mounted_mod_routes: dict[str, dict[FastAPI, list[BaseRoute]]] = {}
         self._scan_cache_fp: str = ""
         self._scan_cache_mods: list[ModMetadata] = []
         self._backend_entry_modules: dict[str, object] = {}
@@ -248,13 +250,29 @@ class ModManager:
         return self._discovery().scan(use_cache=use_cache)
 
     def load_mod(self, mod_id: str) -> bool:
-        return self._lifecycle().load(mod_id)
+        from .install_receipts import _LOCK
+
+        with _LOCK:
+            return self._lifecycle().load(mod_id)
 
     def _load_mod_backend(self, mod_id: str, mod_path: str, metadata: ModMetadata) -> None:
         self._lifecycle().load_backend(mod_id, mod_path, metadata)
 
     def unload_mod(self, mod_id: str) -> bool:
-        return self._lifecycle().unload(mod_id)
+        from .install_receipts import _LOCK
+        from .management.http_routes import unload_mod_routes
+
+        with _LOCK:
+            metadata = get_mod_registry().get_mod_metadata(mod_id)
+            if not self._lifecycle().unload(mod_id):
+                return False
+            unload_mod_routes(self, mod_id)
+            self._backend_entry_modules.pop(mod_id, None)
+            mod_path = getattr(metadata, "mod_path", None)
+            if not isinstance(mod_path, str) or not mod_path:
+                mod_path = os.path.join(self.mods_root, mod_id)
+            backend.release_backend(mod_path, mod_id)
+            return True
 
     def load_all_mods(self) -> list[str]:
         return self._lifecycle().load_all()

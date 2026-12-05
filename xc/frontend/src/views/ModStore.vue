@@ -259,7 +259,7 @@
     </div>
 
     <Modal v-if="selectedMod" :model-value="true" :title="selectedMod.name" @close="selectedMod = null">
-      <ModDetails :mod="selectedMod" @install="installMod" @uninstall="uninstallMod" />
+      <ModDetails :mod="selectedMod" @install="installMod" @uninstall="uninstallMod" @rolled-back="loadMods(true)" />
     </Modal>
   </div>
 </template>

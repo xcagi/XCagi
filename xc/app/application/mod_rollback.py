@@ -21,22 +21,19 @@ from app.infrastructure.mods.enterprise_entitlement_restore import (
 )
 from app.infrastructure.mods.management.activation import mod_allowed_for_api_load
 from app.infrastructure.mods.package import ModPackage, ModPackageError, ModSignatureError
+from app.infrastructure.mods.publication_state import JOURNAL, recover_mod_state
 from app.infrastructure.mods.state_lock import state_lock
-from app.infrastructure.mods.uninstall_state import recover_uninstall
 from app.mod_sdk.product_skus import is_mod_blocked_for_sku
 from app.mod_sdk.runtime_frontend import _verified_file, authorize_manifest_scope
 
 
 def rollback_mod_for_request(
-    request: Request, mod_id: str, from_version: str, to_version: str
+    request: Request, mod_id: str, versions: tuple[str, str] | None
 ) -> dict[str, Any]:
     user = get_logged_in_user(request)
     owner = resolve_workspace_owner_id(request, user)
-    if (
-        not installs._ID.fullmatch(mod_id)
-        or not from_version
-        or not to_version
-        or from_version == to_version
+    if not installs._ID.fullmatch(mod_id) or (
+        versions and (not all(versions) or versions[0] == versions[1])
     ):
         raise HTTPException(400, "扩展编号或回滚版本无效")
     if mod_manager.is_mods_disabled() or is_mod_blocked_for_sku(mod_id):
@@ -48,9 +45,19 @@ def rollback_mod_for_request(
 
     root = installs._root(mod_manager.get_mod_manager().mods_root)
     try:
+        if (
+            versions is None
+            and not (root / ".install-receipts" / mod_id / "receipt.json").is_file()
+        ):
+            raise HTTPException(409, "当前安装缺少有效签名收据")
         state = installs._state_dir(root, mod_id)
         with installs._LOCK, state_lock(state):
-            recover_uninstall(state)
+            if versions is not None:
+                recover_mod_state(state)
+            elif any(
+                (state / name).exists() for name in (JOURNAL, ".uninstalling", ".uninstalled")
+            ):
+                raise HTTPException(409, "扩展安装状态待恢复")
             current = installs.read_verified_install(mod_id, mods_root=str(root))
             if not current:
                 raise HTTPException(409, "当前安装缺少有效签名收据")
@@ -60,11 +67,11 @@ def rollback_mod_for_request(
             ):
                 raise HTTPException(403, "当前账号无权回滚此扩展")
             previous = installs._previous_active(current)
-            if (
-                not previous
-                or current["package_version"] != from_version
-                or previous.get("package_version") != to_version
-            ):
+            if not previous:
+                raise HTTPException(409, "缺少已验证的上一版本")
+            from_version = current["package_version"]
+            to_version = previous["package_version"]
+            if versions and versions != (from_version, to_version):
                 raise HTTPException(409, "当前版本或已验证的上一版本与请求不符")
             signed = installs._verified_archive(state, mod_id, previous)
             if not signed:
@@ -81,16 +88,28 @@ def rollback_mod_for_request(
                         request, mod_id, manifest, installed_owner, owner or ""
                     )
 
+            active = None
             if current["requires_restart"]:
                 active = installs.read_verified_active_install(mod_id, mods_root=str(root))
                 if not active:
                     raise HTTPException(409, "当前运行目录与上一版本签名不符")
+            if versions is None:
+                return {
+                    "success": True,
+                    "data": {
+                        "from_version": from_version,
+                        "to_version": to_version,
+                        "cancel_pending": bool(active),
+                    },
+                }
+
+            if active:
                 # Withdraw the pending tree and restore its verified active receipt.
                 installs._publish_tree(
                     Path(current["installed_root"]),
                     state / ("previous-" + uuid.uuid4().hex),
                     state,
-                    installs._receipt_snapshot(active),
+                    installs._receipt_snapshot(active, keep_previous=True),
                 )
                 restart = False
             else:
@@ -110,7 +129,7 @@ def rollback_mod_for_request(
                         install_process_id=installs.PROCESS_ID,
                         runtime_process_id="",
                         runtime_status="restart_required",
-                        previous_active=installs._receipt_snapshot(current),
+                        previous_active=installs._receipt_snapshot(current, keep_previous=True),
                     )
                     installs._publish_tree(Path(source), destination, state, row)
                 restart = True
