@@ -19,6 +19,7 @@ from app.application.agent_orchestrator.task_execution_models import (
     _deadline,
     _same_execution_run,
     approval_deadline_elapsed,
+    approval_request_time,
 )
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.adapters import (
@@ -72,7 +73,7 @@ def expire_sql_approvals(
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     for record in rows:
         body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
-        started = str(body.get("approval_requested_at") or record.updated_at or "")
+        started = approval_request_time(body, record.updated_at)
         if not approval_deadline_elapsed(
             started, current, timeout_seconds, expiry_scan=candidate is None
         ):
@@ -933,7 +934,7 @@ class SQLAlchemyTaskExecutionRepository:
         # existing pause or block, while refusing an overdue approval.
         if record.state in {"paused", "blocked"}:
             body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
-            started = str(body.get("approval_requested_at") or record.updated_at or "")
+            started = approval_request_time(body, record.updated_at)
             return approval_deadline_elapsed(started, current, self._approval_timeout_seconds)
         return False
 

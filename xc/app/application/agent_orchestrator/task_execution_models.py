@@ -154,6 +154,15 @@ def _parse_timestamp(value: str) -> datetime:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def approval_request_time(body: dict[str, Any], updated_at: str | None = None) -> str:
+    """Only a missing legacy value can use the original queue row's timestamp."""
+    stored = body.get("approval_requested_at")
+    if stored is None or stored == "":
+        return updated_at or ""
+    # Values of the wrong JSON type must never become a usable timestamp.
+    return stored if isinstance(stored, str) else ""
+
+
 def approval_deadline_elapsed(
     requested_at: str, current: str, timeout_seconds: float, *, expiry_scan: bool = False
 ) -> bool:
