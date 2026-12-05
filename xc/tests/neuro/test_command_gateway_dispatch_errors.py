@@ -109,8 +109,7 @@ async def test_resolve_sets_exception_on_error():
     ev = NeuroEvent("cmd", {}, priority=EventPriority.NORMAL)
     rid = gw.prepare_command_event(ev)
     err = ValueError("boom")
-    # 真实 request-reply：先进入 wait_for_result（已持有 future），handler 再 resolve。
-    # 若先 resolve 会 pop 掉 pending，wait_for_result 反而 KeyError——非该用例意图。
+    # Handler completes after the caller starts waiting.
     asyncio.get_running_loop().call_soon(gw.resolve, ev, None, err)
     with pytest.raises(ValueError, match="boom"):
         await gw.wait_for_result(rid, timeout=0.5)
@@ -124,6 +123,42 @@ async def test_resolve_late_reply_logs_debug_and_noop(caplog):
     gw._pending.pop(rid)  # 模拟已被清
     with caplog.at_level("DEBUG", logger="app.neuro_bus.command_gateway"):
         gw.resolve(ev, result={"v": 1})  # 不抛
+
+
+@pytest.mark.asyncio
+async def test_resolve_before_wait_preserves_first_reply():
+    gw = CommandGateway()
+    ev = NeuroEvent("shipment.created", {})
+    rid = gw.prepare_command_event(ev)
+    gw.resolve(ev, {"success": True})
+    gw.resolve(ev, {"success": False})
+    assert await gw.wait_for_result(rid, timeout=0.2) == {"success": True}
+    assert rid not in gw._pending
+
+
+@pytest.mark.asyncio
+async def test_resolve_error_before_wait_preserves_original_exception():
+    gw = CommandGateway()
+    ev = NeuroEvent("shipment.created", {})
+    rid = gw.prepare_command_event(ev)
+    gw.resolve(ev, error=ValueError("handler failed"))
+    with pytest.raises(ValueError, match="handler failed"):
+        await gw.wait_for_result(rid, timeout=0.2)
+    assert rid not in gw._pending
+
+
+@pytest.mark.asyncio
+async def test_cancel_pending_discards_already_completed_error(monkeypatch):
+    gw = CommandGateway()
+    ev = NeuroEvent("shipment.created", {})
+    rid = gw.prepare_command_event(ev)
+    future = gw._pending[rid]
+    gw.resolve(ev, error=ValueError("handler failed"))
+    exception = MagicMock(wraps=future.exception)
+    monkeypatch.setattr(future, "exception", exception)
+    gw.cancel_pending(rid)
+    assert rid not in gw._pending
+    exception.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------
