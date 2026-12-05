@@ -179,4 +179,42 @@ def build_identity() -> dict[str, str]:
     }
 
 
-__all__ = ["build_identity"]
+def verified_autonomy_deployment_binding() -> dict[str, str]:
+    """Bind a certificate to the installed deployment, not request/env metadata.
+
+    The deployment operator must provision the exact original successful deployment
+    receipt read-only alongside the existing transactionally committed stamps.
+    Desktop install receipts do not yet expose this binding; do not infer it.
+    """
+    import hashlib
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    if getattr(sys, "frozen", False) or _local_git_sha(root):
+        raise ValueError("Independent deployed-artifact identity unavailable")
+
+    def read_regular(name: str, limit: int) -> bytes:
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Independent deployment identity missing")
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if not raw or len(raw) > limit:
+            raise ValueError("Independent deployment identity invalid")
+        return raw
+
+    source_sha = verified_source_sha()
+    if read_regular(".deploy-git-sha", 128).decode("ascii").strip() != source_sha:
+        raise ValueError("Independent deployment source differs from installed source")
+    artifact = read_regular(".deploy-sha256", 128).decode("ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", artifact):
+        raise ValueError("Independent deployed-artifact digest invalid")
+    receipt = read_regular(".deploy-receipt.json", 16_000_000)
+    return {
+        "source_sha": source_sha,
+        "release_artifact_sha256": artifact,
+        "deployment_receipt_sha256": hashlib.sha256(receipt).hexdigest(),
+    }
+
+
+__all__ = ["build_identity", "verified_autonomy_deployment_binding"]
