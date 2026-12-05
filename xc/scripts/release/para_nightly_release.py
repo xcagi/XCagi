@@ -89,15 +89,9 @@ def prepare_candidate(source: str, day: str) -> str:
     if sync(apply=True):
         raise RuntimeError("version anchors did not synchronize")
 
-    catalog.update(
-        marketing_version=version,
-        version_lock=version,
-        download_version=version,
-        release_ready=False,
-    )
-    artifacts = catalog["artifacts"]["enterprise"]
-    for platform in ("win", "mac_arm64", "mac_x64"):
-        artifacts[platform] = artifacts[platform].replace(current, version)
+    # Re-read the generated projections; only publication intent/history belongs here.
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    catalog["release_ready"] = False
     catalog["release_history"].insert(
         0,
         {
@@ -116,7 +110,6 @@ def prepare_candidate(source: str, day: str) -> str:
     write_json(CATALOG, catalog)
 
     for path in (
-        FHD / "config/release_train.json",
         FHD.parent / "成都修茈科技有限公司/xc/config/release_train.json",
     ):
         train = json.loads(path.read_text(encoding="utf-8"))
