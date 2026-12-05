@@ -3240,3 +3240,34 @@ def test_rebuild_vector_backend_failure_never_reports_completed(tmp_path, monkey
     result = svc.start_rebuild_index(dataset_id="ds1", background=False)
     assert result["success"] is False
     assert result["job"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "scope", [{"tenant_id": "selected"}, {"metadata_filter": {"group": "selected"}}],
+    ids=["tenant", "metadata"],
+)
+def test_sqlite_scoped_rebuild_counts_rows_without_embeddings(tmp_path, scope):
+    def embed(text):
+        return [] if text == "unembedded" else [1.0, 0.0]
+
+    svc = _make_svc(tmp_path, embedder=embed, backend_name="sqlite")
+    for tenant, text in [("selected", "embedded"), ("other", "unembedded")]:
+        assert svc.ingest_document(
+            dataset_id="ds1",
+            tenant_id=tenant,
+            metadata={"group": tenant},
+            source=tenant,
+            text=text,
+            chunk_strategy="fixed",
+        )["success"]
+
+    result = svc.start_rebuild_index(dataset_id="ds1", background=False, **scope)
+
+    assert result["success"]
+    assert result["job"]["status"] == "completed"
+    assert result["job"]["chunk_count"] == 1
+    state = svc._datasets["ds1"]
+    assert state.index["vector_backend_synced_chunks"] == 2
+    assert svc._vector.backend.status("ds1")["chunk_count"] == 2
+    outside = next(chunk for chunk in state.chunks if chunk.text == "unembedded")
+    assert not outside.metadata.get("_embedding")
