@@ -371,6 +371,10 @@ jobs:
           tests/test_services/test_xcmax_sync_dal_boundary.py
           tests/test_im_sync.py
           tests/test_routes/test_mobile_sync_ai_changes.py
+          tests/test_security/test_public_exception_boundaries.py::test_sync_failure_stays_visible_without_exposing_database_error
+          tests/routes/test_xcmax_admin.py::TestSyncChanges
+          tests/test_routes/test_xcmax_admin_ext3.py::TestSyncChanges
+          tests/test_phase5_routes.py::test_xcmax_sync_changes_empty
           tests/test_routes/test_mobile_component_boundaries.py
           tests/test_ci/test_workflow_trigger_lanes.py
           tests/test_ci/test_self_heal_freshness.py
