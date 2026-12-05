@@ -12,7 +12,8 @@ import logging
 from datetime import UTC, timedelta
 from uuid import uuid4
 
-from sqlalchemy import event, inspect, select
+from sqlalchemy import event, inspect, select, tuple_
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.db.models.accounting import JournalEntry, JournalEntryLine
@@ -187,6 +188,104 @@ def _capture(session, flush_context) -> None:
                 identity["_file_observation_log"] = receipt
 
 
+def _inventory_receipt(connection, item, *, present):
+    """A vetoed outer commit can be retried, including after deleting the new movement."""
+    table = NeuroEventLog.__table__
+    previous = item.get("event_log_id")
+    if not present:
+        if previous is not None:
+            connection.execute(table.delete().where(table.c.id == previous))
+        return None
+    payload = json.dumps(
+        {key: value for key, value in item.items() if key != "event_log_id"},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    if previous is not None:
+        connection.execute(table.update().where(table.c.id == previous).values(payload=payload))
+        return previous
+    row = connection.execute(
+        table.insert().values(
+            created_at=utc_now_naive(),
+            event_type="enterprise.entity_changed",
+            domain="enterprise",
+            source="inventory_transactions",
+            correlation_id=item["entity_id"],
+            payload=payload,
+            side_effect="source_transaction_recorded",
+        )
+    )
+    return int(row.inserted_primary_key[0])
+
+
+def _record_inventory_sources(session) -> None:
+    """Record original movement locators with their SQL commit, before bus delivery."""
+    transaction = session.get_transaction()
+    if transaction is None or session.in_nested_transaction():
+        return
+    pending = session.info.get(_PENDING, {}).get(transaction, {})
+    if not any(isinstance(row, InventoryTransaction) for row in session.new) and not any(
+        item["source_table"] == "inventory_transactions" for item in pending.values()
+    ):
+        return
+    # before_commit precedes SQLAlchemy's implicit flush. The observer then has
+    # generated row IDs and changes from all committed savepoints.
+    session.flush()
+    identities = [
+        item
+        for item in session.info.get(_PENDING, {}).get(transaction, {}).values()
+        if item["source_table"] == "inventory_transactions"
+        and any(change["operation"] == "created" for change in item["changes"])
+    ]
+    if not identities:
+        return
+    connection = session.connection(bind_arguments={"mapper": InventoryTransaction})
+    if not inspect(connection).has_table(NeuroEventLog.__tablename__):
+        # A source-only ERP may have no local NeuroBus schema. Do not provision
+        # it, cross databases, or publish a receipt locator for that transaction.
+        logger.warning("inventory source receipt unavailable in the business database")
+        return
+    candidates = [(item["tenant_id"], int(item["entity_id"])) for item in identities]
+    key = tuple_(InventoryTransaction.tenant_id, InventoryTransaction.id)
+    # Bound the two-column predicate on older SQLite builds with 999 bind slots.
+    existing = set()
+    for start in range(0, len(candidates), 400):
+        existing.update(
+            connection.execute(
+                select(InventoryTransaction.tenant_id, InventoryTransaction.id).where(
+                    key.in_(candidates[start : start + 400])
+                )
+            )
+        )
+    staged = []
+    try:
+        with connection.begin_nested():
+            for item in identities:
+                present = (item["tenant_id"], int(item["entity_id"])) in existing
+                staged.append((item, _inventory_receipt(connection, item, present=present)))
+    except DBAPIError as error:
+        # ERP posting privileges do not imply permission to write the optional
+        # local observation archive. Isolate a denied insert from the posting.
+        denied = getattr(error.orig, "sqlstate", None) == "42501" or getattr(
+            error.orig, "sqlite_errorname", None
+        ) in {"SQLITE_AUTH", "SQLITE_READONLY"}
+        if (
+            error.connection_invalidated
+            or not denied
+            or any("event_log_id" in item for item in identities)
+        ):
+            raise
+        logger.error(
+            "inventory source receipt write denied in the business database", exc_info=True
+        )
+        return
+    for item, row_id in staged:
+        if row_id is None:
+            item.pop("event_log_id", None)
+        else:
+            item["event_log_id"] = row_id
+
+
 def _finalize_file_observations(session, flush_context) -> None:
     transaction = session.get_nested_transaction() or session.get_transaction()
     for identity in session.info.get(_PENDING, {}).get(transaction, {}).values():
@@ -295,6 +394,7 @@ def _rolled_back(session, previous_transaction) -> None:
 
 def install_source_observer() -> None:
     for name, handler in (
+        ("before_commit", _record_inventory_sources),
         ("after_flush", _capture),
         ("after_flush_postexec", _finalize_file_observations),
         ("after_commit", _committed),
