@@ -1,0 +1,47 @@
+name: Compare the approved SQL product receipt after the preceding owned attachment scenarios
+on:
+  push:
+    branches: [verification/attachment-sql-after-eval-16d9369c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 16d9369c1b829cf030747712590a2000377355a8
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 16d9369c1b829cf030747712590a2000377355a8
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("tests/test_application/test_multimodal_autonomous_planner.py")
+          before = "            assert second_wait.status == \"waiting_user\", second_wait.to_dict()"
+          code = [
+          "            row = second_wait.steps[0]",
+          "            call = second_wait.tool_calls[0] if second_wait.tool_calls else None",
+          "            ins = {k: row.output.get(k) for k in ('success','error_code','message','reason','execution_state','reconciliation_required')}",
+          "            report = (call.metadata.get('verification') if call else {}) or {}",
+          "            print('ORIGINAL_SQL_STAGE', json.dumps({'error':second_wait.error, 'state':second_wait.status,'step':row.status,'call':call.status if call else None,'value':ins,'output_keys':list(row.output),'check_code':report.get('code'),'raw_checks': [(c.get('source'),c.get('status'),c.get('evidence',{}).get('reason')) for c in report.get('checks',[])], 'actual_product_names':stored_products()},ensure_ascii=False))",
+          before]
+          s=path.read_text()
+          assert s.count(before) == 1
+          path.write_text(s.replace(before, "\n".join(code)))
+          PY
+          uv run --no-sync pytest -s -q tests/test_application/test_multimodal_autonomous_planner.py::test_owned_multimodal_xiaox_goals_preserve_effects_and_approval 'tests/test_application/test_multimodal_autonomous_planner.py::test_plan_sources_never_gain_knowledge_authority_from_business_approval[completed]' --junitxml="$RUNNER_TEMP/receipts/original-write.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
