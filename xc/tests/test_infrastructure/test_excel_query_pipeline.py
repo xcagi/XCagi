@@ -19,7 +19,7 @@ from app.application.tools.workflow_tools.excel_analysis import (
     natural_language_query,
     read_excel_dataframe,
 )
-from app.infrastructure.excel.date_norm import cn_date, first_date
+from app.infrastructure.excel.date_norm import cn_date, first_date, normalize_excel_dates
 from app.infrastructure.excel.header_detection import detect_header_row_1based
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -313,11 +313,52 @@ def test_merged_headers_preserve_explicit_suffixes(tmp_path, action, rows_key):
     ],
 )
 def test_first_date_handles_chinese_ranges_and_serial(raw, expected) -> None:
-    parsed = first_date(raw, allow_serial=True)
+    parsed = first_date(raw, default_year=2026, allow_serial=True)
     if pd.isna(expected):
         assert parsed is None
     else:
         assert pd.Timestamp(parsed) == expected
+
+
+def test_query_date_conversion_uses_the_first_explicit_end_year() -> None:
+    frame = pd.DataFrame(
+        {
+            "账期": [
+                "12月27-2027/1/23",
+                "9月1-2027-09-30",
+                "7月1-2027.12.31 （复核：2028年1月2日）",
+                "12月27-27年1月23 （复核：2028/1/2）",
+                "2月",
+            ]
+        }
+    )
+    plan = {"conversions": [{"column": "账期", "kind": "date", "default_year": 2030}]}
+    actual = _execute(json.dumps(plan), frame)
+    assert actual["账期"].tolist() == [
+        pd.Timestamp("2026-12-27"),
+        pd.Timestamp("2027-09-01"),
+        pd.Timestamp("2027-07-01"),
+        pd.Timestamp("2026-12-27"),
+        pd.Timestamp("2030-02-01"),
+    ]
+
+
+@pytest.mark.parametrize("outlier", [0, 20260930, float("inf")])
+def test_normalize_excel_dates_masks_out_of_range_serials(outlier) -> None:
+    frame = pd.DataFrame({"日期": [20000, 80000] + [46292.5] * 97 + [outlier, None]})
+    result = normalize_excel_dates(frame)["日期"]
+    assert result.iloc[:3].tolist() == [
+        pd.Timestamp("1954-10-03"),
+        pd.Timestamp("2119-01-11"),
+        pd.Timestamp("2026-09-27 12:00"),
+    ]
+    assert result.iloc[-2:].isna().all()
+
+
+def test_normalize_excel_dates_preserves_columns_below_threshold() -> None:
+    frame = pd.DataFrame({"日期": ["46292"] * 98 + ["0", "20260930"]})
+    original = frame.copy()
+    pd.testing.assert_frame_equal(normalize_excel_dates(frame), original)
 
 
 def test_cn_date_series_mixes_text_and_serial() -> None:

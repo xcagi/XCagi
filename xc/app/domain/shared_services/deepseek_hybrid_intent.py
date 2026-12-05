@@ -6,31 +6,13 @@ import logging
 from typing import Any, cast
 
 from app.di.registry import get_service_registry
+from app.domain.conversation.services.chinese_number import parse_quantity_with_unit
 from app.domain.shared_services.deepseek_intent_service import DeepSeekIntentRecognizer
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 _MAX_INTENT_MESSAGE_CHARS = 4096
-_QUANTITY_CHARS = frozenset("0123456789一二两三四五六七八九十零〇")
-
-
-def _quantity_before_tins(text: str) -> str | None:
-    """Extract a contiguous quantity immediately before 桶 without regex backtracking."""
-    search_from = 0
-    while True:
-        bucket = text.find("桶", search_from)
-        if bucket < 0:
-            return None
-        end = bucket
-        while end and text[end - 1] in " \t\r\n":
-            end -= 1
-        start = end
-        while start and text[start - 1] in _QUANTITY_CHARS:
-            start -= 1
-        if start < end:
-            return text[start:end]
-        search_from = bucket + 1
 
 
 class HybridIntentWithDeepSeek:
@@ -301,27 +283,9 @@ class HybridIntentWithDeepSeek:
                 if unit and unit not in invalid_unit_names:
                     slots["unit_name"] = unit
 
-        quantity = _quantity_before_tins(message)
-        if quantity:
-            cn_map = {
-                "零": 0,
-                "〇": 0,
-                "一": 1,
-                "二": 2,
-                "两": 2,
-                "三": 3,
-                "四": 4,
-                "五": 5,
-                "六": 6,
-                "七": 7,
-                "八": 8,
-                "九": 9,
-            }
-            qty_str = quantity
-            if qty_str in cn_map:
-                slots["quantity_tins"] = cn_map[qty_str]
-            else:
-                slots["quantity_tins"] = int(qty_str)
+        quantity = parse_quantity_with_unit(message)
+        if quantity is not None:
+            slots["quantity_tins"] = quantity
 
         spec_match = re.search(r"规格\s*(\d+)", message)
         if spec_match:

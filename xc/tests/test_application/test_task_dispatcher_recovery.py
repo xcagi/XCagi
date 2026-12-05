@@ -713,3 +713,63 @@ def test_used_legacy_child_without_intervals_cannot_refill_or_double_charge_pare
     assert again.metadata["active_budget"]["legacy_reserved_seconds"] == 23.0
     assert runtime_time_remaining(again.run, again.metadata, verification=True) == 6.0
     assert [call.to_dict() for call in reopened.get(child.run_id).tool_calls] == calls
+
+
+@pytest.mark.parametrize("uncertain_effect", [False, True])
+def test_pending_debit_refund_reconciliation_preserves_original_key(
+    admission_sessions, monkeypatch, uncertain_effect
+):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.run_usage import (
+        RunUsageLedger,
+        reconcile_pending_tool_refunds,
+    )
+
+    repository = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    run = AgentRun(user_id="refund-owner", message="refund recovery", status="failed")
+    call = ToolCall(
+        step_id="step",
+        node_id="node",
+        tool_id="business_db",
+        action="read",
+        status="failed",
+        cost_units=2,
+        error="tool failed",
+        output={"success": False, "outcome_unknown": uncertain_effect},
+    )
+    key = f"{run.run_id}:{call.call_id}:tool_call"
+    call.metadata["usage_ledger"] = {"status": "recorded", "usage_key": key}
+    call.metadata["wallet_refund"] = {"status": "debit_pending"}
+    run.tool_calls.append(call)
+    run.metadata["tool_usage_refund_status"] = "debit_pending"
+    RunUsageLedger.append_llm_summary_to_final_output(run)
+    assert run.final_output["tool_usage_refund_status"] == "debit_pending"
+    assert run.final_output["tool_usage_refund_count"] == 0
+    repository.save(run)
+
+    requests = []
+
+    def refund(**kwargs):
+        requests.append(kwargs["refund_key"])
+        return {"refund": {"status": "refunded", "cost_units": 2}}
+
+    monkeypatch.setattr("app.infrastructure.billing.model_usage.refund_tool_usage", refund)
+    cursor = {}
+    changed = reconcile_pending_tool_refunds(
+        repository=repository, cursor=cursor, stopped=lambda: False
+    )
+    assert changed == (0 if uncertain_effect else 1)
+    assert requests == ([] if uncertain_effect else [f"{key}:refund"])
+    saved = repository.get(run.run_id)
+    assert saved is not None
+    assert saved.status == "failed"
+    assert saved.tool_calls[0].metadata["wallet_refund"]["status"] == (
+        "debit_pending" if uncertain_effect else "refunded"
+    )
+    assert reconcile_pending_tool_refunds(
+        repository=repository, cursor=cursor, stopped=lambda: False
+    ) == 0
+    assert requests == ([] if uncertain_effect else [f"{key}:refund"])
+    if not uncertain_effect:
+        assert saved.final_output["tool_usage_refund_count"] == 1
+        assert saved.final_output["tool_usage_refund_cost_units_total"] == 2

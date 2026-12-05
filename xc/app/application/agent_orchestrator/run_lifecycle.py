@@ -920,14 +920,23 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         command = self._repo.latest_task_control(run.run_id)
         if (
             command is None
-            or command.status != "requested"
+            or command.status not in {"requested", "applied"}
             or command.action not in {"pause", "cancel"}
         ):
             return False
-        if run.status not in AGENT_TERMINAL_STATES:
+        target = "cancelled" if command.action == "cancel" else "paused"
+        if (
+            command.status == "applied"
+            and run.status == target
+            and (run.metadata.get("control") or {}).get("command_id") == command.command_id
+        ):
+            return True
+        if command.status == "requested" and run.status not in AGENT_TERMINAL_STATES:
             # Preserve execution facts held only by this worker before rebasing
             # the control delta on the current same-generation snapshot.
             self._repo.save(run)
+        # An already-applied command can outlive its old run projection. Rebase
+        # only on the durable same-generation snapshot, not the worker's copy.
         stored = self._persist_control(
             run, command.action, requested_by=command.requested_by, command_id=command.command_id
         )
@@ -940,7 +949,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         applied = control.get("command_id") == command.command_id and run.status == (
             "cancelled" if command.action == "cancel" else "paused"
         )
-        if not applied or command.action == "cancel":
+        if command.status == "requested" and (not applied or command.action == "cancel"):
             self._repo.mark_task_control(
                 command.command_id, "applied" if applied else "rejected", applied_at=utc_now_iso()
             )

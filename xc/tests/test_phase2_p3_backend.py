@@ -142,7 +142,7 @@ def test_check_xcagi_version_spec() -> None:
     "text,expected",
     [
         ("五", 5),
-        ("十二", 102),
+        ("十二", 12),
         ("abc99", 99),
         ("无数字", 0),
     ],

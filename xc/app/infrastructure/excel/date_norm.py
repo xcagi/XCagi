@@ -38,14 +38,17 @@ def _resolve_year(raw: str | None, default_year: int | None) -> int | None:
     return year
 
 
-def _year_from_text(text: str, *, month: int, match_start: int) -> int | None:
-    """区间只在末尾写年份时，仅起始月晚于结束月才回退一年。"""
-    later = [match for match in _CN_DATE.finditer(text) if match.group("year")]
-    if not later:
+def _year_from_text(text: str, *, month: int, match_end: int) -> int | None:
+    """区间只在末尾写年份时，取最近的完整日期推断起始年份。"""
+    cn = next((m for m in _CN_DATE.finditer(text, match_end) if m.group("year")), None)
+    iso = _ISO_LIKE.search(text, match_end)
+    dated = cn
+    if iso is not None and (cn is None or iso.start() < cn.start()):
+        dated = iso
+    if dated is None:
         return None
-    dated = later[0]
     year = _resolve_year(dated.group("year"), None)
-    if year is not None and match_start < dated.start() and month > int(dated.group("month")):
+    if year is not None and month > int(dated.group("month")):
         year -= 1
     return year
 
@@ -85,7 +88,7 @@ def first_date(
         day = int(match.group("day") or 1)
         year = _resolve_year(match.group("year"), None)
         if year is None:
-            year = _year_from_text(text, month=month, match_start=match.start())
+            year = _year_from_text(text, month=month, match_end=match.end())
         if year is None:
             year = default_year or datetime.now().year
         try:
@@ -137,10 +140,11 @@ def normalize_excel_dates(df: pd.DataFrame) -> pd.DataFrame:
                 continue
         else:
             continue
-        valid = numeric.dropna()
-        if valid.empty or float(valid.between(_SERIAL_MIN, _SERIAL_MAX).mean()) < 0.99:
+        present = numeric.notna()
+        in_range = numeric.between(_SERIAL_MIN, _SERIAL_MAX)
+        if not present.any() or float(in_range[present].mean()) < 0.99:
             continue
-        df[name] = _EXCEL_EPOCH + pd.to_timedelta(numeric, unit="D")
+        df[name] = _EXCEL_EPOCH + pd.to_timedelta(numeric.where(in_range), unit="D")
     return df
 
 

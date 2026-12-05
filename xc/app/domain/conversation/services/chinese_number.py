@@ -6,6 +6,26 @@
 
 import re
 
+_CN_DIGITS = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_CN_TENS = re.compile(r"([一二两三四五六七八九]?)十([一二两三四五六七八九]?)")
+_CN_NUMERALS = "零〇一二两三四五六七八九十百千万亿"
+_CN_NUMBER_TOKEN = re.compile(
+    rf"(?<![{_CN_NUMERALS}])[零〇一二两三四五六七八九十][{_CN_NUMERALS}]*"
+)
+
 
 def cn_to_number(cn: str) -> int | None:
     """
@@ -31,40 +51,13 @@ def cn_to_number(cn: str) -> int | None:
 
     cn = cn.strip()
 
-    _CN_MAP = {
-        "零": 0,
-        "〇": 0,
-        "一": 1,
-        "二": 2,
-        "两": 2,
-        "三": 3,
-        "四": 4,
-        "五": 5,
-        "六": 6,
-        "七": 7,
-        "八": 8,
-        "九": 9,
-        "十": 10,
-    }
+    if cn in _CN_DIGITS:
+        return _CN_DIGITS[cn]
 
-    # 精确匹配个位数
-    if cn in _CN_MAP:
-        return _CN_MAP[cn]
-
-    # 匹配 "十几" 模式 (11-19)
-    if len(cn) == 2 and cn[1] == "十":
-        if cn[0] in _CN_MAP:
-            return 10 + _CN_MAP[cn[0]]  # 十一 → 1*10 + 1 = 11
-
-    # 匹配 "几十" 模式 (20/30/.../90)
-    if len(cn) == 2 and cn[0] in "一两二三四五六七八九" and cn[1] == "十":
-        if cn[0] in _CN_MAP:
-            return _CN_MAP[cn[0]] * 10  # 二十 → 2*10 = 20
-
-    # 匹配 "几十几" 模式 (21-99，但不含10-19)
-    if len(cn) == 3 and cn[1] == "十" and cn[2] in _CN_MAP:
-        if cn[0] in _CN_MAP:
-            return _CN_MAP[cn[0]] * 10 + _CN_MAP[cn[2]]
+    match = _CN_TENS.fullmatch(cn)
+    if match:
+        tens, ones = match.groups()
+        return _CN_DIGITS.get(tens, 1) * 10 + _CN_DIGITS.get(ones, 0)
 
     return None
 
@@ -92,11 +85,29 @@ def extract_number_from_text(text: str) -> int | None:
         except ValueError:
             pass
 
-    # 尝试中文数字（向前看最多3个字符）
-    cn_match = re.search(r"[零〇一二两三四五六七八九十]{1,3}", text)
+    # 匹配完整数词，避免把一百二十截成一或二十。
+    cn_match = _CN_NUMBER_TOKEN.search(text)
     if cn_match:
         return cn_to_number(cn_match.group(0))
 
+    return None
+
+
+def quantity_token_with_unit(text: str, unit: str = "桶") -> str | None:
+    """Read the complete numeral before a literal unit in linear time."""
+    if not unit:
+        return None
+    search_from = 0
+    while (unit_start := text.find(unit, search_from)) >= 0:
+        end = unit_start
+        while end and text[end - 1].isspace():
+            end -= 1
+        start = end
+        while start and (text[start - 1].isdecimal() or text[start - 1] in _CN_NUMERALS):
+            start -= 1
+        if start < end:
+            return text[start:end]
+        search_from = unit_start + len(unit)
     return None
 
 
@@ -114,16 +125,10 @@ def parse_quantity_with_unit(text: str, unit: str = "桶") -> int | None:
     if not text:
         return None
 
-    # 构建正则：可选的"多少"/"共"等前缀 + 数字(中文或阿拉伯) + 单位
-    pattern = rf"(?:共|要|来|拿|多少|)?\s*(\d+|[零〇一二两三四五六七八九十]{{1,3}})\s*{unit}"
-    match = re.search(pattern, text)
-    if match:
-        num_str = match.group(1)
-        if re.match(r"^\d+$", num_str):
-            return int(num_str)
-        return cn_to_number(num_str)
-
-    return None
+    token = quantity_token_with_unit(text, unit)
+    if token is None:
+        return None
+    return int(token) if token.isdecimal() else cn_to_number(token)
 
 
 # 保持向后兼容
