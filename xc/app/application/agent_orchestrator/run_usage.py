@@ -130,6 +130,12 @@ class RunUsageLedger:
             run.error = "AI tool market wallet debit failed"
             run.add_event("billing.debit_failed", run.error, event_payload)
             return False
+        if billing_status == "market_debit_pending":
+            run.status = "failed"
+            run.error = "AI tool market wallet debit pending reconciliation"
+            run.metadata["non_retryable"] = True
+            run.add_event("billing.debit_failed", run.error, event_payload)
+            return False
         if billing_status == "metered" and wallet_debit.get("status") == "audit_only":
             run.add_event("billing.recorded", "工具调用用量已写入 AI 账本", event_payload)
             return True

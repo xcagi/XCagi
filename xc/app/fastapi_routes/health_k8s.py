@@ -39,8 +39,11 @@ def _check_redis() -> dict[str, Any]:
     try:
         import redis
 
-        client = redis.from_url(redis_url)
-        client.ping()
+        client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+        try:
+            client.ping()
+        finally:
+            client.close()
         return {"status": "healthy", "latency_ms": 0}
     except RECOVERABLE_ERRORS:
         logger.exception("redis health check failed")
@@ -197,13 +200,20 @@ _ACCEPTABLE = {"healthy", "disabled"}
 
 
 @router.get("/health/readiness")
-def readiness():
+def readiness(request: Request):
+    from app.runtime_integrity import runtime_integrity_snapshot
+
     checks = {
         "database": _check_database(),
         "redis": _check_redis(),
         "ai_service": _check_ai_service(),
         "pgvector": _check_pgvector(),
         "rasa": _check_rasa_nlu(),
+    }
+    runtime = runtime_integrity_snapshot(request.app)
+    checks["runtime"] = {
+        "status": "unhealthy" if runtime["blockers"] else "healthy",
+        "blockers": [item["component"] for item in runtime["blockers"]],
     }
     all_healthy = all(c["status"] in _ACCEPTABLE for c in checks.values())
     payload = {

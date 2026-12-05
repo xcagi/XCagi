@@ -135,6 +135,11 @@ def _job_from_manifest(
         if isinstance(depends_on_raw, list)
         else []
     )
+    schedule_dependencies = schedule.get("depends_on", [])
+    if not isinstance(schedule_dependencies, list) or any(
+        not isinstance(item, str) or not item.strip() for item in schedule_dependencies
+    ):
+        raise ValueError("invalid scheduled employee dependencies")
     now = datetime.now(tz)
     job = _facade().EmployeeCronJob(
         job_id=employee_id,
@@ -148,6 +153,7 @@ def _job_from_manifest(
         max_retries=max_retries,
         source="manifest",
         depends_on=depends_on,
+        schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
     )
     job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
     return cast("EmployeeCronJob", job)

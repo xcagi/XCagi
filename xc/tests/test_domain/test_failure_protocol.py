@@ -78,3 +78,20 @@ def test_control_outcomes_are_not_automatic_retry_permission(receipt, action):
     assert decision["retryable"] is (action == "retry")
     if receipt.get("outcome") == "not_started":
         assert decision["outcome"] == "not_started"
+
+
+@pytest.mark.parametrize("code", ["unknown_tool", "unknown_action"])
+def test_unregistered_tool_or_action_is_not_an_unknown_business_effect(code):
+    receipt = {
+        "success": False,
+        "error_code": code,
+        "execution_status": "not_started",
+        "retryable": False,
+    }
+    decision = recovery_decision(receipt)
+    assert decision["failure_kind"] == "not_found"
+    assert decision["recovery_action"] == "repair"
+    assert decision["retryable"] is False
+    assert decision["reconciliation_required"] is False
+    receipt["execution"] = {"outcome": "unknown"}
+    assert recovery_decision(receipt)["recovery_action"] == "reconcile"

@@ -117,6 +117,7 @@ class EmployeeCronJob:
     # 来源标记（env / manifest）
     source: str = "env"
     depends_on: list[str] = field(default_factory=list)
+    schedule_depends_on: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
@@ -167,6 +168,7 @@ class EmployeeCronJob:
             "pending_execution": dict(self.pending_execution),
             "source": self.source,
             "depends_on": list(self.depends_on),
+            "schedule_depends_on": list(self.schedule_depends_on),
         }
 
 

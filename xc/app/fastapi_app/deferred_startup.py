@@ -108,7 +108,15 @@ async def _observe_deferred_startup(app: FastAPI) -> None:
         record_runtime_component(app, "deferred_startup", ok=False, required=True, detail=type(exc).__name__)
         logger.exception("Deferred startup ended unexpectedly")
     else:
-        record_runtime_component(app, "deferred_startup", ok=True, required=True)
+        failed = any(
+            not value.get("ok") and value.get("required")
+            for name, value in (getattr(app.state, "runtime_components", {}) or {}).items()
+            if name.startswith("deferred_") and name != "deferred_startup"
+        )
+        record_runtime_component(
+            app, "deferred_startup", ok=not failed, required=True,
+            detail="required deferred stage failed" if failed else "",
+        )
 
 
 async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
@@ -117,7 +125,7 @@ async def schedule_deferred_heavy_startup(app: FastAPI) -> None:
     existing = getattr(app.state, "deferred_startup_task", None)
     if existing and not existing.done():
         return
-    record_runtime_component(app, "deferred_startup", ok=False, required=False, detail="initializing")
+    record_runtime_component(app, "deferred_startup", ok=False, required=True, detail="initializing")
     app.state.deferred_startup_task = asyncio.create_task(
         _observe_deferred_startup(app),
         name="xcagi-deferred-heavy-startup",

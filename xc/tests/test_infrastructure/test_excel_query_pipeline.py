@@ -274,6 +274,28 @@ def test_read_dataframe_fills_merged_header_columns(tmp_path: Path) -> None:
     assert list(frame.columns) == ["日期", "金额", "金额_2"]
 
 
+@pytest.mark.parametrize(("action", "rows_key"), [("read", "records"), ("structure", "sample_rows")])
+def test_merged_headers_preserve_explicit_suffixes(tmp_path, action, rows_key):
+    from openpyxl import Workbook
+
+    from app.application.tools.workflow import handle_excel_analysis
+
+    path = tmp_path / "ledger.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["金额_2", "金额", None, None, "金额_4"])
+    sheet.merge_cells("B1:D1")
+    sheet.append([10, 20, 30, 40, 50])
+    workbook.save(path)
+
+    result = handle_excel_analysis(
+        {"file_path": str(path), "action": action, "header_row": 1}, workspace_root=str(tmp_path)
+    )
+    assert result["success"]
+    assert result["columns"] == ["金额_2", "金额", "金额_3", "金额_5", "金额_4"]
+    assert result[rows_key] == [{"金额_2": 10, "金额": 20, "金额_3": 30, "金额_5": 40, "金额_4": 50}]
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

@@ -27,23 +27,48 @@ interface ForceUpgradeOptions {
   prepareQuit: PrepareQuit
 }
 
-async function uploadCrashReports(options: CrashReportingOptions): Promise<void> {
-  const crashDir = app.getPath('crashDumps')
+// Match the local backend's per-dump limit before allocating or uploading.
+const MAX_CRASH_DUMP_BYTES = 20 * 1024 * 1024
+
+async function readCrashDump(filePath: string) {
+  const file = await fs.promises.open(filePath, 'r')
   try {
-    const entries = fs.readdirSync(crashDir, { withFileTypes: true })
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size > MAX_CRASH_DUMP_BYTES) {
+      throw new Error('crash dump is not a regular file or exceeds 20 MiB')
+    }
+    // One extra byte detects growth without permitting an unbounded read.
+    const buffer = Buffer.alloc(stat.size + 1)
+    let offset = 0
+    while (offset < buffer.length) {
+      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    if (offset !== stat.size) throw new Error('crash dump changed while reading')
+    return buffer.subarray(0, offset)
+  } finally {
+    await file.close()
+  }
+}
+
+export async function uploadCrashReports(options: CrashReportingOptions): Promise<void> {
+  try {
+    const crashDir = app.getPath('crashDumps')
+    const entries = await fs.promises.readdir(crashDir, { withFileTypes: true })
     const pending = entries.filter(
       entry => entry.isFile() && !entry.name.endsWith('.uploaded') && !entry.name.endsWith('.uploading'),
     )
     if (!pending.length) return
 
     const markerDir = path.join(crashDir, '.uploaded-markers')
-    fs.mkdirSync(markerDir, { recursive: true })
+    await fs.promises.mkdir(markerDir, { recursive: true })
     for (const entry of pending) {
       const filePath = path.join(crashDir, entry.name)
       const markerPath = path.join(markerDir, `${entry.name}.ok`)
       if (fs.existsSync(markerPath)) continue
       try {
-        const fileBuffer = fs.readFileSync(filePath)
+        const fileBuffer = await readCrashDump(filePath)
         const formData = new FormData()
         formData.append('minidump', new Blob([fileBuffer]), entry.name)
         const response = await fetch(
@@ -56,8 +81,16 @@ async function uploadCrashReports(options: CrashReportingOptions): Promise<void>
             signal: AbortSignal.timeout(10_000),
           },
         )
-        if (!response.ok) throw new Error(`crash upload rejected: HTTP ${response.status}`)
-        fs.writeFileSync(markerPath, new Date().toISOString(), 'utf8')
+        if (!response.ok || response.status === 204) {
+          throw new Error(`crash upload did not confirm persistence: HTTP ${response.status}`)
+        }
+        const receipt = await response.json() as { saved?: unknown; files?: unknown } | null
+        if (receipt?.saved !== true || !Array.isArray(receipt.files) ||
+            receipt.files.length !== 1 || typeof receipt.files[0] !== 'string' ||
+            !receipt.files[0].trim()) {
+          throw new Error('crash upload missing a saved-file receipt')
+        }
+        await fs.promises.writeFile(markerPath, new Date().toISOString(), 'utf8')
         options.writeLog(`[crash] uploaded ${entry.name} to backend\n`)
       } catch {
         options.writeLog(`[crash] upload failed for ${entry.name}, will retry next startup\n`)

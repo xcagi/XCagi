@@ -34,7 +34,7 @@ vi.mock('./desktop-install-update', () => ({
   installUpdate: mocks.installUpdate,
 }))
 
-import { createForceUpgradeHandler, initializeLocalCrashReporting, recordDesktopCleanExit, recordDesktopProcessStart, reportRendererError } from './desktop-resilience'
+import { createForceUpgradeHandler, uploadCrashReports, recordDesktopCleanExit, recordDesktopProcessStart, reportRendererError } from './desktop-resilience'
 
 describe('desktop resilience force-upgrade handler', () => {
   beforeEach(() => {
@@ -143,13 +143,13 @@ describe('desktop crash reporting — M12 CSRF 豁免请求头', () => {
       name === 'crashDumps' ? crashDir : tmpRoot,
     )
 
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: true, status: 200 }))
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
+      ok: true, status: 200, json: async () => ({ saved: true, files: ['stored.dmp'] }),
+    }))
     vi.stubGlobal('fetch', fetchMock)
-    vi.useFakeTimers()
 
     try {
-      initializeLocalCrashReporting({ port: 17500, writeLog: vi.fn() })
-      await vi.advanceTimersByTimeAsync(30_001)
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
 
       expect(fetchMock).toHaveBeenCalledTimes(1)
       const [url, init] = fetchMock.mock.calls[0]
@@ -160,6 +160,62 @@ describe('desktop crash reporting — M12 CSRF 豁免请求头', () => {
     } finally {
       vi.useRealTimers()
       fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('desktop crash report persistence receipts', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    { status: 204, receipt: null },
+    { status: 200, receipt: { saved: false, files: ['stored.dmp'] } },
+    { status: 200, receipt: { saved: true, files: [] } },
+    { status: 200, receipt: { saved: true, files: [''] } },
+  ])('retains the original dump without a positive saved-file receipt ($status)', async ({ status, receipt }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-crash-receipt-'))
+    const dump = path.join(dir, 'pending.dmp')
+    const marker = path.join(dir, '.uploaded-markers', 'pending.dmp.ok')
+    fs.writeFileSync(dump, 'original')
+    mocks.getPath.mockReturnValue(dir)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status, json: async () => receipt })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ saved: true, files: ['stored.dmp'] }) })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
+      expect(fs.existsSync(marker)).toBe(false)
+      expect(fs.readFileSync(dump, 'utf8')).toBe('original')
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
+      expect(fs.existsSync(marker)).toBe(true)
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('skips oversized dumps without losing them or blocking other valid reports', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-crash-limit-'))
+    const oversized = path.join(dir, 'oversized.dmp')
+    fs.writeFileSync(oversized, '')
+    fs.truncateSync(oversized, 20 * 1024 * 1024 + 1)
+    fs.writeFileSync(path.join(dir, 'valid.dmp'), 'small dump')
+    mocks.getPath.mockReturnValue(dir)
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
+      ok: true, status: 200, json: async () => ({ saved: true, files: ['stored.dmp'] }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const body = fetchMock.mock.calls[0][1].body as FormData
+      expect((body.get('minidump') as File).name).toBe('valid.dmp')
+      expect(fs.statSync(oversized).size).toBe(20 * 1024 * 1024 + 1)
+      expect(fs.existsSync(path.join(dir, '.uploaded-markers', 'oversized.dmp.ok'))).toBe(false)
+      expect(fs.existsSync(path.join(dir, '.uploaded-markers', 'valid.dmp.ok'))).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

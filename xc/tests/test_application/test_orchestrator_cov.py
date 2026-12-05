@@ -348,14 +348,78 @@ def test_record_tool_usage_entry_zero_cost_units_skips_billing():
 # ---------------------------------------------------------------------------
 
 
-def test_record_tool_usage_entry_already_set_returns_true():
-    """If usage_ledger is already a dict, return True immediately (lines 503-504)."""
+def test_record_tool_usage_entry_already_set_rechecks_original_receipt():
+    """A cached projection cannot authorize an invocation by itself."""
     orch, _, _ = _make_orchestrator()
     run = _make_run()
     tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
-    tool_call.metadata["usage_ledger"] = {"status": "recorded", "usage_id": "uid_1"}
-    result = orch._record_tool_usage_entry(run, tool_call)
-    assert result is True
+    key = f"{run.run_id}:{tool_call.call_id}:tool_call"
+    tool_call.metadata["usage_ledger"] = {"status": "recorded", "usage_id": "uid_1", "usage_key": key}
+    billing_mod = MagicMock()
+    billing_mod.record_tool_usage.return_value = {
+        "usage_id": "uid_1", "usage_key": key, "entry_type": "tool_call",
+        "cost_units": 5, "billing_status": "debited", "wallet_debit": {"status": "debited"},
+    }
+    with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
+        assert orch._record_tool_usage_entry(run, tool_call) is True
+        billing_mod.record_tool_usage.return_value["refund"] = {"status": "refunded"}
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+    assert billing_mod.record_tool_usage.call_count == 2
+    assert all(call.kwargs["usage_key"] == key for call in billing_mod.record_tool_usage.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "billing_status",
+    ["insufficient_balance", "market_debit_failed", "market_debit_pending"],
+)
+def test_record_tool_usage_entry_denial_survives_reentry(billing_status):
+    orch, _, _ = _make_orchestrator()
+    run = _make_run()
+    tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
+    billing_mod = MagicMock()
+    billing_mod.record_tool_usage.return_value = {
+        "usage_id": "uid_1",
+        "usage_key": f"{run.run_id}:{tool_call.call_id}:tool_call",
+        "entry_type": "tool_call",
+        "billing_status": billing_status,
+        "billing_source": "market_wallet",
+        "cost_units": 5,
+        "wallet_debit": {"status": billing_status},
+    }
+    with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+        assert tool_call.metadata["billing_status"] == billing_status
+        run.status = "running"
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+    assert billing_mod.record_tool_usage.call_count == 2
+    assert all(
+        call.kwargs["usage_key"] == f"{run.run_id}:{tool_call.call_id}:tool_call"
+        for call in billing_mod.record_tool_usage.call_args_list
+    )
+    assert run.metadata["tool_usage_entry_count"] == 1
+
+
+def test_record_tool_usage_entry_storage_failure_blocks_reentry():
+    orch, _, _ = _make_orchestrator()
+    run = _make_run()
+    tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
+    billing_mod = MagicMock()
+    billing_mod.record_tool_usage.side_effect = sqlite3.OperationalError("database is locked")
+    with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+        assert tool_call.metadata["usage_ledger"]["status"] == "failed"
+        assert run.metadata["tool_usage_ledger_status"] == "failed"
+        run.status = "running"
+        assert orch._record_tool_usage_entry(run, tool_call) is False
+        assert run.status == "failed"
+    assert billing_mod.record_tool_usage.call_count == 2
+    assert all(
+        call.kwargs["usage_key"] == f"{run.run_id}:{tool_call.call_id}:tool_call"
+        for call in billing_mod.record_tool_usage.call_args_list
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -420,8 +484,8 @@ def test_record_tool_usage_entry_insufficient_balance_returns_false():
 # ---------------------------------------------------------------------------
 
 
-def test_record_tool_usage_refund_empty_refund_returns_early():
-    """When refund entry is empty dict, method returns early (lines 626-627)."""
+def test_record_tool_usage_refund_empty_refund_retains_failed_intent():
+    """An empty refund receipt must remain eligible for reconciliation."""
     orch, _, _ = _make_orchestrator()
     run = _make_run()
     tool_call = ToolCall(step_id="s1", node_id="n1", tool_id="tool_a", action="run", cost_units=5)
@@ -432,8 +496,7 @@ def test_record_tool_usage_refund_empty_refund_returns_early():
     with patch.dict("sys.modules", {"app.infrastructure.billing.model_usage": billing_mod}):
         orch._record_tool_usage_refund(run, tool_call, reason="failed")
 
-    # No wallet_refund set (because refund was empty)
-    assert "wallet_refund" not in tool_call.metadata
+    assert tool_call.metadata["wallet_refund"]["status"] == "failed"
 
 
 # ---------------------------------------------------------------------------
