@@ -112,12 +112,13 @@ jobs:
         env:
           XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
           REQUIRE_RESILIENCE_TOOLS: "1"
-          COVERAGE_FILE: ${{ runner.temp }}/shard-evidence/.coverage.full
+
         run: |
           export BACKEND_SHARD_MANIFEST="$RUNNER_TEMP/shard-evidence/full.json"
           export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
           result=0
           python -m pytest tests/ -q -p scripts.ci.backend_shards --cov --cov-branch --cov-fail-under=0 --cov-report= --junitxml="$RUNNER_TEMP/shard-evidence/full.xml" || result=$?
+          mv .coverage "$RUNNER_TEMP/shard-evidence/.coverage.full"
           python -c 'from pathlib import Path; import os; from scripts.ci.backend_shards import seal; seal(Path(os.environ["RUNNER_TEMP"]) / "shard-evidence", modes=("full",))'
           exit "$result"
       - uses: actions/upload-artifact@v4
