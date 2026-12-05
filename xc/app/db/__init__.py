@@ -1,12 +1,13 @@
 import logging
 import os
+import sqlite3
 import threading
 from importlib import import_module
 from pathlib import Path
 from typing import cast
 
 from sqlalchemy import create_engine, event, inspection, pool
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -67,6 +68,22 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor.close()
 
 
+@event.listens_for(Engine, "savepoint")
+def _begin_sqlite_transaction_before_savepoint(connection: Connection, name: str | None) -> None:
+    if connection.dialect.name != "sqlite":
+        return
+    driver = connection.connection.driver_connection
+    # In sqlite3 legacy transaction mode, SELECT leaves the physical transaction unopened.
+    # SQLite would then treat RELEASE of its first SAVEPOINT as the outer COMMIT.
+    if (
+        isinstance(driver, sqlite3.Connection)
+        and getattr(driver, "autocommit", None) is not True
+        and driver.isolation_level is not None
+        and not driver.in_transaction
+    ):
+        connection.exec_driver_sql("BEGIN")
+
+
 def _resolve_host_database_url() -> str:
     """宿主基库 URL：不应用 ``X-XCAGI-Active-Mod-Id`` 分库后缀（users/sessions 仅存于此）。"""
     test_mgr = _get_test_db_manager()
@@ -120,8 +137,6 @@ def _create_engine_for_url(url: str):
         if os.environ.get("XCAGI_OWNED_SOURCE_PROFILE") == "guarded-host-v1":
             # Guarded startup admits existing storage; even a later unlink must
             # never turn an ordinary connection into implicit DB provisioning.
-            import sqlite3
-
             path = Path(parsed.database or "")
             if not path.is_absolute() or parsed.query:
                 raise RuntimeError("guarded database requires an existing absolute file")
