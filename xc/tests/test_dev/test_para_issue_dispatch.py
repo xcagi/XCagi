@@ -23,7 +23,7 @@ def test_script_and_workflow_do_not_reference_llm_keys():
     text = _SCRIPT.read_text(encoding="utf-8")
     assert "XCAGI_LLM" not in text and "_call_llm" not in text
     workflow = (
-        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ai-issue-implement.yml"
+        Path(__file__).resolve().parents[3] / ".github" / "workflows" / "fhd-ai-issue-implement.yml"
     ).read_text(encoding="utf-8")
     assert "XCAGI_LLM" not in workflow
     assert "para_issue_dispatch.py" in workflow
@@ -261,6 +261,7 @@ def test_original_pr_repair_observes_applied_intents_and_registers_unapproved_re
             assert scenario == "fresh"
 
         def create(self, body):
+            assert body["repository"] == "o/r"
             assert body["source_run_attempt"] == 1
             assert body["request_key"] == f"gh-issue-5-ci-70-attempt-1-{old}"
             return {"id": "ctl1", "state": "awaiting_approval"}

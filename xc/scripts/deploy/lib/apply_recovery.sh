@@ -175,7 +175,11 @@ fhd_complete_release_identity() {
   local admin_sha="${5:?admin console SHA256 is required}"
   python3 - "$deploy_root" "$backup" "$archive_sha" "$git_sha" "$admin_sha" <<'PY'
 import hashlib
+import json
 import os
+import tempfile
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 root, backup = map(Path, sys.argv[1:3])
@@ -193,6 +197,31 @@ if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != 
 for name, value in expected.items():
     if (root / name).read_text(encoding="ascii").strip() != value:
         raise SystemExit("committed identity stamp mismatch: " + name)
+# This is the original deployment receipt. A fresh deployment of the same
+# archive gets its own receipt, after the caller has verified live health.
+# Write it before releasing the transaction marker so rollback restores it.
+receipt = {
+    "schema": "xcagi.deployment/systemd-v1",
+    "deployment_id": str(uuid.uuid4()),
+    "completed_at": datetime.now(timezone.utc).isoformat(),
+    "source_sha": git_sha,
+    "release_artifact_sha256": expected_sha,
+    "admin_console_sha256": admin_sha,
+}
+fd, temp = tempfile.mkstemp(prefix=".deploy-receipt.stage-", dir=root)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(receipt, stream, sort_keys=True, separators=(",", ":"))
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, root / ".deploy-receipt.json")
+    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try: os.fsync(fd)
+    finally: os.close(fd)
+finally:
+    try: os.unlink(temp)
+    except FileNotFoundError: pass
 (root / ".deploy-identity-pending").unlink()
 fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
 try: os.fsync(fd)
@@ -226,7 +255,7 @@ if pending.is_symlink() or not pending.is_file() or backup.is_symlink() or not b
     raise SystemExit("pending release identity recovery path is unsafe")
 if pending.read_text(encoding="utf-8").strip() != str(backup):
     raise SystemExit("release identity transaction belongs to another backup")
-names = [".deploy-last.tar.gz", ".deploy-sha256", ".deploy-git-sha", ".deploy-admin-console-sha256"]
+names = [".deploy-last.tar.gz", ".deploy-sha256", ".deploy-git-sha", ".deploy-admin-console-sha256", ".deploy-receipt.json"]
 def fsync_dir(path):
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try: os.fsync(fd)

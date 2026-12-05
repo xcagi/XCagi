@@ -11,6 +11,9 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.enterprise_cognition.goals import GoalBindingError, metric_value
+
 # Only existing, actor-authorized ERP authorities may be sampled here.
 # External systems must remain unconnected until their own source adapters are proven.
 _DOMAIN_SOURCES = {
@@ -85,6 +88,100 @@ def _snapshot_health(snapshot: dict, scope: dict, now: datetime) -> str:
     return "stale" if now >= expires else "fresh"
 
 
+def receivable_goal(snapshot: dict, *, tenant_id, actor_id, mod_id, now=None) -> dict | None:
+    """Only a fully invoiced, confirmed sale can suggest reconciling its unpaid difference."""
+    scope = {"tenant_id": str(tenant_id), "actor_id": str(actor_id), "mod_id": mod_id}
+    if (
+        snapshot.get("entity_type") != "order"
+        or snapshot.get("source") != "sales_orders"
+        or _snapshot_health(snapshot, scope, now or datetime.now(UTC)) != "fresh"
+    ):
+        return None
+    state = snapshot["state"]
+    currency = state.get("currency")
+    if (
+        state.get("state") != "confirmed"
+        or state.get("invoice_status") != "invoiced"
+        or state.get("payment_state") not in {"partial", "unpaid"}
+        or state.get("return_of_id") is not None
+        or not isinstance(currency, str)
+        or not currency.strip()
+    ):
+        return None
+    try:
+        total = metric_value(snapshot, "total_amount", currency)
+        paid = metric_value(snapshot, "paid_amount", currency)
+    except GoalBindingError:
+        return None
+    if not 0 <= paid < total or (state["payment_state"] == "partial") != (paid > 0):
+        return None
+    entity_id = snapshot["entity_id"]
+    # Partial payments change the signal, but the objective on the same invoice
+    # amount and currency must resolve to the original goal.
+    objective_key = canonical_hash(
+        ["invoice_collection_review", scope, entity_id, str(total), currency]
+    )
+    signal_id = "erp-signal:" + canonical_hash([objective_key, snapshot["source_version"]])
+    return {
+        "kind": "invoice_collection_review",
+        "signal_id": signal_id,
+        "source_version": snapshot["source_version"],
+        "evidence": snapshot["evidence"],
+        "outstanding_amount": str(total - paid),
+        "unit": currency,
+        "requires_human_review": True,
+        "execution_authorized": False,
+        "goal": {
+            "goal_id": "invoice-review:" + objective_key,
+            "objective": f"核对订单 {entity_id} 的发票与实收凭证，按已核实的到账事实跟踪收款进度",
+            "entity_type": "order",
+            "entity_id": entity_id,
+            "metric": "paid_amount",
+            "direction": "increase",
+            "unit": currency,
+            "target": str(total),
+            "source_signal_id": signal_id,
+        },
+    }
+
+
+def notify_changed_receivable(projections, tenant_id: int, entity_id: str) -> None:
+    """Review a committed host order for the certified enterprise owner only."""
+    from sqlalchemy import select
+
+    from app.application.proactive.service import ProactiveEvent, ProactiveService, in_app_sender
+    from app.application.tenant_workspace_prefs import (
+        enforce_autonomy_for_actor,
+        get_workspace_prefs,
+        workspace_intelligence_level,
+    )
+    from app.db.models.tenant import Tenant
+
+    prefs = get_workspace_prefs(f"tenant:{tenant_id}", strict=True)
+    if (workspace_intelligence_level(prefs) or 0) < 5:
+        return
+    with projections.session_factory() as db:
+        owner = db.scalar(
+            select(Tenant.owner_user_id).where(Tenant.id == tenant_id, Tenant.is_active.is_(True))
+        )
+    if not owner:
+        return
+    enforce_autonomy_for_actor(owner, required_level=5)
+    scope = {"tenant_id": str(tenant_id), "actor_id": str(owner), "mod_id": ""}
+    current = projections.get("order", entity_id, force_refresh=True, verify_only=True, **scope)
+    if signal := receivable_goal(current, **scope):
+        # A durable, owner-targeted review notice, with no model call or business write.
+        ProactiveService(tenant_id=str(tenant_id), senders=[in_app_sender]).publish(
+            ProactiveEvent(
+                kind="enterprise.invoice_collection_review",
+                title="已开票订单的收款记录待核对",
+                detail=f"请重新查询订单 {entity_id} 的已开票及实收记录。",
+                fingerprint=signal["signal_id"],
+                user_ids=(owner,),
+            )
+        )
+
+
 def _journal_anomaly(snapshot: dict) -> dict | None:
     """A posted journal with inconsistent raw totals is a review candidate only."""
     if snapshot.get("entity_type") != "journal_entry":
@@ -156,6 +253,7 @@ def observe_enterprise(
     scope = {"tenant_id": str(tenant_id), "actor_id": str(actor_id), "mod_id": mod_id}
     domains: dict[str, dict[str, Any]] = {}
     alerts: list[dict] = []
+    signals: list[dict] = []
     observed = 0
     source_statuses: dict[str, str] = {}
 
@@ -203,6 +301,7 @@ def observe_enterprise(
             samples: list[dict[str, Any]] = []
             source_observed = 0
             source_alerts = []
+            source_signals = []
             for ref in refs["refs"][:limit_per_source]:
                 if (
                     not isinstance(ref, dict)
@@ -236,7 +335,8 @@ def observe_enterprise(
                 }:
                     samples.append({"status": "unavailable"})
                     break
-                health = _snapshot_health(snapshot, scope, datetime.now(UTC) if live_clock else now)
+                checked_at = datetime.now(UTC) if live_clock else now
+                health = _snapshot_health(snapshot, scope, checked_at)
                 if health != "fresh":
                     samples.append(
                         {
@@ -254,6 +354,10 @@ def observe_enterprise(
                         "snapshot": snapshot,
                     }
                 )
+                if entity_type == "order" and (
+                    signal := receivable_goal(snapshot, **scope, now=checked_at)
+                ):
+                    source_signals.append(signal)
                 if candidate := _journal_anomaly(snapshot):
                     source_alerts.append(candidate)
             flags = {item["status"] for item in samples}
@@ -266,6 +370,7 @@ def observe_enterprise(
             else:
                 observed += source_observed
                 alerts.extend(source_alerts)
+                signals.extend(source_signals)
                 if "unknown" in flags:
                     status = "unknown"
                 elif "stale" in flags:
@@ -314,6 +419,7 @@ def observe_enterprise(
         "force_refresh": force_refresh,
         "domains": domains,
         "anomaly_candidates": alerts,
+        "operating_goal_signals": signals,
         "observed_fact_count": observed,
         "observation_verified": observed > 0,
         "enterprise_wide_verified": False,

@@ -772,6 +772,7 @@ def run(args: argparse.Namespace) -> None:
                     ),
                     **(
                         {
+                            "repository": repo,
                             "source_sha": target.old_sha,
                             "source_run_id": target.run_id,
                             "source_run_attempt": target.run_attempt,

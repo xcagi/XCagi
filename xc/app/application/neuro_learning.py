@@ -275,7 +275,6 @@ def record_routing_decision_for_run(
         not identity.get("run_id")
         or not identity.get("user_id")
         or not policy.get("policy_version")
-        or logged_propensity({"action": processor, "extra": policy}) is None
     ):
         return None
     store = get_learning_store()
@@ -301,6 +300,31 @@ def record_routing_decision_for_run(
             task = _source_task_context(run)
         except _SourceTaskIdentityError:
             return None
+        if logged_propensity({"action": processor, "extra": policy}) is None:
+            # A treated canary has a known cohort probability but no marginal
+            # action probability for the fallback router. Preserve its original
+            # decision for safety monitoring only after checking its durable pin.
+            record = db.get(
+                TaskLifecycleRecord, (ASSIGNMENT_MODULE, scope_for(identity), task["root_run_id"])
+            )
+            assignment = json.loads(record.body_json) if record is not None else {}
+            release = assignment.get("release") or {}
+            if (
+                policy.get("behavior_probabilities") is not None
+                or processor not in ("reflex", "subconscious", "conscious")
+                or release.get("mode") != "canary"
+                or assignment.get("assigned_to_policy") is not True
+                or assignment.get("assignment_id") != policy.get("assignment_id")
+                or assignment.get("assignment_probability") != policy.get("assignment_probability")
+                or assignment.get("cohort_value") != policy.get("cohort_value")
+                or release.get("release_epoch") != policy.get("release_epoch")
+                or release.get("pinned_policy")
+                != {
+                    "policy_version": policy["policy_version"],
+                    "weights_sha256": policy.get("weights_sha256"),
+                }
+            ):
+                return None
         return store.append(
             {
                 "trace_id": run.run_id,

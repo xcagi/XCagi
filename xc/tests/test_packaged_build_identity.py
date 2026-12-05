@@ -216,3 +216,38 @@ def test_runtime_identity_uses_built_container_stamp_without_git(monkeypatch, tm
     (source / ".build-identity.json").unlink()
     with pytest.raises(ValueError, match="unavailable"):
         verified_source_sha()
+
+
+def test_managed_desktop_receipt_binds_current_frozen_binary(packaged_identity, monkeypatch):
+    import hashlib
+    from uuid import uuid4
+
+    from app import desktop_deployment_identity as desktop
+    from app.build_identity import verified_autonomy_deployment_binding
+
+    binary = packaged_identity / "backend" / "xcagi-backend"
+    binary.write_bytes(b"packaged binary")
+    machine = str(uuid4())
+    receipt = {
+        "schema": "xcagi.deployment/managed-desktop-v1", "status": "installed",
+        "platform": sys.platform, "source_sha": SHA, "backend_path": str(binary),
+        "backend_file_id": str(binary.stat().st_ino),
+        "backend_volume_id": str(binary.stat().st_dev),
+        "machine_sha256": hashlib.sha256(machine.encode("ascii")).hexdigest(),
+        "release_artifact_sha256": "b" * 64,
+        "backend_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+    }
+    raw = json.dumps(receipt).encode()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(binary))
+    monkeypatch.setattr(desktop, "_managed_installation", lambda: (raw, machine))
+    assert verified_autonomy_deployment_binding() == {
+        "source_sha": SHA,
+        "release_artifact_sha256": "b" * 64,
+        "deployment_receipt_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    for field in ("schema", "status", "platform", "source_sha", "backend_path", "backend_file_id", "backend_volume_id",
+                  "machine_sha256", "release_artifact_sha256", "backend_sha256"):
+        raw = json.dumps({**receipt, field: "other"}).encode()
+        with pytest.raises(ValueError):
+            verified_autonomy_deployment_binding()

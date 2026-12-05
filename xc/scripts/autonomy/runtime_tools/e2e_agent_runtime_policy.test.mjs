@@ -21,7 +21,7 @@ import {
 import { assertOpenCodeHost, openCodePlatformConfig, runOpenCodeLive } from './opencode_agent.mjs';
 
 test('GitHub dependency preparation never receives execution credentials', () => {
-  const workflow = readFileSync(new URL('../../../.github/workflows/para-github-worker.yml', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../../../../.github/workflows/fhd-para-github-worker.yml', import.meta.url), 'utf8');
   const preparations = [...workflow.matchAll(/^      - name: Prepare existing Para executor\n.*?(?=^      - )/gms)];
   const executions = [...workflow.matchAll(/^      - name: Run original Para tasks without publication credentials\n.*?(?=^      - )/gms)];
   assert.equal(preparations.length, 2);

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -21,6 +22,7 @@ def _source_call(*parts: str) -> subprocess.CompletedProcess[str]:
 def _old_anchor(root: Path, backup: Path) -> dict[str, bytes]:
     values = {
         ".deploy-last.tar.gz": b"previous-archive",
+        ".deploy-receipt.json": b'{"previous":"deployment"}',
         ".deploy-sha256": (hashlib.sha256(b"previous-archive").hexdigest() + "\n").encode(),
         ".deploy-git-sha": ("c" * 40 + "\n").encode(),
         ".deploy-admin-console-sha256": ("d" * 64 + "\n").encode(),
@@ -61,6 +63,11 @@ def test_identity_transaction_commits_archive_and_stamps_as_a_verified_set(tmp_p
     assert (root / ".deploy-sha256").read_text().strip() == digest
     assert (root / ".deploy-git-sha").read_text().strip() == GIT_SHA
     assert (root / ".deploy-admin-console-sha256").read_text().strip() == ADMIN_SHA
+    receipt = json.loads((root / ".deploy-receipt.json").read_bytes())
+    assert receipt["source_sha"] == GIT_SHA
+    assert receipt["release_artifact_sha256"] == digest
+    assert receipt["admin_console_sha256"] == ADMIN_SHA
+    assert receipt["deployment_id"]
     assert not (root / ".deploy-identity-pending").exists()
     assert not (backup / ".deploy-identity-pending").exists()
 
@@ -90,6 +97,8 @@ def test_failed_partial_identity_replace_retains_and_restores_old_anchor(tmp_pat
     assert (root / ".deploy-last.tar.gz").read_bytes() == b"candidate-release"
     assert (backup / ".deploy-last.tar.gz").read_bytes() == old[".deploy-last.tar.gz"]
 
+    # Also model interruption between receipt replacement and marker removal.
+    (root / ".deploy-receipt.json").write_bytes(b"interrupted receipt")
     (root / ".deploy-admin-console-sha256").rmdir()
     result = _source_call("fhd_restore_release_identity", str(root), str(backup))
     assert result.returncode == 0, result.stderr

@@ -130,7 +130,7 @@ if [[ -d "$DEPLOY_ROOT/templates/admin-vue-dist" ]]; then
   rsync -a "$DEPLOY_ROOT/templates/admin-vue-dist" "$BACKUP/templates/"
   ADMIN_BACKUP_PRESENT=1
 fi
-for stamp in .deploy-last.tar.gz .deploy-git-sha .deploy-sha256 .deploy-admin-console-sha256; do
+for stamp in .deploy-last.tar.gz .deploy-git-sha .deploy-sha256 .deploy-admin-console-sha256 .deploy-receipt.json; do
   [[ -f "$DEPLOY_ROOT/$stamp" ]] && cp "$DEPLOY_ROOT/$stamp" "$BACKUP/$stamp"
 done
 log "已备份至 $BACKUP"

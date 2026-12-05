@@ -217,6 +217,9 @@ jobs:
         run: >-
           uv run --no-sync pytest -q
           tests/test_application/test_independent_autonomy_certification.py
+          tests/test_packaged_build_identity.py
+          tests/release_gate/test_release_identity_transaction.py
+          tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
           tests/test_scripts/test_autonomy_operating_gate.py
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
