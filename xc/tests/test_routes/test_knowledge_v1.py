@@ -1,20 +1,23 @@
-"""Knowledge routes with real RAG imports and test-scoped service mocks."""
+"""Compatibility receipts and governed reads through the mounted knowledge API."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.application.dataset_rag import repository
+from app.application.dataset_rag_app_service import DatasetRagApplicationService
+from app.fastapi_routes import knowledge_v1
 from app.fastapi_routes.knowledge_v1 import (
     IngestRequest,
     QueryRequest,
-    _KnowledgeIndex,
     health,
-    ingest,
-    query,
     status,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 class TestIngestRequest:
@@ -49,61 +52,95 @@ class TestQueryRequest:
         assert req.include_citations is False
 
 
-class TestKnowledgeIndex:
-    def test_init(self):
-        idx = _KnowledgeIndex()
-        assert idx._chunks == []
-        assert idx._sources == set()
-        assert idx._rebuild_needed is True
-
-    def test_status(self):
-        idx = _KnowledgeIndex()
-        s = idx.status()
-        assert s["sources"] == 0
-        assert s["chunks"] == 0
-
-
-class TestIngestEndpoint:
-    @patch(
-        "app.fastapi_routes.knowledge_v1._mirror_ingest_to_persy",
-        return_value={"success": True, "chunk_count": 3},
+@pytest.fixture
+def knowledge_api(tmp_path, monkeypatch, trusted_actor):
+    actor = trusted_actor(permissions=["dataset.read", "dataset.write"])
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
     )
-    @patch("app.fastapi_routes.knowledge_v1._index")
-    def test_successful_ingest(self, mock_index, _mock_mirror):
-        mock_index.ingest.return_value = 3
-        req = IngestRequest(text="Some text to ingest", source="test")
-        result = ingest(req, request=MagicMock())
-        assert result.success is True
-        assert result.chunk_count == 3
+    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    with TestClient(app, headers=actor.headers) as client:
+        yield client, service, actor
 
-    @patch(
-        "app.fastapi_routes.knowledge_v1._mirror_ingest_to_persy", return_value={"success": False}
+
+def test_legacy_ingest_receipt_reports_persy_outcome(knowledge_api):
+    client, _, _ = knowledge_api
+    route = "/api/knowledge/v1"
+    payload = {"text": "退货审核由采购主管签字。", "source": "采购手册"}
+    first = client.post(route + "/ingest", json=payload).json()
+    assert first["success"] and first["chunk_count"] == 1
+    duplicate = client.post(route + "/ingest", json={**payload, "source": "手册副本"}).json()
+    assert duplicate["success"] and duplicate["chunk_count"] == 0
+    assert duplicate["source"] == "手册副本" and "复用" in duplicate["message"]
+    documents = client.get(route + "/datasets/persy-knowledge/status").json()["documents"]
+    assert [doc["source"] for doc in documents] == ["采购手册"]
+    for endpoint in ("/status", "/health"):
+        status = client.get(route + endpoint).json()
+        assert status["indexed_sources"] == status["dataset_document_count"] == 1
+        assert status["indexed_chunks"] == status["dataset_chunk_count"] == 1
+
+
+def test_failed_publication_leaves_no_searchable_chunk(knowledge_api, monkeypatch):
+    client, _, _ = knowledge_api
+    route = "/api/knowledge/v1"
+    payload = {"text": "warranty return policy", "source": "handbook"}
+
+    def unavailable(*args, **kwargs):
+        raise OSError("private-storage-path")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(repository, "write_dataset_snapshot", unavailable)
+        rejected = client.post(route + "/ingest", json=payload)
+        assert rejected.status_code == 503
+        assert rejected.json()["success"] is False
+        assert rejected.json()["chunk_count"] == 0
+        assert "private-storage-path" not in rejected.text
+    assert client.get(route + "/status").json()["indexed_chunks"] == 0
+    assert client.post(route + "/query", json={"query": "warranty"}).json()["chunks"] == []
+    assert client.post(route + "/ingest", json=payload).json()["chunk_count"] == 1
+
+
+def test_legacy_query_observes_governed_acl_and_deletion(knowledge_api):
+    client, service, actor = knowledge_api
+    access = knowledge_v1._dataset_access_context_from_request(actor.request)
+    dataset = "persy-knowledge"
+    result = service.ingest_document(
+        dataset_id=dataset, source="repairs", text="warranty return policy", access_context=access
     )
-    @patch("app.fastapi_routes.knowledge_v1._index")
-    def test_ingest_error(self, mock_index, _mock_mirror):
-        mock_index.ingest.side_effect = ValueError("bad input")
-        req = IngestRequest(text="Some text", source="test")
-        result = ingest(req, request=MagicMock())
-        assert result.success is False
-        assert result.chunk_count == 0
+    document = result["document"]["document_id"]
+
+    def hits():
+        return client.post("/api/knowledge/v1/query", json={"query": "warranty"}).json()["chunks"]
+
+    assert [row["source"] for row in hits()] == ["repairs"]
+    assert service.update_document_acl(
+        dataset, document, acl={"deny_actors": [str(actor.user_id)]}, access_context=access
+    )["success"]
+    assert hits() == []
+    assert client.get("/api/knowledge/v1/status").json()["indexed_sources"] == 0
+    assert service.update_document_acl(dataset, document, acl={}, access_context=access)["success"]
+    assert hits()
+    assert service.delete_document(dataset, document, access_context=access)["success"]
+    assert hits() == []
 
 
-class TestQueryEndpoint:
-    @patch("app.fastapi_routes.knowledge_v1._index")
-    @patch("app.fastapi_routes.knowledge_v1.is_rag_enabled", return_value=True)
-    def test_successful_query(self, mock_rag, mock_index):
-        mock_chunk = MagicMock()
-        mock_chunk.chunk_index = 0
-        mock_chunk.text = "result"
-        mock_chunk.score = 0.9
-        mock_chunk.source = "test"
-        mock_index.query.return_value = [mock_chunk]
-
-        req = QueryRequest(query="test query")
-        result = query(req, request=MagicMock())
-        assert result.success is True
-        assert len(result.chunks) == 1
-        assert result.rag_enabled is True
+def test_export_scope_is_checked_by_the_governed_service(knowledge_api, trusted_actor):
+    client, service, actor = knowledge_api
+    route = "/api/knowledge/v1/datasets/persy-knowledge/export"
+    for tenant in (str(actor.tenant_id), "23"):
+        assert service.ingest_document(
+            dataset_id="persy-knowledge", tenant_id=tenant, text="return policy", source=tenant
+        )["success"]
+    assert client.get(route, params={"tenant_id": "23"}).json()["success"] is False
+    admin = trusted_actor(tenant_id=None, role="admin", tier="admin")
+    permitted = client.get(route, params={"tenant_id": "23"}, headers=admin.headers).json()
+    assert permitted["tenant_id"] == "23"
+    assert [row["source"] for row in permitted["documents"]] == ["23"]
+    assert client.get(route, params={"tenant_id": "---"}, headers=admin.headers).status_code == 422
 
 
 class TestStatusEndpoint:

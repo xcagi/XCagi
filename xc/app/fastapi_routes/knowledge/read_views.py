@@ -6,8 +6,9 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, cast
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
+from app.application.dataset_rag.models import _clean_key
 from app.application.dataset_rag_app_service import (
     DatasetRagApplicationService,
     read_dataset_rebuild_job,
@@ -117,13 +118,17 @@ class DatasetViews:
             ),
         )
 
-    def export_dataset(self, dataset_id: str, request: Request) -> dict[str, Any]:
+    def export_dataset(
+        self, dataset_id: str, request: Request, *, tenant_id: str = ""
+    ) -> dict[str, Any]:
         access = self._access(request)
+        if tenant_id and not _clean_key(tenant_id, default=""):
+            raise HTTPException(422, "请选择有效的导出租户")
         return cast(
             "dict[str, Any]",
             self._service().export_dataset(
                 dataset_id,
-                tenant_id=self._tenant_scope(access),
+                tenant_id=tenant_id or self._tenant_scope(access),
                 access_context=access,
             ),
         )
@@ -366,7 +371,6 @@ class DatasetViews:
         self,
         request: Request | None = None,
         *,
-        legacy: dict[str, int],
         embedder_available: Callable[[], bool],
         rag_enabled: Callable[[], bool],
     ) -> dict[str, Any]:
@@ -376,12 +380,15 @@ class DatasetViews:
         recommended = self._dataset_id
         try:
             access = self._access(request) if request is not None else None
-            overview = self._service().status(access_context=access)
-            datasets = overview.get("datasets") if isinstance(overview, dict) else {}
-            if isinstance(datasets, dict):
+            overview = self._service().status(access_context=access, include_documents=False)
+            # Public health remains available without dataset permission and exposes zero counts.
+            if overview.get("error_code") != "dataset_permission_denied":
+                datasets = overview.get("datasets")
+                if overview.get("success") is not True or not isinstance(datasets, dict):
+                    raise ValueError("dataset overview unavailable")
                 dataset_count = len(datasets)
-                dataset_docs = int(overview.get("document_count") or 0)
-                dataset_chunks = int(overview.get("chunk_count") or 0)
+                dataset_docs = int(overview["document_count"])
+                dataset_chunks = int(overview["chunk_count"])
                 nonempty = [
                     (key, int((val or {}).get("document_count") or 0))
                     for key, val in datasets.items()
@@ -392,16 +399,19 @@ class DatasetViews:
                 if persy_docs <= 0 and nonempty and (nonempty[0][1] > 0):
                     recommended = nonempty[0][0]
         except RECOVERABLE_ERRORS as exc:
-            self._logger.debug("dataset overview for health failed: %s", exc)
+            if request is None:
+                raise
+            self._logger.warning("dataset overview for health failed: %s", exc)
+            raise HTTPException(503, "无法读取知识库状态") from exc
         embedder_ok = embedder_available()
         return {
             "rag_enabled": rag_enabled(),
             "embedder_available": embedder_ok,
             "semantic_embedding_available": embedder_ok,
-            "indexed_sources": int(legacy.get("sources") or 0) + dataset_docs,
-            "indexed_chunks": int(legacy.get("chunks") or 0) + dataset_chunks,
-            "legacy_indexed_sources": int(legacy.get("sources") or 0),
-            "legacy_indexed_chunks": int(legacy.get("chunks") or 0),
+            "indexed_sources": dataset_docs,
+            "indexed_chunks": dataset_chunks,
+            "legacy_indexed_sources": 0,
+            "legacy_indexed_chunks": 0,
             "dataset_count": dataset_count,
             "dataset_document_count": dataset_docs,
             "dataset_chunk_count": dataset_chunks,

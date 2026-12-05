@@ -182,6 +182,12 @@ jobs:
           tests/test_services/test_conversation_intent.py
           tests/test_application/test_planner_compat_offline_boundary.py
           tests/test_application/test_knowledge_query_gaps.py
+          tests/test_routes/test_knowledge_v1.py
+          tests/test_routes/test_knowledge_persistence_processes.py
+          tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
+          tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
+          tests/test_application/test_dataset_rag_cov.py::TestPersistenceRoundTrip
+          tests/test_application/test_knowledge_export_import.py
           tests/test_application/test_knowledge_feedback.py
           tests/test_application/test_knowledge_api_keys.py
           tests/test_ai_engines/test_intent_engines_unit.py::test_history_dependent_intents_do_not_share_the_public_message_cache

@@ -92,7 +92,7 @@ from app.application.dataset_rag.models import _rebuild_job_from_dict as _rebuil
 from app.application.dataset_rag.models import _source_synced_at as _source_synced_at
 from app.application.dataset_rag.models import _stable_document_id as _stable_document_id
 from app.application.dataset_rag.models import _utc_now_iso as _utc_now_iso
-from app.application.dataset_rag.qa_pairs import normalize_qa_pairs, scoped_qa_pairs
+from app.application.dataset_rag.qa_pairs import scoped_qa_pairs
 from app.application.dataset_rag.query_gaps import DatasetQueryGapStore
 from app.application.dataset_rag.rebuild_coordinator import (
     REBUILD_TERMINAL_STATUSES as REBUILD_TERMINAL_STATUSES,
@@ -1229,46 +1229,65 @@ class DatasetRagApplicationService:
                     "message": "dataset not found",
                     "error_code": "dataset_not_found",
                 }
+            restricted = {
+                (chunk.metadata or {}).get("document_id")
+                for chunk in state.chunks
+                if not document_visible_to(chunk.metadata, context)
+            }
             documents = [
-                doc
+                doc.to_dict()
                 for doc in state.documents.values()
                 if (not tenant_key or doc.tenant_id == tenant_key)
                 and document_visible_to(doc.metadata, context)
             ]
-            visible_ids = {doc.document_id for doc in documents}
+            visible_ids = {row["document_id"] for row in documents}
+            if restricted.intersection(visible_ids):
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "error_code": "dataset_export_partial_document",
+                    "message": "some chunks of an otherwise visible document are restricted",
+                }
+            for row in documents:
+                row["metadata"] = {
+                    k: v for k, v in row["metadata"].items() if not k.startswith("_")
+                }
             chunks = []
             for chunk in state.chunks:
-                metadata = dict(chunk.metadata or {})
-                document_id = str(metadata.get("document_id") or "")
-                if document_id:
-                    if document_id not in visible_ids:
-                        continue
-                elif tenant_key and str(metadata.get("tenant_id") or "") != tenant_key:
+                metadata = chunk.metadata or {}
+                key = metadata.get("document_id")
+                if key in state.documents:
+                    if key in visible_ids:
+                        chunks.append(_chunk_to_dict(chunk, public=True))
                     continue
-                chunks.append(
-                    {
-                        "text": chunk.text,
-                        "score": chunk.score,
-                        "source": chunk.source,
-                        "chunk_index": chunk.chunk_index,
-                        "char_start": chunk.char_start,
-                        "char_end": chunk.char_end,
-                        "metadata": {
-                            key: value for key, value in metadata.items() if not key.startswith("_")
-                        },
-                        "source_url": chunk.source_url,
-                        "page": chunk.page,
+                owner = metadata.get("tenant_id")
+                if (tenant_key and tenant_key != owner) or not document_visible_to(
+                    metadata, context
+                ):
+                    continue
+                if not isinstance(owner, str) or not owner.strip():
+                    return {
+                        "success": False,
+                        "dataset_id": dataset_key,
+                        "error_code": "dataset_export_unbound_chunks",
+                        "message": "standalone chunk has no verifiable tenant",
                     }
-                )
+                # Some early worksheet snapshots have only chunk rows, with a
+                # source document reference but no document record.
+                chunks.append({**_chunk_to_dict(chunk, public=True), "standalone": True})
             synonyms = normalize_synonyms((state.index or {}).get("synonyms"))
-            qa_pairs = scoped_qa_pairs(state.index, tenant_key)
+            qa_pairs = (
+                scoped_qa_pairs(state.index, tenant_key)
+                if tenant_key
+                else deepcopy(state.index.get("qa_pairs", []))
+            )
         return {
             "success": True,
             "version": 1,
             "dataset_id": dataset_key,
             "exported_at": _utc_now_iso(),
             "tenant_id": tenant_key,
-            "documents": [doc.to_dict() for doc in documents],
+            "documents": documents,
             "chunks": chunks,
             "synonyms": synonyms,
             "qa_pairs": qa_pairs,
@@ -1285,7 +1304,11 @@ class DatasetRagApplicationService:
         overwrite: bool = False,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Restore an exported snapshot into a dataset, forcing actor tenant."""
+        """Restore visible v1 records into the actor's tenant under one store lock.
+
+        Other tenants, ACL-hidden documents, and the rebuild queue retain their
+        original ownership. Shared synonyms must match for a partitioned restore.
+        """
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
         denied = _ensure_dataset_permission(
@@ -1293,21 +1316,6 @@ class DatasetRagApplicationService:
         )
         if denied is not None:
             return denied
-        data = payload if isinstance(payload, dict) else {}
-        documents_payload = data.get("documents")
-        chunks_payload = data.get("chunks")
-        if not isinstance(documents_payload, list) or not isinstance(chunks_payload, list):
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "message": "payload must contain documents and chunks lists",
-            }
-        if len(documents_payload) > 5000 or len(chunks_payload) > 50000:
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "message": "export is too large (max 5000 documents / 50000 chunks)",
-            }
         actor_tenant = _clean_key(str(getattr(context, "tenant_id", "") or ""), default="")
         if not actor_tenant and context is not None and not context.is_admin:
             return {
@@ -1316,66 +1324,93 @@ class DatasetRagApplicationService:
                 "message": "actor tenant context is required",
                 "error_code": "dataset_permission_denied",
             }
-        try:
-            synonyms = normalize_synonyms(data.get("synonyms"))
-        except ValueError as exc:
-            return {"success": False, "dataset_id": dataset_key, "message": str(exc)}
-        try:
-            qa_pairs = normalize_qa_pairs(data.get("qa_pairs"))
-        except ValueError as exc:
-            return {"success": False, "dataset_id": dataset_key, "message": str(exc)}
-        documents: dict[str, DatasetDocument] = {}
-        for row in documents_payload:
-            if not isinstance(row, dict):
-                continue
-            document = _document_from_dict(row)
-            if not document.document_id:
-                continue
-            document.tenant_id = actor_tenant
-            document.metadata = {
-                key: value
-                for key, value in dict(document.metadata or {}).items()
-                if not key.startswith("_")
+        from app.application.dataset_rag.document_acl import document_visible_to
+        from app.application.dataset_rag.portable_backup import parse_portable_backup
+        from app.application.dataset_rag.qa_pairs import MAX_QA_PAIRS
+
+        def invalid(message: str) -> dict[str, Any]:
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "error_code": "dataset_import_invalid",
+                "message": message,
             }
-            if actor_tenant:
-                document.metadata["tenant_id"] = actor_tenant
-            documents[document.document_id] = document
-        chunks = []
-        for row in chunks_payload:
-            if not isinstance(row, dict):
-                continue
-            document_id = str((row.get("metadata") or {}).get("document_id") or "")
-            if document_id and document_id not in documents:
-                continue
-            chunk = _dict_to_retrieved_chunk(row)
-            chunk.metadata = {
-                key: value
-                for key, value in dict(chunk.metadata or {}).items()
-                if not key.startswith("_")
-            }
-            if actor_tenant:
-                chunk.metadata["tenant_id"] = actor_tenant
-            chunks.append(chunk)
+
+        try:
+            backup = parse_portable_backup(
+                payload, dataset_key=dataset_key, actor_tenant=actor_tenant
+            )
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+            return invalid(str(exc))
+
         with self._repository.lock:
             existing = self._repository.datasets.get(dataset_key)
-            if existing is not None and existing.documents and not overwrite:
+            state = deepcopy(existing) if existing is not None else _DatasetState(dataset_key)
+            protected = {
+                key
+                for key, doc in state.documents.items()
+                if doc.tenant_id != backup.actor_tenant
+                or not document_visible_to(doc.metadata, context)
+            }
+            retained_standalone = []
+            own_standalone = False
+            for chunk in state.chunks:
+                metadata = chunk.metadata or {}
+                key = metadata.get("document_id")
+                visible = document_visible_to(metadata, context)
+                if key not in state.documents:
+                    if metadata.get("tenant_id") == backup.actor_tenant and visible:
+                        own_standalone = True
+                    else:
+                        retained_standalone.append(chunk)
+                        if key:
+                            protected.add(key)
+                elif not visible:
+                    protected.add(key)
+            if protected.intersection(backup.documents.keys() | backup.standalone_ids):
                 return {
                     "success": False,
                     "dataset_id": dataset_key,
-                    "message": "dataset already has documents; pass overwrite=true",
-                    "error_code": "dataset_not_empty",
+                    "error_code": "dataset_document_conflict",
+                    "message": "backup document identity unavailable",
                 }
-            index: dict[str, Any] = {}
-            if synonyms:
-                index["synonyms"] = synonyms
-            if qa_pairs:
-                index["qa_pairs"] = [{**pair, "tenant_id": actor_tenant} for pair in qa_pairs]
-            state = _DatasetState(
-                dataset_key,
-                documents=documents,
-                chunks=chunks,
-                index=index,
+            other_qa = [
+                pair
+                for pair in state.index.get("qa_pairs", [])
+                if pair.get("tenant_id") != backup.actor_tenant
+            ]
+            own_data = (
+                own_standalone
+                or (set(state.documents) - protected)
+                or scoped_qa_pairs(state.index, backup.actor_tenant)
             )
+            if own_data and not overwrite:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "error_code": "dataset_not_empty",
+                    "message": "dataset already has records; pass overwrite=true",
+                }
+            if len(other_qa) + len(backup.qa_pairs) > MAX_QA_PAIRS:
+                return invalid("restored QA exceeds dataset limit")
+            if (
+                protected or retained_standalone or other_qa
+            ) and backup.synonyms != normalize_synonyms(state.index.get("synonyms")):
+                return invalid("restore would replace shared dataset synonyms")
+            state.documents = {key: doc for key, doc in state.documents.items() if key in protected}
+            state.chunks = [
+                chunk
+                for chunk in state.chunks
+                if (chunk.metadata or {}).get("document_id") in state.documents
+            ]
+            state.documents.update(backup.documents)
+            state.chunks.extend(retained_standalone)
+            state.chunks.extend(backup.chunks)
+            state.index["synonyms"] = backup.synonyms
+            state.index["qa_pairs"] = [
+                *other_qa,
+                *({**pair, "tenant_id": backup.actor_tenant} for pair in backup.qa_pairs),
+            ]
             self._prepare_loaded_state(state)
             state.index.pop("_persist_after_load", None)
             self._repository.datasets[dataset_key] = state
@@ -1383,10 +1418,10 @@ class DatasetRagApplicationService:
         return {
             "success": True,
             "dataset_id": dataset_key,
-            "document_count": len(documents),
-            "chunk_count": len(chunks),
-            "synonym_count": len(synonyms),
-            "qa_pair_count": len(qa_pairs),
+            "document_count": len(backup.documents),
+            "chunk_count": len(backup.chunks),
+            "synonym_count": len(backup.synonyms),
+            "qa_pair_count": len(backup.qa_pairs),
         }
 
     def create_api_key(

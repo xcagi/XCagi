@@ -9,10 +9,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
 
+from app.application.dataset_rag_app_service import DatasetRagApplicationService
 from app.application.order_webhook_registry import list_webhooks
-from app.fastapi_routes.knowledge_v1 import _KnowledgeIndex
+from app.fastapi_routes import knowledge_v1
 from app.infrastructure.auth import business_scope_gate
 from app.services import reconciliation_scheduler
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def test_reconciliation_state_stays_in_user_data(monkeypatch, tmp_path: Path) -> None:
@@ -30,19 +32,33 @@ def test_reconciliation_state_stays_in_user_data(monkeypatch, tmp_path: Path) ->
     assert state.is_file() and "XCAGI.app" not in str(state)
 
 
-def test_legacy_knowledge_index_does_not_cross_tenants() -> None:
-    index = _KnowledgeIndex()
-
-    def piece(text):
-        return [SimpleNamespace(text=text, char_start=0, char_end=len(text), strategy="f")]
-
-    index._chunker.split_by_fixed = lambda text, **_k: piece(text)
-    index._chunker.split_by_semantic = piece
-    index._retriever.retrieve = lambda _q: list(index._chunks)
-    index.ingest("only-tenant-a", "a", "fixed", 100, 0, tenant_id="1")
-    index.ingest("only-tenant-b", "b", "fixed", 100, 0, tenant_id="2")
-    seen = " ".join(c.text for c in index.query("only", 5, tenant_id="1"))
-    assert "only-tenant-a" in seen and "only-tenant-b" not in seen
+def test_legacy_knowledge_queries_only_the_signed_in_tenant(monkeypatch, tmp_path, trusted_actor):
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    monkeypatch.setattr(knowledge_v1, "_dataset_service", lambda: service)
+    actors = [
+        trusted_actor(tenant_id=i, permissions=["dataset.read", "dataset.write"]) for i in (1, 2)
+    ]
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    with TestClient(app) as client:
+        for actor in actors:
+            receipt = client.post(
+                "/api/knowledge/v1/ingest",
+                headers=actor.headers,
+                json={"text": "shared handbook", "source": str(actor.tenant_id)},
+            )
+            assert receipt.json()["success"]
+        for actor in actors:
+            result = client.post(
+                "/api/knowledge/v1/query", headers=actor.headers, json={"query": "handbook"}
+            ).json()
+            assert [row["source"] for row in result["chunks"]] == [str(actor.tenant_id)]
+            counts = client.get("/api/knowledge/v1/status", headers=actor.headers).json()
+            assert counts["indexed_sources"] == counts["indexed_chunks"] == 1
 
 
 def test_order_webhooks_are_listed_for_one_tenant(monkeypatch, tmp_path: Path) -> None:
