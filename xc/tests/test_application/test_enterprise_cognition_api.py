@@ -15,6 +15,8 @@ from app.db.models.permission import Role
 from app.fastapi_routes.domains.agent.task_routes import router
 from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
+from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
 @pytest.fixture
@@ -584,3 +586,149 @@ def test_erp_reference_token_rejects_identical_content_with_wrong_identity(chang
     assert different["status"] == "superseded"
     assert different["reason_code"] == "fact_reference_scope_or_entity_mismatch"
     assert different["memory_reuse_allowed"] is False
+
+
+def test_invoice_signal_binds_strategy_and_rechecks_before_original_task(
+    enterprise_http, dynamic_chat_runtime, runtime_entry, monkeypatch, tmp_path
+):
+    import json
+
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.enterprise_cognition.execution import validate_goal_action
+    from app.domain.enterprise_cognition.goals import GoalBindingError
+
+    actor, client, order_id, _, _ = enterprise_http
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        row = db.get(SalesOrder, int(order_id))
+        row.invoice_status, row.payment_state, row.paid_amount = "invoiced", "partial", 25
+
+    def call(action, **params):
+        return client.post(
+            "/api/enterprise/cognition",
+            json={"action": action, "params": params},
+            headers=actor.headers,
+        )
+
+    signals = call("perceive").json()["data"]["operating_goal_signals"]
+    (signal,) = signals
+    assert Decimal(signal["outstanding_amount"]) == 75 and signal["unit"] == "CNY"
+    assert not signal["execution_authorized"]
+    plan = {
+        "quarter": "2026-Q4",
+        "features": [{"title": "核对已开票订单收款", "success_metric": "实收凭证可回查"}],
+    }
+    plan_file = tmp_path / "plan.jsonl"
+    plan_file.write_text(json.dumps(plan))
+    monkeypatch.setenv("XCAGI_STRATEGIC_PLAN_LOG", str(plan_file))
+    goal = {
+        **signal["goal"],
+        "strategic_plan_sha256": canonical_hash(plan),
+        "strategic_feature_index": 0,
+    }
+    assert call("bind_goal", **{**goal, "target": "999"}).status_code == 409
+    bound = call("bind_goal", **goal).json()["data"]
+    assert bound["source"]["kind"] == "strategic_plan"
+    assert bound["source"]["operating_signal"]["signal_id"] == signal["signal_id"]
+    assert call("bind_goal", **goal).json()["data"] == bound
+    (gap,) = call("query", entity_id=order_id).json()["data"]["operating_gap_candidates"]
+    request = {**gap["plan_request"], "ai_cost_budget_units": 7}
+    assert call("plan", **{**request, "request_id": "unbound"}).status_code == 409
+    assert call("plan", **{**request, "ai_cost_budget_units": True}).status_code == 422
+    assert call("plan", **{**request, "request_id": "erp-gap:" + "0" * 64}).status_code == 409
+    assert call("plan", **{**request, "prior_outcome_run_id": "missing"}).status_code == 409
+    result = call("plan", **request)
+    assert result.status_code == 200, result.text
+    run = dynamic_chat_runtime.repository.get(result.json()["data"]["run_id"])
+    assert run.status == "queued" and run.metadata["ai_cost_budget_units"] == 7
+    context = run.metadata["runtime_context"]
+    assert context["enterprise_cognition"]["operating_gap"]["candidate_id"] == request["request_id"]
+    with pytest.raises(GoalBindingError, match="read_only"):
+        validate_goal_action(
+            context, "sales", "payment", {"order_id": int(order_id)}, read_only=False
+        )
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.get(SalesOrder, int(order_id)).paid_amount = 50
+    (new_signal,) = call("perceive").json()["data"]["operating_goal_signals"]
+    assert new_signal["signal_id"] != signal["signal_id"]
+    assert new_signal["goal"]["goal_id"] == bound["goal_id"]
+    revised = {**goal, **new_signal["goal"]}
+    assert call("bind_goal", **revised).json()["data"] == bound
+    (new_gap,) = call("query", entity_id=order_id).json()["data"]["operating_gap_candidates"]
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        row = db.get(SalesOrder, int(order_id))
+        row.paid_amount, row.payment_state = 100, "paid"
+    assert call("plan", **new_gap["plan_request"]).status_code == 409
+    assert call("perceive").json()["data"]["operating_goal_signals"] == []
+    assert call("bind_goal", **goal).json()["data"] == bound
+    assert call("plan", **request).json()["data"]["run_id"] == run.run_id
+    assert call("plan", **{**request, "ai_cost_budget_units": 8}).status_code == 409
+
+
+def test_committed_order_signal_requires_certified_owner_and_reads_authority(
+    enterprise_http, tmp_path, monkeypatch
+):
+    import time
+
+    from app.application.enterprise_cognition.projection import consume_entity_event
+    from app.application.proactive.service import ProactiveService
+    from app.db.models.tenant import Tenant
+    from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
+
+    actor, _, order_id, _, _ = enterprise_http
+    with actor.factory.begin() as db:
+        db.add(
+            Tenant(
+                id=actor.tenant_id,
+                code="signal-tenant",
+                name="Signal tenant",
+                owner_user_id=actor.user_id,
+            )
+        )
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.get(SalesOrder, int(order_id)).invoice_status = "invoiced"
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "app.application.tenant_workspace_prefs.get_workspace_prefs",
+        lambda *a, **kw: {"enterprise_intelligence_level": 5},
+    )
+    events = []
+    monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
+    outbox = ProactiveService(tenant_id=str(actor.tenant_id))
+
+    def changed(event_id):
+        with tenant_scope(actor.tenant_id):
+            return consume_entity_event(
+                NeuroEvent(
+                    "enterprise.entity_changed",
+                    {
+                        "tenant_id": actor.tenant_id,
+                        "mod_id": "",
+                        "entity_type": "order",
+                        "entity_id": order_id,
+                        "source_table": "sales_orders",
+                        "state": {"paid_amount": 100},
+                    },
+                    metadata=EventMetadata(event_id=event_id, timestamp=time.time()),
+                    preserve_queue_identity=True,
+                )
+            )
+
+    assert changed("uncertified")
+    assert outbox.recent(user_id=actor.user_id) == []
+    gates = []
+    monkeypatch.setattr(
+        "app.application.tenant_workspace_prefs.enforce_autonomy_for_actor",
+        lambda owner, *, required_level: gates.append((owner, required_level)),
+    )
+    assert changed("eligible") and not changed("eligible")
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.get(SalesOrder, int(order_id)).remark = "核对订单收款的无关备注"
+    assert changed("same-balance")
+    assert gates == [(actor.user_id, 5), (actor.user_id, 5)]
+    assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
+    assert events[0].kind == "enterprise.invoice_collection_review"
+    assert outbox.recent(user_id=actor.user_id + 1) == []
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.query(Role).filter_by(name="enterprise-reader").one().permissions = []
+    assert changed("revoked")
+    assert len(events) == 1

@@ -2,6 +2,7 @@ import { nextTick } from 'vue'
 import type { Ref } from 'vue'
 import { imWebSocketUrl, markImRead, type ImConversationSummary, type ImMessage } from '@/api/im'
 import { captureMessageScroll } from '@/composables/messenger/useChatSession'
+import { showAppNotification } from '@/composables/useAppToast'
 
 /** ImMessengerView 实时通道依赖（与拆分前闭包引用一一对应） */
 export interface ImRealtimeDeps {
@@ -73,8 +74,18 @@ export function useImRealtime(deps: ImRealtimeDeps) {
     user_id?: number
     last_message_id?: number
     message?: ImMessage
+    title?: string
+    detail?: string
+    user_ids?: number[]
   }): void {
     if (payload.type === 'pong') return
+    if (payload.type === 'proactive') {
+      const uid = localUserId.value
+      if (uid !== null && Array.isArray(payload.user_ids) && payload.user_ids.includes(uid)) {
+        showAppNotification(String(payload.title || ''), String(payload.detail || ''))
+      }
+      return
+    }
     if ((payload.type === 'im.message' || payload.type === 'message') && payload.message) {
       const cid = payload.conversation_id ?? payload.message.conversation_id
       applyIncomingMessage(payload.message, cid)

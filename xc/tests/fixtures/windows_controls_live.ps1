@@ -4,13 +4,22 @@ Add-Type -AssemblyName PresentationFramework
 function New-TestWindow($title) {
     $w = New-Object System.Windows.Window
     $w.Title = $title
-    $w.Width = 480
-    $w.Height = 240
-    $w.Left = 40
-    $w.Top = 40
+    # Cover the runner's full primary screen so the tray clock and system
+    # notifications behind the fixture cannot invalidate its screenshot.
+    $w.WindowStyle = 'None'
+    $w.ResizeMode = 'NoResize'
+    $w.Width = [System.Windows.SystemParameters]::PrimaryScreenWidth
+    $w.Height = [System.Windows.SystemParameters]::PrimaryScreenHeight
+    $w.Left = 0
+    $w.Top = 0
     $w.WindowStartupLocation = 'Manual'
     $w.Topmost = $true
     $w.Content = New-Object System.Windows.Controls.Canvas
+    $heading = New-Object System.Windows.Controls.TextBlock
+    $heading.Text = $title
+    [System.Windows.Controls.Canvas]::SetLeft($heading, 20)
+    [System.Windows.Controls.Canvas]::SetTop($heading, 15)
+    [void]$w.Content.Children.Add($heading)
     return $w
 }
 function Add-TestButton($form, $id, $left, $effect) {

@@ -68,8 +68,9 @@ def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
 
 def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Manual verification must never consume an upcoming automatic slot."""
-    due = job.next_run_at or _initial_daily_run(now, job.hour, job.minute)
-    return due - timedelta(days=1) if due > now else due
+    today = _initial_daily_run(now, job.hour, job.minute)
+    latest = today if today <= now else today - timedelta(days=1)
+    return min(job.next_run_at, latest) if job.next_run_at is not None else latest
 
 
 def _is_non_retryable_configuration_error(error: str) -> bool:
@@ -108,7 +109,6 @@ class EmployeeCronJob:
     max_retries: int = 0
     retry_count: int = 0
     next_retry_at: datetime | None = None
-    admission_retry_at: datetime | None = None
     pending_execution: dict[str, str] = field(default_factory=dict)
     # 来源标记（env / manifest）
     source: str = "env"
@@ -154,9 +154,11 @@ class EmployeeCronJob:
             "success_count": self.success_count,
             "failure_count": self.failure_count,
             "max_retries": self.max_retries,
+            "execution_retry_policy": "canonical_agent_run_only",
+            "admission_recheck_policy": "bounded_backoff",
             "retry_count": self.retry_count,
             "next_retry_at": next_retry,
-            "admission_retry_at": self.admission_retry_at.isoformat() if self.admission_retry_at else None,
+            "admission_retry_at": next_retry,
             "pending_execution": dict(self.pending_execution),
             "source": self.source,
             "depends_on": list(self.depends_on),
@@ -203,22 +205,14 @@ from app.application.employee_runtime.scheduler_execution import (
 def refresh_employee_scheduler_jobs() -> dict[str, Any]:
     """Rebuild local employee cron jobs from env flags + manifest discovery."""
     with _lock:
-        old = dict(_jobs)
+        # Discover into a temporary mapping. A failed scan must not clear live jobs.
+        discovered = _discover_jobs()
+        for job_id, job in discovered.items():
+            previous = _jobs.get(job_id)
+            if previous:
+                _inherit_job_state(job, previous)
         _jobs.clear()
-        # daily-orchestrator 始终第一个（向后兼容 jobs[0]）
-        for job_id, job in _configured_jobs().items():
-            previous = old.get(job_id)
-            if previous:
-                _inherit_job_state(job, previous)
-            _jobs[job_id] = job
-        # manifest 发现的额外 job
-        for job_id, job in _discover_manifest_jobs().items():
-            if job_id in _jobs:
-                continue
-            previous = old.get(job_id)
-            if previous:
-                _inherit_job_state(job, previous)
-            _jobs[job_id] = job
+        _jobs.update(discovered)
     return get_employee_scheduler_status()
 
 
@@ -228,16 +222,33 @@ def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
         job.hour, job.minute, job.timezone
     ) == (previous.hour, previous.minute, previous.timezone):
         job.next_run_at = previous.next_run_at or job.next_run_at
-        job.admission_retry_at = previous.admission_retry_at
+        job.next_retry_at = previous.next_retry_at
+        job.retry_count = previous.retry_count
+
+
+def _discover_jobs() -> dict[str, EmployeeCronJob]:
+    jobs = dict(_configured_jobs())
+    for job_id, job in _discover_manifest_jobs().items():
+        jobs.setdefault(job_id, job)
+    return jobs
 
 
 def _ensure_jobs_locked() -> None:
     if not _jobs:
-        for job_id, job in _configured_jobs().items():
-            _jobs[job_id] = job
-        for job_id, job in _discover_manifest_jobs().items():
-            if job_id not in _jobs:
-                _jobs[job_id] = job
+        _jobs.update(_discover_jobs())
+
+
+def _restore_today_due_slot(job: EmployeeCronJob, now: datetime) -> None:
+    """Recover today's elapsed slot on process startup, not historical backfill.
+
+    Canonical SQL admission only dispatches already registered owners and fences
+    old, pending and already admitted occurrences. Never invent an owner.
+    """
+    if not job.enabled or job.next_run_at is None:
+        return
+    today = now.replace(hour=job.hour, minute=job.minute, second=0, microsecond=0)
+    if today <= now < job.next_run_at and job.next_run_at.date() > today.date():
+        job.next_run_at = today
 
 
 def get_employee_cron_jobs(
@@ -309,8 +320,10 @@ def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_contex
         return {"success": False, "error_code": "employee_cron_storage_required"}
     try:
         set_registration(job, runtime_context, enabled=enabled, repository=repository)
-    except UnifiedTaskConflictError as exc:
-        return {"success": False, "error_code": "employee_cron_scope_conflict", "message": str(exc)}
+    except UnifiedTaskConflictError:
+        logger.warning("employee cron registration refused job_id=%s", job_id, exc_info=True)
+        return {"success": False, "error_code": "employee_cron_scope_conflict",
+                "message": "当前授权无法变更此定时登记"}
     return {"success": True, "job_id": job_id, "registration_enabled": enabled}
 
 
@@ -319,7 +332,8 @@ def get_employee_scheduler_status() -> dict[str, Any]:
         _ensure_jobs_locked()
         return {
             "enabled": any(job.enabled for job in _jobs.values()),
-            "running": bool(_started and _thread and _thread.is_alive()),
+            "running": bool(_started and _thread and _thread.is_alive() and not _stop_event.is_set()),
+            "stopping": bool(_thread and _thread.is_alive() and _stop_event.is_set()),
             "last_error": _last_error,
             "jobs": [job.to_dict() for job in sorted(_jobs.values(), key=lambda item: item.job_id)],
         }
@@ -331,17 +345,11 @@ def get_employee_scheduler_status() -> dict[str, Any]:
 
 
 def _job_next_due(job: EmployeeCronJob) -> datetime | None:
-    """返回 job 的下一个到期时间（取 next_retry_at 和 next_run_at 的较小值）。"""
+    """Return the retry deadline or original scheduled slot."""
     if job.pending_execution:
         return None
-    if job.admission_retry_at is not None:
-        return job.admission_retry_at
-    candidates: list[datetime] = []
-    if job.next_retry_at is not None:
-        candidates.append(job.next_retry_at)
-    if job.next_run_at is not None:
-        candidates.append(job.next_run_at)
-    return min(candidates) if candidates else None
+    # Retry admission of the frozen slot after backoff, never advance its identity.
+    return job.next_retry_at or job.next_run_at
 
 
 def _seconds_until_next_due() -> float:
@@ -403,11 +411,11 @@ def _scheduler_loop() -> None:
                 run_employee_cron_job(job_id, source="cron")
             except RECOVERABLE_ERRORS as exc:
                 _last_error = f"employee cron admission unavailable: {type(exc).__name__}"
-                logger.warning("employee cron job failed job_id=%s: %s", job_id, exc)
                 with _lock:
                     current = _jobs.get(job_id)
-                    if current is not None:
-                        current.admission_retry_at = datetime.now(UTC) + timedelta(seconds=60)
+                    if current is not None and current.enabled:
+                        current.next_retry_at = datetime.now(UTC) + timedelta(seconds=60)
+                logger.warning("employee cron job failed job_id=%s: %s", job_id, exc)
     logger.info("employee scheduler loop stopped")
 
 
@@ -425,16 +433,18 @@ def start_employee_scheduler() -> dict[str, Any]:
     }
     if flag in {"0", "false", "no", "off"} or (desktop and flag not in {"1", "true", "yes", "on"}):
         logger.info("employee scheduler skipped (desktop or XCAGI_EMPLOYEE_SCHEDULER off)")
-        _started = False
-        return {**get_employee_scheduler_status(), "skipped": True}
+        return {**stop_employee_scheduler(), "skipped": True}
     with _lock:
         _ensure_jobs_locked()
         if _thread and _thread.is_alive():
-            _started = True
+            # A timed-out stop cannot be turned into a successful start.
+            _started = not _stop_event.is_set()
             return get_employee_scheduler_status()
         if not any(job.enabled for job in _jobs.values()):
             _started = False
             return get_employee_scheduler_status()
+        for job in _jobs.values():
+            _restore_today_due_slot(job, datetime.now(ZoneInfo(job.timezone or "UTC")))
         _last_error = ""
         _stop_event.clear()
         _thread = threading.Thread(

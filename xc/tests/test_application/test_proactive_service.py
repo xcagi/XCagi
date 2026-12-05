@@ -192,3 +192,80 @@ def test_partial_in_app_delivery_retries_only_offline_recipient(tmp_path, monkey
     assert resumed["delivered"] == ["in_app_sender"]
     first.send_text.assert_awaited_once()
     second.send_text.assert_awaited_once()
+
+def test_exact_event_id_replay_outside_window_preserves_receipt(tmp_path):
+    clock = {"now": 1000.0}
+    seen = []
+    original = event(event_id="stable-original", user_ids=(7,))
+    service = ProactiveService(tmp_path, tenant_id="a", senders=[seen.append],
+                               clock=lambda: clock["now"])
+    assert service.publish(original)["delivered"] == ["append"]
+    clock["now"] += DEDUPE_WINDOW_SECONDS + 1
+    replay = service.publish(original)
+    assert replay["deduped"] and replay["event_id"] == original.event_id
+    assert len(seen) == 1
+    with pytest.raises(ValueError):
+        service.publish(event(event_id=original.event_id, user_ids=(8,)))
+
+
+def test_sender_reorder_and_legacy_receipt_do_not_repeat_delivery(tmp_path):
+    attempts = []
+
+    def first(message):
+        attempts.append(("first", message.event_id))
+
+    def second(message):
+        attempts.append(("second", message.event_id))
+
+    original = event()
+    service = ProactiveService(tmp_path, tenant_id="a")
+    service.publish(original)
+    with sqlite3.connect(service._root / "outbox.sqlite3") as db:
+        db.execute("INSERT INTO deliveries VALUES (?, ?, ?)",
+                   (original.event_id, "0:first", "delivered"))
+    ProactiveService(tmp_path, tenant_id="a", senders=[second, first]).publish(original)
+    ProactiveService(tmp_path, tenant_id="a", senders=[first, second]).publish(original)
+    assert attempts == [("second", original.event_id)]
+
+
+def test_independent_outbox_consumer_claims_only_targeted_pending_event(tmp_path, monkeypatch):
+    from app.infrastructure.im import ws_hub
+
+    monkeypatch.setattr(ws_hub, "im_ws_hub", ws_hub.ImWsHub())
+    producer = ProactiveService(tmp_path, tenant_id="a", senders=[in_app_sender])
+    original = producer.publish(event(user_ids=(7, 8)))
+    assert original["skipped"] == ["in_app_sender"]
+    host = ProactiveService(tmp_path, tenant_id="a")
+    other = ProactiveService(tmp_path, tenant_id="b")
+    assert host.claim_in_app(9) is None
+    assert other.claim_in_app(7) is None
+    claimed = host.claim_in_app(7)
+    assert claimed["event_id"] == original["event_id"] and claimed["user_ids"] == [7]
+    assert host.claim_in_app(7) is None  # durable inflight fences another process
+    host.finish_in_app(claimed["event_id"], 7, delivered=True)
+    assert host.claim_in_app(7) is None
+    second = host.claim_in_app(8)
+    assert second["user_ids"] == [8]
+    host.finish_in_app(second["event_id"], 8, delivered=True)
+    assert producer.publish(event(user_ids=(7, 8)))["delivered"] == ["in_app_sender"]
+
+
+def test_authenticated_socket_host_drains_producer_outbox(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.fastapi_routes import im_websocket_route as route
+    from app.infrastructure.im import ws_hub
+
+    monkeypatch.setattr(ws_hub, "im_ws_hub", ws_hub.ImWsHub())
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    producer = ProactiveService(tenant_id="a", senders=[in_app_sender])
+    original = producer.publish(event(user_ids=(7,)))
+    socket = AsyncMock()
+    monkeypatch.setattr(route, "_proactive_tenant", lambda ws, uid: "b")
+    asyncio.run(route._drain_proactive(socket, 7))
+    socket.send_json.assert_not_awaited()
+    monkeypatch.setattr(route, "_proactive_tenant", lambda ws, uid: "a")
+    asyncio.run(route._drain_proactive(socket, 7))
+    asyncio.run(route._drain_proactive(socket, 7))
+    socket.send_json.assert_awaited_once()
+    assert socket.send_json.call_args.args[0]["event_id"] == original["event_id"]

@@ -49,17 +49,14 @@ def test_script_help_imports_app_from_fhd_working_directory() -> None:
 
 
 def test_self_heal_workflow_carries_failure_branch_and_serializes_duplicates() -> None:
-    for workflow_path in (
-        FHD_ROOT / ".github" / "workflows" / "ai-self-heal.yml",
-        REPO_ROOT / ".github" / "workflows" / "fhd-ai-self-heal.yml",
-    ):
-        workflow = workflow_path.read_text(encoding="utf-8")
-        assert "concurrency:" in workflow
-        assert "--head-repo" in workflow
-        assert "github.event.workflow_run.head_repository.full_name" in workflow
-        assert "AI_SELF_HEAL_MAX_OPEN_INCIDENTS" in workflow
-        assert "AI_SELF_HEAL_MAX_OPEN_PER_WORKFLOW" in workflow
-        assert "AI_SELF_HEAL_MAX_RECENT_INCIDENTS" in workflow
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "fhd-ai-self-heal.yml"
+    workflow = workflow_path.read_text(encoding="utf-8")
+    assert "concurrency:" in workflow
+    assert "--head-repo" in workflow
+    assert "github.event.workflow_run.head_repository.full_name" in workflow
+    assert "AI_SELF_HEAL_MAX_OPEN_INCIDENTS" in workflow
+    assert "AI_SELF_HEAL_MAX_OPEN_PER_WORKFLOW" in workflow
+    assert "AI_SELF_HEAL_MAX_RECENT_INCIDENTS" in workflow
 
 
 # =====================================================================

@@ -44,6 +44,9 @@ _MODEL_TENANT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _MODEL_CONCURRENCY_IDENTITY: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "xcagi_model_concurrency_identity", default=None
 )
+_EMPLOYEE_PATCH_MODEL_LIMIT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "xcagi_employee_patch_model_limit", default=False
+)
 _SAFE_KEY = re.compile(r"[^A-Za-z0-9_.:@-]")
 _MODEL_GATE_LOCK = threading.Lock()
 _MODEL_INFLIGHT = 0
@@ -86,6 +89,9 @@ def _limit_tenant(context: Mapping[str, Any] | None) -> str | None:
 @contextmanager
 def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
     """Bind the authenticated chat/tool actor across nested model calls."""
+    from app.domain.employee.trigger_binding import event_repair_limits
+
+    patch_limit = event_repair_limits(dict(context or {}))[0]
     bound_identity = _limit_identity(context)
     identity = bound_identity or _MODEL_IDENTITY.get()
     tenant = _limit_tenant(context) or _MODEL_TENANT.get()
@@ -96,6 +102,9 @@ def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
         if local_user not in (None, "")
         else bound_identity
     ) or _MODEL_CONCURRENCY_IDENTITY.get()
+    patch_token = _EMPLOYEE_PATCH_MODEL_LIMIT.set(
+        _EMPLOYEE_PATCH_MODEL_LIMIT.get() or bool(patch_limit)
+    )
     token = _MODEL_IDENTITY.set(identity)
     tenant_token = _MODEL_TENANT.set(tenant)
     concurrency_token = _MODEL_CONCURRENCY_IDENTITY.set(concurrency_identity)
@@ -105,6 +114,7 @@ def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
         _MODEL_CONCURRENCY_IDENTITY.reset(concurrency_token)
         _MODEL_TENANT.reset(tenant_token)
         _MODEL_IDENTITY.reset(token)
+        _EMPLOYEE_PATCH_MODEL_LIMIT.reset(patch_token)
 
 
 def _provider_identity(provider: Any, kwargs: Mapping[str, Any] | None = None) -> str:
@@ -486,7 +496,9 @@ def admit_model_call(
     kwargs: Mapping[str, Any] | None = None,
 ) -> None:
     """Apply per-actor and per-tenant quotas before network I/O."""
-    _ = profile  # One account quota spans planning, chat, memory, and repair calls.
+    if _EMPLOYEE_PATCH_MODEL_LIMIT.get() and (profile != "xiaox" or provider is not None):
+        raise HTTPException(409, "专项修复模型调用必须经过原任务计量入口")
+    # One account quota spans planning, chat, memory, and repair calls.
     try:
         actor_limit = max(1, min(600, int(os.environ.get("XCAGI_MODEL_CALLS_PER_MINUTE", "60"))))
     except ValueError:

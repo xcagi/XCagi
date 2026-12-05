@@ -160,3 +160,22 @@ def test_monitor_read_does_not_require_second_login_but_writes_do(monkeypatch):
     )
     assert response.status_code == 409
     assert transport.request.await_count == 1
+
+
+def test_remote_maintenance_command_has_one_transport_attempt(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.fastapi_routes.admin_control.market_gateway import MarketGateway
+
+    transport = Mock()
+    transport.authorization_header.return_value = "Bearer upstream"
+    transport.request = AsyncMock(return_value={"ok": True})
+    gateway = MarketGateway(
+        errors=Mock(),
+        gate=lambda request: None,
+        proxy=AsyncMock(),
+        maintenance=AsyncMock(),
+        transport=lambda: transport,
+    )
+    asyncio.run(gateway._market_admin_proxy(Mock(), "POST", "/api/ops/self-maintenance/run"))
+    assert transport.request.await_args.kwargs["retries"] == 1

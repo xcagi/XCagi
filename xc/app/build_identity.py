@@ -182,15 +182,19 @@ def build_identity() -> dict[str, str]:
 def verified_autonomy_deployment_binding() -> dict[str, str]:
     """Bind a certificate to the installed deployment, not request/env metadata.
 
-    The deployment operator must provision the exact original successful deployment
-    receipt read-only alongside the existing transactionally committed stamps.
-    Desktop install receipts do not yet expose this binding; do not infer it.
+    The release transaction commits its original receipt alongside the stamps
+    after live health and admin-console verification.
+    Managed desktops use their machine-scoped successful install receipt.
     """
     import hashlib
     import re
 
     root = Path(__file__).resolve().parents[1]
-    if getattr(sys, "frozen", False) or _local_git_sha(root):
+    if getattr(sys, "frozen", False):
+        from app.desktop_deployment_identity import verified_desktop_deployment_binding
+
+        return verified_desktop_deployment_binding(verified_source_sha())
+    if _local_git_sha(root):
         raise ValueError("Independent deployed-artifact identity unavailable")
 
     def read_regular(name: str, limit: int) -> bytes:
@@ -203,6 +207,9 @@ def verified_autonomy_deployment_binding() -> dict[str, str]:
             raise ValueError("Independent deployment identity invalid")
         return raw
 
+    pending = root / ".deploy-identity-pending"
+    if os.path.lexists(pending):
+        raise ValueError("Deployment identity transaction pending")
     source_sha = verified_source_sha()
     if read_regular(".deploy-git-sha", 128).decode("ascii").strip() != source_sha:
         raise ValueError("Independent deployment source differs from installed source")
@@ -210,6 +217,8 @@ def verified_autonomy_deployment_binding() -> dict[str, str]:
     if not re.fullmatch(r"[0-9a-f]{64}", artifact):
         raise ValueError("Independent deployed-artifact digest invalid")
     receipt = read_regular(".deploy-receipt.json", 16_000_000)
+    if os.path.lexists(pending):
+        raise ValueError("Deployment identity transaction pending")
     return {
         "source_sha": source_sha,
         "release_artifact_sha256": artifact,

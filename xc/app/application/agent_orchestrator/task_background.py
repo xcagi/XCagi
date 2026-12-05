@@ -253,7 +253,9 @@ class BackgroundTaskExecutionMixin:
             return None
         step = self._find_waiting_step(run, approved_step_id=approved_step_id)
         if step is None:
-            return cast("AgentRun | None", self._repo.save(run))
+            # No approval was staged; do not write an old snapshot back.
+            return cast("AgentRun | None", run)
+        previous = copy.deepcopy(run)
         from app.application.agent_orchestrator.session_renewal import (
             renew_approval_session,
         )
@@ -271,7 +273,9 @@ class BackgroundTaskExecutionMixin:
             runtime_context=runtime_context,
             approval_claims=approval_claims,
         )
-        return cast("AgentRun | None", self._repo.save(run))
+        if not self._repo.save_if_unchanged(run, previous, require_uncontrolled=True):
+            return None
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def execute_dispatched_run(
         self,
@@ -282,6 +286,7 @@ class BackgroundTaskExecutionMixin:
         run = getattr(self._repo, "get_for_execution", self._repo.get)(run_id)
         if run is None:
             return None
+        previous = copy.deepcopy(run)
         if requires_retry_reconciliation(run):
             from app.application.agent_orchestrator.result_verification import verification_blocked
 
@@ -297,12 +302,14 @@ class BackgroundTaskExecutionMixin:
                     "finished_at": utc_now_iso(),
                 }
                 run.add_event("verification.recovery_parked", run.error)
-                return cast("AgentRun | None", self._repo.save(run))
+                self._repo.save_if_unchanged(run, previous, require_uncontrolled=True)
+                return cast("AgentRun | None", self._repo.get(run_id))
             return cast("AgentRun | None", run)
         if run.status not in {"queued", "running", "retrying"}:
             return cast("AgentRun | None", run)
         if recovered and not self._prepare_expired_execution_recovery(run):
-            return cast("AgentRun | None", self._repo.save(run))
+            self._repo.save_if_unchanged(run, previous, require_uncontrolled=True)
+            return cast("AgentRun | None", self._repo.get(run_id))
         if self._apply_requested_control(run):
             return cast("AgentRun | None", self._repo.get(run_id))
         from app.application.agent_runtime.verification_budget import (
@@ -323,16 +330,40 @@ class BackgroundTaskExecutionMixin:
                 "后台工作线程开始执行任务",
                 {"recovered": bool(recovered)},
             )
-            self._repo.save(run)
+            staged = self._repo.save_if_unchanged(run, previous, require_uncontrolled=True)
+        if not staged:
+            # The original snapshot or a control command won the race. Never
+            # start tools using the losing dispatch or its recovered steps.
+            current = self._repo.get(run_id)
+            if current is not None:
+                self._apply_requested_control(current)
+            return cast("AgentRun | None", self._repo.get(run_id))
+        dispatch_started_at = dispatch["started_at"]
         self._execute_with_durable_lease(
             run,
             runtime_context=dict(run.metadata.get("runtime_context") or {}),
             approved_step_id=approved_step_id,
         )
-        dispatch = dict(run.metadata.get("dispatch") or {})
-        dispatch.update({"state": str(run.status), "finished_at": utc_now_iso()})
-        run.metadata["dispatch"] = dispatch
-        return cast("AgentRun | None", self._repo.save(run))
+        # Execution can yield to a competing control or another owner. Only
+        # settle our own dispatch marker, on the latest persisted receipt.
+        current = self._repo.get(run_id)
+        if current is None:
+            return None
+        dispatch = current.metadata.get("dispatch") or {}
+        if (
+            dispatch.get("started_at") != dispatch_started_at
+            or dispatch.get("state") != "running"
+            or (current.metadata.get("execution") or {}).get("state") == "active"
+        ):
+            return cast("AgentRun", current)
+        previous = copy.deepcopy(current)
+        current.metadata["dispatch"] = {
+            **dispatch,
+            "state": str(current.status),
+            "finished_at": utc_now_iso(),
+        }
+        self._repo.save_if_unchanged(current, previous)
+        return cast("AgentRun | None", self._repo.get(run_id))
 
     def fail_dispatched_run(self, run_id: str, *, open_effects: bool = True) -> AgentRun | None:
         run = self._repo.get(run_id)

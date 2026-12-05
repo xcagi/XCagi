@@ -152,6 +152,17 @@ function environment(root, stage = 'execute') {
     GITHUB_REPOSITORY: 'owner/repo', PARA_GITHUB_STAGE: stage, PARA_GITHUB_REQUEST_ID: identity.request_id,
     PARA_GITHUB_CANDIDATE_DIR: join(root, 'candidate'), PARA_GITHUB_EVIDENCE_DIR: join(root, 'evidence'), MODSTORE_PARA_DISPATCH_TOKEN: 'management' };
 }
+test('standalone CI worker refuses unrelated management tasks before any model starts', async () => {
+  const env = { ...environment(tmpdir()), PARA_ORIGINAL_PR_ONLY: '1' };
+  for (const kind of ['github_opencode_report', 'customer_feedback_repair', 'training_candidate_repair']) {
+    await assert.rejects(runGithubExecutor({ env,
+      fetchStatus: async () => ({ ok: true, json: async () => ({ ...identity, kind }) }),
+      spawnWorker: () => assert.fail('unrelated model execution'),
+      runReport: () => assert.fail('unrelated report generation'),
+    }), /original_ci_repair_required/);
+  }
+});
+
 for (const kind of ['original_pr_repair', 'customer_feedback_repair', 'training_candidate_repair']) {
 test(`${kind} cannot launch a credential-bearing model, including login and OpenCode`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'para-repair-credentials-'));

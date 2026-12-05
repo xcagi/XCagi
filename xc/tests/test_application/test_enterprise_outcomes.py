@@ -508,6 +508,19 @@ def test_metric_comparison_preserves_decimal_money(runtime):
     report = evaluate(runtime)
     assert report["delta"] == "0.20" and report["target_met"] is True
     assert report["business_success"] is None
+    from app.application.enterprise_cognition.outcomes import decision_feedback
+    from app.domain.enterprise_cognition.outcome_evidence import OutcomeEvidenceError
+
+    original = runtime.repo.get(runtime.run.run_id)
+    feedback = decision_feedback(original, goal)
+    assert feedback["metric"] == "paid_amount" and feedback["unit"] == "CNY"
+    assert feedback["delta"] == "0.20" and feedback["observed_value"] == "0.30"
+    assert feedback["observation_id"] == report["observation_id"]
+    assert feedback["profit"]["status"] == "unknown" and not feedback["business_spend_authorized"]
+    with pytest.raises(OutcomeEvidenceError):
+        decision_feedback(original, {**goal, "tenant_id": 13})
+    with pytest.raises(OutcomeEvidenceError):
+        decision_feedback(original, {**goal, "binding_sha256": "0" * 64})
 
 
 def test_personal_observation_does_not_promote_to_shared_enterprise_memory(runtime):

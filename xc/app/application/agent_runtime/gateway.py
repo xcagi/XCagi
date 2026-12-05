@@ -76,6 +76,7 @@ _CONTEXT_COMPARISON = (
     "employee_id",
     "employee_tool_allowlist",
     "_employee_gate_contract",
+    "_employee_event_binding",
     "workspace_root",
 )
 _EMPLOYEE_CONTEXT = frozenset(
@@ -365,6 +366,23 @@ async def run_runtime_task_async(
             if ancestor is None:
                 raise XiaoxBindingError("parent_missing", "员工父任务不存在")
             _same_owner(ancestor, context, owner, ancestor=True)
+        from app.domain.employee.trigger_binding import event_repair_limits
+
+        patch_tokens, patch_steps, _escalate = event_repair_limits(context)
+        if (patch_tokens or patch_steps) and not run_id:
+            # One event owns one native loop. Delegating into another loop would
+            # replenish the original durable model/tool counters.
+            if (
+                ancestor is None
+                or (ancestor.metadata.get("runtime_context") or {}).get("source")
+                != "employee_trigger"
+                or len(ancestor.steps) != 1
+                or (ancestor.steps[0].tool_id, ancestor.steps[0].action)
+                != ("employee", "execute")
+            ):
+                raise XiaoxBindingError(
+                    "employee_patch_budget_scope", "专项修复预算不允许启动独立子执行循环"
+                )
         from app.infrastructure.xiaox.hierarchy_tools import (
             narrow_hierarchy_actions,
             scoped_hierarchy_data,

@@ -24,6 +24,7 @@ from app.neuro_bus.routing.policy_nn import (
     replanning_local_label,
     replanning_source_rows,
 )
+from app.neuro_bus.routing.policy_release import ROLLOUT_RATIO, release_request, reviewed_release
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 PROCESSORS = {"reflex": 0, "subconscious": 1, "conscious": 2}
@@ -31,7 +32,7 @@ MIN_EVALUATION = 20
 MAX_SAMPLE_AGE_SECONDS = 90 * 86400
 
 
-def _eligible_sample(row: dict[str, Any]) -> bool:
+def _eligible_sample(row: dict[str, Any], *, monitoring: bool = False) -> bool:
     if not isinstance(row, dict) or not isinstance(row.get("extra"), dict):
         return False
     reward, recorded = row.get("reward"), row.get("ts")
@@ -43,7 +44,16 @@ def _eligible_sample(row: dict[str, Any]) -> bool:
         and type(row.get("success")) is bool
         and row.get("action") in PROCESSORS
         and valid_features(row.get("features"))
-        and logged_propensity(row) is not None
+        and (
+            logged_propensity(row) is not None
+            or (
+                monitoring
+                and extra.get("source") == "agent_run_sql_readback"
+                and extra.get("routing_attribution") == "verified"
+                and bool(extra.get("assignment_id"))
+                and extra.get("behavior_probabilities") is None
+            )
+        )
         and (
             "trace_quality_status" not in extra
             or extra.get("original_goal_coverage_status") == "PASS"
@@ -237,12 +247,63 @@ def _improved(evaluation: dict[str, Any]) -> bool:
     )
 
 
+def _publish_reviewed(
+    scope: str, state: dict[str, Any], candidate: dict[str, Any], stage: str
+) -> bool:
+    request = release_request(scope, candidate, stage)
+    candidate["release_request_sha256"] = request
+    if not reviewed_release(scope, candidate, stage):
+        candidate["acceptance_reason"] = "policy_release_authorization_unavailable"
+        if candidate["stage"] == "shadow":
+            candidate["acceptance"] = "BLOCKED"
+        return False
+    # Recheck the actual frozen baseline and live candidate before changing the
+    # control record. load_learned_policy verifies bytes and current SQL lineage.
+    if stage == "canary":
+        baseline = get_policy(scope=scope)
+        if (
+            baseline is None
+            or baseline.policy_identity != candidate["experiment"]["baseline_policy"]
+        ):
+            candidate["acceptance_reason"] = "baseline_policy_changed"
+            return False
+    try:
+        available = load_learned_policy(scope, candidate) is not None
+    except RECOVERABLE_ERRORS:
+        available = False
+    if not available:
+        candidate["acceptance_reason"] = "candidate_artifact_or_lineage_unavailable"
+        return False
+    if stage == "canary":
+        state["previous_policy"] = state.get("active_policy")
+    candidate.update(
+        stage=stage,
+        status="active",
+        acceptance="PASS",
+        acceptance_reason="independently_reviewed_release",
+    )
+    state.update(
+        candidate=copy.deepcopy(candidate),
+        active_policy=copy.deepcopy(candidate),
+        mode=stage,
+        canary_ratio=ROLLOUT_RATIO[stage],
+        monitor_window=[],
+        monitor_after_sequence=state["offset"],
+        release_epoch=digest([scope, request, state["offset"]]),
+    )
+    return True
+
+
 def _advance_candidate(scope: str, state: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     _advance_active_policy(scope, state, rows)
     candidate = state.get("candidate")
     if not candidate:
         return
     if candidate["stage"] == "shadow":
+        # Keep a successful shadow snapshot stable while its exact digest is reviewed.
+        if _improved(candidate.get("shadow", {})) and _improved(candidate["holdout"]):
+            _publish_reviewed(scope, state, candidate, "canary")
+            return
         excluded = set(candidate["training_task_ids"]) | set(candidate["holdout"]["task_ids"])
         shadow = {str(_task_identity(row)): row for row in state.get("shadow_window", [])}
         shadow.update(
@@ -250,6 +311,7 @@ def _advance_candidate(scope: str, state: dict[str, Any], rows: list[dict[str, A
                 _task_identity(row): row
                 for row in rows
                 if _task_identity(row) not in excluded
+                and logged_propensity(row) is not None
                 and row["sequence"] > candidate["created_sequence"]
             }
         )
@@ -271,11 +333,7 @@ def _advance_candidate(scope: str, state: dict[str, Any], rows: list[dict[str, A
             )
             return
         if _improved(evaluation) and _improved(candidate["holdout"]):
-            # The current Retort approvals bind prompt/source releases, not this
-            # scoped NN artifact. Keep evaluation durable without fabricating a grant.
-            candidate.update(
-                acceptance="BLOCKED", acceptance_reason="policy_release_authorization_unavailable"
-            )
+            _publish_reviewed(scope, state, candidate, "canary")
         else:
             candidate["stage"] = "rejected"
             state["last_rejection"] = {
@@ -285,16 +343,52 @@ def _advance_candidate(scope: str, state: dict[str, Any], rows: list[dict[str, A
         return
 
 
+def _rollback(scope: str, state: dict[str, Any], candidate: dict[str, Any], reason: str) -> None:
+    previous = state.get("previous_policy")
+    if previous and (
+        previous.get("version") == candidate["version"]
+        or previous.get("lineage_status") == "INVALID"
+        or ("release_request_sha256" in previous and not reviewed_release(scope, previous, "full"))
+    ):
+        previous = None
+    state.update(
+        active_policy=previous,
+        previous_policy=None,
+        mode="full" if previous else "shadow",
+        canary_ratio=1.0 if previous else 0.0,
+        last_rollback={
+            "version": candidate["version"],
+            "reason": reason,
+        },
+    )
+    candidate["stage"] = "rolled_back"
+    if state.get("candidate"):
+        state["candidate"]["stage"] = (
+            "rolled_back" if state["candidate"]["version"] == candidate["version"] else "rejected"
+        )
+    state.update(monitor_window=[], monitor_after_sequence=state.get("offset", 0))
+    state["release_epoch"] = digest(["rollback", state.get("offset"), state.get("release_epoch")])
+
+
 def _advance_active_policy(scope: str, state: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     candidate = state.get("active_policy")
     if not candidate or state.get("mode") not in {"canary", "full"}:
         return
+    if "release_request_sha256" in candidate and not reviewed_release(
+        scope, candidate, state["mode"]
+    ):
+        _rollback(scope, state, candidate, "policy_release_authorization_withdrawn")
+        return
+    seen_roots = set(candidate.get("training_task_ids", ()))
+    for section in ("holdout", "shadow"):
+        seen_roots.update((candidate.get(section) or {}).get("task_ids", ()))
     monitoring = {str(_task_identity(row)): row for row in state.get("monitor_window", [])}
     monitoring.update(
         {
             _task_identity(row): row
             for row in rows
-            if row["extra"].get("policy_version") == candidate["version"]
+            if _task_identity(row) not in seen_roots
+            and row["extra"].get("policy_version") == candidate["version"]
             and row.get("scope") == scope
             and row.get("eligible") is True
             and row.get("sequence", 0) > state.get("monitor_after_sequence", 0)
@@ -312,32 +406,15 @@ def _advance_active_policy(scope: str, state: dict[str, Any], rows: list[dict[st
         "evidence_sha256": digest([r["event_id"] for r in monitoring.values()]),
     }
     if success_rate < baseline_rate - 0.05:
-        previous = state.get("previous_policy")
-        if previous and previous.get("version") == candidate["version"]:
-            previous = None
-        state.update(
-            active_policy=previous,
-            previous_policy=None,
-            mode="full" if previous else "shadow",
-            canary_ratio=1.0 if previous else 0.0,
-            last_rollback={
-                "version": candidate["version"],
-                "reason": "business_outcome_regression",
-            },
-        )
-        candidate["stage"] = "rolled_back"
-        if state.get("candidate"):
-            state["candidate"]["stage"] = (
-                "rolled_back"
-                if state["candidate"]["version"] == candidate["version"]
-                else "rejected"
-            )
-        state.update(monitor_window=[], monitor_after_sequence=state["offset"])
-        state["release_epoch"] = digest(["rollback", state["offset"], state.get("release_epoch")])
+        _rollback(scope, state, candidate, "business_outcome_regression")
     elif state["mode"] == "canary":
-        candidate.update(
-            acceptance="BLOCKED", acceptance_reason="policy_release_authorization_unavailable"
-        )
+        if "canary_evaluation" not in candidate:
+            candidate["canary_evaluation"] = {
+                **candidate["production_evaluation"],
+                "release_epoch": state["release_epoch"],
+                "source_manifest": _source_manifest(list(monitoring.values())),
+            }
+        _publish_reviewed(scope, state, candidate, "full")
 
 
 def _refresh_state_sources(
@@ -365,9 +442,10 @@ def _refresh_state_sources(
         if isinstance(artifact, dict):
             references.extend(artifact.get("source_manifest", []))
             references.extend(artifact.get("evaluation_source_manifest", []))
+            references.extend((artifact.get("canary_evaluation") or {}).get("source_manifest", []))
     current = {row["event_id"]: row for row in store.refresh_samples(scope, references)}
     for row in current.values():
-        if _eligible_sample(row):
+        if _eligible_sample(row, monitoring=True):
             revalidate_source(row)
     removed = 0
     for name in window_names:
@@ -381,7 +459,7 @@ def _refresh_state_sources(
                     and (
                         row.get("purpose") == "replanning"
                         if name == "replanning_window"
-                        else _eligible_sample(row)
+                        else _eligible_sample(row, monitoring=name == "monitor_window")
                     )
                 )
             )
@@ -396,12 +474,17 @@ def _refresh_state_sources(
         lineage = [
             *artifact.get("source_manifest", []),
             *artifact.get("evaluation_source_manifest", []),
+            *(artifact.get("canary_evaluation") or {}).get("source_manifest", []),
         ]
         invalid = [
             ref.get("event_id")
             for ref in lineage
             if ref.get("event_id") not in current
             or current[ref["event_id"]].get("source_validation", {}).get("status") == "INVALID"
+            or (
+                ref.get("sample_sha256") is not None
+                and learning_sample_sha256(current[ref["event_id"]]) != ref["sample_sha256"]
+            )
         ]
         if invalid:
             artifact.update(
@@ -413,23 +496,10 @@ def _refresh_state_sources(
             )
     active = state.get("active_policy")
     if isinstance(active, dict) and active.get("lineage_status") == "INVALID":
-        previous = state.get("previous_policy")
-        if previous and previous.get("lineage_status") == "INVALID":
-            previous = None
-        state.update(
-            active_policy=previous,
-            previous_policy=None,
-            mode="full" if previous else "shadow",
-            canary_ratio=1.0 if previous else 0.0,
-            monitor_window=[],
-            release_epoch=digest(
-                ["source_invalidated", state.get("offset"), state.get("release_epoch")]
-            ),
-            last_rollback={
-                "version": active.get("version"),
-                "reason": "source_evidence_revoked_or_changed",
-            },
-        )
+        _rollback(scope, state, active, "source_evidence_revoked_or_changed")
+        active.update(stage="invalidated", lineage_status="INVALID")
+        if (state.get("candidate") or {}).get("version") == active["version"]:
+            state["candidate"].update(stage="invalidated", lineage_status="INVALID")
     state["invalidated_samples"] = removed
 
 
@@ -724,7 +794,11 @@ def _consume_scope(
             _task_identity(row): row for row in state.get("holdout", []) if eligible_now(row)
         }
         for key in ("shadow_window", "monitor_window"):
-            state[key] = [row for row in state.get(key, []) if eligible_now(row)]
+            state[key] = [
+                row
+                for row in state.get(key, [])
+                if _eligible_sample(row, monitoring=key == "monitor_window") and source_current(row)
+            ]
         replanning = {
             row["extra"]["decision_event_id"]: row for row in state.get("replanning_window", [])
         }
@@ -780,7 +854,11 @@ def _consume_scope(
         # Evaluation has its own durable ACK within this same control record.
         # A crash after ingestion cannot discard shadow/canary business results.
         evaluation_rows = store.samples(scope, int(state.get("evaluation_offset") or 0))
-        evaluation_eligible = [row for row in evaluation_rows if eligible_now(row)]
+        evaluation_eligible = [
+            row
+            for row in evaluation_rows
+            if _eligible_sample(row, monitoring=True) and source_current(row)
+        ]
         evaluated_state = copy.deepcopy(state)
         _advance_candidate(scope, evaluated_state, evaluation_eligible)
         if evaluation_rows:
