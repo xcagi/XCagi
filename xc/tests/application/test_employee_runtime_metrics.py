@@ -102,3 +102,22 @@ class TestReset:
         assert snap["runs_total"] == 0
         assert snap["orchestrations_total"] == 0
         assert snap["by_employee"] == {}
+
+
+def test_metrics_snapshot_does_not_expose_nested_runtime_state(monkeypatch):
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    m.record_employee_run("e1", success=True)
+    m.record_employee_trigger("e1", "employee.task.failed")
+
+    snapshot = m.get_employee_runtime_metrics()
+    row = snapshot["by_employee"]["e1"]
+    row["runs_success"] = 999
+    row["last_execution"]["success"] = False
+    row["triggers_by_event"]["employee.task.failed"] = 999
+    snapshot["by_employee"]["invented"] = {}
+
+    fresh = m.get_employee_runtime_metrics()
+    assert fresh["runs_success"] == fresh["by_employee"]["e1"]["runs_success"] == 1
+    assert fresh["by_employee"]["e1"]["last_execution"]["success"] is True
+    assert fresh["by_employee"]["e1"]["triggers_by_event"]["employee.task.failed"] == 1
+    assert "invented" not in fresh["by_employee"]
