@@ -387,7 +387,13 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
         run = repository.get(db.query(AgentRunRecord.run_id).scalar())
         assert run.status == "waiting_user" and not run.tool_calls
+    assert trig.recheck_employee_event_admission(run)
+    gate.side_effect = ValueError("independent_certification_missing")
+    assert not trig.recheck_employee_event_admission(run)
+    gate.side_effect = None
+    assert trig.recheck_employee_event_admission(run)
     pack["manifest"]["triggers"]["required_autonomy_level"] = 6 if level != 6 else 5
+    assert not trig.recheck_employee_event_admission(run)
     handle(event)
     new_event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
@@ -396,3 +402,70 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
     handle(new_event)
     with actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 1
+
+
+def test_internal_failure_publisher_dispatches_only_other_subscribed_employees(
+    monkeypatch, trusted_actor
+):
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
+    from app.mod_sdk import product_plane
+
+    actor = trusted_actor(user_id=17, tenant_id=7, role="admin")
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    monkeypatch.setattr(product_plane, "automatic_employee_runtime_enabled", lambda: True)
+    packs = [
+        {"pack_id": eid, "manifest": {"triggers": {"on_error": True}}}
+        for eid in ("failed-worker", "repair-worker")
+    ]
+    monkeypatch.setattr(trig, "list_installed_pack_records", lambda: packs)
+    bus = MagicMock()
+    bus.publish.return_value = True
+    with patch("app.neuro_bus.bus.get_neuro_bus", return_value=bus):
+        assert trig.publish_employee_task_failed(
+            "failed-worker", task="repair original task", runtime_context=actor.context
+        )
+    event = bus.publish.call_args.args[0]
+    assert event.payload["origin_employee_id"] == "failed-worker"
+    assert not trig._event_matches_employee(event, "failed-worker")
+    assert trig._event_matches_employee(event, "repair-worker")
+    for eid in ("failed-worker", "repair-worker", "repair-worker"):
+        trig._make_handler(eid, TriggerBinding(eid, (EVENT_TASK_FAILED,)))(event)
+    with actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
+        run = repository.get(db.query(AgentRunRecord.run_id).scalar())
+        assert run.steps[0].params["employee_id"] == "repair-worker"
+        assert run.status == "waiting_user" and not run.tool_calls
+    assert trig.recheck_employee_event_admission(run)
+
+
+def test_failure_recipient_filters_explicit_target_and_non_retryable():
+    body = {"employee_id": "failed", "origin_employee_id": "failed", "target_employee": "repair"}
+    assert not trig._event_recipient_matches(EVENT_TASK_FAILED, body, "failed")
+    assert trig._event_recipient_matches(EVENT_TASK_FAILED, body, "repair")
+    assert not trig._event_recipient_matches(EVENT_TASK_FAILED, body, "other")
+    body["retryable"] = False
+    assert not trig._event_recipient_matches(EVENT_TASK_FAILED, body, "repair")
+
+
+def test_continuation_cannot_change_frozen_employee_event_policy():
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.runtime_context import (
+        RuntimeContextOwnershipError,
+        merge_runtime_context,
+        without_runtime_identity,
+    )
+
+    policy = {"employee_id": "repair-worker", "required_autonomy_level": 4}
+    run = AgentRun(user_id="17", message="repair")
+    run.metadata["runtime_context"] = {"_employee_trigger_policy": policy}
+    with pytest.raises(RuntimeContextOwnershipError):
+        merge_runtime_context(run, {"_employee_trigger_policy": None})
+    assert merge_runtime_context(run, {})["_employee_trigger_policy"] == policy
+    assert "_employee_trigger_policy" not in without_runtime_identity(
+        {"_employee_trigger_policy": policy}
+    )
