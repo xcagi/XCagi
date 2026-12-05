@@ -23,6 +23,7 @@ def runtime(monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", forbid_runtime_resource)
     monkeypatch.setattr(threading.Thread, "start", forbid_runtime_resource)
     lifecycle = importlib.import_module("app.fastapi_app.lifespan")
+    deferred = importlib.import_module("app.fastapi_app.deferred_startup")
     mocks = {}
 
     def isolate(name, sync=(), asynchronous=()):
@@ -47,10 +48,10 @@ def runtime(monkeypatch):
         ["start_auto_sync_scheduler", "stop_auto_sync_scheduler"],
     )
     isolate("app.application.desktop_admin_gate", ["purge_admin_sessions_on_desktop"])
-    isolate(
-        "app.fastapi_app.deferred_startup",
-        asynchronous=["schedule_deferred_heavy_startup", "cancel_deferred_heavy_startup"],
-    )
+    for name in ("schedule_deferred_heavy_startup", "cancel_deferred_heavy_startup"):
+        mocks[name] = AsyncMock(wraps=getattr(deferred, name))
+        monkeypatch.setattr(deferred, name, mocks[name])
+    monkeypatch.setattr(deferred, "_ensure_spa_fallback_after_deferred", Mock())
     isolate("app.mod_sdk.desktop_deliverable", asynchronous=["ensure_deliverable_runtime"])
     isolate("app.utils.performance.performance_initializer", ["init_performance_optimization"])
     isolate(
@@ -66,7 +67,7 @@ def runtime(monkeypatch):
     )
     isolate("app.fastapi_app.mod_startup", ["wait_for_background_mod_load"])
     isolate("app.fastapi_app.resource_cleanup", asynchronous=["close_llm_http_clients"])
-    isolate("app.infrastructure.llm.trace_store", ["reset_trace_store"])
+    isolate("app.infrastructure.llm.trace_store", ["get_trace_store", "reset_trace_store"])
     isolate("app.fastapi_app.enterprise_cs_scheduler", ["start_enterprise_cs_scheduler"])
     isolate("app.application.employee_runtime.scheduler", ["stop_employee_scheduler"])
     isolate("app.domain.shared_services.mobile_relay_desktop_client", ["stop_desktop_relay_poller"])
@@ -76,15 +77,7 @@ def runtime(monkeypatch):
     async def inline_thread(func, *args):
         return func(*args)
 
-    monkeypatch.setattr(
-        lifecycle,
-        "asyncio",
-        SimpleNamespace(
-            gather=asyncio.gather,
-            get_running_loop=asyncio.get_running_loop,
-            to_thread=inline_thread,
-        ),
-    )
+    monkeypatch.setattr(asyncio, "to_thread", inline_thread)
     for name in (
         "install_proactor_reset_filter",
         "_log_ai_capability_status",
@@ -92,8 +85,6 @@ def runtime(monkeypatch):
         "_stop_agent_tasks",
         "start_paid_asset_installs",
         "_start_parent_watchdog",
-        "passive_node_enabled",
-        "_desktop_fast_start_enabled",
     ):
         mocks[name] = Mock(name=name)
         monkeypatch.setattr(lifecycle, name, mocks[name])
@@ -114,14 +105,22 @@ def runtime(monkeypatch):
 @pytest.mark.parametrize("passive", [False, True])
 @pytest.mark.parametrize("fast_start", [False, True])
 @pytest.mark.parametrize("shutdown", [None, RuntimeError, asyncio.CancelledError])
-def test_scheduler_and_elt_survive_lifespan(runtime, passive, fast_start, shutdown):
+def test_scheduler_and_elt_survive_lifespan(runtime, monkeypatch, passive, fast_start, shutdown):
     lifespan, calls = runtime
-    calls["passive_node_enabled"].return_value = passive
-    calls["_desktop_fast_start_enabled"].return_value = fast_start
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", str(int(passive)))
+    monkeypatch.setenv("XCAGI_DESKTOP_FAST_START", str(int(fast_start)))
     app = SimpleNamespace(state=SimpleNamespace())
 
     async def run():
         async with lifespan(app):
+            if fast_start:
+                calls["start_backup_scheduler"].assert_not_called()
+                calls["start_sync_outbox_scheduler"].assert_not_called()
+                await app.state.deferred_startup_task
+            assert calls["start_backup_scheduler"].call_count == int(not passive)
+            assert calls["start_sync_outbox_scheduler"].call_count == int(not passive)
+            calls["stop_backup_scheduler"].assert_not_called()
+            calls["stop_sync_outbox_scheduler"].assert_not_called()
             if passive:
                 calls["mark_interrupted_runs_on_startup"].assert_not_called()
                 calls["start_stale_watchdog"].assert_not_called()
@@ -143,6 +142,8 @@ def test_scheduler_and_elt_survive_lifespan(runtime, passive, fast_start, shutdo
         asyncio.run(run())
     assert calls["start_auto_sync_scheduler"].call_count == int(not passive)
     calls["stop_auto_sync_scheduler"].assert_called_once_with()
+    calls["stop_backup_scheduler"].assert_called_once_with()
+    calls["stop_sync_outbox_scheduler"].assert_called_once_with()
     if passive:
         calls["stop_stale_watchdog"].assert_not_called()
     else:
@@ -159,10 +160,10 @@ def test_scheduler_and_elt_survive_lifespan(runtime, passive, fast_start, shutdo
 @pytest.mark.parametrize(
     "failure", ["start_auto_sync_scheduler", "stop_auto_sync_scheduler", "stop_stale_watchdog"]
 )
-def test_scheduler_failure_does_not_block_other_lifecycle_cleanup(runtime, failure):
+def test_scheduler_failure_does_not_block_other_lifecycle_cleanup(runtime, monkeypatch, failure):
     lifespan, calls = runtime
-    calls["passive_node_enabled"].return_value = False
-    calls["_desktop_fast_start_enabled"].return_value = True
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", "0")
+    monkeypatch.setenv("XCAGI_DESKTOP_FAST_START", "1")
     calls[failure].side_effect = RuntimeError("scheduler unavailable")
 
     async def run():
@@ -175,3 +176,21 @@ def test_scheduler_failure_does_not_block_other_lifecycle_cleanup(runtime, failu
     calls["stop_paid_asset_installs"].assert_awaited_once_with()
     calls["teardown_neuro_bus"].assert_awaited_once_with()
     calls["reset_trace_store"].assert_called_once_with()
+
+
+@pytest.mark.parametrize("fast_start", [False, True])
+def test_backup_start_failure_still_attempts_outbox(runtime, monkeypatch, fast_start):
+    lifespan, calls = runtime
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", "0")
+    monkeypatch.setenv("XCAGI_DESKTOP_FAST_START", str(int(fast_start)))
+    calls["start_backup_scheduler"].side_effect = OSError("backup unavailable")
+    app = SimpleNamespace(state=SimpleNamespace())
+
+    async def run():
+        async with lifespan(app):
+            if fast_start:
+                await app.state.deferred_startup_task
+            calls["start_backup_scheduler"].assert_called_once_with()
+            calls["start_sync_outbox_scheduler"].assert_called_once_with()
+
+    asyncio.run(run())
