@@ -408,9 +408,9 @@ def test_existing_plan_result_is_bound_to_scope_and_live_permission(
 def test_trusted_mutation_policy_and_preview_reach_the_real_executor(
     trusted_actor, local_tools, monkeypatch, tmp_path, policy
 ):
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.application.agent_orchestrator.tool_permission import merge_turn_context
     from app.application.chat_turn_guard import scope_snapshot
-    from app.fastapi_routes.domains.agent.route_support import without_runtime_identity
     from app.infrastructure.tenant_scope import tenant_scope
 
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))

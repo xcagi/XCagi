@@ -1108,6 +1108,23 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             )
             self._repo.save(run)
             return
+
+        def reject_plan(message: str, reason: str, **details: Any) -> None:
+            run.status, run.error = "blocked", message
+            unsafe = _mark_prior_effects_for_reconciliation(run, reason)
+            run.add_event(
+                "workflow.plan_audit_rejected",
+                message,
+                {
+                    "run_id": run.run_id,
+                    **details,
+                    "reconciliation_required": bool(unsafe),
+                    "completed_non_idempotent_step_ids": unsafe,
+                    "execution_started": False,
+                },
+            )
+            self._repo.save(run)
+
         for node in plan.nodes:
             step = steps_by_node[node.node_id]
             if (node.tool_id, node.action, node.params, node.depends_on) != (
@@ -1116,20 +1133,11 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 step.params,
                 step.depends_on,
             ):
-                run.status, run.error = "blocked", "计划节点与已持久化执行步骤不一致，拒绝执行"
-                unsafe = _mark_prior_effects_for_reconciliation(run, "workflow_plan_mismatch")
-                run.add_event(
-                    "workflow.plan_audit_rejected",
-                    run.error,
-                    {
-                        "run_id": run.run_id,
-                        "node_id": node.node_id,
-                        "reconciliation_required": bool(unsafe),
-                        "completed_non_idempotent_step_ids": unsafe,
-                        "execution_started": False,
-                    },
+                reject_plan(
+                    "计划节点与已持久化执行步骤不一致，拒绝执行",
+                    "workflow_plan_mismatch",
+                    node_id=node.node_id,
                 )
-                self._repo.save(run)
                 return
         from app.application.workflow.planning_graph_policy import validate_required_params
         from app.application.workflow.workflow_types import validate_plan_graph
@@ -1194,82 +1202,47 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         record_plan_quality(run, plan, tool_registry=registry)
         plan_error = validate_plan_graph(plan) or validate_required_params(plan, registry)
         if plan_error:
-            run.status, run.error = "blocked", f"执行前计划审核未通过：{plan_error}"
-            unsafe = _mark_prior_effects_for_reconciliation(run, "workflow_plan_audit_rejected")
-            run.add_event(
-                "workflow.plan_audit_rejected",
-                run.error,
-                {
-                    "run_id": run.run_id,
-                    "reconciliation_required": bool(unsafe),
-                    "completed_non_idempotent_step_ids": unsafe,
-                    "execution_started": False,
-                },
-            )
-            self._repo.save(run)
+            reject_plan(f"执行前计划审核未通过：{plan_error}", "workflow_plan_audit_rejected")
             return
         approval_ids = plan.metadata.get("approval_required_node_ids") or []
         if not isinstance(approval_ids, list) or any(
             str(node_id) not in steps_by_node for node_id in approval_ids
         ):
-            run.status, run.error = "blocked", "审批计划节点清单无效，拒绝执行"
-            unsafe = _mark_prior_effects_for_reconciliation(run, "approval_plan_invalid")
-            run.add_event(
-                "workflow.plan_audit_rejected",
-                run.error,
-                {
-                    "run_id": run.run_id,
-                    "reconciliation_required": bool(unsafe),
-                    "completed_non_idempotent_step_ids": unsafe,
-                    "execution_started": False,
-                },
-            )
-            self._repo.save(run)
+            reject_plan("审批计划节点清单无效，拒绝执行", "approval_plan_invalid")
             return
         approval_ids = {str(node_id) for node_id in approval_ids}
         for node in plan.nodes:
             step = steps_by_node[node.node_id]
             expected_risk = "high" if node.node_id in approval_ids else node.risk
             if step.risk != expected_risk or step.idempotent != node.idempotent:
-                run.status, run.error = (
-                    "blocked",
+                reject_plan(
                     "计划风险/幂等策略与持久化执行步骤不一致，拒绝执行",
+                    "workflow_policy_mismatch",
+                    node_id=node.node_id,
+                    expected_risk=expected_risk,
+                    step_risk=step.risk,
+                    plan_idempotent=node.idempotent,
+                    step_idempotent=step.idempotent,
                 )
-                unsafe = _mark_prior_effects_for_reconciliation(run, "workflow_policy_mismatch")
-                run.add_event(
-                    "workflow.plan_audit_rejected",
-                    run.error,
-                    {
-                        "run_id": run.run_id,
-                        "node_id": node.node_id,
-                        "expected_risk": expected_risk,
-                        "step_risk": step.risk,
-                        "plan_idempotent": node.idempotent,
-                        "step_idempotent": step.idempotent,
-                        "reconciliation_required": bool(unsafe),
-                        "completed_non_idempotent_step_ids": unsafe,
-                        "execution_started": False,
-                    },
-                )
-                self._repo.save(run)
                 return
             if node.node_id in approval_ids:
                 node.risk = "high"
         from app.application.agent_orchestrator.business_action_ledger import canonical_hash
 
+        audited_plan = plan_to_dict(plan)
         run.add_event(
             "workflow.plan_audited",
             "完整计划已通过服务端注册表和参数预检",
             {
                 "run_id": run.run_id,
-                "plan_sha256": canonical_hash(plan_to_dict(plan)),
+                "plan_sha256": canonical_hash(audited_plan),
                 "node_count": len(plan.nodes),
                 "execution_started": False,
                 "permissions_preflighted": True,
                 "approval_required_node_ids": sorted(approval_ids),
             },
         )
-        run.metadata["plan"] = plan_to_dict(plan)
+        run.metadata["plan"] = audited_plan
         stopped_for_interaction = False
         waiting_for_enterprise_readback = False
 
@@ -1290,7 +1263,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 reason,
                 {
                     "node_id": step.node_id,
-                    "plan_sha256": canonical_hash(plan_to_dict(plan)),
+                    "plan_sha256": canonical_hash(run.metadata["plan"]),
                 },
             )
             self._repo.save(run)

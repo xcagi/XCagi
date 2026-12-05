@@ -56,6 +56,15 @@ class CanonicalEmployeeBackend:
             tenant_id=work.tenant_id,
             session_id=work.session_id,
             user_id=work.user_id or None,
+            agent_admission={
+                "request_key": work.idempotency_key,
+                "run_id": work.runtime_context["agent_run_id"],
+                "call_id": work.runtime_context["call_id"],
+            }
+            if work.idempotency_key
+            and work.runtime_context.get("agent_run_id")
+            and work.runtime_context.get("call_id")
+            else None,
         )
 
     def execute(self, work: EmployeeWork, run_id: int) -> JsonObject:

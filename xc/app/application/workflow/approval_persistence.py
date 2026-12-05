@@ -825,12 +825,20 @@ def claim_batch_dispatch(request_id: str, plan: PlanGraph, context: dict[str, An
 
 
 def claim_agent_approval(
-    request_id: str, *, agent_run_id: str, approved_step_id: str, approved_by: str = ""
+    request_id: str,
+    *,
+    agent_run_id: str,
+    approved_step_id: str,
+    approved_by: str = "",
+    session=None,
+    cross_module_checkpoint: dict[str, Any] | None = None,
 ) -> bool:
     """Atomically consume the exact durable approval before any business effect.
 
     A crashed claimant remains claimed and requires reconciliation instead of replay.
     """
+    from contextlib import nullcontext
+
     from app.db.models.approval import ApprovalRequest as ApprovalRequestModel
     from app.db.session import get_db
 
@@ -842,7 +850,7 @@ def claim_agent_approval(
     ):
         return False
     try:
-        with get_db() as db:
+        with nullcontext(session) if session is not None else get_db() as db:
             row = db.query(ApprovalRequestModel).filter_by(request_no=request_id).first()
             if row is None or str(row.status) not in {"pending", "in_progress", "approved"}:
                 return False
@@ -855,12 +863,29 @@ def claim_agent_approval(
             ):
                 return False
             snapshot = _validated_snapshot(row)
-            if (
-                not snapshot
-                or snapshot.get("agent_run_id") != agent_run_id
-                or snapshot.get("approved_step_id") != approved_step_id
-            ):
+            if not snapshot:
                 return False
+            if cross_module_checkpoint is None:
+                if (snapshot["agent_run_id"], snapshot["approved_step_id"]) != (
+                    agent_run_id,
+                    approved_step_id,
+                ):
+                    return False
+            else:
+                context = snapshot["runtime_context"]
+                if (
+                    session is None
+                    or not approved_by
+                    or context.get("cross_module_http") is not True
+                    or context.get("cross_module_checkpoint") != cross_module_checkpoint
+                    or cross_module_checkpoint.get("run_id") != agent_run_id
+                    or str(row.applicant_id) != cross_module_checkpoint.get("user_id")
+                    or str(row.tenant_id) != cross_module_checkpoint.get("tenant_id")
+                    or len(snapshot["plan"].nodes) != 1
+                    or snapshot["plan"].nodes[0].node_id != approved_step_id
+                    or (data.get("tool_id"), data.get("action")) != ("elt_import", "execute")
+                ):
+                    return False
             data["agent_execution_claim"] = {
                 "agent_run_id": agent_run_id,
                 "approved_step_id": approved_step_id,
@@ -888,7 +913,6 @@ def claim_agent_approval(
                 )
                 .update(values, synchronize_session=False)
             )
-            db.commit()
             return int(changed) == 1
     except _APPROVAL_STORAGE_ERRORS:
         logger.warning("claim durable agent approval failed", exc_info=True)

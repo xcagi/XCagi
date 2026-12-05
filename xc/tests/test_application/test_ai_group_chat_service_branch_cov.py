@@ -15,7 +15,6 @@
   get_messages, append_relay_work_report, post_message, _pick_responders,
   _pick_dispatch_targets, _explicit_member_ids, _discussion_round_count,
   _super_discussion_reply, _route_after_discussion, _ai_reply, _dispatch_work,
-  _execute_employee_work, _invoke_super_employee_task, _create_super_employee_relay_task,
   _relay_report_message, _relay_task_report, _relay_result_summary, _relay_result_risk,
   _super_employee_reply, _seed_department_groups, _public_group, _public_message,
   _message_row, _latest_previews, _read_jsonl, _ensure_required_members,
@@ -53,6 +52,7 @@ from app.application.ai_group_chat_service import (
     _with_required_group_members,
     _xiaoc_assistant_member,
 )
+from app.application.group_chat.employee_transport import EmployeeTransport
 from app.mod_sdk import assistant_ssot
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.pure_builders import department_catalog as fake_departments
@@ -150,14 +150,13 @@ def make_service(
     service = AiGroupChatService(
         storage_root=tmp_path,
         completion_fn=completion_fn or make_completion(seen),
-        employee_executor_fn=executor,
         department_loader=department_loader
         or (fake_enterprise_departments if mode == "enterprise" else fake_departments),
         employee_loader=(employees if callable(employees) else (lambda: employees or [])),
         mode=mode,
         runtime_context=runtime_context,
     )
-    return install_presentation_dispatch(service) if executor is not None else service
+    return install_presentation_dispatch(service, executor) if executor is not None else service
 
 
 # ---------------------------------------------------------------------------
@@ -1148,23 +1147,23 @@ class TestLatestRelayDesktop:
     """_latest_relay_desktop 的分支覆盖。"""
 
     def test_latest_relay_desktop_returns_none_when_empty(self):
-        assert AiGroupChatService._latest_relay_desktop([]) is None
+        assert EmployeeTransport.latest_relay_desktop([]) is None
 
     def test_latest_relay_desktop_returns_none_when_no_paired(self):
         desktops = [{"relay_id": "r1", "status": "offline"}]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_returns_none_when_no_relay_id(self):
         desktops = [{"relay_id": "", "status": "paired"}]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_skips_non_dict(self):
         desktops = ["not-a-dict", 42, None]
-        assert AiGroupChatService._latest_relay_desktop(desktops) is None
+        assert EmployeeTransport.latest_relay_desktop(desktops) is None
 
     def test_latest_relay_desktop_returns_paired_with_relay_id(self):
         desktops = [{"relay_id": "r1", "status": "paired", "last_seen_at": "2026-01-01"}]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r1"
 
     def test_latest_relay_desktop_picks_latest_by_last_seen_at(self):
@@ -1172,12 +1171,12 @@ class TestLatestRelayDesktop:
             {"relay_id": "r1", "status": "paired", "last_seen_at": "2026-01-01T00:00:00Z"},
             {"relay_id": "r2", "status": "paired", "last_seen_at": "2026-01-02T00:00:00Z"},
         ]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result["relay_id"] == "r2"
 
     def test_latest_relay_desktop_case_insensitive_status(self):
         desktops = [{"relay_id": "r1", "status": "PAIRED", "last_seen_at": "2026-01-01"}]
-        result = AiGroupChatService._latest_relay_desktop(desktops)
+        result = EmployeeTransport.latest_relay_desktop(desktops)
         assert result is not None
 
 
@@ -1433,18 +1432,6 @@ class TestInit:
 
         svc = AiGroupChatService(storage_root=tmp_path, completion_fn=custom)
         assert svc._completion_fn is custom
-
-    def test_init_with_custom_employee_executor(self, tmp_path: Path):
-        def executor(eid, task, data, uid):
-            return {"success": True}
-
-        svc = AiGroupChatService(storage_root=tmp_path, employee_executor_fn=executor)
-        assert svc._has_custom_employee_executor is True
-        assert svc._employee_executor_fn is executor
-
-    def test_init_without_custom_executor_sets_flag_false(self, tmp_path: Path):
-        svc = AiGroupChatService(storage_root=tmp_path)
-        assert svc._has_custom_employee_executor is False
 
     def test_init_creates_storage_directory(self, tmp_path: Path):
         root = tmp_path / "newroot"
@@ -2629,7 +2616,7 @@ class TestAiReply:
 
 
 # ---------------------------------------------------------------------------
-# 实例方法 - _dispatch_work / _execute_employee_work
+# 实例方法 - _dispatch_work
 # ---------------------------------------------------------------------------
 
 
@@ -2686,300 +2673,14 @@ class TestDispatchWork:
         assert messages[1]["sender_name"] == "e1"
 
 
-class TestExecuteEmployeeWork:
-    """_execute_employee_work 的分支覆盖。"""
+def _relay_transport(svc):
+    from app.application.group_chat.protocols import EmployeeProviders
 
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_success(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            return {"success": True, "summary": "完成了", "status": "done"}
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
+    return EmployeeTransport(
+        EmployeeProviders(
+            relay=svc._mobile_relay_service, super_employee=svc._super_employee_service
         )
-        assert result["success"] is True
-        assert result["status"] == "done"
-        assert result["summary"] == "完成了"
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_exception_returns_failed(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            raise OSError("工具不可用")
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["success"] is False
-        assert result["status"] == "failed"
-        assert "工具不可用" in result["summary"]
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_non_dict_result(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            return "not-a-dict"
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["success"] is False
-        assert result["status"] == "failed"
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_async_executor(self, tmp_path: Path):
-        async def executor(employee_id, task, input_data, user_id):
-            return {"success": True, "summary": "async done"}
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["success"] is True
-        assert result["summary"] == "async done"
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_with_no_member_name(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            return {"success": True, "summary": "done"}
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["employee_name"] == "e1"
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_with_no_status_in_result(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            return {"success": True, "summary": "done"}
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["status"] == "done"
-
-    @pytest.mark.asyncio
-    async def test_execute_employee_work_failure_with_no_status(self, tmp_path: Path):
-        def executor(employee_id, task, input_data, user_id):
-            return {"success": False, "summary": "failed"}
-
-        svc = make_service(tmp_path, executor=executor)
-        result = await svc._execute_employee_work(
-            group={"id": "g1"},
-            member={"employee_id": "e1", "name": "小销"},
-            task="做任务",
-            assigned_task="做任务",
-            assignment_focus="",
-            work_order_id="wo1",
-            user_id=1,
-            sender_name="我",
-        )
-        assert result["status"] == "failed"
-
-
-# ---------------------------------------------------------------------------
-# 实例方法 - _invoke_super_employee_task / _create_super_employee_relay_task
-# ---------------------------------------------------------------------------
-
-
-class TestInvokeSuperEmployeeTask:
-    """Group dispatch submits once to the authenticated public core boundary."""
-
-    def test_invoke_super_employee_task_waits_for_core_before_relay(
-        self, tmp_path: Path, trusted_actor
-    ):
-        owner = trusted_actor(user_id=1, role="admin", tier="admin")
-        svc = make_service(tmp_path, runtime_context=owner.context)
-        public = MagicMock()
-        public.invoke.return_value = {
-            "agent_run_id": "core-run-fixture",
-            "task_id": "core-task-fixture",
-            "dispatch": {"status": "waiting_approval", "accepted": False},
-            "assistant_message": {"body": "外部工具任务等待审批，尚未执行。"},
-            "approval": {"run_id": "core-run-fixture"},
-        }
-        relay = MagicMock(side_effect=AssertionError("Group entry must not bypass the core"))
-        svc._mobile_relay_service = relay
-        svc._super_employee_service = lambda _eid: public
-        result = svc._invoke_super_employee_task(
-            employee_id="codex-super-employee",
-            task="做任务",
-            input_data={"group_id": "g1", "group_name": "群", "work_order_id": "wo1"},
-            user_id=1,
-        )
-        public.invoke.assert_called_once()
-        submitted = public.invoke.call_args.kwargs
-        assert submitted["user_id"] == owner.user_id
-        assert submitted["message"] == "做任务"
-        assert submitted["context"]["_actor_authorization"] == owner.context["_actor_authorization"]
-        assert submitted["context"]["mode"] == "task"
-        assert submitted["context"]["work_order_id"] == "wo1"
-        relay.assert_not_called()
-        assert result["success"] is False
-        assert result["status"] == "waiting_approval"
-        assert result["agent_run_id"] == "core-run-fixture"
-        assert result["agent_task_id"] == "core-task-fixture"
-        assert result["approval"] == {"run_id": "core-run-fixture"}
-        assert result["task_id"] == ""
-
-    def test_invoke_super_employee_task_projects_existing_core_dispatch_receipt(
-        self, tmp_path: Path, trusted_actor
-    ):
-        owner = trusted_actor(user_id=1, role="admin", tier="admin")
-        public = MagicMock()
-        # This is a projection fixture for a receipt already returned by the core;
-        # the group adapter may not create another relay task to manufacture it.
-        public.invoke.return_value = {
-            "dispatch": {
-                "status": "queued",
-                "accepted": True,
-                "request_id": "req1",
-                "task_id": "existing-relay-task",
-                "dispatcher": "mobile_relay",
-            },
-            "assistant_message": {"body": "已接单"},
-        }
-        svc = make_service(tmp_path, runtime_context=owner.context)
-        relay = MagicMock(side_effect=AssertionError("A receipt must not be dispatched again"))
-        svc._mobile_relay_service = relay
-        svc._super_employee_service = lambda _eid: public
-        result = svc._invoke_super_employee_task(
-            employee_id="codex-super-employee",
-            task="做任务",
-            input_data={"group_id": "g1", "group_name": "群", "work_order_id": "wo1"},
-            user_id=1,
-        )
-        public.invoke.assert_called_once()
-        relay.assert_not_called()
-        assert result["success"] is True
-        assert result["status"] == "queued"
-        assert result["summary"] == "已接单"
-        assert result["task_id"] == "existing-relay-task"
-        assert result["dispatch_request_id"] == "req1"
-        assert result["dispatcher"] == "mobile_relay"
-
-    def test_invoke_super_employee_task_preserves_core_refusal_without_relay(
-        self, tmp_path: Path, trusted_actor
-    ):
-        owner = trusted_actor(user_id=1, role="admin", tier="admin")
-        public = MagicMock()
-        public.invoke.return_value = {
-            "dispatch": {"status": "failed", "accepted": False, "reason": "拒绝"},
-            "assistant_message": {},
-        }
-        svc = make_service(tmp_path, runtime_context=owner.context)
-        relay = MagicMock(side_effect=AssertionError("Core refusal cannot authorize fallback"))
-        svc._mobile_relay_service = relay
-        svc._super_employee_service = lambda _eid: public
-        result = svc._invoke_super_employee_task(
-            employee_id="codex-super-employee",
-            task="做任务",
-            input_data={"group_id": "g1", "group_name": "群", "work_order_id": "wo1"},
-            user_id=1,
-        )
-        public.invoke.assert_called_once()
-        relay.assert_not_called()
-        assert result["success"] is False
-        assert "拒绝" in result["risk"]
-
-    def test_invoke_super_employee_task_no_dispatch_uses_assistant_status(
-        self, tmp_path: Path, trusted_actor
-    ):
-        owner = trusted_actor(user_id=1, role="admin", tier="admin")
-        public = MagicMock()
-        public.invoke.return_value = {
-            "assistant_message": {"status": "completed", "body": "完成了"},
-        }
-        svc = make_service(tmp_path, runtime_context=owner.context)
-        svc._super_employee_service = lambda _eid: public
-        result = svc._invoke_super_employee_task(
-            employee_id="codex-super-employee",
-            task="做任务",
-            input_data={"group_id": "g1", "group_name": "群", "work_order_id": "wo1"},
-            user_id=1,
-        )
-        public.invoke.assert_called_once()
-        assert result["status"] == "completed"
-
-    def test_invoke_super_employee_task_empty_summary_uses_default(
-        self, tmp_path: Path, trusted_actor
-    ):
-        owner = trusted_actor(user_id=1, role="admin", tier="admin")
-        public = MagicMock()
-        public.invoke.return_value = {
-            "dispatch": {"status": "queued", "accepted": True},
-            "assistant_message": {},
-        }
-        svc = make_service(tmp_path, runtime_context=owner.context)
-        svc._super_employee_service = lambda _eid: public
-        result = svc._invoke_super_employee_task(
-            employee_id="codex-super-employee",
-            task="做任务",
-            input_data={"group_id": "g1", "group_name": "群", "work_order_id": "wo1"},
-            user_id=1,
-        )
-        public.invoke.assert_called_once()
-        assert "执行队列" in result["summary"]
-
-    def test_missing_actor_blocks_public_provider_and_relay(self, tmp_path: Path):
-        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
-
-        svc = make_service(tmp_path)
-        public = MagicMock()
-        relay = MagicMock()
-        svc._super_employee_service = public
-        svc._mobile_relay_service = relay
-        with pytest.raises(AgentModAuthorizationError, match="可信登录"):
-            svc._invoke_super_employee_task(
-                employee_id="codex-super-employee", task="做任务", input_data={}, user_id=1
-            )
-        public.assert_not_called()
-        relay.assert_not_called()
+    )
 
 
 class TestCreateSuperEmployeeRelayTask:
@@ -2987,7 +2688,7 @@ class TestCreateSuperEmployeeRelayTask:
 
     def test_create_relay_task_returns_none_for_unknown_employee(self, tmp_path: Path):
         svc = make_service(tmp_path)
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="unknown-super",
             task="做任务",
             input_data={},
@@ -3002,7 +2703,7 @@ class TestCreateSuperEmployeeRelayTask:
 
         svc = make_service(tmp_path)
         svc._mobile_relay_service = lambda: FakeRelay()
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="codex-super-employee",
             task="做任务",
             input_data={},
@@ -3017,7 +2718,7 @@ class TestCreateSuperEmployeeRelayTask:
 
         svc = make_service(tmp_path)
         svc._mobile_relay_service = lambda: FakeRelay()
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="codex-super-employee",
             task="做任务",
             input_data={},
@@ -3035,7 +2736,7 @@ class TestCreateSuperEmployeeRelayTask:
 
         svc = make_service(tmp_path)
         svc._mobile_relay_service = lambda: FakeRelay()
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="codex-super-employee",
             task="做任务",
             input_data={},
@@ -3055,7 +2756,7 @@ class TestCreateSuperEmployeeRelayTask:
 
         svc = make_service(tmp_path)
         svc._mobile_relay_service = lambda: FakeRelay()
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="codex-super-employee",
             task="做任务",
             input_data={},
@@ -3080,7 +2781,7 @@ class TestCreateSuperEmployeeRelayTask:
 
         svc = make_service(tmp_path)
         svc._mobile_relay_service = lambda: FakeRelay()
-        result = svc._create_super_employee_relay_task(
+        result = _relay_transport(svc).create_super_employee_relay_task(
             employee_id="codex-super-employee",
             task="做任务",
             input_data={

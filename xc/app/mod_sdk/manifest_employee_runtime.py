@@ -38,8 +38,8 @@ class ManifestEmployeeRuntime:
             "agent": self._handle_agent,
         }
 
+    @staticmethod
     def _ok(
-        self,
         data: Any,
         *,
         warnings: Optional[List[str]] = None,
@@ -58,8 +58,8 @@ class ManifestEmployeeRuntime:
             "meta": dict(meta or {}),
         }
 
+    @staticmethod
     def _err(
-        self,
         msg: str,
         *,
         warnings: Optional[List[str]] = None,
@@ -231,17 +231,24 @@ class ManifestEmployeeRuntime:
         except BOUNDARY_ERRORS as e:
             self.logger.exception("agent run raised")
             return self._err("agent 执行异常：" + str(e)[:300], meta={"handler": "agent"})
+        return self.agent_result(result)
+
+    @classmethod
+    def agent_result(cls, result: dict[str, Any]) -> dict[str, Any]:
+        """Render an existing agent receipt in the employee pack's public response format."""
         if not result.get("ok"):
-            return self._err(
+            return cls._err(
                 str(result.get("error") or "agent 失败"),
                 meta={"handler": "agent", "rounds": result.get("rounds", 0)},
             )
-        return self._ok(
-            result.get("summary") or "",
+        return cls._ok(
+            result.get("summary") or result.get("output") or "",
             meta={
                 "handler": "agent",
                 "rounds": result.get("rounds", 0),
-                "tools_used": [t.get("tool") for t in (result.get("tool_calls") or [])],
+                "tools_used": [
+                    t.get("tool") for t in (result.get("tool_calls") or []) if isinstance(t, dict)
+                ],
             },
         )
 

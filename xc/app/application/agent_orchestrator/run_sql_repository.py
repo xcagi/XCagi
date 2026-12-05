@@ -49,6 +49,7 @@ from app.application.agent_orchestrator.task_models import (
     AgentTask,
     TaskControlAction,
     TaskControlCommand,
+    control_stops_execution,
     mod_id_of_run,
     task_from_run,
     tenant_id_of_run,
@@ -969,16 +970,18 @@ class SQLAlchemyAgentRunRepository:
         *,
         allow_safe_retry: bool = False,
         skip_unchanged: bool = False,
+        require_uncontrolled: bool = False,
     ) -> bool:
         """CAS the complete snapshot, retaining the row lock through task persistence."""
         with self.transaction() as db:
-            if skip_unchanged:
+            if skip_unchanged or require_uncontrolled:
                 return self.save_if_unchanged_in_session(
                     db,
                     run,
                     previous,
                     allow_safe_retry=allow_safe_retry,
-                    skip_unchanged=True,
+                    skip_unchanged=skip_unchanged,
+                    require_uncontrolled=require_uncontrolled,
                 )
             return self.save_if_unchanged_in_session(
                 db, run, previous, allow_safe_retry=allow_safe_retry
@@ -1121,32 +1124,49 @@ class SQLAlchemyAgentRunRepository:
     def save_control_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
         if not valid_control_update(run, previous):
             return False
-        from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
+        from sqlalchemy import inspect
 
-        control = run.metadata.get("control") or {}
+        from app.application.agent_orchestrator.run_state_dimensions import control_command_matches
+        from app.db.models.agent import (
+            AgentRunRecord,
+            AgentTaskExecutionRecord,
+        )
+
         with self.transaction() as db:
+            # Dispatch/recovery take the queue fence before the run. Historical runs
+            # may predate the queue schema or have no execution row.
+            has_queue = run.status == "paused" and inspect(db.connection()).has_table(
+                AgentTaskExecutionRecord.__tablename__
+            )
+            if has_queue:
+                db.query(AgentTaskExecutionRecord).filter_by(run_id=run.run_id).update(
+                    {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
+                    synchronize_session=False,
+                )
             # Command publication takes this same fence. A newer pause/resume
             # must not be overwritten by an earlier cancellation observation.
             db.query(AgentRunRecord).filter_by(run_id=run.run_id).update(
                 {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
             )
-            command = (
-                db.query(AgentTaskCommandRecord)
-                .filter_by(run_id=run.run_id)
-                .order_by(
-                    AgentTaskCommandRecord.created_at.desc(),
-                    AgentTaskCommandRecord.command_id.desc(),
-                )
-                .first()
-            )
-            if (
-                command is None
-                or command.command_id != control.get("command_id")
-                or command.action != ("cancel" if run.status == "cancelled" else "pause")
-                or command.status not in {"requested", "applied"}
-            ):
+            command = self._latest_control_record(db, run.run_id)
+            if not control_command_matches(run, previous, command):
                 return False
-            return self.save_if_unchanged_in_session(db, run, previous)
+            saved = self.save_if_unchanged_in_session(db, run, previous, skip_unchanged=True)
+            if saved and has_queue:
+                from app.application.agent_orchestrator.worker_repository import (
+                    execution_queue_for_runs,
+                )
+
+                execution_queue_for_runs(self).park_unclaimed_in_session(db, run.run_id)
+            if (
+                saved
+                and run.status == "paused"
+                and command is not None
+                and command.status == "requested"
+            ):
+                command.status = "applied"
+                command.applied_at = utc_now_iso()
+            return saved
 
     def save_stream_tool_audit_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
         return valid_stream_tool_audit_update(run, previous) and self.save_if_unchanged(
@@ -1164,6 +1184,7 @@ class SQLAlchemyAgentRunRepository:
         checkpoint_recovery_at: str | None = None,
         allow_plan_revision: bool = False,
         skip_unchanged: bool = False,
+        require_uncontrolled: bool = False,
     ) -> bool:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
@@ -1190,6 +1211,11 @@ class SQLAlchemyAgentRunRepository:
         )
         if matched != 1:
             return False
+        if require_uncontrolled:
+            # request_task_control takes this same run fence before publishing intent.
+            command = self._latest_control_record(db, previous.run_id)
+            if control_stops_execution(command):
+                return False
         if skip_unchanged and run.to_dict() == previous.to_dict():
             return True
         try:
@@ -1749,18 +1775,21 @@ class SQLAlchemyAgentRunRepository:
     def latest_task_control(self, run_id: str) -> TaskControlCommand | None:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentTaskCommandRecord
-
-            record = (
-                db.query(AgentTaskCommandRecord)
-                .filter(AgentTaskCommandRecord.run_id == str(run_id or ""))
-                .order_by(
-                    AgentTaskCommandRecord.created_at.desc(),
-                    AgentTaskCommandRecord.command_id.desc(),
-                )
-                .first()
-            )
+            record = self._latest_control_record(db, run_id)
             return self._command_record_to_model(record) if record is not None else None
+
+    @staticmethod
+    def _latest_control_record(db: Session, run_id: str):
+        from app.db.models.agent import AgentTaskCommandRecord
+
+        return (
+            db.query(AgentTaskCommandRecord)
+            .filter_by(run_id=str(run_id or ""))
+            .order_by(
+                AgentTaskCommandRecord.created_at.desc(), AgentTaskCommandRecord.command_id.desc()
+            )
+            .first()
+        )
 
     def mark_task_control(
         self, command_id: str, status: str, *, applied_at: str = ""

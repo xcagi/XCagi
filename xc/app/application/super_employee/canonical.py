@@ -383,7 +383,7 @@ def _relay_receipt(service, user_id: int, params: dict, native: dict, context: d
         relay=EmployeeTransport.mobile_relay_service,
         super_employee=EmployeeTransport.super_employee_service,
     )
-    adapter = EmployeeTransport(providers, lambda **kwargs: None)
+    adapter = EmployeeTransport(providers)
     authority = {key: copy.deepcopy(context[key]) for key in _CONTEXT_FIELDS if key in context}
     authority.update(
         run_id=context["run_id"], step_id=context["step_id"], call_id=context["call_id"]

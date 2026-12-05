@@ -26,8 +26,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
-from app.application.agent_orchestrator.task_plan import UnifiedTaskPlanMixin
-from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, plan_to_dict
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from tests.fixtures.backend_ci_isolation import (
     bind_official_customer_readback,
@@ -95,7 +94,7 @@ def _failed_run(
         ],
     )
     run.plan_id, run.intent = graph.plan_id, graph.intent
-    run.metadata["plan"] = UnifiedTaskPlanMixin._plan_snapshot(graph)
+    run.metadata["plan"] = plan_to_dict(graph)
     run.tool_calls = [
         ToolCall(
             step_id=run.steps[0].step_id,

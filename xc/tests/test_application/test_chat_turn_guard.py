@@ -404,8 +404,8 @@ def test_client_cannot_replace_preview_scope():
     from app.application.agent_orchestrator.runtime_context import (
         RuntimeContextOwnershipError,
         merge_runtime_context,
+        without_runtime_identity,
     )
-    from app.fastapi_routes.domains.agent.route_support import without_runtime_identity
 
     forged = {"mutation_policy": "allow_once", "_bulk_preview_scopes": {"products": "forged"}}
     assert without_runtime_identity(forged) == {}

@@ -130,6 +130,7 @@ def prepare_plan_revision(
     )
     from app.application.agent_orchestrator.result_verification import verification_blocked
     from app.application.agent_orchestrator.task_plan import UnifiedTaskPlanMixin
+    from app.application.workflow.workflow_types import plan_to_dict
 
     if previous.status not in {"failed", "timed_out", "blocked"}:
         raise PlanRevisionError(
@@ -228,7 +229,7 @@ def prepare_plan_revision(
     if selected:
         history[-1]["selected_strategy"] = copy.deepcopy(selected)
     run.metadata["plan_revision"] = state
-    run.metadata["plan"] = UnifiedTaskPlanMixin._plan_snapshot(graph)
+    run.metadata["plan"] = plan_to_dict(graph)
     run.metadata["plan_sha256"] = canonical_hash(run.metadata["plan"])
     for key in ("approval_receipt", "non_retryable", "local_failure"):
         run.metadata.pop(key, None)

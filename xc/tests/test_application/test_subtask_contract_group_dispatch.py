@@ -19,14 +19,13 @@ from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_super_employee_canonical import core as core
 
 
-def _service(tmp_path, context, *, executor=None):
+def _service(tmp_path, context):
     async def completion(_messages):
         return {"success": True, "content": "由原合同任务执行并独立验收"}
 
     return AiGroupChatService(
         storage_root=tmp_path / "group",
         completion_fn=completion,
-        employee_executor_fn=executor,
         department_loader=lambda: {},
         employee_loader=lambda: [],
         runtime_context=context,
@@ -177,9 +176,7 @@ def super_group(core, trusted_actor, local_tools, monkeypatch, tmp_path):
 
         monkeypatch.setattr(service, "_compose_direct_chat_reply", compose)
         monkeypatch.setattr(service, "_fetch_para_task", lambda _task: None)
-    core.group_service = _service(
-        tmp_path, core.context, executor=lambda *_a: pytest.fail("legacy executor")
-    )
+    core.group_service = _service(tmp_path, core.context)
     core.group = core.group_service.create_group(user_id=core.actor.user_id, name="原超级员工群")
     return core
 
@@ -226,9 +223,7 @@ def native_group(dynamic_chat_runtime, local_tools, monkeypatch, tmp_path):
     state.reply = "群聊原客户的客户编号为813，已核对原记录。"
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     context = {**state.actor.context, "workspace_root": str(tmp_path)}
-    state.service = _service(
-        tmp_path, context, executor=lambda *_args: pytest.fail("legacy per-employee executor")
-    )
+    state.service = _service(tmp_path, context)
     state.group = state.service.create_group(user_id=state.actor.user_id, name="原业务合同群")
     state.service.add_member(
         user_id=state.actor.user_id,
@@ -367,6 +362,53 @@ def test_group_native_employee_uses_one_sql_parent_and_frozen_independent_child(
         )
     assert stale_snapshot_replay == reports
     assert before == [run.to_dict() for run in state.repository.list_recent(limit=30)]
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "我只能给出执行方案，不能执行命令。",
+        "权限不足，仅提供方案。",
+        "先不动代码，只给出执行方案。",
+        "执行结果未知，等待核对。",
+    ],
+)
+def test_group_refusal_or_uncertain_message_never_dispatches_replacement(native_group, summary):
+    state = native_group
+    result = asyncio.run(
+        state.service.post_message(
+            user_id=state.actor.user_id,
+            group_id=state.group["id"],
+            text="修复原工单",
+            dispatch=True,
+        )
+    )
+    order, original = _root(state.repository, state.service, result)
+    [assignment] = order["payload"]["assignments"]
+    # Historical employee/relay messages can say 'completed' while describing a refusal.
+    state.service._append_messages(
+        [
+            state.service._message_row(
+                user_id=state.actor.user_id,
+                group_id=state.group["id"],
+                role="ai",
+                sender_id=assignment["employee_id"],
+                sender_name=assignment["employee_name"],
+                sender_avatar="",
+                body=summary,
+                kind="work_report",
+                status="done",
+                work_order_id=order["work_order_id"],
+                payload={"success": True, "summary": summary},
+            )
+        ]
+    )
+    state.service.get_messages(user_id=state.actor.user_id, group_id=state.group["id"])
+    [report] = state.service._work_dispatch._read_contract_reports(order)
+    assert report["success"] is False and report["status"] == "queued"
+    assert report["employee_id"] == assignment["employee_id"] and "reassigned_from" not in report
+    assert [run.run_id for run in state.repository.list_recent()] == [original.run_id]
+    assert not state.repository.get(original.run_id).tool_calls and not state.transports
 
 
 def test_group_chat_cannot_promote_a_forged_report_or_foreign_work_order(native_group):
@@ -671,9 +713,7 @@ def test_super_admission_keeps_original_running_parent_authorization(
 
 
 def test_unscoped_admin_group_dispatch_is_blocked_without_sql_or_employee_execution(core, tmp_path):
-    service = _service(
-        tmp_path, core.context, executor=lambda *_a: pytest.fail("unscoped legacy executor")
-    )
+    service = _service(tmp_path, core.context)
     group = service.create_group(user_id=core.actor.user_id, name="无租户管理群")
     service.add_member(
         user_id=core.actor.user_id,

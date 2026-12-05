@@ -121,9 +121,9 @@ def _runtime_context_with_authenticated_actor(
     runtime_context: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Propagate a server session identity; anonymous chat carries no tool claim."""
+    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.fastapi_routes.domains.agent.route_support import (
         request_runtime_context,
-        without_runtime_identity,
     )
 
     context = without_runtime_identity(dict(runtime_context or {}))

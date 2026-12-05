@@ -388,7 +388,7 @@ def plan_to_dict(plan: PlanGraph) -> dict[str, Any]:
         "intent": plan.intent,
         "todo_steps": list(plan.todo_steps),
         "risk_level": plan.risk_level,
-        "metadata": dict(plan.metadata),
+        "metadata": copy.deepcopy(plan.metadata),
         "nodes": [
             {
                 "node_id": n.node_id,
@@ -401,7 +401,8 @@ def plan_to_dict(plan: PlanGraph) -> dict[str, Any]:
                 "depends_on": list(n.depends_on),
                 "next": n.next,
                 "branches": [
-                    {"target": b.target, "condition": dict(b.condition)} for b in n.branches
+                    {"target": b.target, "condition": copy.deepcopy(b.condition)}
+                    for b in n.branches
                 ],
             }
             for n in plan.nodes

@@ -22,29 +22,54 @@ from app.application.group_chat.work_dispatch import WorkDispatch
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-def install_presentation_dispatch(service):
+def install_presentation_dispatch(service, executor):
     """Display-only port; real work-order execution is covered by the SQL tests."""
+    import inspect
+
+    from app.application.group_chat.evidence import ExecutionResultPolicy
+
     reports = {}
 
     async def submit(order, *, sender_name):
         payload = order["payload"]
         projected = []
         for assignment in payload["assignments"]:
-            projected.append(
-                await service._execute_employee_work(
-                    group={"id": order["group_id"]},
-                    member={
-                        "employee_id": assignment["employee_id"],
-                        "name": assignment["employee_name"],
-                    },
-                    task=payload["task"],
-                    assigned_task=assignment["task"],
-                    assignment_focus=assignment["focus"],
-                    work_order_id=order["work_order_id"],
-                    user_id=order["user_id"],
-                    sender_name=sender_name,
-                    branch_context=payload["branch_context"],
+            identity = {
+                "work_order_id": order["work_order_id"],
+                "employee_id": assignment["employee_id"],
+                "employee_name": assignment["employee_name"],
+                "original_task": payload["task"],
+                "assigned_task": assignment["task"],
+                "assignment_focus": assignment["focus"],
+                "branch": payload["branch_context"],
+                "branch_context": payload["branch_context"],
+                "group_id": order["group_id"],
+                "sender_name": sender_name,
+                "source": "ai_group_chat",
+                "invoke_mode": "group_dispatch",
+                "trigger": "ai_group_dispatch",
+                "client_surface": "ai_group",
+                "allow_medium_risk": True,
+            }
+            try:
+                value = executor(
+                    assignment["employee_id"], assignment["task"], identity, order["user_id"]
                 )
+                result = await value if inspect.isawaitable(value) else value
+            except ConnectionError as exc:
+                result = {"success": False, "status": "failed", "error": str(exc)}
+
+            success = bool(result.get("success"))
+            projected.append(
+                {
+                    **identity,
+                    "task": assignment["task"],
+                    "success": success,
+                    "status": result.get("status") or ("done" if success else "failed"),
+                    "summary": ExecutionResultPolicy.execution_summary(result),
+                    "risk": ExecutionResultPolicy.execution_risk(result, success),
+                    "raw": result,
+                }
             )
         reports[order["work_order_id"]] = deepcopy(projected)
         return projected

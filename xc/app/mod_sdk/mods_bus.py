@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from typing import cast
+import json
+from pathlib import Path
+from typing import Any, cast
 
 from app.infrastructure.mods.mod_manager import (
     get_mod_manager,
@@ -20,4 +22,29 @@ def resolve_mod_directory(mod_id: str) -> str | None:
     return cast("str | None", get_mod_manager().resolve_mod_directory(mod_id))
 
 
-__all__ = ["import_mod_backend_py", "resolve_mod_directory"]
+def workflow_employee_entry(root: Path, employee_id: str) -> dict[str, Any]:
+    """Read the member's installed manifest entry without running any Mod code."""
+    if not employee_id.isidentifier():
+        return {}
+    manifest_path = root / "manifest.json"
+    script = root / "backend" / "employees" / f"{employee_id}.py"
+    if (
+        manifest_path.resolve() != manifest_path
+        or script.resolve() != script
+        or not script.is_file()
+    ):
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(manifest, dict) or manifest.get("id") != root.name:
+        return {}
+    members = manifest.get("workflow_employees")
+    if not isinstance(members, list):
+        return {}
+    matches = [m for m in members if isinstance(m, dict) and m.get("id") == employee_id]
+    return matches[0] if len(matches) == 1 else {}
+
+
+__all__ = ["import_mod_backend_py", "resolve_mod_directory", "workflow_employee_entry"]

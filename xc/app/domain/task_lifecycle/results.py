@@ -484,6 +484,19 @@ _EXECUTION_ENVELOPE_KEYS = frozenset(
     }
 )
 
+_EMPLOYEE_RECEIPT_KEYS = (_EXECUTION_ENVELOPE_KEYS - {"ok", "success", "error"}) | {
+    "agent_run_id",
+    "run_id",
+    "agent_status",
+    "run_status",
+    "execution",
+    "effect",
+    "committed",
+    "unknown",
+    "in_flight",
+    "approval_request_id",
+}
+
 
 def execution_result_envelopes(
     data: dict[str, Any], *, include_execution: bool = False
@@ -493,10 +506,11 @@ def execution_result_envelopes(
     Ordinary control replies may embed a separate unfinished workflow summary.
     Business rows in items/sheets are never interpreted as run states.
     """
-    pending: list[tuple[dict[str, Any], dict[str, Any] | None]] = [(data, None)]
+    pending: list[tuple[dict[str, Any], dict[str, Any] | None, str]] = [(data, None, "")]
     seen: set[int] = set()
+    read_only_verdict = False
     while pending:
-        current, data_parent = pending.pop()
+        current, parent, location = pending.pop()
         if id(current) in seen:
             continue
         if len(seen) >= 256:
@@ -509,19 +523,45 @@ def execution_result_envelopes(
         # envelopes. Nested output/result wrappers retain their ordinary meaning.
         # Trace adapters copy their own run ID onto business data; only an
         # independent child-run identity denotes an execution envelope.
-        if data_parent is not None and not (
-            _EXECUTION_ENVELOPE_KEYS.intersection(current)
-            or any(
-                current.get(key)
-                and current[key] not in (data_parent.get("run_id"), data_parent.get("agent_run_id"))
-                for key in ("run_id", "agent_run_id")
+        if (
+            parent is not None
+            and location == "native_output"
+            and parent.get("handler") == "direct_python"
+            and parent.get("read_only") is True
+            and parent.get("ok") is True
+            and current.get("ok") is True
+            and current.get("read_only") is True
+            and current.get("side_effects") == []
+            and current.get("status") in ("rejected", "blocked")
+        ):
+            # A completed read-only assessment may reject its subject. Only
+            # this native business verdict is omitted from lifecycle projection.
+            read_only_verdict = True
+            if _EMPLOYEE_RECEIPT_KEYS.intersection(current):
+                yield current
+            else:
+                yield {key: value for key, value in current.items() if key != "status"}
+        elif (
+            parent is not None
+            and location == "data"
+            and not (
+                _EXECUTION_ENVELOPE_KEYS.intersection(current)
+                or any(
+                    current.get(key)
+                    and current[key] not in (parent.get("run_id"), parent.get("agent_run_id"))
+                    for key in ("run_id", "agent_run_id")
+                )
             )
         ):
             yield {key: value for key, value in current.items() if key not in {"state", "status"}}
         else:
             yield current
         children = [
-            (current.get(key), current if key == "data" else None)
+            (
+                current.get(key),
+                current,
+                "native_output" if key == "output" and location == "handler" else key,
+            )
             for key in (
                 "result",
                 "output",
@@ -533,20 +573,28 @@ def execution_result_envelopes(
             )
         ]
         if include_execution:
-            children.append((current.get("execution"), None))
+            children.append((current.get("execution"), None, ""))
         for key in ("outputs", "node_outputs"):
             outputs = current.get(key)
             if isinstance(outputs, dict):
-                children.extend((value, None) for value in outputs.values())
+                children.extend((value, None, "") for value in outputs.values())
             elif isinstance(outputs, list):
-                children.extend((value, None) for value in outputs)
+                handler = key == "outputs" and current.get("handlers") == ["direct_python"]
+                children.extend((value, None, "handler" if handler else "") for value in outputs)
         for key in ("tool_records", "legacy_tool_records", "_tool_records"):
             records = current.get(key)
             if isinstance(records, list):
                 children.extend(
-                    (record.get("output"), None) for record in records if isinstance(record, dict)
+                    (record.get("output"), None, "")
+                    for record in records
+                    if isinstance(record, dict)
                 )
-        pending.extend((item, flag) for item, flag in reversed(children) if isinstance(item, dict))
+        pending.extend(entry for entry in reversed(children) if isinstance(entry[0], dict))
+    if read_only_verdict and not include_execution:
+        # A parent's or child's explicit execution summary still owns any
+        # uncertain effects, even when the report itself claims a safe verdict.
+        if execution_result_outcome_unknown(data, include_execution=True):
+            yield {"requires_reconciliation": True}
 
 
 def execution_result_states(data: dict[str, Any]) -> set[str]:

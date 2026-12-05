@@ -207,7 +207,7 @@ def load_cross_module_http_result(
 
 
 def resume_cross_module_http(
-    workflow: dict[str, Any], *, request_id: str, loaded_from_storage: bool
+    workflow: dict[str, Any], *, request_id: str, loaded_from_storage: bool, approved_by: str = ""
 ) -> dict[str, Any]:
     """Continue the same task from the stored approval snapshot."""
     from app.application.agent_orchestrator import cross_module_chain as chain
@@ -215,7 +215,10 @@ def resume_cross_module_http(
     try:
         with _cross_module_scope(workflow.get("runtime_context") or {}):
             return _resume_cross_module_http(
-                workflow, request_id=request_id, loaded_from_storage=loaded_from_storage
+                workflow,
+                request_id=request_id,
+                loaded_from_storage=loaded_from_storage,
+                approved_by=approved_by,
             )
     except chain._IMPORT_ERRORS as exc:
         logging.getLogger(__name__).warning(
@@ -658,7 +661,7 @@ def _handoff_receipt(run: AgentRun, queue: Any, request_id: str) -> dict[str, An
 
 
 def _resume_cross_module_http(
-    workflow: dict[str, Any], *, request_id: str, loaded_from_storage: bool
+    workflow: dict[str, Any], *, request_id: str, loaded_from_storage: bool, approved_by: str = ""
 ) -> dict[str, Any]:
     from app.application.agent_orchestrator import cross_module_chain as chain
     from app.application.agent_orchestrator.task_execution_repository import (
@@ -667,7 +670,7 @@ def _resume_cross_module_http(
 
     context = workflow.get("runtime_context") if isinstance(workflow, dict) else None
     checkpoint = context.get("cross_module_checkpoint") if isinstance(context, dict) else None
-    if not loaded_from_storage or not isinstance(checkpoint, dict):
+    if not approved_by or not loaded_from_storage or not isinstance(checkpoint, dict):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=False)
     orchestrator = AgentOrchestrator()
     run = orchestrator.get_run(str(checkpoint.get("run_id") or ""))
@@ -691,17 +694,47 @@ def _resume_cross_module_http(
         )
     queue = get_task_execution_repository()
     current = queue.get(run.run_id)
-    if current is not None and current.state in {"rejected", "cancelled"}:
+    from app.application.agent_orchestrator.approval_transaction import publish_workspace_approval
+    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+
+    if current is None or not _same_execution_run(run, current):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
-    if current is not None and current.state in {"succeeded", "completed"}:
-        stored = _stored_receipt(run, request_id)
-        if stored is not None:
-            return stored
-    run.metadata["cross_module_dispatch"] = "approved"
-    run.status = "queued"
-    run.add_event("task.queued", "审批已通过，任务进入执行队列", {"priority": 1})
-    orchestrator.save_run(run)
-    released = queue.enqueue(run, requested_by=chain._QUEUE_OWNER, priority=1)
-    if released is None or released.state != "queued":
+    if current.state in _TERMINAL_QUEUE_STATES:
+        return _stored_receipt(run, request_id) or chain._workflow_receipt(
+            request_id, success=False, loaded_from_storage=True
+        )
+    if run.metadata.get("cross_module_dispatch") == "approved" and current.state in {
+        "queued",
+        "claimed",
+        "running",
+    }:
+        return drive_cross_module_execution(orchestrator, run, queue, request_id)
+    if run.status not in {"waiting_user", "waiting_approval"} and not (
+        run.status == "queued" and run.metadata.get("cross_module_dispatch") == "approved"
+    ):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
+    previous = copy.deepcopy(run)
+    if run.metadata.get("cross_module_dispatch") != "approved":
+        run.metadata["cross_module_dispatch"] = "approved"
+        run.status = "queued"
+        run.add_event("task.queued", "审批已通过，任务进入执行队列", {"priority": 1})
+    try:
+        published = publish_workspace_approval(
+            orchestrator._repo,
+            queue,
+            run,
+            previous,
+            requested_by=chain._QUEUE_OWNER,
+            priority=1,
+            cross_module_decision=(approved_by, workflow["plan"].nodes[0].node_id),
+        )
+    except chain._IMPORT_ERRORS:
+        logging.getLogger(__name__).warning(
+            "cross-module approval handoff rolled back", exc_info=True
+        )
+        published = False
+    if not published:
+        return chain._workflow_receipt(
+            request_id, success=False, loaded_from_storage=True, approval_claim_conflict=True
+        )
     return drive_cross_module_execution(orchestrator, run, queue, request_id)

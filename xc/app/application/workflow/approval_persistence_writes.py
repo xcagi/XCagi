@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.workflow.workflow_types import ApprovalRequest, PlanGraph
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+
+ApprovalRegistration = Callable[
+    ["Session", ApprovalRequest, dict[str, Any]],
+    AbstractContextManager[Callable[[dict[str, Any]], None]],
+]
 
 
 def persist_workflow_approval(
@@ -15,6 +26,7 @@ def persist_workflow_approval(
     flow_key: str,
     plan: PlanGraph | None = None,
     title: str | None = None,
+    registration: ApprovalRegistration | None = None,
 ) -> dict[str, Any] | None:
     """Persist an interactive approval and its resumable workflow snapshot."""
     from app.application.workflow import approval_persistence as facade
@@ -26,7 +38,14 @@ def persist_workflow_approval(
         from app.db.session import get_db
         from app.infrastructure.tenant_scope import current_tenant_id
 
-        with get_db() as db:
+        with (
+            get_db() as db,
+            (
+                registration(db, request, runtime_context if runtime_context is not None else {})
+                if registration
+                else nullcontext()
+            ) as publish,
+        ):
             existing = (
                 db.query(ApprovalRequestModel)
                 .filter(ApprovalRequestModel.request_no == request.request_id)
@@ -200,6 +219,8 @@ def persist_workflow_approval(
                         f"?request_no={persisted.request_no}"
                     ),
                 }
+            if publish is not None:
+                publish(metadata)
         try:
             from app.neuro_bus.application_neuro_bridge import neuro_notify_approval_changed
 
@@ -218,6 +239,62 @@ def persist_workflow_approval(
             type(exc).__name__,
         )
         return None
+
+
+def original_import_approval(db, run):
+    """Find the original host review by its persisted tenant, applicant and request."""
+    from app.db.models.approval import ApprovalRequest as WorkspaceRequest
+
+    checkpoint = (run.metadata.get("runtime_context") or {}).get("cross_module_checkpoint")
+    approval_id = run.metadata.get("approval_request_db_id")
+    if (
+        not approval_id
+        or not isinstance(checkpoint, dict)
+        or checkpoint.get("run_id") != run.run_id
+    ):
+        return None
+    original = db.get(WorkspaceRequest, approval_id)
+    if (
+        original is not None
+        and original.request_no == run.metadata.get("approval_request_id")
+        and str(original.applicant_id) == run.user_id
+        and str(original.tenant_id) == str(checkpoint.get("tenant_id"))
+    ):
+        return original
+    return None
+
+
+def expire_parked_import_approval(db, run, *, at: str) -> None:
+    """Close the exact workspace request when its original queue review expires."""
+    import json
+
+    from app.application.workflow.approval_persistence import SNAPSHOT_KEY
+    from app.db.models.approval import ApprovalRequest as WorkspaceRequest
+
+    original = original_import_approval(db, run)
+    if original is None or original.status not in {"pending", "in_progress"}:
+        return
+    checkpoint = run.metadata["runtime_context"]["cross_module_checkpoint"]
+    try:
+        data = json.loads(original.business_data or "{}")
+        if (
+            data[SNAPSHOT_KEY]["runtime_context"].get("cross_module_checkpoint") != checkpoint
+            or "agent_execution_claim" in data
+            or "workflow_execution" in data
+        ):
+            return
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return
+    db.query(WorkspaceRequest).filter_by(
+        id=original.id, status=original.status, business_data=original.business_data
+    ).update(
+        {
+            WorkspaceRequest.status: "rejected",
+            WorkspaceRequest.rejected_at: datetime.fromisoformat(at).replace(tzinfo=None),
+            WorkspaceRequest.rejection_reason: "approval_timeout",
+        },
+        synchronize_session=False,
+    )
 
 
 def mark_durable_outcome(

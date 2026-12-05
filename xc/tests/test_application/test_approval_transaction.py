@@ -227,3 +227,65 @@ def test_rejected_queue_cannot_be_approved_into_execution(tmp_path, monkeypatch)
         assert queue.claim("worker-after-rejection", lease_seconds=30) is None
     finally:
         engine.dispose()
+
+
+def test_signed_approval_waits_for_existing_worker_to_release_execution(tmp_path):
+    from app.application.agent_orchestrator.approval_grant import (
+        ApprovalGrantError,
+        issue_approval_grant,
+    )
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.agent_orchestrator.run_models import AgentStep
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'signed-worker.db'}")
+    try:
+        factory = sessionmaker(bind=engine)
+        runs = SQLAlchemyAgentRunRepository(session_factory=factory)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+        run = AgentRun(
+            user_id="owner",
+            message="approve",
+            status="waiting_user",
+            steps=[
+                AgentStep(
+                    node_id="in", tool_id="inventory", action="stock_in", status="waiting_user"
+                )
+            ],
+        )
+        runs.save(run)
+        queue.enqueue(run)
+        claimed = queue.claim("original-worker", lease_seconds=60, run_id=run.run_id)
+        AgentApprovalConsumption.__table__.create(engine)
+        token = issue_approval_grant(run, principal_id="owner")["grant"]
+        before = runs.get(run.run_id).to_dict(), queue.lifecycle(run.run_id)
+
+        def approve():
+            return approve_and_enqueue(
+                runs,
+                queue,
+                run_id=run.run_id,
+                principal_id="owner",
+                token=token,
+                runtime_context={},
+            )
+
+        with pytest.raises(ApprovalGrantError):
+            approve()
+        assert runs.get(run.run_id).to_dict() == before[0]
+        assert queue.lifecycle(run.run_id) == before[1]
+        assert queue.get(run.run_id).to_dict() == claimed.to_dict()
+        with factory() as db:
+            assert db.query(AgentApprovalConsumption).count() == 0
+        parked = queue.finish(
+            run.run_id,
+            "original-worker",
+            "waiting_approval",
+            execution_count=claimed.execution_count,
+        )
+        assert parked.state == "waiting_approval"
+        assert approve().status == "queued"
+        assert queue.get(run.run_id).state == "queued"
+        with factory() as db:
+            assert db.query(AgentApprovalConsumption).count() == 1
+    finally:
+        engine.dispose()
