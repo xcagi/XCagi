@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -349,15 +350,24 @@ def test_real_csv_preview_preserves_owner_and_deterministic_rows(
     assert snapshot(store, run_id)["persisted_rows"] == result["persisted_rows"]
 
 
-def test_no_account_or_app_configuration_still_finishes_preview(preview_store, monkeypatch):
-    from app.services import ai_conversation_service
+@pytest.mark.parametrize("session_state", ["without_token", "absent"])
+def test_no_account_or_app_configuration_still_finishes_preview(
+    preview_store, monkeypatch, session_state
+):
+    from app.domain.shared_services import conversation
 
     store = preview_store
     with store.factory() as db:
-        db.query(UserSession).filter(UserSession.user_id == 7).update({"market_access_token": None})
+        owned_session = db.query(UserSession).filter(UserSession.user_id == 7)
+        if session_state == "without_token":
+            assert owned_session.update({"market_access_token": None}) == 1
+        else:
+            assert owned_session.delete() == 1
         db.commit()
     store.fallback.is_configured = False
-    monkeypatch.setattr(ai_conversation_service, "get_ai_conversation_service", lambda: None)
+    install_provider(store, monkeypatch)
+    read_app_configuration = Mock(return_value=None)
+    monkeypatch.setattr(conversation, "get_ai_conversation_service", read_app_configuration)
     run_id = create_preview(store)
     store.executor.futures[-1].result(timeout=10)
     result = snapshot(store, run_id)
@@ -365,6 +375,16 @@ def test_no_account_or_app_configuration_still_finishes_preview(preview_store, m
     assert result["source_features"]["llm_mapping"]["degradation_code"] == "ELT_LLM_UNAVAILABLE"
     assert result["details"]["llm_degraded"] is True
     assert result["lease"] == (None, None, None)
+    rows = result["persisted_rows"]
+    assert [
+        (row["normalized"]["customer_name"], row["normalized"]["contact_phone"]) for row in rows
+    ] == [("隔离客户甲", "13000000001"), ("隔离客户乙", "13000000002")]
+    assert all(row["action"] == "new" for row in rows)
+    assert all(row["advisory"]["degradation_code"] == "ELT_LLM_UNAVAILABLE" for row in rows)
+    with store.factory() as db:
+        assert db.query(PurchaseUnit).count() == 0
+    read_app_configuration.assert_called()
+    assert store.calls == []
     assert store.fallback.calls == 0
 
 
