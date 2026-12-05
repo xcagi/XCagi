@@ -160,6 +160,7 @@ def _clean_header_columns(df: pd.DataFrame) -> pd.DataFrame:
     if not keep:
         return df
     frame = df.iloc[:, keep].copy()
+    reserved = set(original)
     names: list[str] = []
     seen: dict[str, int] = {}
     previous: str | None = None
@@ -170,6 +171,8 @@ def _clean_header_columns(df: pd.DataFrame) -> pd.DataFrame:
         else:
             previous = name
         count = seen.get(name, 0) + 1
+        while count > 1 and f"{name}_{count}" in reserved:
+            count += 1
         seen[name] = count
         names.append(name if count == 1 else f"{name}_{count}")
     frame.columns = names

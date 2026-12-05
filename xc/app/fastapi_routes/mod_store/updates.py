@@ -111,7 +111,7 @@ class UpdateCoordinator:
         public_rows = [
             row
             for row in public_rows
-            if str(row.get("id") or row.get("pkg_id") or "") not in private_installed
+            if str(row.get("id") or row.get("pkg_id") or "").strip() not in private_installed
         ]
         updates = available_updates(installed, public_rows, private_rows)
         return ModStoreUpdatesResponse(

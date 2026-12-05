@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -193,6 +194,39 @@ def test_partial_in_app_delivery_retries_only_offline_recipient(tmp_path, monkey
     first.send_text.assert_awaited_once()
     second.send_text.assert_awaited_once()
 
+
+def test_reordered_channels_keep_original_delivery_identity(tmp_path):
+    delivered_a, delivered_b = [], []
+
+    def first(message):
+        delivered_a.append(message.event_id)
+
+    def second(message):
+        delivered_b.append(message.event_id)
+
+    original = ProactiveService(tmp_path, tenant_id="a", senders=[first, second]).publish(event())
+    replay = ProactiveService(tmp_path, tenant_id="a", senders=[second, first]).publish(event())
+    assert original["event_id"] == replay["event_id"]
+    assert delivered_a == delivered_b == [original["event_id"]]
+
+
+def test_legacy_indexed_channel_receipt_survives_reordering(tmp_path):
+    service = ProactiveService(tmp_path, tenant_id="a")
+    first = service.publish(event())
+    with sqlite3.connect(service._root / "outbox.sqlite3") as db:
+        db.execute(
+            "INSERT INTO deliveries VALUES (?, ?, ?)", (first["event_id"], "9:append", "delivered")
+        )
+    seen = []
+    retry = ProactiveService(tmp_path, tenant_id="a", senders=[seen.append]).publish(event())
+    assert retry["delivered"] == ["append"] and not seen
+
+
+def test_duplicate_channel_names_require_stable_explicit_ids(tmp_path):
+    with pytest.raises(ValueError, match="channel_ids"):
+        ProactiveService(tmp_path, tenant_id="a", senders=[lambda _: True, lambda _: True])
+
+
 def test_exact_event_id_replay_outside_window_preserves_receipt(tmp_path):
     clock = {"now": 1000.0}
     seen = []
@@ -269,3 +303,16 @@ def test_authenticated_socket_host_drains_producer_outbox(tmp_path, monkeypatch)
     asyncio.run(route._drain_proactive(socket, 7))
     socket.send_json.assert_awaited_once()
     assert socket.send_json.call_args.args[0]["event_id"] == original["event_id"]
+
+@pytest.mark.parametrize("prior, should_claim", [("delivered", False), ("inflight", False), ("skipped", True)])
+def test_outbox_host_recognizes_preexisting_hashed_recipient_receipts(tmp_path, prior, should_claim):
+    service = ProactiveService(tmp_path, tenant_id="a")
+    original = service.publish(event(user_ids=(7,)))
+    prefix = "v2:" + hashlib.sha256(b"in_app_sender").hexdigest()
+    with sqlite3.connect(service._root / "outbox.sqlite3") as db:
+        db.execute("INSERT INTO deliveries VALUES (?, ?, ?)", (original["event_id"], prefix + ":7", prior))
+    claim = service.claim_in_app(7)
+    assert bool(claim) is should_claim
+    if claim:
+        service.finish_in_app(original["event_id"], 7, delivered=True)
+        assert service.claim_in_app(7) is None

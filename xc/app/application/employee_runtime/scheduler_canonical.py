@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -266,6 +267,7 @@ def submit_occurrence(
     repository: SQLAlchemyAgentRunRepository,
     queue: SQLAlchemyTaskExecutionRepository,
     automatic: bool = False,
+    registration_generation: str = "",
 ) -> dict[str, Any]:
     """Atomically fence the preceding occurrence before publishing its successor."""
     from sqlalchemy.exc import OperationalError
@@ -292,7 +294,10 @@ def submit_occurrence(
         if child_result_state(observed) not in AGENT_TERMINAL_STATES:
             return receipt(observed, replay=True)
     try:
-        return _publish_occurrence(job, context, candidate, scheduled_for, repository, queue, automatic=automatic)
+        return _publish_occurrence(
+            job, context, candidate, scheduled_for, repository, queue,
+            automatic=automatic, registration_generation=registration_generation,
+        )
     except OperationalError as exc:
         if (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) == "55P03":
             raise UnifiedTaskConflictError("原定时任务正在变更，请读取原任务后再处理") from exc
@@ -319,6 +324,7 @@ def _publish_occurrence(
     queue: SQLAlchemyTaskExecutionRepository,
     *,
     automatic: bool = False,
+    registration_generation: str = "",
 ) -> dict[str, Any]:
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
     from app.domain.task_lifecycle.control import SessionBook
@@ -337,7 +343,7 @@ def _publish_occurrence(
                 )
             registration = _registration_record(db, job, context, lock=True)
             if registration is not None:
-                _assert_registration_matches(registration, context, scheduled_for)
+                _assert_registration_matches(registration, context, scheduled_for, registration_generation)
         query = db.query(AgentTaskRecord).filter_by(
             tenant_id=descriptor.tenant_id,
             user_id=descriptor.user_id,
@@ -345,6 +351,8 @@ def _publish_occurrence(
         )
         observed = query.one_or_none()
         original_id = str(observed.active_run_id or "") if observed is not None else ""
+        if automatic and registration is None and (registration_generation or not original_id):
+            raise UnifiedTaskConflictError("首次自动执行需要账号明确登记")
         # Existing approval and worker transactions use different lock orders.
         # On PostgreSQL these bounded admission locks never wait on that graph;
         # contention rolls the whole attempt back, preserving the original run.
@@ -497,15 +505,36 @@ def _registration_record(db, job: EmployeeCronJob, context: dict[str, Any], *, l
     return (query.with_for_update(nowait=True) if lock else query).one_or_none()
 
 
-def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: datetime) -> None:
+def _registration_payload(row) -> dict[str, Any]:
+    try:
+        item = json.loads(row.preference_value) if row is not None else {}
+        return item if isinstance(item, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _registration_generation(record: dict[str, Any]) -> str:
+    return str(record.get("generation") or canonical_hash([
+        record.get("registered_at"), record.get("scope_hash")
+    ]))
+
+
+def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: datetime,
+                                 generation: str) -> None:
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
 
-    record = json.loads(row.preference_value)
-    if (
-        record.get("enabled") is not True
-        or record.get("scope_hash") != authorization_scope_hash(context)
-        or datetime.fromisoformat(record["registered_at"]) > scheduled_for
-    ):
+    record = _registration_payload(row)
+    try:
+        valid = (
+            record.get("enabled") is True
+            and bool(generation)
+            and _registration_generation(record) == generation
+            and record.get("scope_hash") == authorization_scope_hash(context)
+            and datetime.fromisoformat(record["registered_at"]) <= scheduled_for
+        )
+    except (TypeError, ValueError, KeyError):
+        valid = False
+    if not valid:
         raise UnifiedTaskConflictError("定时登记已停用、尚未到期或授权范围发生变化")
 
 
@@ -514,7 +543,7 @@ def registration_enabled(job: EmployeeCronJob, context: dict[str, Any],
     _assert_context(context)
     with repository.transaction(read_only=True) as db:
         row = _registration_record(db, job, context)
-        return None if row is None else json.loads(row.preference_value).get("enabled") is True
+        return None if row is None else _registration_payload(row).get("enabled") is True
 
 
 def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
@@ -547,16 +576,18 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
     with repository.transaction() as db:
         _lock_preference_write(db, owner, _REGISTRATION_KEY)
         row = _registration_record(db, job, context, lock=True)
-        old = json.loads(row.preference_value) if row is not None else {}
+        old = _registration_payload(row)
         # Renewing the same enrollment must not erase an already due occurrence.
-        registered_at = (
-            old["registered_at"] if enabled and old.get("enabled") is True
+        unchanged = (
+            enabled and old.get("enabled") is True
             and old.get("scope_hash") == scope_hash
-            else datetime.now(UTC).isoformat()
+            and isinstance(old.get("registered_at"), str)
         )
+        registered_at = old["registered_at"] if unchanged else datetime.now(UTC).isoformat()
+        generation = _registration_generation(old) if unchanged else uuid.uuid4().hex
         value = json.dumps({
             "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
-            "registered_at": registered_at, "scope_hash": scope_hash,
+            "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
             "context": safe if enabled else {},
         }, allow_nan=False)
         if row is None:
@@ -579,15 +610,25 @@ def registered_contexts(
         for row in db.query(UserPreference).filter_by(preference_key=_REGISTRATION_KEY).yield_per(100):
             if not row.user_id.startswith(_REGISTRATION_PREFIX):
                 continue
-            item = json.loads(row.preference_value)
+            item = _registration_payload(row)
+            registrations[row.user_id] = item
             if item.get("job_id") != job.job_id or item.get("employee_id") != job.employee_id:
                 continue
-            registrations[row.user_id] = item
             if item.get("enabled") is True and job.next_run_at is not None:
-                context = item["context"]
-                if (row.user_id == _REGISTRATION_PREFIX + task_id(job, context)
-                        and datetime.fromisoformat(item["registered_at"]) <= job.next_run_at):
-                    contexts.append(copy.deepcopy(context))
+                context = item.get("context")
+                try:
+                    matches = (
+                        isinstance(context, dict)
+                        and row.user_id == _REGISTRATION_PREFIX + task_id(job, context)
+                        and datetime.fromisoformat(item["registered_at"]) <= job.next_run_at
+                    )
+                except (TypeError, ValueError, KeyError):
+                    matches = False
+                if matches:
+                    contexts.append({
+                        **copy.deepcopy(context),
+                        "_cron_registration_generation": _registration_generation(item),
+                    })
         records = (
             db.query(AgentRunRecord)
             .join(AgentTaskRecord, AgentTaskRecord.active_run_id == AgentRunRecord.run_id)
