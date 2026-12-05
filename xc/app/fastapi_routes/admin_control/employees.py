@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
 from app.application.admin_control.protocols import ErrorPolicy
-
-
-logger = logging.getLogger(__name__)
 
 
 class LocalEmployees:
@@ -76,6 +72,24 @@ class LocalEmployees:
         tenant_id = trusted_tenant(meta)
         if tenant_id is None:
             return JSONResponse({"success": False, "message": "缺少可信租户"}, status_code=403)
+        registration = body.get("schedule_enabled")
+        if "schedule_enabled" in body:
+            if type(registration) is not bool:
+                return JSONResponse({"success": False, "message": "schedule_enabled 必须是布尔值"}, status_code=400)
+            if any(key in body for key in ("task", "input_data", "workspace_root")):
+                return JSONResponse({"success": False, "message": "定时登记不接受单次任务参数"}, status_code=400)
+            from app.application.employee_runtime.scheduler import set_employee_cron_registration
+
+            with owned_tenant_scope(tenant_id):
+                result = set_employee_cron_registration(
+                    job_id, enabled=registration,
+                    runtime_context=_trusted_context(request, int(user.id), tenant_id),
+                )
+            if result.get("error_code") == "unknown_employee_cron_job":
+                return JSONResponse(result, status_code=404)
+            if not result.get("success"):
+                return JSONResponse(result, status_code=409)
+            return result
         raw_input = body.get("input_data")
         if raw_input is not None and not isinstance(raw_input, dict):
             return JSONResponse(
@@ -108,27 +122,6 @@ class LocalEmployees:
             workspace_root=server_workspace,
         )
         task = str(body.get("task") or "").strip() or None
-        if "registration" in body:
-            from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-            from app.application.employee_runtime.scheduler import register_employee_cron_job
-
-            if type(body["registration"]) is not bool or set(body) != {"registration"}:
-                return JSONResponse(
-                    {"success": False, "message": "登记请求只接受 registration 布尔值"},
-                    status_code=400,
-                )
-            try:
-                with owned_tenant_scope(tenant_id):
-                    return register_employee_cron_job(
-                        job_id, enabled=body["registration"],
-                        runtime_context=_trusted_context(request, user_id, tenant_id),
-                    )
-            except UnifiedTaskConflictError:
-                logger.info("Employee cron registration conflict", exc_info=True)
-                return JSONResponse(
-                    {"success": False, "message": "定时登记条件已变化，请重新读取任务与授权"},
-                    status_code=409,
-                )
         with owned_tenant_scope(tenant_id):
             result = run_employee_cron_job(
                 job_id,

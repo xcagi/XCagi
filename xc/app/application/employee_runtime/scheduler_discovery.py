@@ -32,9 +32,7 @@ def _configured_jobs() -> dict[str, EmployeeCronJob]:
     tz = _facade()._timezone()
     now = datetime.now(tz)
     automation_enabled = automatic_employee_runtime_enabled()
-    auto_enabled = automation_enabled and _facade()._truthy(
-        os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True
-    )
+    auto_enabled = automation_enabled and _facade()._auto_cron_enabled()
     daily_enabled = automation_enabled and _facade()._truthy(
         os.environ.get("MODSTORE_DAILY_ORCHESTRATOR_ENABLED"), default=True
     )
@@ -58,7 +56,7 @@ def _configured_jobs() -> dict[str, EmployeeCronJob]:
         source="env",
     )
     if job.enabled:
-        job.next_run_at = _facade()._next_daily_run(now, hour, minute)
+        job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
     return {job.job_id: job}
 
 
@@ -137,7 +135,6 @@ def _job_from_manifest(
         if isinstance(depends_on_raw, list)
         else []
     )
-    # Only an explicit schedule dependency is an execution prerequisite.
     schedule_dependencies = schedule.get("depends_on", [])
     if not isinstance(schedule_dependencies, list) or any(
         not isinstance(item, str) or not item.strip() for item in schedule_dependencies
@@ -158,7 +155,7 @@ def _job_from_manifest(
         depends_on=depends_on,
         schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
     )
-    job.next_run_at = _facade()._next_daily_run(now, hour, minute)
+    job.next_run_at = _facade()._initial_daily_run(now, hour, minute)
     return cast("EmployeeCronJob", job)
 
 
@@ -166,9 +163,7 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
     """扫描 _employees 目录，加载所有声明了 schedule 的员工 job。"""
     from app.mod_sdk.product_plane import automatic_employee_runtime_enabled
 
-    if not automatic_employee_runtime_enabled() or not _facade()._truthy(
-        os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True
-    ):
+    if not automatic_employee_runtime_enabled() or not _facade()._auto_cron_enabled():
         return {}
     root = _facade()._employees_root()
     if root is None:

@@ -36,6 +36,10 @@ def _truthy(raw: Any, *, default: bool) -> bool:
     return val in {"1", "true", "yes", "y", "on", "enabled"}
 
 
+def _auto_cron_enabled() -> bool:
+    return _truthy(os.environ.get("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED"), default=True)
+
+
 def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
     try:
         value = int(str(os.environ.get(name, default)).strip())
@@ -61,10 +65,16 @@ def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
     return candidate
 
 
-def _latest_daily_run(now: datetime, hour: int, minute: int) -> datetime:
-    """Bound restart catch-up to the latest elapsed daily slot, not every missed day."""
-    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return candidate - timedelta(days=1) if candidate > now else candidate
+def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
+    """Recover the latest missed daily slot, not an unbounded offline backlog."""
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
+    """Manual verification must never consume an upcoming automatic slot."""
+    today = _initial_daily_run(now, job.hour, job.minute)
+    latest = today if today <= now else today - timedelta(days=1)
+    return min(job.next_run_at, latest) if job.next_run_at is not None else latest
 
 
 def _is_non_retryable_configuration_error(error: str) -> bool:
@@ -107,14 +117,14 @@ class EmployeeCronJob:
     # 来源标记（env / manifest）
     source: str = "env"
     depends_on: list[str] = field(default_factory=list)
-    # Collaboration dependencies are not necessarily scheduled jobs.
     schedule_depends_on: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
         last_run = self.last_run_at.isoformat() if self.last_run_at else None
         next_retry = self.next_retry_at.isoformat() if self.next_retry_at else None
-        if not self.enabled:
+        enabled = self.enabled and _auto_cron_enabled()
+        if not enabled:
             state = "disabled"
         elif self.running:
             state = "running"
@@ -137,7 +147,7 @@ class EmployeeCronJob:
             "hour": self.hour,
             "minute": self.minute,
             "timezone": self.timezone,
-            "enabled": self.enabled,
+            "enabled": enabled,
             "running": self.running,
             "state": state,
             "next_run_at": next_run,
@@ -154,6 +164,7 @@ class EmployeeCronJob:
             "admission_recheck_policy": "bounded_backoff",
             "retry_count": self.retry_count,
             "next_retry_at": next_retry,
+            "admission_retry_at": next_retry,
             "pending_execution": dict(self.pending_execution),
             "source": self.source,
             "depends_on": list(self.depends_on),
@@ -259,7 +270,9 @@ def get_employee_cron_jobs(
         return [job.to_dict() for job in jobs]
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence, registration_status
+    from app.application.employee_runtime.scheduler_canonical import (
+        occurrence_stats, read_occurrence, registration_enabled,
+    )
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
     repository = get_agent_run_repository()
@@ -268,7 +281,14 @@ def get_employee_cron_jobs(
     result = []
     for job in jobs:
         original = read_occurrence(job, runtime_context, repository)
+        registered = registration_enabled(job, runtime_context, repository)
         if original is not None:
+            stats = occurrence_stats(job, runtime_context, repository)
+            job.runs_total = stats["runs_total"]
+            job.success_count = stats["success_count"]
+            job.failure_count = stats["failure_count"]
+            if stats["last_run_at"]:
+                job.last_run_at = datetime.fromisoformat(stats["last_run_at"])
             job.last_status = "success" if original["success"] else original["execution_state"]
             pending = execution_result_pending_state(original)
             job.pending_execution = (
@@ -283,38 +303,42 @@ def get_employee_cron_jobs(
                 job.next_run_at = None
         result.append({
             **job.to_dict(),
-            "registration": registration_status(job, runtime_context, repository),
+            "registration_required": registered is not True and original is None and job.enabled,
+            "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
         })
     return result
 
 
-def register_employee_cron_job(
-    job_id: str, *, enabled: bool, runtime_context: dict[str, Any]
-) -> dict[str, Any]:
-    import copy
-
+def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any]) -> dict[str, Any]:
+    """Explicitly enroll or revoke an owner's daily schedule without running it."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-    from app.application.employee_runtime.scheduler_canonical import register_scope
+    from app.application.employee_runtime.scheduler_canonical import set_registration
 
     with _lock:
         _ensure_jobs_locked()
-        job = copy.deepcopy(_jobs.get(job_id))
-    if job is None:
-        raise UnifiedTaskConflictError("unknown employee cron job: " + job_id)
-    repository = get_agent_run_repository()
+        job = _jobs.get(job_id)
+        if job is None:
+            return {"success": False, "error_code": "unknown_employee_cron_job"}
+        repository = get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
-        raise UnifiedTaskConflictError("定时任务登记需要统一 SQL 事实源")
-    return register_scope(job, runtime_context, repository, enabled=enabled)
+        return {"success": False, "error_code": "employee_cron_storage_required"}
+    try:
+        set_registration(job, runtime_context, enabled=enabled, repository=repository)
+    except UnifiedTaskConflictError:
+        logger.warning("employee cron registration refused job_id=%s", job_id, exc_info=True)
+        return {"success": False, "error_code": "employee_cron_scope_conflict",
+                "message": "当前授权无法变更此定时登记"}
+    return {"success": True, "job_id": job_id, "registration_enabled": enabled}
 
 
 def get_employee_scheduler_status() -> dict[str, Any]:
     with _lock:
         _ensure_jobs_locked()
         return {
-            "enabled": any(job.enabled for job in _jobs.values()),
+            "enabled": _auto_cron_enabled() and any(job.enabled for job in _jobs.values()),
             "running": bool(_started and _thread and _thread.is_alive() and not _stop_event.is_set()),
             "stopping": bool(_thread and _thread.is_alive() and _stop_event.is_set()),
             "last_error": _last_error,
@@ -337,6 +361,9 @@ def _job_next_due(job: EmployeeCronJob) -> datetime | None:
 
 def _seconds_until_next_due() -> float:
     with _lock:
+        # A disabled scheduler retains its configured slots but stays idle.
+        if not _auto_cron_enabled():
+            return 60.0
         _ensure_jobs_locked()
         due_times: list[datetime] = []
         for job in _jobs.values():
@@ -353,6 +380,8 @@ def _seconds_until_next_due() -> float:
 
 def _due_job_ids() -> list[str]:
     with _lock:
+        if not _auto_cron_enabled():
+            return []
         _ensure_jobs_locked()
         now_by_tz: dict[str, datetime] = {}
         due: list[str] = []
@@ -423,7 +452,7 @@ def start_employee_scheduler() -> dict[str, Any]:
             # A timed-out stop cannot be turned into a successful start.
             _started = not _stop_event.is_set()
             return get_employee_scheduler_status()
-        if not any(job.enabled for job in _jobs.values()):
+        if not _auto_cron_enabled() or not any(job.enabled for job in _jobs.values()):
             _started = False
             return get_employee_scheduler_status()
         for job in _jobs.values():

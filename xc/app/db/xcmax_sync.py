@@ -115,6 +115,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS ix_sync_outbox_status
             ON sync_outbox (status);
         CREATE INDEX IF NOT EXISTS ix_sync_outbox_change ON sync_outbox (change_id);
+        CREATE INDEX IF NOT EXISTS ix_sync_outbox_pending_entity
+            ON sync_outbox (status, entity_type, entity_id, id);
 
         CREATE TABLE IF NOT EXISTS sync_inbox (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -437,8 +439,16 @@ class SyncDb:
         with _get_conn() as conn:
             rows = conn.execute(
                 """
-                SELECT id, change_id, entity_type, entity_id, operation, payload_json, remote_host
-                FROM sync_outbox WHERE status='pending' ORDER BY id LIMIT ?
+                SELECT o.id, o.change_id, o.entity_type, o.entity_id, o.operation,
+                       o.payload_json, o.remote_host
+                FROM sync_outbox o
+                WHERE o.status='pending'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sync_outbox earlier
+                      WHERE earlier.status='pending' AND earlier.id < o.id
+                        AND earlier.entity_type=o.entity_type AND earlier.entity_id=o.entity_id
+                  )
+                ORDER BY o.retry_count, o.id LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
@@ -467,7 +477,7 @@ class SyncDb:
                 """
                 UPDATE sync_outbox
                 SET status=?, retry_count=retry_count+1, last_error=?
-                WHERE id=?
+                WHERE id=? AND status='pending'
                 """,
                 ("pending" if retry else "failed", error, outbox_id),
             )

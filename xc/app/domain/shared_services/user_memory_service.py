@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Concatenate, ParamSpec, Protocol, Self, TypeVar, cast
 
 from app.application.user_memory.candidates import CandidateMemory, CandidatePorts
-from app.application.user_memory.composition import create_memory_repository
+from app.application.user_memory.composition import create_memory_repository, resolve_memory_path
 from app.application.user_memory.feedback import FeedbackMemory, FeedbackPorts
 from app.application.user_memory.patterns import ActionMemory, PatternPorts
 from app.application.user_memory.preferences import PreferenceMemory
@@ -119,12 +119,7 @@ def memory_store_transaction(
 
 def configured_memory_path() -> Path:
     """Resolve the existing store configuration without opening or initializing it."""
-    configured_dir = os.environ.get("XCAGI_USER_MEMORY_DIR")
-    memory_dir = Path(configured_dir or MEMORY_DIR)
-    return Path(
-        os.environ.get("XCAGI_USER_MEMORY_JSON_PATH")
-        or (memory_dir / "memory_store.json" if configured_dir else JSON_MEMORY_PATH)
-    )
+    return resolve_memory_path(MEMORY_DIR, JSON_MEMORY_PATH)
 
 
 class UserMemoryStore:
