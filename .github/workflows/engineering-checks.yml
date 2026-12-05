@@ -263,6 +263,8 @@ jobs:
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
           tests/test_application/test_task_complexity_runtime.py
+          tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
+          tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
@@ -279,6 +281,8 @@ jobs:
           tests/release_gate/test_release_identity_transaction.py
           tests/release_gate/test_build_closure_reports.py::test_scheduled_stability_discovery_preserves_blockers_without_originals
           tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_tenant_workspace_prefs.py::test_life_identity_is_atomic_and_survives_upgrade_and_real_backup
+          tests/test_neuro_bus/test_cognitive_full_stack.py
           tests/test_scripts/test_autonomy_operating_gate.py
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingCloseGap
@@ -348,12 +352,16 @@ jobs:
           tests/test_application/test_agent_run_diagnostics.py
           tests/test_application/test_agent_diagnostic_evidence.py
           tests/test_application/test_task_execution_repository.py
+          tests/test_application/test_task_execution_queue_sql.py
+          tests/test_application/test_agent_run_repository.py
           tests/test_application/test_chat_stream_replay.py::test_local_replay_expires_without_new_writes
           tests/test_application/test_chat_stream_replay.py::test_local_unknown_reads_do_not_create_replay_state
           tests/test_application/test_chat_stream_replay.py::test_local_expiry_preserves_running_producer
           tests/test_application/test_chat_stream_replay.py::test_redis_claim_does_not_accumulate_local_timestamps
           tests/test_application/test_worker_repository.py::test_late_worker_cleanup_keeps_replacement_heartbeat
           tests/test_application/test_task_dispatcher.py::test_stop_drains_original_worker_lease_without_claiming_new_work
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_serializes_coordinator_startup
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_start_after_thread_creation_fails
           tests/test_application/test_subtask_contract_admission.py
           tests/test_application/test_subtask_contract_group_dispatch.py
           tests/test_routes/test_im_group_employee_authority.py

@@ -196,7 +196,7 @@ def batch_delete_materials(
 def get_low_stock_materials(threshold: float | None = Query(default=None)):
     try:
         result = _svc().get_low_stock_materials(threshold=threshold)
-        return JSONResponse(jsonable_encoder(result), status_code=200)
+        return JSONResponse(jsonable_encoder(result), status_code=200 if result.get("success") else 500)
     except RECOVERABLE_ERRORS:
         logger.exception("获取低库存原材料失败")
         return JSONResponse({"success": False, "message": "原材料服务暂时不可用"}, status_code=500)

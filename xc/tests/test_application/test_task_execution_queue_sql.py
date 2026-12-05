@@ -12,13 +12,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Query, sessionmaker
 
 from app.application.agent_orchestrator.result_verification import verified_effect_receipt
-from app.application.agent_orchestrator.run_models import AgentStep
+from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_execution_models import dispatched_run_state
 from app.application.agent_orchestrator.task_execution_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
-from app.db.models.agent import AgentTaskExecutionRecord
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.result_verification import _adapter, _runtime
 
@@ -118,6 +118,123 @@ def _one_business_write(case):
         assert db.execute("SELECT id,name FROM effects ORDER BY id LIMIT 2").fetchall() == [
             (1, "A")
         ]
+
+
+def test_expired_effect_without_run_storage_survives_queue_restart(tmp_path):
+    url = f"sqlite:///{tmp_path / 'standalone-queue.sqlite'}"
+    engine = create_engine(url)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessionmaker(bind=engine))
+    original = AgentRun(user_id="owner", message="external write")
+    queue.enqueue(original, priority=0)
+    first = queue.claim("first", lease_seconds=30)
+    assert first is not None
+    assert queue.mark_open_effect(
+        original.run_id, "original-write", owner_id="first", execution_count=first.execution_count
+    )
+    healthy = AgentRun(user_id="other", message="read inventory")
+    queue.enqueue(healthy)
+    engine.dispose()
+
+    engine = create_engine(url)
+    reopened = SQLAlchemyTaskExecutionRepository(session_factory=sessionmaker(bind=engine))
+    try:
+        claimed = reopened.claim("replacement", lease_seconds=30, now=first.lease_expires_at)
+        assert claimed is not None and claimed.run_id == healthy.run_id
+        fenced = reopened.get(original.run_id)
+        assert (fenced.state, fenced.last_error_code) == ("unknown", "needs_verification")
+        assert fenced.execution_count == first.execution_count and not fenced.lease_owner
+        assert reopened.lifecycle(original.run_id)["effects"] == ["original-write"]
+        assert reopened.claim("again", lease_seconds=30, run_id=original.run_id) is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "variation",
+    [
+        "matched",
+        "missing",
+        "bad-json",
+        "malformed-steps",
+        "missing-id",
+        "array",
+        "other-run",
+        "other-tenant",
+        "other-task",
+        "other-user",
+        "row-user",
+        "row-status",
+    ],
+)
+def test_expired_effect_requires_original_run_receipt(waiting_effect, variation):
+    case = waiting_effect()
+    original_id = case.run.run_id
+    with case.queue.transaction() as db:
+        row = db.get(AgentRunRecord, original_id)
+        payload = json.loads(row.payload_json)
+        if variation == "missing":
+            db.delete(row)
+        elif variation == "bad-json":
+            row.payload_json = "{"
+        elif variation == "missing-id":
+            del payload["run_id"]
+            row.payload_json = json.dumps(payload)
+        elif variation == "malformed-steps":
+            payload["steps"] = 17
+            row.payload_json = json.dumps(payload)
+        elif variation == "array":
+            row.payload_json = "[]"
+        elif variation == "row-user":
+            row.user_id = "unrelated-owner"
+        elif variation == "row-status":
+            row.status = "cancelled"
+        elif variation in {"other-run", "other-tenant", "other-task", "other-user"}:
+            if variation == "other-run":
+                payload["run_id"] = "unrelated-run"
+            elif variation == "other-tenant":
+                payload["metadata"]["runtime_context"]["tenant_id"] = "unrelated-tenant"
+            elif variation == "other-task":
+                payload["metadata"]["task_context"] = {"task_id": "unrelated-task"}
+            else:
+                payload["user_id"] = "unrelated-owner"
+            row.payload_json = json.dumps(payload)
+        raw = (row.payload_json, row.user_id, row.status)
+
+    if variation in {"missing", "missing-id", "malformed-steps", "bad-json", "array"}:
+        assert case.runs.get(original_id) is None
+    healthy = AgentRun(user_id="other", message="unrelated queue work")
+    case.queue.enqueue(healthy, priority=999)
+    claimed = case.queue.claim("replacement", lease_seconds=60, now=case.claim.lease_expires_at)
+    assert claimed is not None
+    if variation == "matched":
+        assert claimed.run_id == original_id
+        assert claimed.execution_count == case.claim.execution_count + 1
+        assert case.queue.lifecycle(original_id)["effects"] == []
+    else:
+        assert claimed.run_id == healthy.run_id
+        fenced = case.queue.get(original_id)
+        assert (fenced.state, fenced.last_error_code) == ("unknown", "needs_verification")
+        assert fenced.execution_count == case.claim.execution_count and not fenced.lease_owner
+        assert case.queue.lifecycle(original_id)["effects"] == [case.step.step_id]
+    with case.queue.transaction(read_only=True) as db:
+        saved = db.get(AgentRunRecord, original_id)
+        if variation == "missing":
+            assert saved is None
+        else:
+            assert (saved.payload_json, saved.user_id, saved.status) == raw
+    _one_business_write(case)
+
+
+def test_run_mapping_propagates_storage_read_failure():
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
+
+    class UnreadableRecord:
+        @property
+        def payload_json(self):
+            raise OSError("run storage unavailable")
+
+    with pytest.raises(OSError, match="run storage unavailable"):
+        _record_to_run(UnreadableRecord())
 
 
 @pytest.mark.parametrize("target", ["waiting_approval", "waiting_input", "paused"])

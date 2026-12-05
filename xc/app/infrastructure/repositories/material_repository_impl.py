@@ -210,20 +210,14 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
             return 0
 
     def find_low_stock(self, threshold: float | None = None) -> list[dict[str, Any]]:
-        try:
-            with get_db() as db:
-                query = db.query(Material).filter(Material.is_active == 1)
-
-                if threshold is not None:
-                    query = query.filter(Material.quantity <= threshold)
-                else:
-                    query = query.filter(Material.quantity <= Material.min_stock)
-
-                materials = query.order_by(Material.quantity.asc()).all()
-                return [self._material_to_dict(m) for m in materials]
-
-        except _REPOSITORY_ERRORS:
-            return []
+        with get_db() as db:
+            query = db.query(Material).filter(Material.is_active == 1)
+            if threshold is not None:
+                query = query.filter(Material.quantity <= threshold)
+            else:
+                query = query.filter(Material.quantity <= Material.min_stock)
+            materials = query.order_by(Material.quantity.asc()).all()
+            return [self._material_to_dict(m) for m in materials]
 
     def export_to_excel(
         self,

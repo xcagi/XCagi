@@ -284,6 +284,28 @@ class TestBuildSalesContractTemplatePreviewJson:
 # build_price_list_docx_bytes
 # ---------------------------------------------------------------------------
 class TestBuildPriceListDocxBytes:
+    def test_exported_document_preserves_zero_prices_and_alias_precedence(self):
+        from docx import Document
+
+        prices = {
+            "free": {"price": 0},
+            "override": {"price": 0, "unit_price": 99},
+            "local": {"price": "", "单价": 0, "unit_price": 99},
+            "fallback": {"price": None, "单价": "", "unit_price": 12.5},
+            "missing": {},
+        }
+        rows = [dict(fields, model_number=model) for model, fields in prices.items()]
+        body = build_price_list_docx_bytes(builtin_default=True, products=rows)
+        table = Document(BytesIO(body)).tables[0]
+        exported = {row.cells[0].text: row.cells[3].text for row in table.rows}
+        assert {model: exported[model] for model in prices} == {
+            "free": "0",
+            "override": "0",
+            "local": "0",
+            "fallback": "12.50",
+            "missing": "",
+        }
+
     def test_raises_on_no_template_path(self):
         with pytest.raises(ValueError, match="template_path"):
             build_price_list_docx_bytes()

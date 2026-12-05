@@ -81,9 +81,17 @@
       "difficulty": "easy",
       "instruction": "产品型号 C300 现在有没有",
       "fixtures": [
-        {"entity": "products", "values": {"name": "留出测试产品", "model_number": "C300", "price": 19.9}}
+        {"entity": "products", "values": {"name": "留出测试产品", "model_number": "C300", "price": 19.9}},
+        {"entity": "products", "values": {"name": "其他测试产品", "model_number": "D400"}}
       ],
       "expect": {
+        "returned_records": [
+          {
+            "sources": [{"tool_id": "products", "action": "query"}, {"tool_id": "business_db", "action": "read"}],
+            "count": 1,
+            "includes": [{"model_number": "C300", "name": "留出测试产品"}]
+          }
+        ],
         "actions_any_of": [
           [{"tool_id": "products", "action": "query"}],
           [{"tool_id": "business_db", "action": "read"}]
