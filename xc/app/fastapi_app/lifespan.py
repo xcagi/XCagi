@@ -112,6 +112,23 @@ def _stop_agent_tasks(app: FastAPI) -> None:
     del app.state.agent_task_dispatcher
 
 
+def _start_desktop_schedulers() -> None:
+    if passive_node_enabled():
+        return
+    try:
+        from app.desktop_runtime.backup_scheduler import start_backup_scheduler
+
+        start_backup_scheduler()
+    except RECOVERABLE_ERRORS as exc:
+        logger.warning("⚠️ 桌面端定时备份调度器启动失败: %s", exc)
+    try:
+        from app.desktop_runtime.sync_outbox_scheduler import start_sync_outbox_scheduler
+
+        start_sync_outbox_scheduler()
+    except RECOVERABLE_ERRORS as exc:
+        logger.warning("⚠️ 同步 outbox 补推调度器启动失败: %s", exc)
+
+
 def _log_ai_capability_status() -> None:
     """启动时暴露模型路由与语义兜底配置，避免“有引擎没点火”无人察觉。"""
     try:
@@ -274,19 +291,7 @@ async def _application_lifespan(app: FastAPI):
         await _init_employee_runtime_async(app)
         await _init_mobile_relay_desktop_async(app)
 
-        if not passive_node_enabled():
-            try:
-                from app.desktop_runtime.backup_scheduler import start_backup_scheduler
-
-                start_backup_scheduler()
-            except RECOVERABLE_ERRORS as exc:
-                logger.warning("⚠️ 桌面端定时备份调度器启动失败: %s", exc)
-            try:
-                from app.desktop_runtime.sync_outbox_scheduler import start_sync_outbox_scheduler
-
-                start_sync_outbox_scheduler()
-            except RECOVERABLE_ERRORS as exc:
-                logger.warning("⚠️ 同步 outbox 补推调度器启动失败: %s", exc)
+        _start_desktop_schedulers()
 
     mark_startup("lifespan_ready")
     logger.info("✅ FastAPI 应用启动完成%s", "（重服务后台加载）" if fast_start else "")
