@@ -137,6 +137,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q
           tests/test_desktop/test_run_fastapi_migrate_backup_gate.py
+          tests/test_desktop/test_desktop_runtime_cov.py
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_backup_failure_blocks_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
@@ -286,6 +287,7 @@ jobs:
           tests/application/test_employee_runtime_scheduler.py::test_fall_back_restart_reuses_daily_sql_run
           tests/application/test_employee_runtime_scheduler.py::test_daily_schedule_recovers_across_spring_gap
           tests/application/test_employee_runtime_scheduler.py::test_fall_back_admission_recheck_uses_elapsed_seconds
+          tests/test_services/test_replenishment_service.py
           tests/test_application/test_proactive_service.py
           tests/test_application/test_skill_registry.py
           tests/test_user_memory_recall.py
@@ -374,6 +376,8 @@ jobs:
           tests/test_ci/test_business_contract_evidence.py
           tests/test_dev/test_evidence_asset_materialization.py
           tests/test_dev/test_base_login_evidence_redaction.py
+          tests/test_security/test_log_redaction.py
+          tests/test_desktop/test_support_bundle_customer_redaction.py
           tests/test_ci/test_browser_workflow_evidence.py
           tests/test_ci/test_frontend_workflow_deduplication.py
           tests/release_gate/test_upgrade_rollback_evidence.py
