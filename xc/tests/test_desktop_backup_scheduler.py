@@ -452,3 +452,36 @@ def test_scheduler_retries_weekly_copy_with_existing_daily(tmp_path, monkeypatch
         copy.assert_called_once_with(source)
     scheduler._run_once(tmp_path)
     assert list(dirs["backups"].glob("*-weekly-*.db"))
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_failed_backup_keeps_expired_recovery_point_until_new_snapshot(tmp_path, monkeypatch, weekly):
+    from app.desktop_runtime import backup_scheduler as scheduler
+
+    _reset_desktop_env(monkeypatch)
+    monkeypatch.delenv("XCAGI_EXTERNAL_BACKUP_DIR", raising=False)
+    monkeypatch.setenv("XCAGI_VERSION", "v1")
+    monkeypatch.setenv("XCAGI_LOCAL_BACKUP_KEEP", "2")
+    dirs = ensure_desktop_dirs(tmp_path)
+    stamp = (datetime.now(UTC) - timedelta(days=40)).strftime("%Y%m%d%H%M%S")
+    old = _make_backup_file(dirs["backups"], "v1-weekly" if weekly else "v1", stamp)
+    old_mtime = (datetime.now(UTC) - timedelta(days=40)).timestamp()
+    os.utime(old, (old_mtime, old_mtime))
+
+    # The live database is missing, so the real backup function returns None.
+    live = dirs["data"] / "xcagi.db"
+    assert not live.exists()
+    scheduler._run_once(tmp_path)
+    assert old.is_file()
+    with sqlite3.connect(old) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+    # A later successful backup restores ordinary age/count retention.
+    with sqlite3.connect(live) as db:
+        db.execute("CREATE TABLE recovery_proof (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO recovery_proof DEFAULT VALUES")
+    scheduler._run_once(tmp_path)
+    assert not old.exists()
+    snapshots = scheduler._valid_backups_today(dirs["backups"], datetime.now(UTC))
+    assert snapshots
+    with sqlite3.connect(snapshots[0]) as db:
+        assert db.execute("SELECT count(*) FROM recovery_proof").fetchone() == (1,)

@@ -157,6 +157,24 @@ def write_base64_response(rel_file: str, content_base64: str) -> tuple[dict[str,
     return {"success": True, "data": {"path": _rel_from_root(target), "bytes": len(data)}}, 200
 
 
+def _transfer_paths_overlap(src: str, dst: str) -> bool:
+    # Compare existing ancestors by identity as well as spelling (case-insensitive filesystems).
+    for ancestor, path in ((src, dst), (dst, src)):
+        while True:
+            if os.path.normcase(ancestor) == os.path.normcase(path):
+                return True
+            try:
+                if os.path.samefile(ancestor, path):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+    return False
+
+
 def move_response(
     src_rel: str, dst_rel: str, overwrite: bool = False
 ) -> tuple[dict[str, Any], int]:
@@ -166,6 +184,8 @@ def move_response(
         return {"success": False, "error": "路径越权访问被拒绝"}, 403
     if not os.path.exists(src):
         return {"success": False, "error": "源路径不存在"}, 404
+    if _transfer_paths_overlap(src, dst):
+        return {"success": False, "error": "源路径与目标路径重叠"}, 409
     if os.path.exists(dst):
         if not overwrite:
             return {"success": False, "error": "目标路径已存在"}, 409
@@ -187,6 +207,8 @@ def copy_response(
         return {"success": False, "error": "路径越权访问被拒绝"}, 403
     if not os.path.exists(src):
         return {"success": False, "error": "源路径不存在"}, 404
+    if _transfer_paths_overlap(src, dst):
+        return {"success": False, "error": "源路径与目标路径重叠"}, 409
     if os.path.exists(dst):
         if not overwrite:
             return {"success": False, "error": "目标路径已存在"}, 409

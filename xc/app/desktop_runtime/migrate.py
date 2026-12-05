@@ -73,39 +73,27 @@ def backup_database(
 
         version = build_identity().get("product_version") or version or "unknown"
     stamp = utc_now_naive().strftime("%Y%m%d%H%M%S")
-    with tempfile.NamedTemporaryFile(
-        dir=dirs["backups"], prefix=f"xcagi-{version}-{stamp}-", suffix=".db", delete=False
-    ) as snapshot:
-        target = Path(snapshot.name)
-
-    src_conn = None
-    dst_conn = None
+    # Keep unfinished snapshots outside recovery/retention globs. A failed
+    # backup must never be visible as a candidate, even during another process's
+    # scan, and Windows must close SQLite handles before temporary cleanup.
     try:
-        src_conn = sqlite3.connect(str(db))
-        dst_conn = sqlite3.connect(str(target))
-        src_conn.backup(dst_conn)
-    except sqlite3.Error as exc:
+        with tempfile.TemporaryDirectory(
+            prefix=f".xcagi-{version}-{stamp}-", dir=dirs["backups"]
+        ) as work:
+            staged = Path(work) / "snapshot.db"
+            target = dirs["backups"] / f"{Path(work).name[1:]}.db"
+            with (
+                closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as src_conn,
+                closing(sqlite3.connect(staged)) as dst_conn,
+            ):
+                src_conn.backup(dst_conn)
+            if not _integrity_check_ok(staged):
+                logger.error("backup_database integrity_check failed for %s", staged)
+                return None
+            # Same filesystem: readers only see the complete, validated image.
+            staged.replace(target)
+    except (OSError, sqlite3.Error) as exc:
         logger.error("backup_database hot backup failed: %s", exc)
-        # 清理可能产生的部分文件
-        if target.exists():
-            try:
-                target.unlink()
-            except OSError as cleanup_exc:
-                logger.debug("failed to remove partial backup %s: %s", target, cleanup_exc)
-        return None
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
-            src_conn.close()
-
-    # 完整性校验：备份出来的库必须能通过 integrity_check 才算成功。
-    if not _integrity_check_ok(target):
-        logger.error("backup_database integrity_check failed for %s, removing", target)
-        try:
-            target.unlink()
-        except OSError as cleanup_exc:
-            logger.debug("failed to remove invalid backup %s: %s", target, cleanup_exc)
         return None
 
     # Age-only retention is unsafe for multi-gigabyte desktop databases. Prune
@@ -423,7 +411,8 @@ def repair_unknown_stamped_revision(
         stamped,
         target,
     )
-    backup_database(data_dir, version="pre-revfix")
+    if backup_database(data_dir, version="pre-revfix") is None:
+        raise RuntimeError("revision repair backup failed; refusing to restamp database")
     _restamp_direct(db, target)
     logger.warning(
         "alembic version restamped %s -> %s; upgrade will replay migrations from there",
@@ -596,8 +585,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_desktop_environment(args.data_dir)
     if args.backup:
         backup = backup_database(args.data_dir, args.version)
-        if backup:
-            print(str(backup))
+        if backup is None:
+            logger.error("requested database backup failed; refusing to continue")
+            return 1
+        print(str(backup))
     if args.upgrade:
         run_alembic_upgrade(args.data_dir, args.upgrade)
     if args.export_config:

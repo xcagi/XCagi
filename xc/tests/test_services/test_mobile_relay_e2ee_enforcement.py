@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.application.desktop_relay import e2ee
+from app.domain.shared_services.mobile_relay_tasks import is_e2ee_envelope
 from app.services import mobile_relay_service as relay
 
 
@@ -216,3 +217,38 @@ def test_encrypted_receipt_cannot_carry_extra_plaintext_fields(relay_e2ee, marke
             result={**result, "plaintext_extra": "must not persist"},
         )
     assert relay_e2ee.service.get_task(user_id=7501, task_id=original["task_id"]) == original
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        None,
+        True,
+        False,
+        0,
+        2,
+        1.0,
+        1.5,
+        "1",
+        "bad",
+        [],
+        [1],
+        {},
+        {"bad": 1},
+        float("inf"),
+        float("nan"),
+    ],
+)
+@pytest.mark.parametrize("require_epk", [True, False])
+def test_envelope_version_is_exact_integer(version, require_epk):
+    private = e2ee.generate_private_key_b64()
+    envelope, _, _ = e2ee.seal_payload({"message": "synthetic"}, e2ee.public_key_b64(private))
+    if not require_epk:
+        _, shared = e2ee.open_envelope(envelope, private)
+        envelope = e2ee.seal_result({"ok": True}, shared)
+    assert e2ee.is_envelope(envelope, require_epk=require_epk)
+    assert is_e2ee_envelope(envelope, require_epk=require_epk, strict=True)
+    malformed = {**envelope, "v": version}
+    assert e2ee.is_envelope(malformed, require_epk=require_epk) is False
+    assert is_e2ee_envelope(malformed, require_epk=require_epk) is False
+    assert is_e2ee_envelope(malformed, require_epk=require_epk, strict=True) is False

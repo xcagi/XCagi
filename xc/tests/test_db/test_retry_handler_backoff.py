@@ -263,3 +263,34 @@ def test_real_sqlite_lock_and_sqlalchemy_original_are_recognized(tmp_path):
         assert is_database_locked_error(caught.value)
         wrapped = OperationalError("insert into data values (?)", (2,), caught.value)
         assert is_database_locked_error(wrapped)
+
+
+@pytest.mark.parametrize("max_attempts", [0, -1])
+def test_disabled_retry_still_invokes_operation_once(max_attempts):
+    op = MagicMock(return_value=42)
+    with patch("app.db.retry_handler.time.sleep") as sleep:
+        assert execute_with_retry(op, "arg", max_attempts=max_attempts, flag=True) == 42
+    op.assert_called_once_with("arg", flag=True)
+    sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("max_attempts", [0, -1])
+def test_disabled_retry_preserves_original_lock_error(max_attempts):
+    error = sqlite3.OperationalError("database is locked")
+    op = MagicMock(side_effect=error)
+    with patch("app.db.retry_handler.time.sleep") as sleep, pytest.raises(
+        sqlite3.OperationalError
+    ) as caught:
+        execute_with_retry(op, max_attempts=max_attempts)
+    assert caught.value is error
+    op.assert_called_once_with()
+    sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("max_attempts", [0, -1])
+def test_disabled_retry_safe_commit_still_commits(max_attempts):
+    session = MagicMock()
+    with patch("app.db.retry_handler.time.sleep") as sleep:
+        safe_commit(session, max_attempts=max_attempts)
+    session.commit.assert_called_once_with()
+    sleep.assert_not_called()
