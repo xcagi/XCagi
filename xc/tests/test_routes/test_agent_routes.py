@@ -712,6 +712,8 @@ def test_get_and_list_historical_agent_run(
     assert (
         completion["sequence"] < audit["sequence"] < writeback["sequence"] < observation["sequence"]
     )
+    assert events[-4:] == [completion, audit, writeback, observation]
+    assert writeback["data"]["status"] == "completed"
     assert writeback["data"]["remembered"] is False
     assert writeback["data"]["reason"] == "memory_hooks_disabled"
     assert audit["data"]["from_status"] == "running"
