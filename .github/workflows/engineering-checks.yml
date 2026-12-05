@@ -124,7 +124,7 @@ jobs:
       - name: Verify desktop model manifest and download recovery
         run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
       - name: Verify desktop backup failure preserves recovery points
-        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py::test_failed_backup_keeps_expired_recovery_point_until_new_snapshot
+        run: uv run --no-sync pytest -q tests/test_desktop_backup_scheduler.py tests/test_desktop_backup_retention.py
       - name: Verify desktop migration CLI backup gate
         run: >-
           uv run --no-sync pytest -q

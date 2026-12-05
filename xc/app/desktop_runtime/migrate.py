@@ -20,6 +20,7 @@ from app.utils.process_lock import exclusive_file_lock
 from app.utils.time import utc_now_naive
 
 from .backup_retention import cleanup_local_backups
+from .db import has_recoverable_tables
 from .db import integrity_check_ok as _integrity_check_ok
 from .db import quick_check_ok as _quick_check_ok
 from .desktop_runtime_paths import (
@@ -55,7 +56,8 @@ def migration_lock(data_dir: str | os.PathLike[str] | None = None) -> Iterator[N
 
 
 def backup_database(
-    data_dir: str | os.PathLike[str] | None = None, version: str = "unknown"
+    data_dir: str | os.PathLike[str] | None = None, version: str = "unknown", *,
+    preserve_empty_schema: bool = False,
 ) -> Path | None:
     """使用 sqlite3.backup() API 做在线热备份，业务在跑也能备份。
 
@@ -87,6 +89,10 @@ def backup_database(
                 closing(sqlite3.connect(staged)) as dst_conn,
             ):
                 src_conn.backup(dst_conn)
+                restorable = has_recoverable_tables(dst_conn)
+                if not restorable and not preserve_empty_schema:
+                    logger.warning("skipping backup without application tables: %s", db)
+                    return None
             if not _integrity_check_ok(staged):
                 logger.error("backup_database integrity_check failed for %s", staged)
                 return None
@@ -99,7 +105,8 @@ def backup_database(
     # Age-only retention is unsafe for multi-gigabyte desktop databases. Prune
     # immediately after every successful backup, including updater migration
     # snapshots, while explicitly protecting the just-validated recovery point.
-    cleanup_local_backups(dirs["backups"], protected=(target,))
+    if restorable:
+        cleanup_local_backups(dirs["backups"], protected=(target,))
     return target
 
 
@@ -216,13 +223,7 @@ def _recover_if_corrupt_locked(data_dir: str | os.PathLike[str] | None) -> dict[
                     closing(sqlite3.connect(restored)) as target,
                 ):
                     source.backup(target)
-                    if (
-                        target.execute(
-                            "SELECT 1 FROM sqlite_schema WHERE type = 'table' "
-                            "AND name NOT GLOB 'sqlite_*' LIMIT 1"
-                        ).fetchone()
-                        is None
-                    ):
+                    if not has_recoverable_tables(target):
                         logger.warning(
                             "skipping empty backup without database tables: %s", candidate
                         )
@@ -529,7 +530,11 @@ def ensure_startup_migration(
         dirs = ensure_desktop_dirs(data_dir)
         db = dirs["data"] / "xcagi.db"
         if db.exists() and db.stat().st_size > 0:
-            backup = backup_database(data_dir, os.environ.get("XCAGI_VERSION", version))
+            # Even a newly allocated database can carry header metadata. Keep the
+            # exact pre-migration image, without treating it as a business recovery point.
+            backup = backup_database(
+                data_dir, os.environ.get("XCAGI_VERSION", version), preserve_empty_schema=True
+            )
             if backup is None:
                 # 与 --migrate-only 的备份门禁保持一致：宁可不启动，不做无备份迁移
                 raise RuntimeError("migration backup failed; refusing to continue")
