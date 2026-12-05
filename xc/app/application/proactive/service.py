@@ -183,9 +183,9 @@ class ProactiveService:
                 for name, sender in zip(self._channels, self._senders, strict=True):
                     channel = f"v2:{name}"
                     previous = self._delivery_status(db, event.event_id, channel)
-                    if sender is in_app_sender and event.user_ids and previous is None:
-                        # New events record each recipient separately. Historical
-                        # aggregate receipts cannot safely be split or replayed.
+                    if sender is in_app_sender and event.user_ids and previous in {None, "skipped"}:
+                        # A historical skipped aggregate proves zero successful
+                        # socket sends. Delivered/failed/unknown aggregates stay fenced.
                         states = [
                             self._deliver_channel(
                                 db,
@@ -303,13 +303,19 @@ class ProactiveService:
                 rows = db.execute(
                     "SELECT id, payload FROM events WHERE EXISTS "
                     "(SELECT 1 FROM json_each(events.payload, '$.user_ids') WHERE value=?) "
-                    "ORDER BY at, rowid",
-                    (user_id,),
+                    "AND EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id=events.id "
+                    "AND (d.channel=? OR d.channel LIKE ? OR d.channel LIKE ?) "
+                    "AND d.status IN ('skipped','failed')) ORDER BY at, rowid",
+                    (user_id, channel, f"%:in_app_sender:{user_id}", "%:in_app_sender"),
                 )
                 for event_id, raw in rows:
-                    if self._delivery_status(db, event_id, "v2:in_app_sender") is not None:
+                    aggregate = self._delivery_status(db, event_id, "v2:in_app_sender")
+                    state = self._delivery_status(db, event_id, channel)
+                    if aggregate not in {None, "skipped"}:
                         continue
-                    if self._delivery_status(db, event_id, channel) not in {"skipped", "failed"}:
+                    if state not in {"skipped", "failed"} and not (
+                        aggregate == "skipped" and state is None
+                    ):
                         continue
                     self._record_delivery(db, event_id, channel, "inflight")
                     payload = json.loads(raw)
