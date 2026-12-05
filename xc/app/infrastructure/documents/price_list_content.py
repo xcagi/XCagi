@@ -53,10 +53,12 @@ def product_row_cell_values(product: dict[str, Any]) -> list[str]:
     specification = str(
         product.get("specification") or product.get("spec") or product.get("规格") or ""
     )
-    price = format_price_cell(
-        product.get("price") or product.get("单价") or product.get("unit_price")
-    )
-    return [model, name, specification, price]
+    price = product.get("price")
+    if price in (None, ""):
+        price = product.get("单价")
+    if price in (None, ""):
+        price = product.get("unit_price")
+    return [model, name, specification, format_price_cell(price)]
 
 
 def row_keyword_score(row_cells: Any) -> int:
