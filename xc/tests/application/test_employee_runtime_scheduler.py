@@ -75,6 +75,49 @@ def test_disabled_scheduler_still_reports_job(monkeypatch: pytest.MonkeyPatch) -
     assert jobs[0]["state"] == "disabled"
 
 
+def test_global_cron_disable_idles_loaded_jobs_without_losing_slot(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    job = scheduler._jobs["daily-orchestrator"]
+    slot = datetime.now(UTC) - timedelta(days=1)
+    retry = datetime.now(UTC) - timedelta(seconds=1)
+    job.next_run_at = slot
+    job.next_retry_at = retry
+    job.retry_count = 2
+    assert job.job_id in scheduler._due_job_ids()
+    assert scheduler._seconds_until_next_due() == 1.0
+
+    # Change the live switch without refreshing or discarding configured jobs.
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "0")
+    assert scheduler._due_job_ids() == []
+    assert scheduler._seconds_until_next_due() == 60.0
+    status = scheduler.get_employee_scheduler_status()
+    assert status["enabled"] is False
+    projected = next(item for item in status["jobs"] if item["job_id"] == job.job_id)
+    assert projected["enabled"] is False and projected["state"] == "disabled"
+    with patch.object(scheduler, "_execute_job_task") as execute:
+        result = scheduler.run_employee_cron_job(job.job_id, source="cron")
+    assert result["error_code"] == "employee_cron_disabled"
+    execute.assert_not_called()
+    assert (job.next_run_at, job.next_retry_at, job.retry_count) == (slot, retry, 2)
+
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "1")
+    assert job.job_id in scheduler._due_job_ids()
+    assert scheduler._seconds_until_next_due() == 1.0
+    assert scheduler.get_employee_scheduler_status()["enabled"] is True
+    assert (job.next_run_at, job.next_retry_at, job.retry_count) == (slot, retry, 2)
+
+
+def test_global_cron_disable_does_not_start_cached_scheduler(monkeypatch):
+    monkeypatch.setenv("XCAGI_EMPLOYEE_SCHEDULER", "1")
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "0")
+    monkeypatch.setattr(scheduler, "_thread", None)
+    with patch.object(scheduler.threading, "Thread") as thread:
+        status = scheduler.start_employee_scheduler()
+    thread.assert_not_called()
+    assert status["enabled"] is False and status["running"] is False
+
+
 def test_unbound_manual_cron_cannot_call_local_executor() -> None:
     with patch("app.application.employee_runtime.executor.execute_employee_task_local") as execute:
         out = scheduler.run_employee_cron_job("daily-orchestrator", task="run now")
