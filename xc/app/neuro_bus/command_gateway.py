@@ -50,8 +50,13 @@ class CommandGateway:
 
     def cancel_pending(self, reply_id: str) -> None:
         fut = self._pending.pop(reply_id, None)
-        if fut and not fut.done():
+        if fut is None:
+            return
+        if not fut.done():
             fut.cancel()
+        elif not fut.cancelled():
+            # A discarded early error must not become an unhandled Future warning.
+            fut.exception()
 
     def resolve(
         self, event: NeuroEvent, result: Any = None, error: BaseException | None = None
@@ -59,7 +64,8 @@ class CommandGateway:
         rid = event.payload.get(_COMMAND_REPLY_KEY)
         if not rid:
             return
-        fut = self._pending.pop(rid, None)
+        # Keep a completed reply until its waiter consumes it.
+        fut = self._pending.get(rid)
         if fut is None or fut.done():
             if rid:
                 logger.debug("Command reply late or unknown reply_id=%s", rid)

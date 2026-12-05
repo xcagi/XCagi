@@ -214,7 +214,7 @@ def test_diagnostic_import_does_not_block_claims_or_heartbeats(monkeypatch, oper
             before = queue.get(run.run_id).heartbeat_at
             renewed.clear()
             with dispatcher._active_lock:
-                dispatcher._active[(run.run_id, 1)].last_heartbeat -= 10
+                dispatcher._active[run.run_id].last_heartbeat -= 10
             assert renewed.wait(timeout=2), "diagnostic import blocked the original heartbeat"
             assert queue.get(run.run_id).heartbeat_at != before
         assert imports == ["app.application.agent_orchestrator.run_diagnostics"]

@@ -928,7 +928,7 @@ def test_automatic_cron_waits_for_scheduled_dependency(canonical_cron, monkeypat
     dependency = copy.deepcopy(job)
     dependency.job_id = dependency.employee_id = "prerequisite"
     scheduler._jobs[dependency.job_id] = dependency
-    job.depends_on = [dependency.job_id]
+    job.schedule_depends_on = [dependency.job_id]
     old = {**original, "scheduled_for": "2000-01-01T00:00:00+00:00"}
     monkeypatch.setattr(
         scheduler_canonical,
@@ -1124,3 +1124,52 @@ def test_registration_conflict_keeps_error_details_in_server_log(canonical_cron,
     assert result["success"] is False and result["error_code"] == "employee_cron_scope_conflict"
     assert "internal registration details" not in str(result)
     assert "internal registration details" in caplog.text
+
+
+def test_registration_generation_fences_new_occurrence(canonical_cron):
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts, set_registration, submit_occurrence,
+    )
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    job.next_run_at = datetime.now(UTC) + timedelta(days=1)
+    context = case.actor.context
+    kwargs = dict(
+        task=job.task, payload={}, context=context, scheduled_for=job.next_run_at,
+        repository=case.repository, queue=case.queue, automatic=True,
+    )
+    assert registered_contexts(job, case.repository) == []
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, **kwargs)
+    set_registration(job, context, repository=case.repository, enabled=True)
+    generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    set_registration(job, context, repository=case.repository, enabled=False)
+    assert registered_contexts(job, case.repository) == []
+    set_registration(job, context, repository=case.repository, enabled=True)
+    new_generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    assert new_generation != generation
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, registration_generation=generation, **kwargs)
+    result = submit_occurrence(job, registration_generation=new_generation, **kwargs)
+    assert result["execution_state"] == "waiting_approval"
+    assert case.queue.get(result["run_id"]).state == "waiting_approval"
+
+
+def test_manifest_collaboration_is_not_a_cron_dependency():
+    from zoneinfo import ZoneInfo
+
+    manifest = {
+        "depends_on": ["collaboration-only"],
+        "employee_config_v2": {
+            "metadata": {"schedule": {"enabled": True, "hour": 0, "depends_on": ["upstream"]}}
+        },
+    }
+    job = scheduler._job_from_manifest("worker", manifest, ZoneInfo("UTC"))
+    assert job.hour == 0
+    assert job.depends_on == ["collaboration-only"]
+    assert job.schedule_depends_on == ["upstream"]
+

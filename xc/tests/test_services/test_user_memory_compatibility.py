@@ -39,6 +39,37 @@ def shared_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         module.reset_user_memory_service()
 
 
+def test_legacy_reset_reopens_configured_repository(
+    shared_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = legacy.get_user_memory_service()
+    original.add_preference("alice", "theme", "blue")
+    previous = shared_path.read_bytes()
+    next_path = shared_path.with_name("new-memory.json")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(next_path))
+
+    legacy.reset_user_memory_service()
+    reopened = legacy.get_user_memory_service()
+    assert reopened is not original
+    assert reopened.get_preference("alice", "theme") is None
+    reopened.add_preference("alice", "theme", "green")
+    assert json.loads(next_path.read_text())["alice"]["preferences"]["theme"]["value"] == "green"
+    assert shared_path.read_bytes() == previous
+
+
+def test_legacy_reset_discards_volatile_store(shared_path: Path) -> None:
+    original = legacy.UserMemoryService("sqlite")
+    original.add_preference("alice", "theme", "volatile")
+    assert not shared_path.exists()
+
+    legacy.reset_user_memory_service()
+    reopened = legacy.get_user_memory_service()
+    assert reopened is not original
+    assert reopened.get_preference("alice", "theme") is None
+    reopened.add_preference("alice", "theme", "durable")
+    assert json.loads(shared_path.read_text())["alice"]["preferences"]["theme"]["value"] == "durable"
+
+
 def _confirm_preference(service: canonical.UserMemoryService) -> str:
     result = service.propose_memory_candidate(
         "alice", "preference", "favorite_customer", "ACME", source="user_explicit"

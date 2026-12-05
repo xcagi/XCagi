@@ -6,6 +6,7 @@ LLM 不可用时走可解释启发式回退（能力提案 + 文档缺口），�
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -308,7 +309,7 @@ class StrategicPlanner:
             return fallback
 
         return QuarterlyPlan(
-            quarter=str((parsed or {}).get("quarter") or q),
+            quarter=q,
             goal=str((parsed or {}).get("goal") or goal),
             features=features,
             rationale=str((parsed or {}).get("rationale") or "llm_decompose"),
@@ -328,6 +329,8 @@ class StrategicPlanner:
         critique = str(critique or "").strip()
         if not critique:
             return plan
+        # Revisions must not mutate the original plan or any of its nested features.
+        plan = copy.deepcopy(plan)
 
         if self._chat is None:
             revised = QuarterlyPlan(

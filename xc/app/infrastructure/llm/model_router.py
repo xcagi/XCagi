@@ -115,11 +115,11 @@ class RoutingRequest:
             self.profile = str(self.profile).strip().lower() or None
         try:
             self.tool_count = int(self.tool_count)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.tool_count = 0
         try:
             self.conversation_history_len = int(self.conversation_history_len)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.conversation_history_len = 0
 
 
@@ -168,7 +168,7 @@ def _coerce_int(value: Any, default: int, *, minimum: int = 0) -> int:
     try:
         v = int(value)
         return max(minimum, v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -324,6 +324,7 @@ class ModelRouter:
         """
         if not candidates:
             raise ValueError("Qualified model candidates are required")
+        primary = candidates[0]
         if request.required_capabilities:
             from app.infrastructure.xiaox.policy import RuntimePolicyError
 
@@ -382,7 +383,7 @@ class ModelRouter:
                     reason += "_observed_task_outcomes"
         with self._observation_lock:
             self._selections += 1
-            self._switches += int(selected != 0)
+            self._switches += int(candidates[selected] is not primary)
             self._last_selection = reason
         return candidates[selected]
 
