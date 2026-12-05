@@ -11,10 +11,8 @@ import hashlib as hashlib
 import json as json
 import logging
 import os
-import uuid
 from contextlib import AbstractContextManager
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast
 
 from app.domain.user_memory.analysis import analyze_action_sequence as analyze_action_sequence
@@ -27,7 +25,6 @@ from app.domain.user_memory.models import FeedbackRecord as FeedbackRecord
 from app.domain.user_memory.models import UserMemory as UserMemory
 from app.domain.user_memory.records import UserMemory as MemoryRecord
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
-from app.utils.process_lock import exclusive_file_lock
 
 if TYPE_CHECKING:
     from app.application.user_memory.protocols import MemoryStore
@@ -58,32 +55,20 @@ class UserMemoryStore:
     def __init__(self, storage_type: str = "json") -> None:
         if getattr(self, "_initialized", False):
             return
-        from app.infrastructure.user_memory.json_storage import JsonMemoryStorage
-        from app.infrastructure.user_memory.persistence import MemoryRepository
+        from app.application.user_memory.composition import (
+            create_memory_repository,
+            resolve_memory_path,
+        )
 
         self.storage_type = storage_type
         self._cache_dirty: dict[str, bool] = {}
-        path = Path(JSON_MEMORY_PATH)
-        lock_path = path.with_name(f"{path.name}.lock")
-        backend = (
-            JsonMemoryStorage(
-                path,
-                lock=lambda: exclusive_file_lock(
-                    lock_path, blocking=True, timeout=60, reject_symlink=True
-                ),
-                deserialize=lambda data: UserMemory.from_dict(data),
-                temporary_id=lambda: uuid.uuid4().hex,
-            )
-            if storage_type == "json"
-            else None
-        )
-        self._repository = MemoryRepository(
+        self._repository = create_memory_repository(
             storage_type=storage_type,
-            memory_path=path,
-            backend=backend,
+            memory_path=resolve_memory_path(MEMORY_DIR, JSON_MEMORY_PATH),
             new_memory=lambda user_id: UserMemory(user_id=user_id),
             now=lambda: datetime.now().isoformat(),
             logger=logger,
+            deserialize=lambda data: UserMemory.from_dict(data),
         )
         self._initialized = True
 
