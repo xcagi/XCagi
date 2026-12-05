@@ -40,7 +40,7 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.access_policy import (
     _resolve_tenant_for_access as _resolve_tenant_for_access,
 )
-from app.application.dataset_rag.api_keys import DatasetApiKeyStore
+from app.application.dataset_rag.api_keys import DatasetApiKeyCapacityError, DatasetApiKeyStore
 from app.application.dataset_rag.document_lifecycle import (
     _DATASET_DOWNLOAD_ERRORS as _DATASET_DOWNLOAD_ERRORS,
 )
@@ -322,9 +322,8 @@ class DatasetRagApplicationService:
         # Rehydration runs under the repository lock; probing the embedder here
         # would block the host before the queued job can become running.
         rebuilding = any(job.status in {"queued", "running"} for job in state.rebuild_jobs.values())
-        dirty = backfill_missing_embeddings(
-            self._vector.embedder, state, allow_model_io=not rebuilding
-        )
+        # Preserve the committed vectors until the owned rebuild validates a replacement.
+        dirty = False if rebuilding else backfill_missing_embeddings(self._vector.embedder, state)
         self._renumber_chunks(state)
         # Rewriting the whole vector store on every rehydration costs seconds for
         # a few thousand chunks and blocks every knowledge reader. Only project it
@@ -1447,7 +1446,15 @@ class DatasetRagApplicationService:
                 "message": "actor tenant context is required for API keys",
                 "error_code": "dataset_permission_denied",
             }
-        row = self._api_keys.create(dataset_id=dataset_key, tenant_id=tenant, label=label)
+        try:
+            row = self._api_keys.create(dataset_id=dataset_key, tenant_id=tenant, label=label)
+        except DatasetApiKeyCapacityError as exc:
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "error_code": "dataset_api_key_capacity_reached",
+                "message": str(exc),
+            }
         return {"success": True, "dataset_id": dataset_key, **row}
 
     def list_api_keys(

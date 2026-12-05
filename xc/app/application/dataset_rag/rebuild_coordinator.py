@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import logging
+import math
 import threading
 import uuid
 from collections.abc import Callable
@@ -27,9 +30,10 @@ from app.application.dataset_rag.repository import DatasetRepository
 from app.application.dataset_rag.retrieval_policy import _metadata_matches
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
 from app.domain.app_pure.dataset_rag_queue import owner_alive, owner_id
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 REBUILD_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+logger = logging.getLogger(__name__)
 
 
 def capture_agent_rebuild(step: Any, context: dict[str, Any]) -> dict[str, Any]:
@@ -283,6 +287,8 @@ class RebuildCoordinator:
         self.owner = owner_id()
         self.shutdown = False
         self.threads: set[Thread] = set()
+        self._failure_lock = threading.Lock()
+        self._unsettled_failures: dict[tuple[str, str], tuple[int | None, str]] = {}
         self.max_concurrent_jobs = max_concurrent_jobs
         self.workers_enabled = workers_enabled
 
@@ -321,16 +327,32 @@ class RebuildCoordinator:
             state.rebuild_jobs[job.job_id] = job
             if background and self.workers_enabled:
                 starts = self._claim_next_rebuild_jobs_locked()
+            elif not background and self._available_capacity_locked() > 0:
+                self._mark_running_locked(job)
             self._repository._persist_locked()
             job_payload = self._rebuild_job_to_dict_locked(state, job)
         if background:
             self._start_rebuild_threads(starts)
-            return {"success": True, "job": job_payload, "background": True}
-        self._run_rebuild_job(dataset_key, job.job_id)
+            if starts:
+                readback = self.get_rebuild_job(dataset_key, job.job_id)
+                if readback.get("success") is not True:
+                    return {**readback, "background": True}
+                job_payload = readback["job"]
+            return {
+                "success": job_payload["status"] in {"queued", "running", "completed"},
+                "job": job_payload,
+                "background": True,
+            }
+        if job_payload["status"] == "running":
+            self._run_rebuild_job(dataset_key, job.job_id, claimed=True)
+        readback = self.get_rebuild_job(dataset_key, job.job_id)
+        job_payload = readback.get("job", job_payload)
+        success = readback.get("success") is True and job_payload["status"] == "completed"
         return {
-            "success": True,
-            "job": self.get_rebuild_job(dataset_key, job.job_id).get("job", job.to_dict()),
+            "success": success,
+            "job": job_payload,
             "background": False,
+            **({} if success else {"error_code": "dataset_rebuild_not_completed"}),
         }
 
     def cancel_rebuild_job(
@@ -425,7 +447,10 @@ class RebuildCoordinator:
         )
 
     def _schedule_rebuild_jobs(self) -> None:
-        if not self.workers_enabled or self.shutdown:
+        if self.shutdown:
+            return
+        self._reconcile_unsettled_failures()
+        if not self.workers_enabled:
             return
         with self._repository.lock:
             starts = self._claim_next_rebuild_jobs_locked()
@@ -433,14 +458,25 @@ class RebuildCoordinator:
                 self._repository._persist_locked()
         self._start_rebuild_threads(starts)
 
-    def _claim_next_rebuild_jobs_locked(self, *, limit: int | None = None) -> list[tuple[str, str]]:
+    def _available_capacity_locked(self) -> int:
         running = sum(
             1
             for state in self._repository.datasets.values()
             for job in state.rebuild_jobs.values()
             if job.status == "running"
         )
-        capacity = max(0, self.max_concurrent_jobs - running)
+        return max(0, self.max_concurrent_jobs - running)
+
+    def _mark_running_locked(self, job: DatasetRebuildJob) -> None:
+        now = _utc_now_iso()
+        job.status = "running"
+        job.started_at = job.started_at or now
+        job.updated_at = now
+        job.attempt_count += 1
+        job.worker_id = self.owner
+
+    def _claim_next_rebuild_jobs_locked(self, *, limit: int | None = None) -> list[tuple[str, str]]:
+        capacity = self._available_capacity_locked()
         if limit is not None:
             capacity = min(capacity, max(0, int(limit)))
         if capacity <= 0:
@@ -453,49 +489,105 @@ class RebuildCoordinator:
         queued.sort(key=lambda item: (item[1].queued_at or item[1].created_at, item[1].job_id))
         starts: list[tuple[str, str]] = []
         for dataset_id, job in queued[:capacity]:
-            now = _utc_now_iso()
-            job.status = "running"
-            job.started_at = now if not job.started_at else job.started_at
-            job.updated_at = now
-            job.attempt_count += 1
-            job.worker_id = self.owner
+            self._mark_running_locked(job)
             starts.append((dataset_id, job.job_id))
         return starts
 
-    def _start_rebuild_threads(self, starts: list[tuple[str, str]]) -> None:
-        for dataset_id, job_id in starts:
-            thread = threading.Thread(
-                target=self._run_rebuild_job,
-                kwargs={"dataset_id": dataset_id, "job_id": job_id, "claimed": True},
-                daemon=True,
-            )
-            self.threads.add(thread)
-            thread.start()
-
-    def _run_rebuild_job(
-        self, dataset_id: str, job_id: str, *, claimed: bool = False, schedule_next: bool = True
+    def _settle_failed_claim(
+        self, dataset_id: str, job_id: str, attempt: int | None, error: str
     ) -> None:
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_id)
             job = state.rebuild_jobs.get(job_id) if state is not None else None
-            if state is None or job is None:
+            if (
+                job is None
+                or job.status != "running"
+                or job.worker_id != self.owner
+                or (attempt is not None and job.attempt_count != attempt)
+                or self.shutdown
+            ):
                 return
-            if job.status in REBUILD_TERMINAL_STATUSES:
-                return
-            if not claimed:
-                now = _utc_now_iso()
-                job.status = "running"
-                job.started_at = now if not job.started_at else job.started_at
-                job.updated_at = now
-                job.attempt_count += 1
-                job.worker_id = self.owner
-                self._repository._persist_locked()
+            now = _utc_now_iso()
+            if job.attempt_count < max(1, int(job.max_attempts or 1)):
+                job.status = "queued"
+                job.queued_at = now
+            else:
+                job.status = "failed"
+                job.completed_at = now
+            job.worker_id = ""
+            job.error = error
+            job.updated_at = now
+            self._repository._persist_locked()
+
+    def _record_failed_claim(
+        self, dataset_id: str, job_id: str, attempt: int | None, error: str
+    ) -> None:
+        try:
+            self._settle_failed_claim(dataset_id, job_id, attempt, error)
+        except BOUNDARY_ERRORS:
+            logger.exception("dataset rebuild failure receipt unavailable")
+            with self._failure_lock:
+                self._unsettled_failures[(dataset_id, job_id)] = (attempt, error)
+
+    def _reconcile_unsettled_failures(self) -> None:
+        with self._failure_lock:
+            pending = list(self._unsettled_failures.items())
+        for (dataset_id, job_id), (attempt, error) in pending:
+            try:
+                self._settle_failed_claim(dataset_id, job_id, attempt, error)
+            except BOUNDARY_ERRORS:
+                logger.warning("dataset rebuild failure receipt still unavailable", exc_info=True)
+                continue
+            with self._failure_lock:
+                if self._unsettled_failures.get((dataset_id, job_id)) == (attempt, error):
+                    self._unsettled_failures.pop((dataset_id, job_id), None)
+
+    def _start_rebuild_threads(self, starts: list[tuple[str, str]]) -> None:
+        for dataset_id, job_id in starts:
+            thread = None
+            attempt = None
+            try:
+                with self._repository.lock:
+                    state = self._repository.datasets.get(dataset_id)
+                    job = state.rebuild_jobs.get(job_id) if state is not None else None
+                    if job is None or job.status != "running" or job.worker_id != self.owner:
+                        continue
+                    attempt = job.attempt_count
+                thread = threading.Thread(
+                    target=self._run_rebuild_job,
+                    kwargs={"dataset_id": dataset_id, "job_id": job_id, "claimed": True},
+                    daemon=True,
+                )
+                self.threads.add(thread)
+                thread.start()
+            except BOUNDARY_ERRORS as exc:
+                if thread is not None:
+                    self.threads.discard(thread)
+                logger.exception("dataset rebuild worker could not start")
+                self._record_failed_claim(dataset_id, job_id, attempt, str(exc))
+
+    def _run_rebuild_job(
+        self, dataset_id: str, job_id: str, *, claimed: bool = False, schedule_next: bool = True
+    ) -> None:
+        attempt = None
+        owned = claimed
         try:
             with self._repository.lock:
                 state = self._repository.datasets.get(dataset_id)
                 job = state.rebuild_jobs.get(job_id) if state is not None else None
-                if state is None or job is None:
+                if state is None or job is None or self.shutdown:
                     return
+                if claimed:
+                    if job.status != "running" or job.worker_id != self.owner:
+                        return
+                else:
+                    if job.status != "queued" or self._available_capacity_locked() <= 0:
+                        return
+                    self._mark_running_locked(job)
+                    owned = True
+                    attempt = job.attempt_count
+                    self._repository._persist_locked()
+                attempt = job.attempt_count
                 work = [
                     (
                         (chunk.metadata or {}).get("document_id"),
@@ -511,20 +603,45 @@ class RebuildCoordinator:
                     and (not job.metadata_filter or _metadata_matches(chunk, job.metadata_filter))
                 ]
             vectors = {key: _embedding_metadata(self._vector.embedder, key[3]) for key in work}
+            dimensions: set[int] = set()
+            for metadata in vectors.values():
+                values = metadata.get("_embedding")
+                if not isinstance(values, list) or not values or not all(
+                    math.isfinite(value) for value in values
+                ):
+                    raise ValueError("dataset rebuild embedding unavailable or invalid")
+                dimensions.add(len(values))
+            if len(dimensions) > 1:
+                raise ValueError("dataset rebuild embedding dimensions changed")
             with self._repository.lock:
                 state = self._repository.datasets[dataset_id]
                 job = state.rebuild_jobs[job_id]
-                if job.status != "running" or job.worker_id != self.owner or self.shutdown:
+                if (
+                    job.status != "running"
+                    or job.worker_id != self.owner
+                    or job.attempt_count != attempt
+                    or self.shutdown
+                ):
                     return
+                staged = copy.copy(state)
+                staged.chunks = [copy.copy(chunk) for chunk in state.chunks]
+                staged.index = dict(state.index)
                 matched_document_ids: set[str] = set()
                 rebuilt_chunks = 0
-                for chunk in state.chunks:
+                current_work = []
+                for chunk in staged.chunks:
+                    if (
+                        job.tenant_id
+                        and str((chunk.metadata or {}).get("tenant_id") or "") != job.tenant_id
+                    ) or (job.metadata_filter and not _metadata_matches(chunk, job.metadata_filter)):
+                        continue
                     key = (
                         (chunk.metadata or {}).get("document_id"),
                         (chunk.metadata or {}).get("tenant_id"),
                         chunk.chunk_index,
                         chunk.text,
                     )
+                    current_work.append(key)
                     if key not in vectors:
                         continue
                     metadata = dict(chunk.metadata or {})
@@ -536,36 +653,37 @@ class RebuildCoordinator:
                     document_id = str(metadata.get("document_id") or "")
                     if document_id:
                         matched_document_ids.add(document_id)
-                self._renumber_chunks(state)
-                self._vector._sync_vector_index_locked(state)
-                self._vector._refresh_index_metadata(state)
+                if current_work != work:
+                    raise ValueError("dataset changed during rebuild; retry the original job")
+                self._renumber_chunks(staged)
+                self._vector._sync_vector_index_locked(staged)
+                self._vector._refresh_index_metadata(staged)
+                if self._vector.backend is not None:
+                    expected = sum(
+                        bool((chunk.metadata or {}).get("_embedding")) for chunk in staged.chunks
+                    )
+                    if (
+                        staged.index.get("vector_backend_sync_status") != "synced"
+                        or staged.index.get("vector_backend_synced_chunks") != expected
+                        or staged.index.get("vector_backend_chunk_count") != expected
+                        or (expected and not staged.index.get("vector_backend", {}).get("index_exists"))
+                    ):
+                        self._vector._sync_vector_index_locked(state)
+                        raise ValueError("dataset rebuild vector index sync unverified")
+                state.chunks = staged.chunks
+                state.index = staged.index
                 job.status = "completed"
+                job.error = ""
                 job.document_count = len(matched_document_ids)
                 job.chunk_count = rebuilt_chunks
                 now = _utc_now_iso()
                 job.completed_at = now
                 job.updated_at = now
                 self._repository._persist_locked()
-        except RECOVERABLE_ERRORS as exc:
-            with self._repository.lock:
-                state = self._repository.datasets.get(dataset_id)
-                job = state.rebuild_jobs.get(job_id) if state is not None else None
-                if (
-                    job is not None
-                    and job.status == "running"
-                    and (job.worker_id == self.owner)
-                    and (not self.shutdown)
-                ):
-                    now = _utc_now_iso()
-                    if job.attempt_count < max(1, int(job.max_attempts or 1)):
-                        job.status = "queued"
-                        job.queued_at = now
-                    else:
-                        job.status = "failed"
-                        job.completed_at = now
-                    job.error = str(exc)
-                    job.updated_at = now
-                    self._repository._persist_locked()
+        except BOUNDARY_ERRORS as exc:
+            logger.exception("dataset rebuild worker failed")
+            if owned:
+                self._record_failed_claim(dataset_id, job_id, attempt, str(exc))
         finally:
             self.threads.discard(threading.current_thread())
             if schedule_next:
