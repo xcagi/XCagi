@@ -21,17 +21,14 @@ import {
 import { assertOpenCodeHost, openCodePlatformConfig, runOpenCodeLive } from './opencode_agent.mjs';
 
 test('GitHub dependency preparation never receives execution credentials', () => {
-  const workflow = readFileSync(new URL('../../../.github/workflows/para-github-worker.yml', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../../../../.github/workflows/fhd-para-github-worker.yml', import.meta.url), 'utf8');
   const preparations = [...workflow.matchAll(/^      - name: Prepare existing Para executor\n.*?(?=^      - )/gms)];
   const executions = [...workflow.matchAll(/^      - name: Run original Para tasks without publication credentials\n.*?(?=^      - )/gms)];
   assert.equal(preparations.length, 2);
   assert.equal(executions.length, 2);
   for (const [step] of preparations) assert.doesNotMatch(step, /secrets\.|github\.token|AUTH_JSON|CONFIG_TOML|API_KEY|GATEWAY_KEY/);
   for (const [step] of executions) {
-    assert.match(step, /PARA_CODEX_AUTH_JSON:.*secrets\.PARA_CODEX_AUTH_JSON/);
-    assert.match(step, /PARA_CODEX_CONFIG_TOML:.*secrets\.PARA_CODEX_CONFIG_TOML/);
-    assert.match(step, /CODEX_API_KEY: \$\{\{ vars\.DEVFLEET_FORCE_OPENCODE != '1' && secrets\.PARA_CODEX_API_KEY \|\| '' \}\}/);
-    assert.doesNotMatch(step, /secrets\.OPENAI_API_KEY/);
+    assert.doesNotMatch(step, /secrets\.(PARA_CODEX_AUTH_JSON|PARA_CODEX_CONFIG_TOML|PARA_CODEX_API_KEY|OPENAI_API_KEY)/);
     assert.match(step, /prepare_github_executor\.sh configure\s+node /);
   }
   for (const name of ['employee-workspace', 'resume-verification']) {

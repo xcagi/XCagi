@@ -668,9 +668,10 @@ def test_torch_candidate_never_mutates_live_weights(ledger):
     from app.neuro_bus.routing.policy_nn import RoutingMLP
 
     baseline = RoutingMLP()
+    baseline.policy_identity = {"policy_version": "fixture-v1", "weights_sha256": "a" * 64}
     before = {key: tensor.clone() for key, tensor in baseline.state_dict().items()}
     learner = OnlineLearner(update_threshold=1)
-    learner.record_decision([0.1] * 16, 2, reward=1.0, success=True)
+    learner.record_decision([0.1] * 16, 2, reward=1.0, success=True, propensity=1.0)
     assert learner.update_policy(scope="a" * 64, base_policy=baseline)
     assert all(torch.equal(before[key], tensor) for key, tensor in baseline.state_dict().items())
     assert learner.last_candidate["stage"] == "shadow"
@@ -843,7 +844,10 @@ def test_legacy_nonfinite_or_bad_metadata_is_quarantined_and_does_not_stop_sql(l
     assert result["scopes"] and result["status"] == "degraded"
 
 
-def test_real_router_freezes_exact_scope_decision_and_original_features(ledger, monkeypatch):
+@pytest.mark.parametrize("canary", [False, True])
+def test_real_router_freezes_exact_scope_decision_and_original_features(
+    ledger, monkeypatch, canary
+):
     from app.application.agent_orchestrator.task_models import mod_id_of_run
     from app.neuro_bus.routing import policy_router
 
@@ -860,7 +864,13 @@ def test_real_router_freezes_exact_scope_decision_and_original_features(ledger, 
     }
     scope = storage.scope_for(identity)
     token, state = store.claim(scope)
-    state.update(mode="full", canary_ratio=1.0, release_epoch="fixture-epoch")
+    cohort = (
+        int(storage.digest([scope, run.metadata["task_context"]["root_run_id"]])[:13], 16) / 16**13
+    )
+    ratio = (1 + cohort) / 2 if canary else 1.0
+    state.update(
+        mode="canary" if canary else "full", canary_ratio=ratio, release_epoch="fixture-epoch"
+    )
     store.checkpoint(scope, token, state, release=True)
     model = {"policy_version": "fixture-version", "weights_sha256": "a" * 64}
     monkeypatch.setattr(
@@ -889,6 +899,11 @@ def test_real_router_freezes_exact_scope_decision_and_original_features(ledger, 
     assert sample["features"][6] == 0.71
     assert sample["extra"]["policy_version"] == "fixture-version"
     assert sample["extra"]["release_epoch"] == "fixture-epoch"
+    if canary:
+        assert sample["extra"]["behavior_probabilities"] is None
+        assert sample["extra"]["assignment_probability"] == ratio
+        assert consumer._eligible_sample(sample, monitoring=True)
+        assert not consumer._eligible_sample(sample)
 
 
 def test_router_uses_one_release_snapshot_for_ratio_and_model(ledger, monkeypatch):
@@ -941,3 +956,149 @@ def test_completed_task_cannot_backfill_original_routing_decision(ledger, monkey
         )
         is None
     )
+
+
+def test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grants(
+    ledger, monkeypatch
+):
+    torch = pytest.importorskip("torch")
+    from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+    from app.neuro_bus.routing import online_learner, policy_nn, policy_release
+    from app.neuro_bus.routing.policy_paths import writable_policies_dir
+
+    store, _ = ledger
+    original = verified_run(monkeypatch)
+    owner = {
+        "user_id": original.user_id,
+        "tenant_id": tenant_id_of_run(original),
+        "mod_id": mod_id_of_run(original),
+    }
+    scope = storage.scope_for(owner)
+
+    def record_sample(db, i, *, action, success, **feedback):
+        run = copy.deepcopy(original)
+        run.run_id = f"review-test-{i}"
+        run.status = "completed" if success else "failed"
+        run.metadata["task_context"].update(task_id=f"task-{i}", root_run_id=f"root-{i}")
+        payload = run.to_dict()
+        db.add(
+            AgentRunRecord(
+                run_id=run.run_id,
+                user_id=run.user_id,
+                status=run.status,
+                message=run.message,
+                payload_json=storage.canonical(payload),
+                created_at=run.created_at,
+                updated_at=run.updated_at,
+            )
+        )
+        row = observation(
+            i,
+            **owner,
+            run_id=run.run_id,
+            source="agent_run_sql_readback",
+            source_payload_sha256=storage.digest(payload),
+            **feedback,
+        )
+        row.update(action=action, success=success, reward=float(success))
+        store.append(row, session=db, attested=True)
+
+    spec = policy_nn.policy_model_spec()
+    # Two real weight files make deterministic, different routing decisions.
+    artifacts = []
+    for chosen in (0, 2):
+        model = policy_nn.RoutingMLP()
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.zero_()
+            model.net[-1].bias[chosen] = 1.0
+        artifacts.append(
+            {
+                "version": storage.digest(["test", chosen]),
+                "purpose": "routing",
+                "model_spec": spec,
+                "scope": scope,
+                "sha256": online_learner._save_candidate(model, scope),
+            }
+        )
+    baseline, candidate = artifacts
+    policy_dir = writable_policies_dir()
+    entry = {**baseline, "acceptance": "PASS", "path": f"learned/{scope}/{baseline['sha256']}.pt"}
+    (policy_dir / "manifest.json").write_text(
+        json.dumps({"active_version": baseline["version"], "policies": [entry]})
+    )
+    baseline_identity = policy_nn.get_policy(scope=scope).policy_identity
+
+    with store.transaction() as db:
+        for i in range(241):
+            choice = i % 3
+            record_sample(
+                db,
+                i,
+                action=storage.ROUTING_ACTIONS[choice],
+                success=choice == 2,
+                behavior_probabilities=[1 / 3] * 3,
+            )
+    samples = store.samples(scope, 0, limit=500)
+    training, heldout, shadow = samples[:1], samples[1:121], samples[121:]
+    candidate.update(
+        stage="shadow",
+        status="candidate",
+        lineage_status="VALID",
+        experiment={"baseline_artifact": baseline, "baseline_policy": baseline_identity},
+        training_sample_ids=[training[0]["event_id"]],
+        training_task_ids=[consumer._task_identity(training[0])],
+        source_manifest=consumer._source_manifest(training),
+        evaluation_source_manifest=consumer._source_manifest(heldout),
+        created_sequence=heldout[-1]["sequence"],
+        baseline_success_rate=1 / 3,
+    )
+    candidate["holdout"] = consumer._evaluate(scope, candidate, heldout)
+    assert consumer._improved(candidate["holdout"])
+    state = {"candidate": candidate, "offset": shadow[-1]["sequence"]}
+    consumer._advance_candidate(scope, state, shadow)
+    assert consumer._improved(candidate["shadow"]) and not state.get("active_policy")
+    request = candidate["release_request_sha256"]
+    assert isinstance(request, str) and len(request) == 64
+    monkeypatch.setattr(policy_release, "REVIEWED_RELEASE_SHA256", frozenset({request}))
+    consumer._advance_candidate(scope, state, [])
+    assert state["mode"] == "canary" and state["canary_ratio"] == 0.05
+    token, _ = store.claim(scope)
+    store.checkpoint(scope, token, state, release=True)
+    assert policy_nn.predict_with_receipt([0.1] * 16, scope=scope)[0] == 2
+    frozen = copy.deepcopy(state)
+    modified = copy.deepcopy(state)
+    modified["active_policy"]["holdout"]["count"] += 1
+    assert policy_nn.get_policy(scope=scope, release=modified) is None
+    assert policy_nn.get_policy(scope=scope, release={**state, "canary_ratio": 1.0}) is None
+    assert policy_nn.get_policy(scope="a" * 64, release=state) is None
+    with store.transaction() as db:
+        for i in range(300, 320):
+            record_sample(
+                db,
+                i,
+                action="conscious",
+                success=True,
+                policy_version=candidate["version"],
+                release_epoch=state["release_epoch"],
+            )
+    monitoring = store.samples(scope, state["offset"])
+    state["offset"] = monitoring[-1]["sequence"]
+    consumer._advance_candidate(scope, state, monitoring)
+    full_request = state["active_policy"]["release_request_sha256"]
+    assert full_request != request and state["mode"] == "canary"
+    monkeypatch.setattr(
+        policy_release, "REVIEWED_RELEASE_SHA256", frozenset({request, full_request})
+    )
+    consumer._advance_candidate(scope, state, [])
+    assert state["mode"] == "full" and state["canary_ratio"] == 1.0
+    token, _ = store.claim(scope)
+    store.checkpoint(scope, token, state, release=True)
+    assert (
+        policy_nn.get_policy(scope=scope).policy_identity["weights_sha256"] == candidate["sha256"]
+    )
+    monkeypatch.setattr(policy_release, "REVIEWED_RELEASE_SHA256", frozenset())
+    assert policy_nn.get_policy(scope=scope, release=frozen) is None
+    consumer._advance_candidate(scope, state, [])
+    assert state["mode"] == "shadow" and state["active_policy"] is None
+    assert state["last_rollback"]["reason"] == "policy_release_authorization_withdrawn"

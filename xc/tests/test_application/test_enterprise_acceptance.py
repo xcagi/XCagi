@@ -510,6 +510,25 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
         assert reviewed["accepted"]
         assert reviewed["checks"][0]["evidence"]["memory_status"] == "active"
 
+        followup = execution.plan(
+            goal["goal_id"],
+            "review-original-outcome",
+            "根据上次履约结果核对最新订单状态",
+            **scope,
+            runtime_context=actor.context,
+            prior_outcome_run_id=final.run_id,
+            ai_cost_budget_units=7,
+        )
+        prior = followup.metadata["runtime_context"]["enterprise_cognition"]["prior_outcome"]
+        assert prior["observation_id"] == replay["observation_id"]
+        assert prior["attribution"] == "unproven" and prior["target_met"] is True
+        assert (
+            prior["profit"]["status"] == "unknown" and prior["business_spend_authorized"] is False
+        )
+        assert prior["source_version"] == replay["after"]["source_version"]
+        assert followup.metadata["_xiaox_input_data"]["prior_outcome"] == prior
+        assert followup.metadata["ai_cost_budget_units"] == 7 and not followup.tool_calls
+
 
 def test_order_acceptance_keeps_a_prewarmed_memory_store_isolated(
     trusted_actor, tmp_path, monkeypatch, dynamic_chat_runtime
