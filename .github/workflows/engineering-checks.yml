@@ -82,6 +82,7 @@ jobs:
           tests/test_application/test_mod_delivery_receipt_outbox.py
           tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
           tests/test_application/test_mod_store_sibling_contract.py
+          tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence
           tests/test_deep_mods/test_private_employee_delivery.py
       - uses: actions/upload-artifact@v4
         if: always()
