@@ -1,0 +1,139 @@
+name: Pinned SQLite and PostgreSQL physical inventory readback
+on:
+  push:
+    branches: [verification/inventory-physical-0cb3f970]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TARGET_REVISION: 0cb3f9708d77f11ca6cd5596ffc6d87364618810
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0cb3f9708d77f11ca6cd5596ffc6d87364618810
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Exercise the source transaction and re-open real databases without a bus
+        working-directory: xc
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPASSWORD: local_ci_only
+        run: |
+          mkdir -p "$RUNNER_TEMP/inventory-physical"
+          git rev-parse HEAD > "$RUNNER_TEMP/inventory-physical/tested-commit.txt"
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          
+          from sqlalchemy import func, select
+          from sqlalchemy.orm import Session
+          
+          kind = os.environ["READBACK_DIALECT"]
+          base = Path(os.environ["RUNNER_TEMP"])
+          os.environ["DATABASE_URL"] = (
+              f"sqlite:///{base / 'physical-erp.sqlite'}" if kind == "sqlite" else
+              f"postgresql+psycopg://xcagi_ci@127.0.0.1:{os.environ['PGPORT']}/xcagi_agent_test"
+          )
+          from app.db import get_host_engine
+          from app.db.db_base import Base
+          from app.db.models import (
+              AgentRunRecord, AgentTaskRecord, InventoryLedger, InventoryTransaction,
+              NeuroEventLog, Product, PurchaseOrder, Tenant, Warehouse,
+          )
+          from app.domain.context.current_request import tenant_scope
+          from app.domain.shared_services.inventory_service import InventoryService
+          from app.infrastructure.enterprise_cognition_events import install_source_observer
+          
+          engine = get_host_engine()
+          assert engine.dialect.name == kind
+          Base.metadata.create_all(engine)
+          install_source_observer()
+          service = InventoryService()
+          
+          def count(db, model):
+              return db.scalar(select(func.count()).select_from(model))
+          
+          def counts(db):
+              source = select(func.count()).select_from(NeuroEventLog).where(
+                  NeuroEventLog.source == "inventory_transactions"
+              )
+              return count(db, InventoryTransaction), db.scalar(source), db.scalar(select(InventoryLedger.quantity))
+          
+          with tenant_scope(31), Session(engine) as db:
+              db.add(Tenant(id=31, code="scoped-31", name="stock QA"))
+              db.commit()
+              db.add_all([Product(id=301, tenant_id=31, name="sample"),
+                          Warehouse(id=302, tenant_id=31, code="W31", name="warehouse")])
+              db.commit()
+          
+          with tenant_scope(31), Session(engine) as db:
+              assert counts(db) == (0, 0, None)
+              with db.begin_nested():
+                  assert service.inventory_in(301, 302, 5, session=db)["success"]
+              if kind == "sqlite":
+                  assert db.connection().connection.driver_connection.in_transaction is True
+              db.rollback()
+          engine.dispose()
+          
+          with tenant_scope(31), Session(engine) as db:
+              rolled_back = counts(db)
+              assert rolled_back == (0, 0, None)
+              assert service.inventory_in(301, 302, 10, session=db)["success"]
+              db.commit()
+              with db.begin_nested():
+                  assert service.inventory_in(301, 302, 2, session=db)["success"]
+              db.rollback()
+          engine.dispose()
+          
+          with tenant_scope(31), Session(engine) as db:
+              tx, source, balance = counts(db)
+              assert (tx, source, balance) == (1, 1, 10)
+              movement = db.scalars(select(InventoryTransaction)).one()
+              receipt = db.scalars(select(NeuroEventLog).where(NeuroEventLog.source == "inventory_transactions")).one()
+              payload = json.loads(receipt.payload)
+              assert (payload["entity_id"], payload["tenant_id"]) == (str(movement.id), 31)
+              effects = {m.__name__: count(db, m) for m in (AgentTaskRecord, AgentRunRecord, PurchaseOrder)}
+              assert not any(effects.values())
+              data = {"revision": os.environ["TARGET_REVISION"], "dialect":kind,
+                      "database_version":engine.dialect.server_version_info,
+                      "rolled_back_empty":[0,0,None], "committed_transactions":tx,
+                      "original_receipts":source, "quantity_after_rollback":str(balance),
+                      "source_and_tenant_match":True, "unrelated_effects":effects}
+              print("physical-readback",json.dumps(data,sort_keys=True))
+              (base / "inventory-physical" / (kind + ".json")).write_text(json.dumps(data,sort_keys=True))
+          engine.dispose()
+          PY
+          for dialect in sqlite postgresql
+          do
+            READBACK_DIALECT="$dialect" PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/probe.py"
+          done
+      - name: Preserve physical database readbacks
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: physical-inventory-0cb3f970
+          path: ${{ runner.temp }}/inventory-physical
+          if-no-files-found: error
+          retention-days: 14
