@@ -55,6 +55,7 @@ def price_list_word_response(
         build_price_list_docx_bytes,
         resolve_price_list_docx_template,
     )
+    from app.infrastructure.persistence.compat_db.product_queries import ProductExportLimitExceeded
     from app.shell.mod_business_scope import business_data_exposed, business_data_hidden_reason
 
     if not business_data_exposed():
@@ -84,6 +85,8 @@ def price_list_word_response(
             quote_date=quote_date,
             products=rows,
         )
+    except ProductExportLimitExceeded as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except recoverable_errors as exc:
         logger.exception("products export docx failed")
         raise HTTPException(status_code=500, detail=f"生成 Word 失败：{exc}") from exc

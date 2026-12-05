@@ -206,3 +206,45 @@ def test_preview_denial_does_not_resolve_or_build_template(product_client, monke
     assert response.json() == {"detail": "hidden"}
     read_gate.assert_called_once()
     preview.assert_not_called()
+
+
+def test_word_export_delivers_all_matching_rows_or_rejects(product_client, monkeypatch, tmp_path):
+    from io import BytesIO
+
+    from docx import Document
+    from sqlalchemy import create_engine
+
+    from app.infrastructure.persistence.compat_db import product_queries
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'catalog.db'}")
+    monkeypatch.setattr(product_queries, "get_sync_engine", lambda: engine)
+    monkeypatch.setattr(product_queries, "_EXPORT_MAX_ROWS", 2)
+    monkeypatch.setattr("app.shell.mod_business_scope.business_data_exposed", lambda: True)
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE TABLE products (id INTEGER, model_number TEXT, name TEXT, tenant_id INTEGER)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO products VALUES (?, ?, ?, ?)",
+                [
+                    (1, "P1", "Paint", 1),
+                    (2, "P2", "Paint", 1),
+                    (3, "P3", "Oil", 1),
+                    (4, "P4", "Paint", 2),
+                ],
+            )
+        with tenant_scope(1):
+            response = product_client.get("/products/export.docx", params={"keyword": "Paint"})
+            assert response.status_code == 200
+            table = Document(BytesIO(response.content)).tables[0]
+            models = [row.cells[0].text for row in table.rows[1:] if row.cells[0].text]
+            assert models == ["P2", "P1"]
+            rejected = product_client.get("/products/price-list-export")
+            assert rejected.status_code == 422
+            assert "2" in rejected.json()["detail"]
+            assert "content-disposition" not in rejected.headers
+    finally:
+        engine.dispose()

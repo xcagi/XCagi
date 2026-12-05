@@ -8,10 +8,13 @@ direct-python document generators can write without an LLM round trip.
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from pathlib import Path
 from typing import Any
+
+from app.infrastructure.document_parsing.delimited import column_keys, delimited_reader
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -26,17 +29,18 @@ def _text_from_request(src_path: Path, payload: dict[str, Any]) -> str:
     for key in ("user_query", "plain_text", "user_request", "task", "text", "content"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return value
     if src_path.suffix.lower() == ".txt" and src_path.is_file():
         try:
-            return src_path.read_text(encoding="utf-8", errors="replace").strip()
+            with src_path.open(encoding="utf-8", errors="replace", newline="") as source:
+                return source.read()
         except OSError:
             return ""
     data = _load_json(src_path) if src_path.suffix.lower() == ".json" else {}
     for key in ("plain_text", "user_query", "user_request", "text", "content"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return value
     return ""
 
 
@@ -91,10 +95,28 @@ def _word_spec(text: str) -> dict[str, Any]:
 
 def _table_spec(text: str) -> dict[str, Any]:
     lines = _lines(text)
-    delimiter = "\t" if any("\t" in line for line in lines) else ","
-    matrix = [[cell.strip() for cell in line.split(delimiter)] for line in lines]
+    # Tabs inside quoted cells belong to the cell. When both separators are
+    # unquoted in the header, retain the established priority for pasted TSV.
+    text = re.sub(r"\A(?:[ \t]*[\r\n]+)+", "", text)
+    separators = set()
+    for token in re.finditer(r'"(?:[^"]|"")*"|[,\t\r\n]', text):
+        value = token.group()
+        if value in {"\r", "\n"}:
+            break
+        if value in {",", "\t"}:
+            separators.add(value)
+    matrix = []
+    if len(lines) > 1 and separators:
+        delimiter = "\t" if "\t" in separators else ","
+        handle, reader, _ = delimited_reader(text.encode("utf-8"), delimiter=delimiter)
+        with handle:
+            try:
+                matrix = [row for row in reader if row]
+            except csv.Error as exc:
+                raise ValueError(f"表格文本格式错误：{exc}") from exc
     if len(matrix) >= 2 and len(matrix[0]) > 1:
-        columns = [cell or f"列{idx + 1}" for idx, cell in enumerate(matrix[0])]
+        headers = [cell.strip() for cell in matrix[0]]
+        columns = column_keys(headers, max(map(len, matrix)), empty_prefix="列")
         rows = [dict(zip(columns, row, strict=False)) for row in matrix[1:]]
     else:
         columns = ["内容"]
@@ -136,7 +158,9 @@ async def resolve_generate_spec(
     if structured is not None:
         return structured, []
     text = _text_from_request(src_path, payload)
-    if not text:
+    if fmt not in {"excel", "csv"}:
+        text = text.strip()
+    if not text.strip():
         raise ValueError("缺少可生成内容：请上传 .json、.txt，或提供 user_request/plain_text")
     if fmt == "word":
         return _word_spec(text), ["已使用本地规则结构化"]

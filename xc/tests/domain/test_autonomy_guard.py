@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -47,7 +48,10 @@ from app.domain.autonomy.operating_metrics import (
 from app.domain.autonomy.risk_policy import RiskPolicyCatalog
 
 FHD_ROOT = Path(__file__).resolve().parents[2]
-REPO_ROOT = FHD_ROOT.parent
+DEFAULT_MODSTORE_ROOT = FHD_ROOT.parent / "成都修茈科技有限公司/MODstore_deploy"
+MODSTORE_SERVER = (
+    Path(os.environ.get("XCAGI_MODSTORE_CONTRACT_ROOT", DEFAULT_MODSTORE_ROOT)) / "modstore_server"
+)
 REGISTRY = FHD_ROOT / "config" / "risk_actions.registry.json"
 BOUNDARIES = FHD_ROOT / "config" / "autonomy_boundaries.yaml"
 
@@ -69,11 +73,11 @@ REQUIRED_ACTIVATION_EVIDENCE = {
         'autonomy_evaluate_action "restart_service"',
     ),
     "self_heal_pr_merge": (
-        REPO_ROOT / "成都修茈科技有限公司/MODstore_deploy/modstore_server/approval_dispatcher.py",
+        MODSTORE_SERVER / "approval_dispatcher.py",
         'evaluate_risk(\n        "self_heal_pr_merge"',
     ),
     "mod_auto_publish": (
-        REPO_ROOT / "成都修茈科技有限公司/MODstore_deploy/modstore_server/workbench/vibe_api.py",
+        MODSTORE_SERVER / "workbench/vibe_api.py",
         '"mod_auto_publish",',
     ),
     "db_migration": (
@@ -85,7 +89,7 @@ REQUIRED_ACTIVATION_EVIDENCE = {
         "result = evaluate_risk(",
     ),
     "autonomy_metrics_snapshot": (
-        REPO_ROOT / "成都修茈科技有限公司/MODstore_deploy/modstore_server/autonomy_metrics_job.py",
+        MODSTORE_SERVER / "autonomy_metrics_job.py",
         '"autonomy_metrics_snapshot",',
     ),
 }
@@ -404,10 +408,7 @@ def test_required_autonomous_actions_have_executable_activation_evidence() -> No
     assert '. "$SCRIPT_DIR/lib/service_quiescence.sh"' in apply
     assert 'fhd_stop_service_for_release "$SERVICE"' in apply
     assert "from app.domain.autonomy.autonomy_guard import evaluate_risk" in bridge
-    delegate = (
-        REPO_ROOT
-        / "成都修茈科技有限公司/MODstore_deploy/modstore_server/autonomy_guard_delegate.py"
-    ).read_text(encoding="utf-8")
+    delegate = (MODSTORE_SERVER / "autonomy_guard_delegate.py").read_text(encoding="utf-8")
     assert "from app.domain.autonomy.autonomy_guard import evaluate_risk" in delegate
 
 
