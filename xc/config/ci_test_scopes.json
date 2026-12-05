@@ -313,7 +313,14 @@
         "xc/scripts/autonomy/runtime_tools/*.mjs",
         "xc/scripts/ci/check_structure_gates.py",
         "xc/.github/workflows/independent-review.yml",
-        ".github/workflows/fhd-independent-review.yml"
+        ".github/workflows/fhd-independent-review.yml",
+        ".github/workflows/engineering-checks.yml",
+        ".github/workflows/fhd-changelog-gate.yml",
+        ".github/workflows/fhd-release-convergence-readback.yml",
+        ".github/workflows/fhd-upgrade-rollback-evidence.yml",
+        "xc/.github/workflows/browser-runtime.yml",
+        "xc/.github/workflows/mac-control-contract.yml",
+        "xc/scripts/ci/check_repo_hygiene.sh"
       ],
       "backend": [
         "xc/tests/test_ci/test_backend_shard*.py",
@@ -328,7 +335,6 @@
         "xc/tests/test_ci/test_para_pr_state.py",
         "xc/tests/test_ci/test_para_pr_lifecycle.py",
         "xc/tests/test_ci/test_pr_hygiene.py",
-        "xc/tests/test_dev/test_publish_ci_workflows.py",
         "xc/tests/release_gate/test_para_nightly_release.py",
         "xc/tests/test_ci/test_business_contract_evidence.py",
         "xc/tests/test_ci/test_performance_evidence.py",
@@ -350,7 +356,10 @@
         "xc/tests/test_ci/test_pr_check_sources.py",
         "xc/tests/test_ci/test_para_pr_coordination_store.py",
         "xc/tests/test_ci/test_para_pr_cli.py",
-        "xc/tests/test_scripts/test_structure_gates.py"
+        "xc/tests/test_scripts/test_structure_gates.py",
+        "xc/tests/test_ci/test_frontend_workflow_deduplication.py",
+        "xc/tests/test_ci/test_workflow_trigger_lanes.py",
+        "xc/tests/test_ci/test_browser_workflow_evidence.py"
       ],
       "frontend": [
         "xc/frontend/src/api/agentRuns.test.ts",
@@ -1021,7 +1030,7 @@
         "xc/scripts/dev/database_storage_ssot.py",
         "xc/scripts/verify_mod_db_routing.py",
         "xc/app/desktop_runtime/db.py",
-        "xc/app/db/ensure_mod_postgres.py",
+        "xc/app/fastapi_app/lifespan.py",
         "xc/scripts/bootstrap_mod_dbs.py",
         "xc/scripts/migrate_mod_dbs.py",
         "xc/XCAGI/xcagi-backend-with-db.cmd",
@@ -1049,7 +1058,7 @@
         "xc/tests/test_shell/test_mod_database_gate.py",
         "xc/tests/test_dev/test_ssot_plugins.py",
         "xc/tests/test_db/test_init_db_cov.py",
-        "xc/tests/test_db/test_ensure_mod_postgres.py",
+        "xc/tests/test_db/test_mod_database_preservation.py",
         "xc/tests/test_security/test_desktop_deployment_authorization.py",
         "xc/tests/test_scripts/test_migrate_sqlite_to_postgres.py",
         "xc/tests/test_db/test_session*.py"
@@ -1262,20 +1271,19 @@
     },
     {
       "name": "pr-retirement-safety",
-      "reason": "Retain original branch retirement and workflow publication consumers while requiring live PR protection and commit-bound deletion evidence.",
+      "reason": "Retain original branch retirement consumers while requiring live PR protection and commit-bound deletion evidence.",
       "paths": [
         "xc/.github/workflows/pr-hygiene.yml",
         ".github/workflows/fhd-pr-hygiene.yml",
         "xc/scripts/dev/prune_stale_branches.py"
       ],
       "backend": [
-        "xc/tests/test_dev/test_prune_stale_branches.py",
-        "xc/tests/test_dev/test_publish_ci_workflows.py"
+        "xc/tests/test_dev/test_prune_stale_branches.py"
       ]
     },
     {
       "name": "intent-benchmark-publication",
-      "reason": "Intent benchmark publication retains the original rule and model measurement contract plus source-to-root workflow publication consumers.",
+      "reason": "Intent benchmark publication retains the original rule and model measurement contract.",
       "paths": [
         "xc/.github/workflows/intent-benchmark.yml",
         ".github/workflows/fhd-intent-benchmark.yml",
@@ -1287,7 +1295,6 @@
         "xc/tests/test_scripts/test_intent_benchmark_contract.py",
         "xc/tests/test_scripts/test_task_benchmark_execution.py",
         "xc/tests/benchmarks/test_task_success.py",
-        "xc/tests/test_dev/test_publish_ci_workflows.py",
         "xc/tests/benchmarks/test_ai_title_routing.py",
         "xc/tests/test_application/test_holdout_response_evidence.py",
         "xc/tests/scripts/test_dora_metrics_pipeline.py",
@@ -1298,20 +1305,19 @@
     },
     {
       "name": "legacy-usage-publication",
-      "reason": "Legacy usage publication retains the original unknown-window and observation evidence contract plus source-to-root workflow publication consumers.",
+      "reason": "Legacy usage publication retains the original unknown-window and observation evidence contract.",
       "paths": [
         "xc/.github/workflows/legacy-usage-weekly.yml",
         ".github/workflows/fhd-legacy-usage-weekly.yml"
       ],
       "backend": [
         "xc/tests/test_legacy_usage_report.py",
-        "xc/tests/test_dev/test_publish_ci_workflows.py",
         "xc/tests/test_utils/test_slo_metrics_workflow.py"
       ]
     },
     {
       "name": "slo-metrics-publication",
-      "reason": "SLO metrics publication retains the original Git publication guard, production evidence, SSH receipts and source-to-root workflow publication consumers.",
+      "reason": "SLO metrics publication retains the original Git publication guard, production evidence, and SSH receipts.",
       "paths": [
         "xc/.github/workflows/slo-metrics-collect.yml",
         ".github/workflows/fhd-slo-metrics-collect.yml"
@@ -1319,8 +1325,7 @@
       "backend": [
         "xc/tests/test_utils/test_slo_metrics_workflow.py",
         "xc/tests/test_utils/test_production_slo_evidence.py",
-        "xc/tests/test_ci/test_ops_workflow_receipts.py",
-        "xc/tests/test_dev/test_publish_ci_workflows.py"
+        "xc/tests/test_ci/test_ops_workflow_receipts.py"
       ]
     },
     {

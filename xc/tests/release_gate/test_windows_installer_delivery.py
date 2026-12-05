@@ -166,7 +166,8 @@ def test_branch_backend_runtime_candidate_builds_without_release_privileges():
         (ROOT.parent / ".github/workflows/fhd-windows-backend-runtime.yml").read_text()
     )
     trigger = workflow.get("on", workflow.get(True))
-    assert set(trigger) == {"pull_request", "workflow_dispatch"}
+    assert set(trigger) == {"pull_request", "push", "workflow_dispatch"}
+    assert trigger["push"] == {"branches": ["main"], "paths": trigger["pull_request"]["paths"]}
     assert "xc/pyproject.toml" in trigger["pull_request"]["paths"]
     assert "xc/scripts/package/xcagi_backend.spec" in trigger["pull_request"]["paths"]
     assert workflow["permissions"] == {"contents": "read"}

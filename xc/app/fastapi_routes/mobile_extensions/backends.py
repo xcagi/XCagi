@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -40,18 +39,6 @@ def auth_header(token: str) -> str:
     from app.fastapi_routes.market_account import _auth_header as operation
 
     return cast("str", operation(token))
-
-
-def ensure_sync_schema(conn: sqlite3.Connection) -> None:
-    from app.db.xcmax_sync import _ensure_schema as operation
-
-    operation(conn)
-
-
-def sync_connection() -> AbstractContextManager[sqlite3.Connection]:
-    from app.db.xcmax_sync import _get_conn as operation
-
-    return cast("AbstractContextManager[sqlite3.Connection]", operation())
 
 
 async def install_mod(pkg_id: str, version: str, activate: bool = True) -> ModStoreInstallResult:
@@ -240,10 +227,12 @@ def latest_market_token(*, user_id: int | None = None) -> str:
     return cast("str", operation(user_id=user_id))
 
 
-def list_posts(*, user_id: int, limit: int = 50) -> list[dict[str, Any]]:
+def list_posts(*, user_id: int, limit: int = 50, owned_only: bool = False) -> list[dict[str, Any]]:
     from app.application.ai_circle_service import list_posts as operation
 
-    return cast("list[dict[str, Any]]", operation(user_id=user_id, limit=limit))
+    return cast(
+        "list[dict[str, Any]]", operation(user_id=user_id, limit=limit, owned_only=owned_only)
+    )
 
 
 def roster_document() -> dict[str, Any]:

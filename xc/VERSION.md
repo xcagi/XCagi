@@ -12,7 +12,7 @@
 | **XCAGI 稳定产品版本** | `1.0.0.7` | 对外版本、发布目录、下载清单、Windows 文件/产品版本、Python/FastAPI、Android / HarmonyOS `versionName` |
 | **工具链兼容版本** | `1.0.0` | npm/Electron、Dart/Flutter、iOS/macOS `MARKETING_VERSION` |
 
-四段产品版本 `1.0.0.7` 是当前 Windows 测试候选目标，尚未构建/发布，不推进 stable OTA；同版本的历史交付与新候选按制品身份区分，不能一概称为未发布。发布口径遵循上方 `PRODUCT_VERSION_SSOT.md`；公开指针须与原制品清单交叉核验。npm SemVer、Electron、Dart pub 和 Apple 市场版本只接受三段版本，因此这些锚点使用等价映射 `1.0.0`；它们不代表另一个产品版本。
+Windows 候选使用四段产品版本 `1.0.0.7`。每次构建以源码 SHA、安装包摘要和 Actions 回执识别。同版历史交付、真机验收与正式发布可在[产品版本与交付状态说明](docs/architecture/PRODUCT_VERSION_SSOT.md)中分别核对。npm、Electron、Dart pub 和 Apple 市场版本使用三段映射 `1.0.0`。
 
 ## 🔗 必须同步的锚点
 
@@ -28,9 +28,7 @@ Windows 五模式必须同候选全部通过；五模式是隔离安装链检查
 
 任何版本变更都必须先修改本文件，再执行 `version_sync.py --apply` / `verify_version_anchors.py`，并同步 README、CHANGELOG、CI 发布约定、下载清单和 `README.md`；未完成同步前不得发布。
 
-## 🎯 当前定位（1.0 稳定版）
-
-**跨平台企业 AI 员工桌面平台** — Windows/macOS 桌面版 + Web 版并行交付，保留 Neuro-DDD + FastAPI + Mod 生态 + Token 认证钱包。
+产品定义与领域术语由[仓库根目录的产品宪章](../README.md)维护。
 
 ## 📱 各端交付等级（对外口径 SSOT）
 
@@ -46,4 +44,4 @@ Windows 五模式必须同候选全部通过；五模式是隔离安装链检查
 
 相关说明：[README](README.md)、[CHANGELOG](CHANGELOG.md)、[架构](docs/ARCHITECTURE.md)、[能力边界](docs/FEATURE_MAP.md)、[迁移](docs/MIGRATION_REGISTRY.md)。
 
-*最后更新：2026-10-13（统一桌面候选目标；工具链映射不变）*
+*2026-12-05 核对候选制品身份与产品宪章引用。*

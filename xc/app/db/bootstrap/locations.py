@@ -109,11 +109,11 @@ class DatabaseFiles:
         with self.sqlite_connect(path) as connection:
             connection.commit()
 
-    def initialize(self, db_files: Iterable[str]) -> None:
+    def initialize(self, db_files: Iterable[str], *, database_url: str = "") -> None:
         from app.infrastructure.db.mod_database_url import require_reconciled_mod_databases
 
         work_dir = self.app_data_dir()
-        require_reconciled_mod_databases("", Path(work_dir))
+        require_reconciled_mod_databases(database_url, Path(work_dir))
         os.makedirs(work_dir, exist_ok=True)
         missing: list[str] = []
         for db_file in db_files:
@@ -145,12 +145,6 @@ class DatabaseFiles:
         if missing:
             # 可选种子库缺失是正常部署形态（运行时按需建库），按批次提示一次。
             self.logger.info("未随包提供种子数据库：%s（将由 ORM/运行时创建）", ", ".join(missing))
-
-    def copy_for_mods(self, mod_ids: Sequence[str], db_files: Iterable[str]) -> None:
-        """Compatibility hook: retired Mod seed copies must never create another store."""
-        from app.infrastructure.db.mod_database_url import require_reconciled_mod_databases
-
-        require_reconciled_mod_databases("", Path(self.app_data_dir()))
 
 
 def build_mod_seed_plan(work_dir: str, mods: Sequence[object]) -> dict[str, Any]:

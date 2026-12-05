@@ -26,9 +26,9 @@ from pathlib import Path
 
 import pytest
 
-FHD = Path(__file__).resolve().parents[2]
-SPEC_PATH = FHD / "scripts" / "package" / "xcagi_backend.spec"
-HOST_SERVICES_PATH = FHD / "app" / "mod_sdk" / "host_services.py"
+PRODUCT_ROOT = Path(__file__).resolve().parents[2]
+SPEC_PATH = PRODUCT_ROOT / "scripts" / "package" / "xcagi_backend.spec"
+HOST_SERVICES_PATH = PRODUCT_ROOT / "app" / "mod_sdk" / "host_services.py"
 ANALYSIS_ROOTS = ("app", "XCAGI")
 CALLER_ROOTS = ("app", "XCAGI", "mods")
 # Mod 是随包数据，不参与 PyInstaller 静态分析；它们的 importlib 字面量同样要在冻结包内解析，
@@ -59,7 +59,7 @@ def _parse(path: Path) -> ast.Module | None:
 def _iter_py_files(roots: tuple[str, ...]) -> list[Path]:
     paths: list[Path] = []
     for root in roots:
-        for path in (FHD / root).rglob("*.py"):
+        for path in (PRODUCT_ROOT / root).rglob("*.py"):
             if "__pycache__" not in path.parts:
                 paths.append(path)
     return paths
@@ -75,7 +75,7 @@ def _iter_dynamic_literal_files() -> list[Path]:
 
 def _module_path(module: str) -> Path | None:
     rel = Path(*module.split("."))
-    for candidate in ((FHD / rel).with_suffix(".py"), FHD / rel / "__init__.py"):
+    for candidate in ((PRODUCT_ROOT / rel).with_suffix(".py"), PRODUCT_ROOT / rel / "__init__.py"):
         if candidate.is_file():
             return candidate
     return None
@@ -130,7 +130,7 @@ def _dynamic_targets() -> dict[str, str]:
                 continue
             module = node.args[0].value
             if isinstance(module, str) and (module == "app" or module.startswith("app.")):
-                targets.setdefault(module, f"importlib 字面量：{path.relative_to(FHD)}")
+                targets.setdefault(module, f"importlib 字面量：{path.relative_to(PRODUCT_ROOT)}")
     return targets
 
 
@@ -213,7 +213,7 @@ def test_dynamic_scan_preserves_host_guard_without_matching_third_party_prefixes
         '__import__("app.legacy.lan")\n',
         encoding="utf-8",
     )
-    monkeypatch.setitem(globals(), "xc", tmp_path)
+    monkeypatch.setitem(globals(), "PRODUCT_ROOT", tmp_path)
     monkeypatch.setitem(globals(), "_exports", lambda: {})
     monkeypatch.setitem(globals(), "_iter_dynamic_literal_files", lambda: [source])
     _dynamic_targets.cache_clear()
@@ -277,7 +277,7 @@ def test_host_services_names_imported_by_callers_are_provided():
                     continue
                 if alias.name in exports or alias.name in host_names:
                     continue
-                problems.append(f"{alias.name} <- {path.relative_to(FHD)}")
+                problems.append(f"{alias.name} <- {path.relative_to(PRODUCT_ROOT)}")
     assert not problems, (
         "调用方从 host_services 取的名字既无导出也无定义，运行时必然失败：\n"
         + "\n".join(f"  {item}" for item in sorted(set(problems)))

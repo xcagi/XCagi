@@ -312,7 +312,6 @@ _read_models = MobileReadModels(
 )
 _approval_items: contracts.ApprovalItemsCall = _read_models._approval_items
 _shipment_items: contracts.ShipmentItemsCall = _read_models._shipment_items
-_safe_mobile_sync_items: contracts.SafeMobileSyncItemsCall = _read_models._safe_mobile_sync_items
 _ai_conversation_changes: contracts.AiConversationChangesCall = (
     _read_models._ai_conversation_changes
 )
@@ -877,18 +876,11 @@ extension_router.include_router(_super_employee.router)
 
 _sync = SyncRoutes(
     SyncRoutesPorts(
-        ai_circle_employee_profiles=contracts.late_callback(lambda: _ai_circle_employee_profiles),
-        ai_circle_user=contracts.late_callback(lambda: _ai_circle_user),
         list_posts=backends.list_posts,
-        sync_circle=backends.sync_circle,
         mobile_sync_runtime_contract=contracts.late_callback(lambda: _mobile_sync_runtime_contract),
         sync_database=backends.sync_database,
-        ensure_sync_schema=backends.ensure_sync_schema,
-        sync_connection=backends.sync_connection,
         ai_conversation_changes=contracts.late_callback(lambda: _ai_conversation_changes),
         approval_items=contracts.late_callback(lambda: _approval_items),
-        mobile_sync_circle_posts=contracts.late_callback(lambda: _mobile_sync_circle_posts),
-        safe_mobile_sync_items=contracts.late_callback(lambda: _safe_mobile_sync_items),
         shipment_items=contracts.late_callback(lambda: _shipment_items),
     ),
     get_mobile_user,
@@ -896,7 +888,6 @@ _sync = SyncRoutes(
 _mobile_sync_runtime_contract: contracts.MobileSyncRuntimeContractCall = (
     _sync._mobile_sync_runtime_contract
 )
-_mobile_sync_circle_posts: contracts.MobileSyncCirclePostsCall = _sync._mobile_sync_circle_posts
 mobile_sync_status = _sync.mobile_sync_status
 mobile_sync_pull = _sync.mobile_sync_pull
 mobile_sync_push = _sync.mobile_sync_push

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -23,7 +24,8 @@ INDUSTRY_ALIASES = ROOT / "config" / "industry_mod_aliases.json"
 LOGIN_ACTIONS = ROOT / "frontend" / "src" / "components" / "login" / "LoginAccountActions.vue"
 ADMIN_VIEW = ROOT / "frontend" / "src" / "views" / "AdminEntitlementsView.vue"
 AUTH_API = ROOT / "frontend" / "src" / "api" / "auth.ts"
-MARKET_ROOT = ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy"
+SITE_ROOT = Path(os.environ.get("XCMAX_REPO") or ROOT.parent) / "成都修茈科技有限公司"
+MARKET_ROOT = Path(os.environ.get("MODSTORE_DEPLOY_ROOT") or SITE_ROOT / "MODstore_deploy")
 COMMERCE_TERMS_MIRRORS = (
     MARKET_ROOT / "modstore_server" / "data" / "commerce_terms.generated.json",
     MARKET_ROOT
@@ -33,8 +35,8 @@ COMMERCE_TERMS_MIRRORS = (
     / "resources"
     / "commerce_terms.generated.json",
 )
-OFFICIAL_SITE = ROOT.parent / "成都修茈科技有限公司" / "index.html"
-OFFICIAL_SITE_PRICING = ROOT.parent / "成都修茈科技有限公司" / "pricing.html"
+OFFICIAL_SITE = SITE_ROOT / "index.html"
+OFFICIAL_SITE_PRICING = SITE_ROOT / "pricing.html"
 ACCOUNT_LICENSE_VIEW = (
     MARKET_ROOT / "market" / "src" / "views" / "public" / "AccountLicensePlansView.vue"
 )

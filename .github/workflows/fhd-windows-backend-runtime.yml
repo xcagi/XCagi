@@ -3,7 +3,7 @@ name: Windows installer candidate
 on:
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &windows_candidate_paths
       - "xc/pyproject.toml"
       - "xc/requirements-server-api.txt"
       - "xc/ops/deploy/requirements-server-api.lock.txt"
@@ -21,6 +21,10 @@ on:
       - "xc/tools/XcagiInstaller*/**"
       - "xc/VERSION.md"
       - ".github/workflows/fhd-windows-backend-runtime.yml"
+
+  push:
+    branches: [main]
+    paths: *windows_candidate_paths
 
 permissions:
   contents: read

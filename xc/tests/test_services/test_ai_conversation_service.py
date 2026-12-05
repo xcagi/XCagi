@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.domain.shared_services.ai_conversation_service import AIConversationService
+from app.domain.shared_services.conversation import AIConversationService
 
 
 class TestAIConversationService:
@@ -15,7 +15,7 @@ class TestAIConversationService:
     @pytest.fixture
     def service(self):
         with patch(
-            "app.domain.shared_services.ai_conversation_service.init_ai_conversation_service"
+            "app.domain.shared_services.conversation.init_ai_conversation_service"
         ):
             return AIConversationService()
 

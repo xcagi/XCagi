@@ -369,7 +369,7 @@ async def mod_employee_complete(
     svc = None
     if not owner_bound:
         try:
-            from app.domain.shared_services.ai_conversation_service import (
+            from app.domain.shared_services.conversation import (
                 get_ai_conversation_service,
             )
         except ImportError:

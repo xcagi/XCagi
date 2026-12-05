@@ -21,6 +21,7 @@ class _FakeSyncApi extends MobileApiClient {
     this.conflicts = const [],
     this.changes = const [],
     this.cursor = 0,
+    this.accountCursor = false,
     this.switchAt = '',
     int startCursor = 0,
   }) : session = MobileSessionData(syncCursor: startCursor);
@@ -29,6 +30,7 @@ class _FakeSyncApi extends MobileApiClient {
   final List<Map<String, Object?>> conflicts;
   final List<Map<String, Object?>> changes;
   final int cursor;
+  final bool accountCursor;
   final String switchAt;
   MobileSessionData session;
   final calls = <String>[];
@@ -91,7 +93,7 @@ class _FakeSyncApi extends MobileApiClient {
     calls.add('pull');
     pulledSince = sinceCursor;
     _maybeFail('pull');
-    return _ok({'cursor': cursor, 'changes': changes});
+    return _ok({'cursor': cursor, 'changes': changes, if (accountCursor) 'cursor_scope': 'account'});
   }
 
   @override
@@ -146,6 +148,13 @@ void main() {
     final again = _FakeSyncApi(startCursor: 7);
     await runMobileSync(again);
     expect(again.session.syncCursor, 7);
+  });
+
+  test('adopts the first scoped page when upgrading a stored node cursor', () async {
+    final api = _FakeSyncApi(startCursor: 900, cursor: 12, accountCursor: true);
+    await runMobileSync(api);
+    expect(api.pulledSince, 900);
+    expect(api.session.syncCursor, 12);
   });
 
   test('push failure stops the flow and keeps the cursor', () async {

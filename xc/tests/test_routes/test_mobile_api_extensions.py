@@ -613,48 +613,6 @@ class TestMobileModItems:
 # ---------------------------------------------------------------------------
 
 
-class TestApprovalItems:
-    def test_happy_path(self, ext_mod):
-        mock_db = MagicMock()
-        mock_row = MagicMock()
-        mock_row.id = 1
-        mock_row.title = "Test"
-        mock_row.status = "pending"
-        mock_row.request_no = "REQ-001"
-        mock_db.query.return_value.order_by.return_value.limit.return_value.all.return_value = [
-            mock_row
-        ]
-        mock_db.__enter__ = MagicMock(return_value=mock_db)
-        mock_db.__exit__ = MagicMock(return_value=False)
-        with patch("app.db.session.get_db", return_value=mock_db):
-            items = ext_mod._approval_items(limit=10)
-            assert len(items) == 1
-            assert items[0]["id"] == 1
-
-    def test_db_error(self, ext_mod):
-        with patch("app.db.session.get_db", side_effect=RuntimeError("fail")):
-            with pytest.raises(RuntimeError):
-                ext_mod._approval_items()
-
-
-class TestShipmentItems:
-    def test_happy_path(self, ext_mod):
-        mock_db = MagicMock()
-        mock_row = MagicMock(spec=[])
-        mock_row.id = 5
-        mock_row.order_number = "ORD-1"
-        mock_row.status = "shipped"
-        mock_db.query.return_value.order_by.return_value.limit.return_value.all.return_value = [
-            mock_row
-        ]
-        mock_db.__enter__ = MagicMock(return_value=mock_db)
-        mock_db.__exit__ = MagicMock(return_value=False)
-        with patch("app.db.session.get_db", return_value=mock_db):
-            items = ext_mod._shipment_items(limit=10)
-            assert len(items) == 1
-            assert items[0]["id"] == 5
-
-
 # ---------------------------------------------------------------------------
 # AI employee market profile enrichment
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 """Published attendance fixtures are synthetic, complete and self-contained."""
 
+import os
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -20,9 +21,13 @@ def test_template_contains_only_explicit_synthetic_employee_keys():
         assert sheet["A1"].value == "SYNTHETIC TEST DATA ONLY"
     finally:
         workbook.close()
-    runtime = ROOT.parent / (
-        "成都修茈科技有限公司/MODstore_deploy/examples/"
-        "taiyangniao-attendance-employee/backend/templates/synthetic/attendance-template.xlsx"
+    market = Path(
+        os.environ.get("MODSTORE_DEPLOY_ROOT")
+        or ROOT.parent / "成都修茈科技有限公司/MODstore_deploy"
+    )
+    runtime = (
+        market
+        / "examples/taiyangniao-attendance-employee/backend/templates/synthetic/attendance-template.xlsx"
     )
     assert runtime.read_bytes() == path.read_bytes()
 

@@ -17,6 +17,8 @@ def check_drift() -> int:
         "fhd-changelog-gate.yml",
         "fhd-ci-mobile-flutter.yml",
         "fhd-windows-backend-runtime.yml",
+        "fhd-release-convergence-readback.yml",
+        "fhd-upgrade-rollback-evidence.yml",
     ):
         if not (WORKFLOWS / name).is_file():
             print(f"ci-workflows: missing {name}", file=sys.stderr)

@@ -47,9 +47,11 @@ Future<MobileSyncResult> runMobileSync(MobileApiClient api) async {
   final push = await step('推送本地变更', () => api.syncPush(const []));
   final pull = await step('拉取云端变更', () => api.syncPull(sinceCursor: since));
   final items = (await step('读取同步冲突', api.syncConflicts))['items'];
-  final cursor = int.tryParse('${pull['cursor']}') ?? 0;
+  final cursor = int.tryParse('${pull['cursor']}');
   await api.saveSyncState(
-    syncCursor: cursor > since ? cursor : since,
+    syncCursor: cursor != null && pull['cursor_scope'] == 'account' && cursor >= 0
+        ? cursor
+        : (cursor != null && cursor > since ? cursor : since),
     lastSyncAt: DateTime.now().toIso8601String(),
     authGeneration: generation,
   );

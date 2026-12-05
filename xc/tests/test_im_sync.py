@@ -225,3 +225,35 @@ def test_read_receipt_confirms_only_the_current_authoritative_cursor(im_db, monk
         )
         == second
     )
+
+
+def test_named_node_receipts_reconcile_persisted_history_and_refuse_other_origins(
+    im_db, monkeypatch
+):
+    from app.db.xcmax_sync import SyncDb, _get_conn
+    from app.domain.shared_services.xcmax_sync_service import mobile_im_events
+
+    monkeypatch.setenv("XCMAX_NODE_ID", "named-host")
+    monkeypatch.setattr("app.db.HostSessionLocal", sessionmaker(bind=im_db.get_bind()))
+    im = ImApplicationService(im_db)
+    conversation = im.get_or_create_direct(1, 2)["id"]
+    im.send_message(conversation, 1, "named receipt")
+    db = SyncDb()
+    original = db.get_changes()[0]
+    assert original["origin_node"] == "named-host"
+    assert db.get_pending_outbox()[0]["change_id"] == original["id"]
+    db.enqueue_inbox([original])
+    assert apply_inbox()["applied"] == 1
+    assert [entry["origin_node"] for entry in mobile_im_events(db, 1, None, since=0)[0]] == [
+        "named-host"
+    ]
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM sync_outbox WHERE change_id=?", (original["id"],))
+        conn.commit()
+    # Pre-upgrade named hosts persisted the change but did not create an outbox row.
+    db.enqueue_inbox([original])
+    assert apply_inbox()["applied"] == 1
+    monkeypatch.setenv("XCMAX_NODE_ID", "another-host")
+    db.enqueue_inbox([original])
+    assert apply_inbox()["conflicts"] == 1
+    assert mobile_im_events(db, 1, None, since=0)[0] == []

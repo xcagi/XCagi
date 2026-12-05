@@ -11,7 +11,7 @@ import os
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, cast
 
@@ -123,14 +123,10 @@ def _iter_seed_dirs() -> Iterable[str]:
         yield sys._MEIPASS
 
 
-def initialize_databases(db_files: Iterable[str] = DEFAULT_DB_FILES) -> None:
-    _database_files().initialize(db_files)
-
-
-def ensure_sqlite_per_mod_database_copies(
-    mod_ids: Sequence[str], db_files: Iterable[str] = DEFAULT_DB_FILES
+def initialize_databases(
+    db_files: Iterable[str] = DEFAULT_DB_FILES, *, database_url: str = ""
 ) -> None:
-    _database_files().copy_for_mods(mod_ids, db_files)
+    _database_files().initialize(db_files, database_url=database_url)
 
 
 def build_mod_database_seed_plan() -> dict[str, Any]:

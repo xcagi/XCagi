@@ -40,12 +40,16 @@ def test_ci_workflows_adapter_run_check():
 def test_ci_workflow_rejects_missing_entry_trigger_or_jobs(tmp_path, monkeypatch, content):
     from scripts.dev.ssot_plugins import ci_workflows
 
+    import shutil
+
+    shutil.copytree(ci_workflows.WORKFLOWS, tmp_path, dirs_exist_ok=True)
     monkeypatch.setattr(ci_workflows, "WORKFLOWS", tmp_path)
-    (tmp_path / "engineering-checks.yml").write_text(
-        "on: [push]\njobs: {ci: {runs-on: ubuntu-latest}}"
-    )
-    if content is not None:
-        (tmp_path / "fhd-changelog-gate.yml").write_text(content)
+    assert ci_workflows.check_drift() == 0
+    target = tmp_path / "fhd-changelog-gate.yml"
+    if content is None:
+        target.unlink()
+    else:
+        target.write_text(content)
     assert ci_workflows.check_drift() == 1
 
 

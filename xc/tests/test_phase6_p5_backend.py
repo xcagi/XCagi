@@ -371,7 +371,7 @@ class TestModEmployeeComplete:
                 ),
             ),
             patch(
-                "app.domain.shared_services.ai_conversation_service.get_ai_conversation_service",
+                "app.domain.shared_services.conversation.get_ai_conversation_service",
                 return_value=mock_svc,
             ),
             patch(
@@ -420,7 +420,7 @@ class TestModEmployeeComplete:
         mock_svc.api_key = None
         with (
             patch(
-                "app.domain.shared_services.ai_conversation_service.get_ai_conversation_service",
+                "app.domain.shared_services.conversation.get_ai_conversation_service",
                 return_value=mock_svc,
             ),
             patch(
@@ -517,15 +517,15 @@ class TestModEmployeeComplete:
     ) -> None:
         monkeypatch.delenv("XCAGI_LLM_PROVIDER", raising=False)
 
-        # 模拟 `from app.domain.shared_services.ai_conversation_service import get_ai_conversation_service`
+        # 模拟 `from app.domain.shared_services.conversation import get_ai_conversation_service`
         # 抛 ImportError：让模块缺少该属性，Python 会把 AttributeError 转为 ImportError。
         import sys
         import types
 
-        fake_mod = types.ModuleType("app.domain.shared_services.ai_conversation_service")
+        fake_mod = types.ModuleType("app.domain.shared_services.conversation")
         # 不设置 get_ai_conversation_service 属性
         monkeypatch.setitem(
-            sys.modules, "app.domain.shared_services.ai_conversation_service", fake_mod
+            sys.modules, "app.domain.shared_services.conversation", fake_mod
         )
 
         out = await mod_employee_llm.mod_employee_complete([{"role": "user", "content": "hi"}])

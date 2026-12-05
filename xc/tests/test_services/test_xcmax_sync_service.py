@@ -6,7 +6,7 @@ import contextlib
 import json
 import sqlite3
 from datetime import UTC, datetime
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -174,7 +174,6 @@ class TestRecordChange:
             payload={"status": "done"},
             version=2,
             actor="admin",
-            origin_node=ANY,
             enqueue_outbox=True,
         )
 

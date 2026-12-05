@@ -160,7 +160,7 @@ def _software_llm_candidates(
     except RECOVERABLE_ERRORS:
         pass
     try:
-        from app.domain.shared_services.ai_conversation_service import (
+        from app.domain.shared_services.conversation import (
             get_ai_conversation_service,
         )
         from app.infrastructure.llm.providers.registry import get_active_provider

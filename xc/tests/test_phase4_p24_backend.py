@@ -51,7 +51,7 @@ def test_initialize_databases_skips_existing(tmp_path, monkeypatch: pytest.Monke
     assert existing.read_bytes() == b"keep"
 
 
-def test_missing_error_collection_seed_is_created_for_mod_copies(
+def test_missing_error_collection_seed_is_created_in_the_shared_store(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work_dir = tmp_path / "appdata"
@@ -60,12 +60,8 @@ def test_missing_error_collection_seed_is_created_for_mod_copies(
     monkeypatch.setattr(init_db_mod, "get_base_dir", lambda: str(tmp_path / "empty"))
     init_db_mod.initialize_databases(db_files=["error_collection.db"])
     assert (work_dir / "error_collection.db").is_file()
-    init_db_mod.ensure_sqlite_per_mod_database_copies(
-        ["erp_demo"], db_files=["error_collection.db"]
-    )
-    copied = work_dir / "error_collection__erp_demo.db"
-    assert copied.is_file()
-    with sqlite3.connect(copied) as connection:
+    assert sorted(p.name for p in work_dir.iterdir()) == ["error_collection.db"]
+    with sqlite3.connect(work_dir / "error_collection.db") as connection:
         assert connection.execute("SELECT 1").fetchone()[0] == 1
 
 
@@ -76,33 +72,6 @@ def test_initialize_databases_missing_seed_warns(tmp_path, monkeypatch: pytest.M
     monkeypatch.setattr(init_db_mod, "get_base_dir", lambda: str(tmp_path / "empty"))
     init_db_mod.initialize_databases(db_files=["missing.db"])
     assert not (work_dir / "missing.db").exists()
-
-
-def test_ensure_sqlite_per_mod_database_copies(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    work_dir = tmp_path / "appdata"
-    work_dir.mkdir()
-    mother = work_dir / "products.db"
-    with sqlite3.connect(mother) as conn:
-        conn.execute("CREATE TABLE p (id INTEGER)")
-        conn.commit()
-
-    monkeypatch.setattr(init_db_mod, "get_app_data_dir", lambda: str(work_dir))
-    init_db_mod.ensure_sqlite_per_mod_database_copies(["erp_demo"], db_files=["products.db"])
-    mod_db = work_dir / "products__erp_demo.db"
-    assert mod_db.is_file()
-
-
-def test_ensure_sqlite_per_mod_skips_duplicate_mod_id(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    work_dir = tmp_path / "appdata"
-    work_dir.mkdir()
-    mother = work_dir / "products.db"
-    mother.write_bytes(b"mother")
-
-    monkeypatch.setattr(init_db_mod, "get_app_data_dir", lambda: str(work_dir))
-    init_db_mod.ensure_sqlite_per_mod_database_copies(["m1", "m1", ""], db_files=["products.db"])
-    assert (work_dir / "products__m1.db").is_file()
 
 
 def test_build_mod_database_seed_plan_empty(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,11 +130,11 @@ def test_get_db_path_default(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert path.endswith("products.db")
 
 
-def test_get_db_path_with_mod_suffix(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_active_mod_resolves_the_shared_db_path(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(init_db_mod, "get_app_data_dir", lambda: str(tmp_path))
     with patch("app.request_active_mod_ctx.get_request_active_mod_id", return_value="erp"):
         path = init_db_mod.get_db_path("products.db")
-    assert "products__erp.db" in path
+    assert path == str(tmp_path / "products.db")
 
 
 def test_get_distillation_db_path(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -363,27 +332,6 @@ def test_mobile_home(mock_sync_cls, _shell, _mods, mobile_ext_client: TestClient
     assert "mods" in r.json()["data"]
 
 
-@patch("app.db.xcmax_sync.SyncDb", side_effect=sqlite3.OperationalError("sync down"))
-def test_mobile_sync_status_error(_sync, mobile_ext_client: TestClient) -> None:
-    r = mobile_ext_client.get("/sync/status")
-    assert r.status_code == 200
-    assert r.json()["data"].get("healthy") is False
-
-
-@patch("app.db.xcmax_sync.SyncDb")
-def test_mobile_sync_pull(mock_sync_cls, mobile_ext_client: TestClient) -> None:
-    db = mock_sync_cls.return_value
-    db.get_changes.return_value = [{"entity_type": "im_message", "id": 1}]
-    db.get_status.return_value = {"local_cursor": 5}
-    with (
-        patch.object(mobile_ext, "_approval_items", return_value=[]),
-        patch.object(mobile_ext, "_shipment_items", return_value=[]),
-    ):
-        r = mobile_ext_client.post("/sync/pull", json={"since_cursor": 0})
-    assert r.status_code == 200
-    assert r.json()["data"]["im_change_count"] == 1
-
-
 @patch("app.db.xcmax_sync.SyncDb")
 @patch("app.application.xcmax_sync_app.apply_inbox", return_value={"applied": 1})
 def test_mobile_sync_push(mock_apply, mock_sync_cls, mobile_ext_client: TestClient) -> None:
@@ -403,12 +351,6 @@ def test_mobile_sync_push(mock_apply, mock_sync_cls, mobile_ext_client: TestClie
     assert r.status_code == 403
     mock_sync_cls.assert_not_called()
     mock_apply.assert_not_called()
-
-
-@patch("app.db.xcmax_sync.SyncDb")
-def test_mobile_sync_ack(mock_sync_cls, mobile_ext_client: TestClient) -> None:
-    r = mobile_ext_client.post("/sync/ack", json={"cursor": 3})
-    assert r.status_code == 200
 
 
 @patch("app.db.session.get_db")

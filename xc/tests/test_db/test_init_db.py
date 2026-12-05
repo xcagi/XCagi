@@ -12,7 +12,6 @@ import pytest
 
 from app.db.init_db import (
     build_mod_database_seed_plan,
-    ensure_sqlite_per_mod_database_copies,
     get_db_path,
     get_distillation_db_path,
     initialize_databases,
@@ -63,56 +62,6 @@ class TestInitializeDatabases:
             patch("app.db.init_db._iter_seed_dirs", return_value=[]),
         ):
             initialize_databases(["nonexistent.db"])
-
-
-# ========================= ensure_sqlite_per_mod_database_copies =========
-
-
-class TestEnsureSqlitePerModDatabaseCopies:
-    def test_does_not_copy_for_mod(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
-        (tmp_path / "products.db").write_bytes(b"mother_db")
-
-        with (
-            patch("app.db.init_db.get_app_data_dir", return_value=str(tmp_path)),
-            patch("app.db.sqlite_mod_paths.sqlite_filename_with_mod_suffix") as mock_suffix,
-        ):
-            mock_suffix.side_effect = lambda name, mod_id: (
-                f"products__{mod_id}.db" if mod_id else name
-            )
-            ensure_sqlite_per_mod_database_copies(["test_mod"])
-
-        assert not (tmp_path / "products__test_mod.db").exists()
-        assert (tmp_path / "products.db").read_bytes() == b"mother_db"
-
-    def test_skips_existing(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
-        (tmp_path / "products.db").write_bytes(b"mother_db")
-        (tmp_path / "products__test_mod.db").write_bytes(b"existing_mod_db")
-
-        with (
-            patch("app.db.init_db.get_app_data_dir", return_value=str(tmp_path)),
-            patch("app.db.sqlite_mod_paths.sqlite_filename_with_mod_suffix") as mock_suffix,
-        ):
-            mock_suffix.side_effect = lambda name, mod_id: (
-                f"products__{mod_id}.db" if mod_id else name
-            )
-            with pytest.raises(RuntimeError, match="人工核对"):
-                ensure_sqlite_per_mod_database_copies(["test_mod"])
-
-        assert (tmp_path / "products__test_mod.db").read_bytes() == b"existing_mod_db"
-
-    def test_empty_mod_ids(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
-
-        with (
-            patch("app.db.init_db.get_app_data_dir", return_value=str(tmp_path)),
-            patch("app.db.sqlite_mod_paths.sqlite_filename_with_mod_suffix") as mock_suffix,
-        ):
-            mock_suffix.side_effect = lambda name, mod_id: (
-                f"products__{mod_id}.db" if mod_id else name
-            )
-            ensure_sqlite_per_mod_database_copies([])
 
 
 # ========================= get_db_path ===================================

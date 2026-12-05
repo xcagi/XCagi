@@ -1,161 +1,187 @@
-"""测试 mobile_sync_pull 返回 ai_changes 字段。"""
+"""Exercise per-account mobile deliveries and old node cursors through the real HTTP routes."""
 
-from __future__ import annotations
-
-import importlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.application import ai_circle_service
+from app.application.auth_app_service import get_auth_app_service
+from app.application.im_app_service import ImApplicationService
+from app.db.models.ai import AIConversation, AIConversationSession
+from app.db.models.ai_circle import AiCircleComment, AiCirclePost, AiCircleReaction
+from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRequest
+from app.db.models.im import ImConversation, ImConversationMember, ImMessage
+from app.db.models.shipment import ShipmentRecord
+from app.db.models.user import User
+from app.db.xcmax_sync import SyncDb
+from app.fastapi_routes import mobile_api_extensions as ext
+from app.fastapi_routes.mobile_api import get_mobile_user
+from app.infrastructure.tenant_scope import owned_tenant_scope
 
 
-@pytest.fixture(autouse=True)
-def _fake_circle_report_transport(monkeypatch):
-    # Sync projections exercise local data; the upstream MODstore feed is external.
-    monkeypatch.setattr(
-        "app.domain.app_pure.employee_circle_sync.sync_modstore_reports", AsyncMock(return_value={})
+@pytest.fixture()
+def mobile_sync(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'host.db'}")
+    for model in (
+        User,
+        ImConversation,
+        ImConversationMember,
+        ImMessage,
+        AIConversationSession,
+        AIConversation,
+        ApprovalFlow,
+        ApprovalFlowNode,
+        ApprovalRequest,
+        ShipmentRecord,
+        AiCirclePost,
+        AiCircleComment,
+        AiCircleReaction,
+    ):
+        model.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr("app.db.HostSessionLocal", factory)
+    monkeypatch.setattr("app.db.session.get_db", factory.begin)
+    monkeypatch.setattr(ai_circle_service, "get_db", factory.begin)
+    monkeypatch.setattr(ai_circle_service, "ensure_ai_circle_tables", lambda: None)
+    monkeypatch.delenv("DATABASE_PATH", raising=False)
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("app.db.xcmax_sync._db_path", None)
+    viewer = SimpleNamespace(id=1, tenant_id=11)
+    app = FastAPI()
+    app.include_router(ext._sync.router)
+    app.dependency_overrides[get_mobile_user] = lambda: viewer
+
+    with factory.begin() as session:
+        for uid, tenant in ((1, 11), (2, 11), (3, 22), (4, 22)):
+            session.add(
+                User(
+                    id=uid,
+                    username=f"reader{uid}",
+                    password="test",
+                    tenant_id=tenant,
+                    is_active=True,
+                )
+            )
+        session.add(ApprovalFlow(id=1, flow_key="orders", flow_name="orders"))
+    for uid, tenant in ((1, 11), (2, 11), (3, 22)):
+        with owned_tenant_scope(tenant), factory.begin() as session:
+            session.add(
+                ApprovalRequest(
+                    id=uid,
+                    tenant_id=tenant,
+                    request_no=f"A{uid}",
+                    flow_id=1,
+                    business_type="sales",
+                    applicant_id=uid,
+                    title=f"request{uid}",
+                )
+            )
+            session.add(
+                ShipmentRecord(
+                    id=uid,
+                    tenant_id=tenant,
+                    purchase_unit="customer",
+                    product_name=f"product{uid}",
+                    quantity_kg=1,
+                    quantity_tins=1,
+                )
+            )
+            session.add(AIConversationSession(session_id=f"S{uid}", user_id=uid))
+            session.add(
+                AIConversation(
+                    session_id=f"S{uid}", user_id=uid, role="user", content=f"transcript{uid}"
+                )
+            )
+        ai_circle_service.create_user_post(
+            user_id=uid, author_name="user", avatar=None, body=f"post{uid}"
+        )
+
+    with factory() as session:
+        im = ImApplicationService(session)
+        conv = im.get_or_create_direct(1, 2)["id"]
+        im.send_message(conv, 1, "team one")
+        other = im.get_or_create_direct(3, 4)["id"]
+        im.send_message(other, 3, "team two")
+    db = SyncDb()
+    db.update_remote_cursor(902)
+    with patch.object(
+        get_auth_app_service(),
+        "has_permission",
+        side_effect=lambda user, permission: user.id == 1 and permission == "shipment.view",
+    ):
+        with TestClient(app) as client:
+            yield client, viewer, db, factory
+    engine.dispose()
+
+
+def test_scoped_pull_rebases_legacy_cursor_and_never_advances_node_cursor(mobile_sync):
+    client, viewer, db, factory = mobile_sync
+    gu = client.post("/sync/pull", json={"since_cursor": 900})
+    assert gu.status_code == 200, gu.text
+    first = gu.json()["data"]
+    assert first["cursor_scope"] == "account"
+    assert 0 < first["cursor"] < 900
+    assert [r["payload"]["body"] for r in first["changes"]] == ["team one"]
+    assert first["im_changes"] == first["changes"]
+    assert [r["id"] for r in first["approvals"]] == [1]
+    assert {r["id"] for r in first["shipments"]} == {1, 2}
+    assert [r["content"] for r in first["ai_changes"]] == ["transcript1"]
+    assert [r["body"] for r in first["circle_posts"]] == ["post1"]
+
+    assert client.post("/sync/pull", json={"since_cursor": 900}).json()["data"]["changes"] == []
+    assert client.post("/sync/ack", json={"cursor": first["cursor"] + 1}).status_code == 409
+    assert (
+        client.post("/sync/ack", json={"cursor": first["cursor"]}).json()["data"]["acked"]
+        == first["cursor"]
     )
+    assert client.post("/sync/ack", json={"cursor": 0}).json()["data"]["acked"] == first["cursor"]
+    assert db.get_status()["remote_cursor"] == 902
+    viewer.id, viewer.tenant_id = 3, 22
+    assert client.get("/sync/status").json()["data"]["remote_cursor"] == 0
+    assert client.post("/sync/ack", json={"cursor": first["cursor"]}).status_code == 409
+    second = client.post("/sync/pull", json={"since_cursor": 900}).json()["data"]
+    assert [r["payload"]["body"] for r in second["changes"]] == ["team two"]
+    assert [r["id"] for r in second["approvals"]] == [3]
+    assert second["shipments"] == []
+    assert [r["content"] for r in second["ai_changes"]] == ["transcript3"]
+    assert [r["body"] for r in second["circle_posts"]] == ["post3"]
+    viewer.tenant_id = 11
+    assert client.get("/sync/status").status_code == 403
 
 
-@pytest.fixture
-def ext_mod():
-    return importlib.import_module("app.fastapi_routes.mobile_api_extensions")
-
-
-def _build_db_mock(rows):
-    """构造 get_db 上下文管理器 mock，query 链路最终返回 rows。
-
-    实现链路：db.query(...).join(...).filter(...).order_by(...).limit(...).all()
-    """
-    mock_db = MagicMock()
-    mock_db.__enter__ = MagicMock(return_value=mock_db)
-    mock_db.__exit__ = MagicMock(return_value=False)
-    (
-        mock_db.query.return_value.join.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value
-    ) = rows
-    return mock_db
-
-
-class TestSyncPullAiChanges:
-    @pytest.mark.asyncio
-    async def test_sync_pull_returns_ai_changes_field(self, ext_mod):
-        """sync/pull 返回体应包含 ai_changes 字段。"""
-        user = SimpleNamespace(id=1, username="admin", role="admin")
-        body = ext_mod.SyncPullBody(since_cursor=0)
-
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_changes.return_value = []
-        mock_sync_db.get_status.return_value = {"local_cursor": 100}
-
-        mock_ai_rows = [
-            SimpleNamespace(
-                id=1,
-                session_id="sess-1",
-                user_id="1",
-                role="assistant",
-                content="您好",
-                intent="",
-                conversation_metadata=None,
-                created_at=None,
-            ),
-        ]
-        mock_db = _build_db_mock(mock_ai_rows)
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch("app.db.session.get_db", return_value=mock_db),
-        ):
-            result = await ext_mod.mobile_sync_pull(body=body, user=user)
-
-        payload = result if isinstance(result, dict) else __import__("json").loads(result.body)
-        assert payload["success"] is True
-        assert "ai_changes" in payload["data"]
-        assert len(payload["data"]["ai_changes"]) == 1
-        assert payload["data"]["ai_changes"][0]["session_id"] == "sess-1"
-        assert payload["data"]["ai_changes"][0]["role"] == "assistant"
-        assert payload["data"]["ai_changes"][0]["content"] == "您好"
-
-    @pytest.mark.asyncio
-    async def test_sync_pull_returns_circle_posts(self, ext_mod):
-        """sync/pull 同步 AI 交流圈，供手机后台拉取后写本地缓存。"""
-        user = SimpleNamespace(id=1, username="admin", role="admin")
-        body = ext_mod.SyncPullBody(since_cursor=0)
-
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_changes.return_value = []
-        mock_sync_db.get_status.return_value = {"local_cursor": 100}
-        circle_posts = [
-            {
-                "id": 12,
-                "employee_id": "task-router-officer",
-                "author_name": "任务派发员",
-                "body": "今日行动条目",
-                "source_type": "loop_report",
-                "created_at": "2026-06-28T09:00:00+00:00",
-                "like_count": 0,
-                "liked_by_me": False,
-                "comments": [],
-            }
-        ]
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch("app.db.session.get_db", return_value=_build_db_mock([])),
-            patch.object(
-                ext_mod,
-                "_mobile_sync_circle_posts",
-                new=AsyncMock(return_value=circle_posts),
-            ),
-        ):
-            result = await ext_mod.mobile_sync_pull(body=body, user=user)
-
-        payload = result if isinstance(result, dict) else __import__("json").loads(result.body)
-        assert payload["success"] is True
-        assert payload["data"]["circle_post_count"] == 1
-        assert payload["data"]["circle_posts"][0]["employee_id"] == "task-router-officer"
-
-    @pytest.mark.asyncio
-    async def test_sync_pull_ai_changes_empty_when_no_messages(self, ext_mod):
-        """无 AI 消息时 ai_changes 为空列表。"""
-        user = SimpleNamespace(id=1, username="admin", role="admin")
-        body = ext_mod.SyncPullBody(since_cursor=0)
-
-        mock_sync_db = MagicMock()
-        mock_sync_db.get_changes.return_value = []
-        mock_sync_db.get_status.return_value = {"local_cursor": 100}
-
-        mock_db = _build_db_mock([])
-
-        with (
-            patch("app.db.xcmax_sync.SyncDb", return_value=mock_sync_db),
-            patch("app.db.session.get_db", return_value=mock_db),
-        ):
-            result = await ext_mod.mobile_sync_pull(body=body, user=user)
-
-        payload = result if isinstance(result, dict) else __import__("json").loads(result.body)
-        assert payload["success"] is True
-        assert payload["data"]["ai_changes"] == []
-
-
-@pytest.mark.asyncio
-async def test_circle_sync_applies_employee_profile(ext_mod, monkeypatch):
-    from app.application import ai_circle_service, employee_circle_sync
-
-    projection = ext_mod._sync._mobile_sync_circle_posts
-
-    posts = [{"employee_id": "fixture", "author_avatar": "old"}]
-    sync = AsyncMock()
-    monkeypatch.setattr(employee_circle_sync, "sync_modstore_reports", sync)
-    monkeypatch.setattr(ai_circle_service, "list_posts", lambda **kwargs: posts)
-    monkeypatch.setattr(ext_mod, "_mobile_sync_circle_posts", projection)
-    monkeypatch.setattr(ext_mod, "_ai_circle_user", lambda user: ("fixture", None, None))
-    monkeypatch.setattr(
-        ext_mod,
-        "_ai_circle_employee_profiles",
-        lambda: {"fixture": {"name": "Fixture employee", "avatar": "new"}},
+def test_mobile_conflicts_require_current_membership_and_original_local_receipt(mobile_sync):
+    client, viewer, db, factory = mobile_sync
+    originals = db.get_changes()
+    db.enqueue_inbox(
+        [*originals, {"entity_type": "approval", "entity_id": "17", "payload": {"id": 17}}]
     )
-    result = await projection(SimpleNamespace(id="fixture"))
-    sync.assert_awaited_once()
-    assert result == [
-        {"employee_id": "fixture", "author_name": "Fixture employee", "author_avatar": "new"}
-    ]
+    for row in db.get_pending_inbox():
+        db.mark_inbox_conflict(row["id"], "internal reason")
+    items = client.get("/sync/conflicts").json()["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["entity_id"] == originals[0]["entity_id"]
+    assert "internal reason" not in str(items)
+    assert client.get("/sync/status").json()["data"]["conflict_count"] == 1
+    with factory.begin() as session:
+        session.query(ImConversationMember).filter_by(user_id=viewer.id).delete()
+    assert client.get("/sync/conflicts").json()["data"]["items"] == []
+    assert len(db.list_conflicts(10)) == 3
+
+
+def test_sync_store_unavailable_reports_failure_to_each_mobile_operation(mobile_sync):
+    client, viewer, db, factory = mobile_sync
+    with patch("app.db.xcmax_sync.SyncDb", side_effect=OSError("unavailable")):
+        for method, path, data in (
+            ("GET", "/sync/status", None),
+            ("GET", "/sync/conflicts", None),
+            ("POST", "/sync/pull", {}),
+            ("POST", "/sync/ack", {"cursor": 0}),
+        ):
+            response = client.request(method, path, json=data)
+            assert response.status_code == 503
+            assert response.json()["success"] is False

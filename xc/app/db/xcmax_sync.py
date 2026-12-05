@@ -30,6 +30,19 @@ _lock = threading.Lock()
 _db_path: Path | None = None
 
 
+def local_node_id() -> str:
+    return (os.environ.get("XCMAX_NODE_ID") or "").strip() or "local"
+
+
+# Old named hosts wrote their own changes without an outbox row. Mobile requests
+# wrote only the reserved 'mobile' origin; received peer events went to sync_inbox.
+_LOCAL_CHANGE = """(
+    EXISTS (SELECT 1 FROM sync_outbox o WHERE o.change_id=c.id AND o.entity_type=c.entity_type
+        AND o.entity_id=c.entity_id AND o.operation=c.operation AND o.payload_json=c.payload_json)
+    OR (c.origin_node=? AND c.origin_node NOT IN ('local','mobile','remote'))
+)"""
+
+
 def _resolve_db_path() -> Path:
     global _db_path
     if _db_path is not None:
@@ -101,6 +114,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS ix_sync_outbox_status
             ON sync_outbox (status);
+        CREATE INDEX IF NOT EXISTS ix_sync_outbox_change ON sync_outbox (change_id);
 
         CREATE TABLE IF NOT EXISTS sync_inbox (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,7 +235,7 @@ class SyncDb:
         *,
         version: int = 1,
         actor: str = "system",
-        origin_node: str = "local",
+        origin_node: str | None = None,
         enqueue_outbox: bool = True,
     ) -> int:
         """记录变更并可选写入 outbox；返回新变更的 cursor id。"""
@@ -234,10 +248,19 @@ class SyncDb:
                     (entity_type, entity_id, operation, payload_json, version, actor, origin_node, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (entity_type, entity_id, operation, payload_json, version, actor, origin_node, now),
+                (
+                    entity_type,
+                    entity_id,
+                    operation,
+                    payload_json,
+                    version,
+                    actor,
+                    origin_node or local_node_id(),
+                    now,
+                ),
             )
             change_id = cur.lastrowid
-            if enqueue_outbox and origin_node == "local":
+            if enqueue_outbox and origin_node in (None, "local"):
                 conn.execute(
                     """
                     INSERT INTO sync_outbox
@@ -343,6 +366,73 @@ class SyncDb:
             result.append(d)
         return result
 
+    def mobile_progress(
+        self,
+        user_id: int,
+        tenant_id: int | None,
+        *,
+        delivered: int | None = None,
+        ack: int | None = None,
+    ) -> dict[str, Any]:
+        """A mobile reader advances only its own acknowledged delivery watermark."""
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("A verified mobile account is required")
+        if tenant_id is not None and (type(tenant_id) is not int or tenant_id <= 0):
+            raise ValueError("Invalid mobile tenant")
+        key = f"mobile_sync:{tenant_id or 0}:{user_id}"
+        with _get_conn() as conn:
+            if delivered is not None or ack is not None:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM sync_meta WHERE key=?", (key,)).fetchone()
+            state = (
+                json.loads(row[0]) if row else {"delivered": 0, "acked": 0, "last_sync_at": None}
+            )
+            if ack is not None:
+                if ack > state["delivered"]:
+                    raise ValueError("Cursor has not been delivered to this account")
+                state["acked"] = max(ack, state["acked"])
+            if delivered is not None:
+                state["delivered"] = max(state["delivered"], delivered)
+            if delivered is not None or ack is not None:
+                state["last_sync_at"] = datetime.now().isoformat(timespec="seconds")
+                conn.execute(
+                    "INSERT OR REPLACE INTO sync_meta(key,value) VALUES (?,?)",
+                    (key, json.dumps(state)),
+                )
+                conn.commit()
+            return state
+
+    def mobile_im_rows(
+        self, conversations: list[int], *, since: int | None, limit: int
+    ) -> Generator[dict[str, Any], None, None]:
+        """Read only events linked to the caller's current host conversation memberships."""
+        if not conversations:
+            return
+        if since is None:
+            source = "SELECT c.id,c.entity_type,c.entity_id,c.operation,c.payload_json,c.received_at FROM sync_inbox c WHERE c.status='conflict'"
+            suffix = " ORDER BY id DESC LIMIT ?"
+            args = ()
+        else:
+            source = (
+                "SELECT c.id,c.entity_type,c.entity_id,c.operation,c.payload_json,c.version,c.created_at,c.origin_node FROM sync_changes c WHERE c.id>? AND "
+                + _LOCAL_CHANGE
+            )
+            suffix = " ORDER BY c.id LIMIT ?"
+            args = (since, local_node_id())
+        # The JSON field selects candidates; the domain rechecks the immutable receipt and current fact.
+        sql = (
+            source
+            + """
+          AND c.entity_type IN ('im_message','im_read_state')
+          AND CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json,'$.conversation_id') END
+              IN (SELECT value FROM json_each(?))
+        """
+            + suffix
+        )
+        with _get_conn() as conn:
+            for row in conn.execute(sql, (*args, json.dumps(conversations), limit)):
+                yield dict(row)
+
     def get_pending_outbox(self, limit: int = 100) -> list[dict[str, Any]]:
         with _get_conn() as conn:
             rows = conn.execute(
@@ -436,10 +526,9 @@ class SyncDb:
         """Compare the original server-created receipt, including its revision metadata."""
         with _get_conn() as conn:
             candidates = conn.execute(
-                "SELECT c.payload_json FROM sync_changes c JOIN sync_outbox o ON o.change_id=c.id "
-                "WHERE c.entity_type=? AND c.entity_id=? AND c.operation=? AND c.origin_node='local' "
-                "AND o.entity_type=c.entity_type AND o.entity_id=c.entity_id AND o.operation=c.operation",
-                (row["entity_type"], row["entity_id"], row["operation"]),
+                "SELECT c.payload_json FROM sync_changes c WHERE c.entity_type=? AND c.entity_id=? AND c.operation=? AND "
+                + _LOCAL_CHANGE,
+                (row["entity_type"], row["entity_id"], row["operation"], local_node_id()),
             )
             payload = json.dumps(json.loads(row["payload_json"]), sort_keys=True)
             return any(
