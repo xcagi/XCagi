@@ -104,11 +104,25 @@ def valid_stream_interruption_update(run: AgentRun, previous: AgentRun) -> bool:
     return before == after
 
 
+def control_command_matches(run: AgentRun, previous: AgentRun, command: Any) -> bool:
+    control = _mapping(run.metadata.get("control"))
+    if command is None:
+        # Retained paused rows can predate durable commands.
+        return run is previous and run.status == "paused" and not control.get("command_id")
+    return (
+        command.command_id == control.get("command_id")
+        and command.action == ("cancel" if run.status == "cancelled" else "pause")
+        and command.status in {"requested", "applied"}
+    )
+
+
 def valid_control_update(run: AgentRun, previous: AgentRun) -> bool:
     """Accept precisely the lifecycle's pause/cancel delta, including its replay gate."""
     from app.application.agent_orchestrator.run_lifecycle import RunLifecycleMixin
 
-    control = run.metadata.get("control") or {}
+    control = _mapping(run.metadata.get("control"))
+    if run is previous and run.status == "paused":
+        return not control or control.get("state") == "paused"
     if run.status not in {"paused", "cancelled"} or control.get("state") != run.status:
         return False
     expected = copy.deepcopy(previous)

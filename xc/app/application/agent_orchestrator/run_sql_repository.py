@@ -1121,10 +1121,26 @@ class SQLAlchemyAgentRunRepository:
     def save_control_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
         if not valid_control_update(run, previous):
             return False
-        from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
+        from sqlalchemy import inspect
 
-        control = run.metadata.get("control") or {}
+        from app.application.agent_orchestrator.run_state_dimensions import control_command_matches
+        from app.db.models.agent import (
+            AgentRunRecord,
+            AgentTaskCommandRecord,
+            AgentTaskExecutionRecord,
+        )
+
         with self.transaction() as db:
+            # Dispatch/recovery take the queue fence before the run. Historical runs
+            # may predate the queue schema or have no execution row.
+            has_queue = run.status == "paused" and inspect(db.connection()).has_table(
+                AgentTaskExecutionRecord.__tablename__
+            )
+            if has_queue:
+                db.query(AgentTaskExecutionRecord).filter_by(run_id=run.run_id).update(
+                    {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
+                    synchronize_session=False,
+                )
             # Command publication takes this same fence. A newer pause/resume
             # must not be overwritten by an earlier cancellation observation.
             db.query(AgentRunRecord).filter_by(run_id=run.run_id).update(
@@ -1139,14 +1155,24 @@ class SQLAlchemyAgentRunRepository:
                 )
                 .first()
             )
-            if (
-                command is None
-                or command.command_id != control.get("command_id")
-                or command.action != ("cancel" if run.status == "cancelled" else "pause")
-                or command.status not in {"requested", "applied"}
-            ):
+            if not control_command_matches(run, previous, command):
                 return False
-            return self.save_if_unchanged_in_session(db, run, previous)
+            saved = self.save_if_unchanged_in_session(db, run, previous, skip_unchanged=True)
+            if saved and has_queue:
+                from app.application.agent_orchestrator.worker_repository import (
+                    execution_queue_for_runs,
+                )
+
+                execution_queue_for_runs(self).park_unclaimed_in_session(db, run.run_id)
+            if (
+                saved
+                and run.status == "paused"
+                and command is not None
+                and command.status == "requested"
+            ):
+                command.status = "applied"
+                command.applied_at = utc_now_iso()
+            return saved
 
     def save_stream_tool_audit_if_unchanged(self, run: AgentRun, previous: AgentRun) -> bool:
         return valid_stream_tool_audit_update(run, previous) and self.save_if_unchanged(

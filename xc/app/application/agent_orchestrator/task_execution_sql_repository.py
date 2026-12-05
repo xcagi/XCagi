@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, or_
@@ -629,12 +629,22 @@ class SQLAlchemyTaskExecutionRepository:
 
         return reconcile_xiaox_receipts(self, run_repository, previous)
 
+    def park_unclaimed_in_session(self, db: Session, run_id: str) -> None:
+        from app.application.agent_orchestrator.task_execution_models import (
+            can_park_unclaimed_execution,
+        )
+        from app.db.models.agent import AgentTaskExecutionRecord
+
+        if can_park_unclaimed_execution(db.get(AgentTaskExecutionRecord, run_id)):
+            self._transition(run_id, "paused", error_code="", session=db)
+
     def _transition(
         self,
         run_id: str,
         state: str,
         *,
         error_code: str,
+        session: Session | None = None,
         owner_id: str = "",
         require_claim: bool = False,
         execution_count: int | None = None,
@@ -645,9 +655,10 @@ class SQLAlchemyTaskExecutionRepository:
             not owner_id or type(execution_count) is not int or execution_count < 1
         ):
             return None
-        self._ensure_schema()
+        if session is None:
+            self._ensure_schema()
         now = utc_now_iso()
-        with self._session_scope() as db:
+        with nullcontext(session) if session is not None else self._session_scope() as db:
             from app.db.models.agent import AgentTaskExecutionRecord
             from app.domain.task_lifecycle.adapters import execution_transition_allowed
 
@@ -805,6 +816,9 @@ class SQLAlchemyTaskExecutionRepository:
             # erase the replacement worker's unresolved business effects.
             # A stale owner must not clear receipts even when its row CAS fails.
             book.put("agent", str(existing.tenant_id or ""), str(existing.run_id), body)
+            if session is not None:
+                db.refresh(existing)
+                return self._to_model(existing)
         return self.get(run_id)
 
     def mark_open_effect(

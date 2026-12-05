@@ -15,6 +15,18 @@ from app.domain.task_lifecycle.machine import TaskState
 ExecutionState = TaskState | Literal["claimed", "completed"]
 
 
+def can_park_unclaimed_execution(row: Any) -> bool:
+    from app.domain.task_lifecycle.adapters import LEASED_STATES, execution_transition_allowed
+
+    return bool(
+        row is not None
+        and row.state not in LEASED_STATES
+        and not row.lease_owner
+        and not row.lease_expires_at
+        and execution_transition_allowed(row.state, "paused")
+    )
+
+
 def dispatched_run_state(run: AgentRun) -> tuple[str, str]:
     """Project the persisted run receipt when its worker yields execution."""
     from app.application.agent_orchestrator.result_verification import verified_step_output

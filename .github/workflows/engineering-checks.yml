@@ -202,6 +202,9 @@ jobs:
           tests/test_application/test_task_execution_repository.py
           tests/test_application/test_subtask_contract_admission.py
           tests/test_application/test_plan_live_preflight.py
+          tests/test_application/test_xiaox_gateway.py::test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity
+          tests/test_application/test_xiaox_gateway.py::test_parent_queue_rollback_removes_audit_and_allows_same_object_retry
+          tests/test_application/test_xiaox_gateway.py::test_gateway_admission_preserves_orphaned_original_execution
           tests/test_application/test_workflow_plan_store.py
           tests/test_application/test_plan_revision_storage.py
           tests/test_application/test_continuity_canonical.py
@@ -210,6 +213,9 @@ jobs:
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
           tests/test_routes/test_agent_routes.py
+          tests/test_routes/test_admin_employee_admission.py::test_integer_employee_history_decision_is_scoped_and_idempotent
+          tests/test_routes/test_admin_employee_admission.py::test_employee_integer_decision_returns_original_authority_without_modifying_it
+          tests/test_routes/test_admin_employee_admission.py::test_historical_employee_decision_honors_expiry_before_history_is_read
           tests/test_domain
       - name: Run business scenarios and verify receipts
         run: |

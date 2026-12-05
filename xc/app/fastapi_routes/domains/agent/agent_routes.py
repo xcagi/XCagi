@@ -25,6 +25,7 @@ from app.application.agent_orchestrator.run_repository import get_agent_run_repo
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.runtime_context import RuntimeContextOwnershipError
 from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
+from app.application.agent_orchestrator.task_execution_models import _same_execution_run
 from app.application.agent_orchestrator.task_execution_repository import (
     InMemoryTaskExecutionRepository,
     get_task_execution_repository,
@@ -451,13 +452,12 @@ def verify_agent_run(
                     run_id,
                     requested_by=principal.user_id,
                     auto_execute=False,
+                    execution_queue=get_task_execution_repository(),
                     authenticated_binding=principal.mod_authorization,
+                    authenticated_actor_binding=principal.actor_authorization,
                 )
                 if run is not None and run.status == "queued":
-                    if isinstance(get_agent_run_repository(), SQLAlchemyAgentRunRepository):
-                        notify_agent_task_dispatcher()
-                    else:
-                        _enqueue_run(run, requested_by=principal.user_id)
+                    notify_agent_task_dispatcher()
             if run is None:
                 return JSONResponse(
                     {"success": False, "message": "原任务已不存在"}, status_code=404
@@ -779,11 +779,38 @@ def retry_agent_run(
         )
         if denied is not None:
             return denied
+        active = {"queued", "running", "retrying"}
         if (
-            run.status in {"queued", "running", "retrying"}
+            run.status in active
             and (run.metadata.get("recovery") or {}).get("state") == "safe_checkpoint_resume"
         ):
-            return _run_reference_response(run)
+            try:
+                with task_state_snapshot(
+                    get_agent_run_repository(), get_task_execution_repository()
+                ) as (runs, queue):
+                    replay, error = _owned_run(
+                        AgentOrchestrator(repository=runs), run_id, principal
+                    )
+                    if error is not None:
+                        return error
+                    receipt = queue.get(run_id)
+                    if (
+                        receipt is not None
+                        and _same_execution_run(replay, receipt)
+                        and (replay.status not in active or receipt.state in active | {"claimed"})
+                    ):
+                        return _run_reference_response(replay)
+            except RECOVERABLE_ERRORS:
+                return _internal_error_response("read original retry")
+            return JSONResponse(
+                {
+                    "success": False,
+                    "message": "原任务缺少匹配的续跑回执，请核对原任务",
+                    "run_id": run_id,
+                    "reconciliation_required": True,
+                },
+                status_code=409,
+            )
         if run.status not in {"failed", "blocked"}:
             return JSONResponse(
                 {"success": False, "message": "只有失败或阻塞任务可续跑；重新执行业务请提交新任务"},
@@ -802,14 +829,12 @@ def retry_agent_run(
                 run_id,
                 requested_by=principal.user_id,
                 auto_execute=False,
+                execution_queue=get_task_execution_repository(),
                 authenticated_binding=principal.mod_authorization,
                 authenticated_actor_binding=principal.actor_authorization,
             )
             if retried is not None and retried.status == "queued":
-                if isinstance(get_agent_run_repository(), SQLAlchemyAgentRunRepository):
-                    notify_agent_task_dispatcher()
-                else:
-                    _enqueue_run(retried, requested_by=principal.user_id)
+                notify_agent_task_dispatcher()
             return _run_reference_response(retried)
         except (ApprovalGrantError, ValueError):
             logger.warning("agent retry rejected", exc_info=True)

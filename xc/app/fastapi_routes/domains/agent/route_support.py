@@ -362,7 +362,6 @@ def enqueue_run(run: Any, *, requested_by: str) -> None:
 
 def sync_execution_terminal_state(run: Any) -> None:
     state = {
-        "paused": "paused",
         "blocked": "blocked",
         "completed": "completed",
         "failed": "failed",

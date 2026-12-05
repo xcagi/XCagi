@@ -98,6 +98,11 @@ def admin_employee(monkeypatch, trusted_actor):
             service.local_employee_runs,
             methods=["GET"],
         )
+        app.add_api_route(
+            "/employees/{employee_id}/runs/{run_id}/decision",
+            service.local_employee_decision,
+            methods=["POST"],
+        )
         return TestClient(app, headers=actor.headers)
 
     return SimpleNamespace(
@@ -1334,3 +1339,108 @@ def test_admin_first_claimed_success_requires_original_child_evidence(admin_empl
     task = entry.repository.get_task(user_id="17", tenant_id="7", task_id=response["task_id"])
     assert parent.status == task.status == ("running" if expected == "running" else "blocked")
     assert entry.invocation.call_count == 1
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_integer_employee_history_decision_is_scoped_and_idempotent(admin_employee, decision):
+    case = admin_employee
+    actor = str(case.actor.user_id)
+    entries = []
+    for tenant, employee in [(7, "clerk"), (8, "clerk"), (7, "auditor")]:
+        log_id = run_ledger.create_employee_run_log(employee_id=employee, tenant_id=tenant)
+        run_ledger.request_employee_approval(log_id, tenant_id=tenant, approver=actor)
+        entries.append(log_id)
+    own, foreign, peer = entries
+    with case.client() as client:
+
+        def decide(log_id, choice=decision):
+            return client.post(
+                f"/employees/clerk/runs/{log_id}/decision", json={"decision": choice}
+            )
+
+        for inaccessible in [peer, foreign, max(entries) + 1]:
+            assert decide(inaccessible).status_code == 404
+        first = decide(own)
+        assert first.status_code == 200, first.text
+        assert first.json()["decision_scope"] == "historical_employee_log"
+        assert first.json()["execution_approved"] is False
+        after_first = run_ledger.employee_lifecycle(own, tenant_id=7)
+        assert decide(own).json() == first.json()
+        assert decide(own, "reject" if decision == "approve" else "approve").status_code == 409
+    assert run_ledger.employee_lifecycle(own, tenant_id=7) == after_first
+    with case.factory() as db:
+        assert (
+            db.get(EmployeeRunLog, peer).status
+            == db.get(EmployeeRunLog, foreign).status
+            == "awaiting_approval"
+        )
+        assert db.query(AgentRunRecord).count() == 0
+    case.invocation.assert_not_called()
+
+
+@pytest.mark.parametrize("old_receipt", [False, True])
+def test_employee_integer_decision_returns_original_authority_without_modifying_it(
+    admin_employee, old_receipt
+):
+    from app.domain.task_lifecycle.control import SessionBook
+
+    case = admin_employee
+    case.state.output = {"success": False, "pending_approval": True}
+    with case.client() as client:
+        executed = client.post("/employees/clerk/execute", json=case.body)
+        assert executed.status_code == 200, executed.text
+        result = executed.json()
+        log_id = result["employee_run_id"]
+        agent_id = result["agent_run_id"]
+        key = result["idempotency_key"]
+        with case.factory.begin() as db:
+            book = SessionBook(db)
+            scope = ("employee", str(case.actor.tenant_id), str(log_id))
+            body = book.get(*scope)
+            assert body["agent_admission"]["run_id"] == agent_id
+            if old_receipt:
+                del body["agent_admission"]
+                book.put(*scope, body)
+        before = case.repository.get(agent_id).to_dict()
+        admission_hint = {"idempotency_key": key} if old_receipt else {}
+        path = f"/employees/clerk/runs/{log_id}/decision"
+        forged = client.post(path, json={"decision": "approve", "idempotency_key": key + "-wrong"})
+        assert forged.status_code == 409
+        assert "agent_run_id" not in forged.json()
+        for decision in ["approve", "reject"]:
+            response = client.post(path, json={"decision": decision, **admission_hint})
+            assert response.status_code == 409, response.text
+            payload = response.json()
+            assert payload["decision_scope"] == "agent_run"
+            assert payload["agent_run_id"] == agent_id and payload["task_id"] == result["task_id"]
+            assert payload["run_url"] == f"/api/agent/runs/{agent_id}"
+            assert payload["approval_workspace_url"] == "/api/approval/requests"
+    with case.factory() as db:
+        assert db.get(EmployeeRunLog, log_id).status == "awaiting_approval"
+    assert case.repository.get(agent_id).to_dict() == before
+    case.invocation.assert_called_once()
+
+
+def test_historical_employee_decision_honors_expiry_before_history_is_read(admin_employee):
+    from datetime import UTC, datetime, timedelta
+
+    from app.domain.task_lifecycle.control import SessionBook
+
+    case = admin_employee
+    log_id = run_ledger.create_employee_run_log(employee_id="clerk", tenant_id=7)
+    run_ledger.request_employee_approval(log_id, tenant_id=7, approver=str(case.actor.user_id))
+    scope = ("employee", "7", str(log_id))
+    with case.factory.begin() as db:
+        book = SessionBook(db)
+        body = book.get(*scope)
+        body["approval_requested_at"] = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+        book.put(*scope, body)
+    with case.client() as client:
+        path = f"/employees/clerk/runs/{log_id}/decision"
+        assert client.post(path, json={"decision": "approve"}).status_code == 409
+        assert client.post(path, json={"decision": "reject"}).status_code == 409
+    with case.factory() as db:
+        assert db.get(EmployeeRunLog, log_id).status == "rejected"
+        history = SessionBook(db).get(*scope)["history"]
+        assert [event["code"] for event in history].count("approval_timeout") == 1
+    case.invocation.assert_not_called()

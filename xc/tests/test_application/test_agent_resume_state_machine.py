@@ -119,7 +119,6 @@ def test_sql_resume_preserves_queue_and_control_receipts(admission_sessions, que
     service = Lifecycle(runs)
     run = runs.save(AgentRun("owner", "resume original task", status="queued"))
     queue.enqueue(run, requested_by="owner")
-    service.pause_run(run.run_id, requested_by="owner")
     if queue_state == "succeeded":
         claim = queue.claim("original-worker", run_id=run.run_id, lease_seconds=60)
         assert claim is not None
@@ -131,6 +130,7 @@ def test_sql_resume_preserves_queue_and_control_receipts(admission_sessions, que
         )
     else:
         assert queue.transition(run.run_id, queue_state).state == queue_state
+    service.pause_run(run.run_id, requested_by="owner")
     if pending is not None:
         runs.request_task_control(run.run_id, pending, requested_by="owner")
 
@@ -212,6 +212,108 @@ def test_memory_resume_restores_existing_waiting_queue(waiting, queue_state):
     assert result.status == waiting and queue.get(run.run_id).state == queue_state
     assert repository.latest_task_control(run.run_id).status == "applied" and not service.executed
     assert queue.claim("no-worker", run_id=run.run_id, lease_seconds=60) is None
+
+
+@pytest.fixture
+def paired_queue(repository):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+        SQLAlchemyTaskExecutionRepository,
+    )
+
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        return SQLAlchemyTaskExecutionRepository(session_factory=repository._session_factory)
+    return InMemoryTaskExecutionRepository(run_repository=repository)
+
+
+def test_direct_pause_parks_original_queue_without_a_worker(repository, paired_queue):
+    queue = paired_queue
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "pause without a worker", status="queued"))
+    queue.enqueue(run, requested_by="owner")
+    assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    assert queue.get(run.run_id).state == "paused"
+    assert queue.claim("must-not-claim", run_id=run.run_id, lease_seconds=60) is None
+    command = repository.latest_task_control(run.run_id)
+    assert (command.status, command.requested_by) == ("applied", "owner")
+    # A pre-upgrade pause could leave the same run claimable. Repair only its queue.
+    paused = repository.get(run.run_id).to_dict()
+    queue.enqueue(run, requested_by="owner")
+    assert queue.get(run.run_id).state == "queued"
+    assert service.pause_run(run.run_id, requested_by="operator").to_dict() == paused
+    assert repository.latest_task_control(run.run_id).to_dict() == command.to_dict()
+    assert queue.get(run.run_id).state == "paused"
+    assert queue.claim("late-worker", run_id=run.run_id, lease_seconds=60) is None
+    assert not service.executed
+
+
+def test_pre_command_pause_repairs_only_the_historical_queue(repository, paired_queue):
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "retained historical pause", status="paused"))
+    paired_queue.enqueue(run)
+    assert service.pause_run(run.run_id, requested_by="owner").to_dict() == run.to_dict()
+    assert repository.latest_task_control(run.run_id) is None
+    assert paired_queue.get(run.run_id).state == "paused"
+
+
+def test_pause_command_is_applied_before_post_commit_cleanup(repository, paired_queue, monkeypatch):
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "pause before worker cleanup", status="queued"))
+    paired_queue.enqueue(run)
+
+    def fail_after_commit(_run):
+        raise RuntimeError("cleanup interrupted")
+
+    monkeypatch.setattr(service, "_release_browser_run_resources", fail_after_commit)
+    with pytest.raises(RuntimeError, match="cleanup interrupted"):
+        service.pause_run(run.run_id, requested_by="owner")
+    assert repository.get(run.run_id).status == paired_queue.get(run.run_id).state == "paused"
+    command = repository.latest_task_control(run.run_id)
+    assert command.status == "applied" and command.applied_at
+    assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    assert repository.latest_task_control(run.run_id).to_dict() == command.to_dict()
+
+
+def test_direct_pause_preserves_live_worker(repository, paired_queue):
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "pause while claimed", status="queued"))
+    paired_queue.enqueue(run)
+    claim = paired_queue.claim("original-worker", run_id=run.run_id, lease_seconds=60)
+    assert claim is not None
+    assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    assert paired_queue.get(run.run_id).to_dict() == claim.to_dict()
+    assert (
+        paired_queue.finish(
+            run.run_id, "original-worker", "paused", execution_count=claim.execution_count
+        ).state
+        == "paused"
+    )
+
+
+def test_direct_pause_rolls_back_projection_then_retries(repository, paired_queue, monkeypatch):
+    service = Lifecycle(repository)
+    run = repository.save(AgentRun("owner", "pause with storage interruption", status="queued"))
+    queued = paired_queue.enqueue(run)
+    is_sql = isinstance(repository, SQLAlchemyAgentRunRepository)
+    target = type(paired_queue) if is_sql else paired_queue
+    method = "park_unclaimed_in_session" if is_sql else "transition"
+    original = getattr(target, method)
+
+    def fail_after_park(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("pause interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target, method, fail_after_park)
+        with pytest.raises(RuntimeError, match="pause interrupted"):
+            service.pause_run(run.run_id, requested_by="owner")
+    assert repository.get(run.run_id).to_dict() == run.to_dict()
+    assert paired_queue.get(run.run_id).to_dict() == queued.to_dict()
+    assert repository.latest_task_control(run.run_id).status == "requested"
+    assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    assert paired_queue.get(run.run_id).state == "paused"
+    assert repository.latest_task_control(run.run_id).status == "applied"
+    assert not service.executed
 
 
 def test_resume_commits_queue_and_running_before_execution(repository):

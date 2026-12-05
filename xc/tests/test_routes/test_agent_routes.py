@@ -1455,6 +1455,30 @@ def test_retry_agent_run_preserves_original_plan_and_task_identity(
     assert original.status == "failed", original.error
     assert original.steps[0].status == "failed"
     original_execute.assert_called_once()
+    queue = get_task_execution_repository()
+    queue_before = queue.get(original.run_id).to_dict()
+    run_before = repository.get(original.run_id).to_dict()
+    task_before = repository.get_task(
+        user_id=str(actor.user_id), task_id="conversation-42"
+    ).to_dict()
+    history_before = queue.lifecycle(original.run_id)
+    enqueue = queue.enqueue
+
+    def interrupt_after_queue_write(*args, **kwargs):
+        enqueue(*args, **kwargs)
+        raise OSError("interrupted after retry queue write")
+
+    with patch.object(queue, "enqueue", interrupt_after_queue_write):
+        interrupted = client.post(f"/api/agent/runs/{original.run_id}/retry", json={})
+    assert interrupted.status_code == 500
+    assert repository.get(original.run_id).to_dict() == run_before
+    assert (
+        repository.get_task(user_id=str(actor.user_id), task_id="conversation-42").to_dict()
+        == task_before
+    )
+    assert queue.get(original.run_id).to_dict() == queue_before
+    assert queue.lifecycle(original.run_id) == history_before
+
     with patch("app.application.facades.tools_facade.execute_registered_workflow_tool") as execute:
         response = client.post(
             f"/api/agent/runs/{original.run_id}/retry",
@@ -1475,6 +1499,34 @@ def test_retry_agent_run_preserves_original_plan_and_task_identity(
     assert retried.status == get_task_execution_repository().get(original.run_id).state == "queued"
     assert len(repository.list_recent(user_id=str(actor.user_id))) == 1
     execute.assert_not_called()
+
+
+@pytest.mark.parametrize("old_state", [None, "failed"])
+def test_replayed_historical_retry_requires_original_worker_receipt(old_state):
+    repository = get_agent_run_repository()
+    queue = get_task_execution_repository()
+    historical = repository.save(
+        AgentRun(
+            "owner",
+            "legacy retry",
+            status="queued",
+            metadata={"recovery": {"state": "safe_checkpoint_resume", "reason": "explicit_retry"}},
+        )
+    )
+    before = repository.get(historical.run_id).to_dict()
+    if old_state:
+        queue.enqueue(historical)
+        queue.transition(historical.run_id, old_state)
+    original_row = queue.get(historical.run_id)
+    response = _client("owner").post(f"/api/agent/runs/{historical.run_id}/retry", json={})
+    assert response.status_code == 409
+    assert (
+        response.json()["run_id"] == historical.run_id
+        and response.json()["reconciliation_required"]
+    )
+    assert repository.get(historical.run_id).to_dict() == before
+    assert queue.get(historical.run_id) == original_row
+    assert queue.claim("no-replay", run_id=historical.run_id, lease_seconds=60) is None
 
 
 def test_retry_agent_run_rejects_non_terminal_task() -> None:

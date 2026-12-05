@@ -475,7 +475,11 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         run = self._repo.get(run_id)
         if run is None:
             return None
-        if run.status == "paused" or not legacy_transition_allowed("agent", run.status, "paused"):
+        if run.status == "paused":
+            # A retained pre-upgrade pause may have committed before its queue projection.
+            self._repo.save_control_if_unchanged(run, run)
+            return cast("AgentRun | None", self._repo.get(run_id))
+        if not legacy_transition_allowed("agent", run.status, "paused"):
             return cast("AgentRun | None", run)
         command = self._repo.request_task_control(run_id, "pause", requested_by=requested_by)
         execution = run.metadata.get("execution")
@@ -491,14 +495,11 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         stored = self._persist_control(
             run, "pause", requested_by=requested_by, command_id=command.command_id
         )
-        self._repo.mark_task_control(
-            command.command_id,
-            "applied"
-            if stored is not None
-            and (stored.metadata.get("control") or {}).get("state") == "paused"
-            else "rejected",
-            applied_at=utc_now_iso(),
-        )
+        if (
+            stored is None
+            or (stored.metadata.get("control") or {}).get("command_id") != command.command_id
+        ):
+            self._repo.mark_task_control(command.command_id, "rejected", applied_at=utc_now_iso())
         return cast("AgentRun | None", stored)
 
     def cancel_run(self, run_id: str, *, requested_by: str = "") -> AgentRun | None:
@@ -860,6 +861,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         requested_by: str = "",
         runtime_context: dict[str, Any] | None = None,
         auto_execute: bool = True,
+        execution_queue: Any = None,
         authenticated_binding: dict[str, Any] | None = None,
         authenticated_actor_binding: dict[str, Any] | None = None,
     ) -> AgentRun | None:
@@ -877,6 +879,12 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             SQLAlchemyAgentRunRepository,
         )
 
+        if execution_queue is not None:
+            from app.application.agent_orchestrator.worker_repository import (
+                execution_queue_for_runs,
+            )
+
+            execution_queue = execution_queue_for_runs(self._repo, execution_queue=execution_queue)
         if isinstance(self._repo, SQLAlchemyAgentRunRepository):
             return retry_and_enqueue(
                 self._repo,
@@ -898,9 +906,13 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         )
         run.metadata["runtime_context"] = merge_runtime_context(run, runtime_context)
         prepare_safe_continuation(run, requested_by=requested_by, reason="explicit_retry")
-        if not self._repo.save_retry_if_unchanged(run, previous):
+        if execution_queue is not None:
+            saved = self._repo.save_retry_if_unchanged(run, previous, queue=execution_queue)
+        else:
+            saved = self._repo.save_retry_if_unchanged(run, previous)
+        if not saved:
             raise ValueError("任务状态已变化，请刷新后重试")
-        if auto_execute:
+        if auto_execute and execution_queue is None:
             return cast("AgentRun | None", self.execute_dispatched_run(run_id))
         return cast("AgentRun", self._repo.get(run_id))
 
@@ -928,9 +940,10 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         applied = control.get("command_id") == command.command_id and run.status == (
             "cancelled" if command.action == "cancel" else "paused"
         )
-        self._repo.mark_task_control(
-            command.command_id, "applied" if applied else "rejected", applied_at=utc_now_iso()
-        )
+        if not applied or command.action == "cancel":
+            self._repo.mark_task_control(
+                command.command_id, "applied" if applied else "rejected", applied_at=utc_now_iso()
+            )
         if applied and command.action == "cancel":
             from app.application.agent_orchestrator.task_dispatcher import (
                 current_worker_execution_repository,

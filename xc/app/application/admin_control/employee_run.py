@@ -446,6 +446,8 @@ def read_employee_receipt(
     context: dict[str, Any],
     *,
     orchestrator: AgentOrchestrator | None = None,
+    employee_log_id: int | None = None,
+    admission: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     service = orchestrator or AgentOrchestrator()
     task = service.get_task(
@@ -461,6 +463,25 @@ def read_employee_receipt(
         # route returns an unavailable/unknown receipt, never another active run.
         return None
     _assert_employee_identity(run, employee_id, key, context)
+    if employee_log_id is not None:
+        stored = run.final_output.get("admin_employee_receipt")
+        if not (
+            isinstance(stored, dict)
+            and type(stored.get("employee_run_id")) is int
+            and stored["employee_run_id"] == employee_log_id
+            and len(run.steps) == len(run.tool_calls) == 1
+            and run.steps[0].step_id == run.tool_calls[0].step_id
+            and run.steps[0].output == run.tool_calls[0].output == stored
+            and (
+                not admission
+                or not admission.get("run_id")
+                or (
+                    admission["run_id"] == run.run_id
+                    and admission.get("call_id") == run.tool_calls[0].call_id
+                )
+            )
+        ):
+            return None
     return _receipt(_refresh_receipt(service, run), replay=True)
 
 
