@@ -112,6 +112,47 @@ def test_live_memory_recall_uses_scoped_owner_and_ignores_caller_evidence(
     assert not calls, "same original goal reuses its bound context, not new inferred authority"
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"success": False, "hits": [{"content": "untrusted failed result"}]},
+        {"success": True, "hits": None},
+        None,
+    ],
+)
+def test_memory_rag_invalid_or_failed_response_records_unavailable(
+    trusted_actor, monkeypatch, result
+):
+    from types import SimpleNamespace
+
+    from app.application.agent_task_context import scoped_personal_memory_id
+    from app.application.agent_runtime.goal_admission import attach_context_evidence
+
+    actor = trusted_actor()
+    run = AgentRun(user_id=str(actor.user_id), message="解释已确认偏好")
+    run.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+    monkeypatch.setattr(
+        "app.domain.shared_services.user_memory_service.get_user_memory_service",
+        lambda: SimpleNamespace(
+            format_memory_v2_for_prompt=lambda **_: "【MemoryV2】无已确认记忆。"
+        ),
+    )
+    monkeypatch.setattr(
+        "app.application.user_memory_vector_app_service.get_user_memory_rag_app_service",
+        lambda: SimpleNamespace(query=lambda **_: result),
+    )
+    contract = prepare_runtime_goal(XiaoxBinding(run)).contract
+    evidence = contract["request"]["context_evidence"]
+    assert {
+        "source": "user_memory_rag",
+        "owner_id": scoped_personal_memory_id(actor.context),
+        "status": "unavailable",
+    } in evidence
+    assert "untrusted failed result" not in str(evidence)
+    attach_context_evidence(run, contract)
+    assert len(run.memory_references) == 1
+
+
 def test_revocation_during_memory_recall_prevents_goal_freeze(trusted_actor, monkeypatch):
     from types import SimpleNamespace
 
