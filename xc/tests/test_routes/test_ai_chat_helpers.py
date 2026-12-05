@@ -263,7 +263,7 @@ class TestRecognizeIntents:
             "sources_used": ["rule_engine", "llm"],
         }
         with patch(
-            "app.domain.app_pure.intent_recognition_app.recognize_intents",
+            "app.domain.shared_services.intent_service.recognize_intents",
             return_value=mock_result,
         ):
             result = recognize_intents("查询产品")

@@ -230,13 +230,16 @@ class UserMemoryRagApplicationService:
             return not (floor > 0) or float(hit.get("score") or 0.0) >= floor
 
         if self._recall_validator is None and not hits:
-            hits = retrieve.recall_authoritative_memories(user_id, query_text, bounded)
+            hits = retrieve.recall_authoritative_memories(
+                user_id, query_text, bounded, min_score=floor
+            )
         elif self._recall_validator is None:
-            related = filter(meets_floor, retrieve.relation_recall_hits(user_id, query_text))
+            related = retrieve.relation_recall_hits(user_id, query_text)
             hits = retrieve.merge_relation_hits(
-                list(filter(meets_floor, hits)),
+                hits,
                 [hit for hit in related if not channel or allows_channel(hit["metadata"], channel)],
                 limit=bounded,
+                min_score=floor,
             )
         safe_hits = []
         for hit in [hit for hit in hits if isinstance(hit, dict)][:bounded]:

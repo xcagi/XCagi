@@ -247,11 +247,14 @@ def _register_llm_port_source() -> None:
                     pass
             return _self.get_active_provider()
 
+        from app.infrastructure.llm.client import has_request_llm_client
+
         set_llm_provider_source(
             LLMProviderSource(
                 get_by_id=lambda provider_id: _self.get_llm_registry().get(provider_id),
                 get_active=_active_with_conversation,
                 complete_structured=_complete_structured_for_domain,
+                has_request_client=has_request_llm_client,
             )
         )
     except RECOVERABLE_ERRORS:

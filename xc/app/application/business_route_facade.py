@@ -103,9 +103,3 @@ def archive_crm_invoice(invoice: dict[str, Any], *, market_user_id: int) -> dict
     from app.domain.shared_services.finance_unified_archive import archive_from_crm_invoice
 
     return archive_from_crm_invoice(invoice, market_user_id=market_user_id)
-
-
-def recognize_business_intents(text: str) -> dict[str, Any]:
-    from app.domain.shared_services.intent_service import recognize_intents
-
-    return recognize_intents(text)

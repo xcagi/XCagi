@@ -151,6 +151,12 @@ jobs:
           name: workbook-recalculation-${{ github.sha }}
           path: ${{ runner.temp }}/workbook-recalculation.xml
           if-no-files-found: error
+      - name: Verify independent autonomy receipt and existing identity gates
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_independent_autonomy_certification.py
+          tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_scripts/test_autonomy_operating_gate.py
       - name: Verify product employee archives
         env:
           PYTHONPATH: packages/xcagi_common
@@ -234,7 +240,29 @@ jobs:
           tests/test_routes/test_agent_routes.py
           tests/test_routes/test_admin_employee_admission.py
           tests/test_routes/test_private_employee_admission.py
+          tests/test_application/test_memory_relation_policy.py
+          tests/neuro/test_finance_report_registration.py
           tests/test_domain
+      - name: Verify intent, model selection and planning contracts
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_routes/test_ai_chat_helpers.py
+          tests/benchmarks/test_ai_title_routing.py
+          tests/test_routes/test_ai_chat.py
+          tests/test_mod_sdk/test_compat_facades.py
+          tests/test_phase54_routes.py
+          tests/test_services/test_bert_intent_service.py
+          tests/test_engines/test_bert_intent_cov.py
+          tests/test_ai_engines/test_intent_engines_unit.py
+          tests/test_services/test_deepseek_intent_service_structured.py
+          tests/test_infrastructure/test_structured_output.py
+          tests/test_application/test_xiaox_model_routing.py
+          tests/test_application/test_planner_component_boundaries.py
+          tests/langgraph_absorption/test_langgraph_runtime_contract.py
+          tests/test_application/test_registered_capabilities.py
+          tests/neuro/test_intent_conscious_processor_path.py
+          tests/test_neuro_plan.py
+          tests/test_services/test_unified_intent_recognizer.py
       - name: Run business scenarios and verify receipts
         run: |
           uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"

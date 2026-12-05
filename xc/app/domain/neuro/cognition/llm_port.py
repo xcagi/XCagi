@@ -33,6 +33,7 @@ class LLMProviderSource:
     get_by_id: Callable[[str], Any]
     get_active: Callable[[], Any]
     complete_structured: Callable[..., Awaitable[dict[str, Any] | None]] | None = None
+    has_request_client: Callable[[], bool] | None = None
 
 
 _source: LLMProviderSource | None = None
@@ -44,6 +45,10 @@ def set_llm_provider_source(source: LLMProviderSource | None) -> None:
     _source = source
 
 
+class LLMNotConfigured(RuntimeError):
+    """No provider was selected and no completion was submitted."""
+
+
 class LLMPort:
     """Conscious 处理器使用的 LLM 端口。
 
@@ -53,6 +58,11 @@ class LLMPort:
 
     def __init__(self, default_provider: str | None = None) -> None:
         self._default_provider = default_provider
+
+    def allows_shared_cache(self) -> bool:
+        """Only an explicitly unscoped source can use process-wide public results."""
+        source = _source
+        return bool(source and source.has_request_client and not source.has_request_client())
 
     async def complete_structured(
         self, messages: list[dict[str, str]], **kwargs: Any
@@ -70,6 +80,7 @@ class LLMPort:
         temperature: float = 0.7,
         max_tokens: int = 2000,
         provider: str | None = None,
+        raise_if_unconfigured: bool = False,
         **kwargs: Any,
     ) -> str | None:
         """调用 LLM 生成回复。
@@ -83,27 +94,31 @@ class LLMPort:
         Returns:
             LLM 生成的文本内容，或 ``None``（无可用 provider / 调用失败）。
         """
+        source = _source
+        p = None
         try:
-            source = _source
-            if source is None:
-                logger.debug("LLMPort: no provider source wired")
-                return None
+            if source is not None:
+                target = provider or self._default_provider
+                if target:
+                    p = source.get_by_id(target)
+                    if p is not None and not p.is_configured:
+                        p = None
 
-            target = provider or self._default_provider
-            p = None
+                if p is None:
+                    p = source.get_active()
 
-            if target:
-                p = source.get_by_id(target)
                 if p is not None and not p.is_configured:
                     p = None
+        except RECOVERABLE_ERRORS:
+            logger.debug("LLMPort: provider selection failed", exc_info=True)
+            return None
 
-            if p is None:
-                p = source.get_active()
+        if p is None:
+            if raise_if_unconfigured:
+                raise LLMNotConfigured("No configured LLM provider")
+            return None
 
-            if p is None or not p.is_configured:
-                logger.debug("LLMPort: no provider configured")
-                return None
-
+        try:
             result = await p.chat_completion(
                 messages,
                 temperature=temperature,
@@ -121,7 +136,7 @@ class LLMPort:
             content = str(msg.get("content") or "").strip()
             return content or None
 
-        except RECOVERABLE_ERRORS:
+        except (LLMNotConfigured, *RECOVERABLE_ERRORS):
             logger.debug("LLMPort.chat failed", exc_info=True)
             return None
 

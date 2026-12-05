@@ -9,6 +9,7 @@ from typing import Any
 
 from app.bootstrap import get_shipment_application_service_core
 from app.neuro_bus.bus import get_neuro_bus
+from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.command_gateway import try_complete_command_reply
 from app.neuro_bus.events.events_base import NeuroEvent
 from app.neuro_bus.events.shipment_events import (
@@ -247,12 +248,14 @@ def register_shipment_domain_handlers(bus):
     handlers = get_shipment_domain_handlers()
 
     # 注册所有事件处理器
-    bus.subscribe("shipment.created", handlers.handle_shipment_created)
-    bus.subscribe("shipment.item_added", handlers.handle_item_added)
-    bus.subscribe("shipment.printed", handlers.handle_printed)
-    bus.subscribe("shipment.cancelled", handlers.handle_cancelled)
-    bus.subscribe("shipment.deleted", handlers.handle_deleted)
-    bus.subscribe("shipment.exported", handlers.handle_exported)
-    bus.subscribe("shipment.inventory_deducted", handlers.handle_inventory_deducted)
+    subscribe_domain_consumer(bus, "shipment.created", handlers.handle_shipment_created)
+    subscribe_domain_consumer(bus, "shipment.item_added", handlers.handle_item_added)
+    subscribe_domain_consumer(bus, "shipment.printed", handlers.handle_printed)
+    subscribe_domain_consumer(bus, "shipment.cancelled", handlers.handle_cancelled)
+    subscribe_domain_consumer(bus, "shipment.deleted", handlers.handle_deleted)
+    subscribe_domain_consumer(bus, "shipment.exported", handlers.handle_exported)
+    subscribe_domain_consumer(
+        bus, "shipment.inventory_deducted", handlers.handle_inventory_deducted
+    )
 
     logger.info("[ShipmentDomain] 所有事件处理器已注册")

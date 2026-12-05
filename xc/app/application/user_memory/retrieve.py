@@ -161,7 +161,9 @@ def filter_recalled_memories(
     return accepted
 
 
-def recall_authoritative_memories(user_id: str, query: str, limit: int = 5) -> list[dict[str, Any]]:
+def recall_authoritative_memories(
+    user_id: str, query: str, limit: int = 5, *, min_score: float = 0.0
+) -> list[dict[str, Any]]:
     """Reuse Persy's bounded lexical fallback when a projection needs rebuilding."""
     from app.application.persy_memory_utils import _lexical_score, _search_tokens
     from app.domain.shared_services.user_memory_service import get_user_memory_service
@@ -195,7 +197,7 @@ def recall_authoritative_memories(user_id: str, query: str, limit: int = 5) -> l
         )
     ranked = sorted(hits, key=lambda hit: hit["score"], reverse=True)
     related = relation_recall_hits(user_id, query, memory_service=authority)
-    return merge_relation_hits(ranked, related, limit=limit)
+    return merge_relation_hits(ranked, related, limit=limit, min_score=min_score)
 
 
 def relation_recall_hits(
@@ -244,8 +246,15 @@ def relation_recall_hits(
 
 
 def merge_relation_hits(
-    direct: list[dict[str, Any]], related: list[dict[str, Any]], *, limit: int
+    direct: list[dict[str, Any]],
+    related: list[dict[str, Any]],
+    *,
+    limit: int,
+    min_score: float = 0.0,
 ) -> list[dict[str, Any]]:
+    if min_score > 0:
+        direct = [hit for hit in direct if float(hit.get("score") or 0.0) >= min_score]
+        related = [hit for hit in related if float(hit.get("score") or 0.0) >= min_score]
     bounded = max(1, min(20, int(limit)))
     seen = {
         str((hit.get("metadata") or {}).get("source_memory_id") or hit.get("chunk_id") or "")

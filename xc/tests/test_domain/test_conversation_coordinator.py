@@ -22,6 +22,38 @@ from app.domain.conversation.services.slot_validator import SlotValidator
 
 
 class TestPendingIntent:
+    def test_public_pending_intent_can_be_resumed_by_context_facade(self):
+        from app.domain.conversation import services
+        from app.domain.conversation.services.context import (
+            ChatContext,
+            ContextFacade,
+            IntentContext,
+        )
+
+        context = IntentContext()
+        context._notifier = MagicMock()
+        facade = ContextFacade(intent_context=context, chat_context=ChatContext())
+        pending = services.PendingIntent("shipment_generate", {}, ["model_number"])
+        context.set_pending("u1", pending)
+        updated = facade.update_pending_with_slots("u1", {"model_number": "M1"})
+
+        assert updated is context.get_pending("u1")
+        assert updated.missing_slots == []
+        assert updated.turn_count == 2
+        context._notifier.notify_pending_created.assert_called_once_with("u1", pending.to_dict())
+        context._notifier.notify_pending_updated.assert_called_once_with("u1", updated.to_dict())
+
+    def test_public_action_matches_the_context_result(self):
+        from app.domain.conversation.services.context import (
+            ChatContext,
+            ContextFacade,
+            IntentContext,
+        )
+
+        facade = ContextFacade(intent_context=IntentContext(), chat_context=ChatContext())
+        result = facade.process("u1", "你好", IntentResult("greeting", None, {}, is_greeting=True))
+        assert result.action is ProcessingAction.GREETING
+
     def test_is_expired_false_when_recent(self):
         p = PendingIntent(intent="test", slots={}, missing_slots=[])
         assert p.is_expired() is False

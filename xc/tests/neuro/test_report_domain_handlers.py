@@ -281,8 +281,6 @@ class TestHandleMonthlySummaryRequested:
 class TestReportServiceDomainHandlers:
     def test_register_subscribes_handler(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bus = MagicMock()
-        # Pre-populate _handlers to verify the count log line works
-        bus._handlers = {"report.monthly_summary_requested": [handle_monthly_summary_requested]}
         monkeypatch.setattr(
             "app.neuro_bus.domains.report_domain_handlers.get_neuro_bus", lambda: bus
         )
@@ -290,9 +288,10 @@ class TestReportServiceDomainHandlers:
         handlers = ReportServiceDomainHandlers()
         handlers.register()
 
-        bus.subscribe.assert_called_once_with(
-            "report.monthly_summary_requested", handle_monthly_summary_requested
-        )
+        bus.subscribe.assert_called_once()
+        event_type, callback = bus.subscribe.call_args.args
+        assert event_type == "report.monthly_summary_requested"
+        assert callback.__wrapped__ is handle_monthly_summary_requested
 
 
 class TestGetReportHandlers:
@@ -309,7 +308,7 @@ class TestGetReportHandlers:
 
 
 class TestRegisterReportDomainHandlers:
-    def test_registers_via_singleton(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_registers_on_supplied_bus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bus = MagicMock()
         bus._handlers = {}
         monkeypatch.setattr(
@@ -318,5 +317,4 @@ class TestRegisterReportDomainHandlers:
 
         register_report_domain_handlers(bus)
 
-        # Verify the subscribe was called (via singleton's register)
         assert bus.subscribe.call_count == 1

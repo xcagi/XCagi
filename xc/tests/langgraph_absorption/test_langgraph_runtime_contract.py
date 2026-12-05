@@ -841,7 +841,8 @@ class TestRetry:
         with pytest.raises(ValueError, match="未注册"):
             _make_runtime().run(_sequential_plan(1), tool_registry={})
 
-    def test_registry_overrides_model_retry_claims(self):
+    @pytest.mark.parametrize("declared", [False, "false", 1])
+    def test_registry_overrides_model_retry_claims(self, declared):
         calls = []
         plan = PlanGraph(
             plan_id="p_registry_retry",
@@ -862,7 +863,7 @@ class TestRetry:
         from app.application.workflow_registry_app import get_workflow_tool_registry
 
         registry = copy.deepcopy(get_workflow_tool_registry())
-        registry["business_db"]["actions"]["read"].update(risk="high", idempotent=False)
+        registry["business_db"]["actions"]["read"].update(risk="high", idempotent=declared)
 
         def dispatch(*args):
             calls.append(args)
@@ -1236,6 +1237,35 @@ class TestCheckpointResumeReplay:
         assert _executed_nodes(resumed) == ["n1", "n2", "n3", "n4", "n5"]
         assert sorted(resume_calls) == ["t3", "t4", "t5"]  # 已完成节点不重跑
         assert "t1" not in resume_calls and "t2" not in resume_calls
+
+    @pytest.mark.parametrize("change", ["same", "withdrawn", "risk"])
+    def test_resume_revalidates_the_original_registry_policy(self, monkeypatch, change):
+        from app.application import workflow_registry_app
+
+        plan = _sequential_plan(2)
+        for node in plan.nodes:
+            node.tool_id, node.action, node.params = "business_db", "read", {"entity": "products"}
+        registry = copy.deepcopy(workflow_registry_app.get_workflow_tool_registry())
+        store = _FakeStore()
+        responses = iter(({"success": True}, {"success": False, "message": "stopped"}))
+        start = _make_runtime(lambda *args: next(responses)).run(
+            plan, tool_registry=registry, checkpointer=store, max_retries=0
+        )
+        assert not start.success
+        checkpoint = store.latest_checkpoint(plan.plan_id)["checkpoint_id"]
+        current = copy.deepcopy(registry)
+        if change == "withdrawn":
+            del current["business_db"]["actions"]["read"]
+        elif change == "risk":
+            current["business_db"]["actions"]["read"].update(risk="high", idempotent=False)
+        monkeypatch.setattr(workflow_registry_app, "get_workflow_tool_registry", lambda: current)
+        calls = []
+        resumed = _make_runtime(lambda *args: calls.append(args) or {"success": True}).resume_run(
+            plan, checkpoint, checkpointer=store
+        )
+        assert resumed.success is (change == "same")
+        assert len(calls) == (1 if change == "same" else 0)
+        assert [node.risk for node in plan.nodes] == ["low", "low"]
 
     def test_resume_missing_checkpoint_fails_deterministically(self):
         result = _make_runtime().resume_run(_sequential_plan(), "cp-zzz", checkpointer=_FakeStore())

@@ -17,7 +17,6 @@ from app.application.workflow.workflow_types import (
     WorkflowNode,
     WorkflowRunResult,
     apply_state_schema,
-    normalize_workflow_risk,
     plan_fingerprint,
 )
 from app.infrastructure.workflow.langgraph_runtime import (
@@ -190,21 +189,9 @@ class LangGraphConstructionMixin:
             from app.application.workflow.planning_graph_policy import validate_required_params
 
             plan = deepcopy(plan)
-            for node in plan.nodes:
-                if node.tool_id == "clarify":
-                    continue
-                spec = tool_registry.get(node.tool_id)
-                actions = spec.get("actions") if isinstance(spec, dict) else None
-                if not isinstance(actions, dict) or node.action not in actions:
-                    raise ValueError(
-                        f"工作流计划包含未注册的工具动作：{node.tool_id}.{node.action}"
-                    )
-                action_spec = actions[node.action]
-                if not isinstance(action_spec, dict):
-                    raise ValueError(f"工具动作配置无效：{node.tool_id}.{node.action}")
-                node.risk = normalize_workflow_risk(action_spec.get("risk"), default="high")
-                node.idempotent = action_spec.get("idempotent") is True
-            if error := validate_required_params(plan, tool_registry):
+            if error := validate_required_params(
+                plan, tool_registry, unavailable_action="未注册的工具动作"
+            ):
                 raise ValueError(f"工作流计划无效：{error}")
         self._callback = state_event_callback
         try:
@@ -275,21 +262,9 @@ class LangGraphConstructionMixin:
             from app.application.workflow_registry_app import get_workflow_tool_registry
 
             registry = get_workflow_tool_registry()
-            for node in resume_plan.nodes:
-                if node.tool_id == "clarify":
-                    continue
-                spec = registry.get(node.tool_id)
-                actions = spec.get("actions") if isinstance(spec, dict) else None
-                action = actions.get(node.action) if isinstance(actions, dict) else None
-                if not isinstance(action, dict):
-                    return WorkflowRunResult(
-                        plan_id=plan.plan_id,
-                        success=False,
-                        message=f"恢复计划中的工具动作已失效：{node.tool_id}.{node.action}",
-                    )
-                node.risk = normalize_workflow_risk(action.get("risk"), default="high")
-                node.idempotent = action.get("idempotent") is True
-            if error := validate_required_params(resume_plan, registry):
+            if error := validate_required_params(
+                resume_plan, registry, unavailable_action="恢复计划中的工具动作已失效"
+            ):
                 return WorkflowRunResult(
                     plan_id=plan.plan_id, success=False, message=f"恢复计划复核失败：{error}"
                 )

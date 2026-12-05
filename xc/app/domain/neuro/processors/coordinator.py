@@ -18,7 +18,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from app.domain.neuro.processors.conscious import ConsciousProcessor, get_conscious_processor
+from app.domain.neuro.processors.conscious import (
+    ConsciousProcessor,
+    get_conscious_processor,
+    intent_fallback_allowed,
+)
 from app.domain.neuro.processors.subconscious import (
     SubconsciousProcessor,
     get_subconscious_processor,
@@ -59,6 +63,7 @@ class ProcessingReport:
     result: Any
     fallback_used: bool = False
     error: str | None = None
+    event_id: str | None = None
 
 
 class ProcessorCoordinator:
@@ -84,7 +89,7 @@ class ProcessorCoordinator:
        - 完整可靠性机制
 
     降级策略：
-    - Conscious 超时 -> 返回简化响应
+    - 显意识处理可证未提交时允许回退
     - 系统过载 -> 优先使用 Reflex
     """
 
@@ -176,8 +181,7 @@ class ProcessorCoordinator:
             else:  # CONSCIOUS
                 result = await self._process_conscious(text, user_id, context)
 
-                # 如果 Conscious 失败，尝试降级到 Reflex
-                if not result.success:
+                if not result.success and intent_fallback_allowed(result.result):
                     fallback_result = await self._process_reflex(text, user_id)
                     if fallback_result.success:
                         self._fallback_count += 1
@@ -198,22 +202,30 @@ class ProcessorCoordinator:
 
             logger.exception("Processing error: %s", e)
 
-            # 紧急降级到 Reflex
-            try:
-                fallback = await self._process_reflex(text, user_id)
-                if fallback.success:
-                    self._fallback_count += 1
-                    fallback.fallback_used = True
-                    fallback.latency_ms = elapsed_ms
-                    return fallback
-            except RECOVERABLE_ERRORS:
-                pass
+            failure = None
+            if decision.processor_type == ProcessorType.CONSCIOUS:
+                failure = (
+                    {"success": False, "execution_state": "blocked"}
+                    if isinstance(e, PermissionError)
+                    else {"success": False, "requires_reconciliation": True}
+                )
+            else:
+                # 紧急降级到 Reflex
+                try:
+                    fallback = await self._process_reflex(text, user_id)
+                    if fallback.success:
+                        self._fallback_count += 1
+                        fallback.fallback_used = True
+                        fallback.latency_ms = elapsed_ms
+                        return fallback
+                except RECOVERABLE_ERRORS:
+                    pass
 
             fail_report = ProcessingReport(
                 success=False,
                 processor_used=decision.processor_type,
                 latency_ms=elapsed_ms,
-                result=None,
+                result=failure,
                 error=str(e),
             )
             await self._emit_intent_event(text, user_id, fail_report, decision)
@@ -301,6 +313,7 @@ class ProcessorCoordinator:
             latency_ms=elapsed_ms,
             result=result.data,
             error=result.error,
+            event_id=event.metadata.event_id,
         )
 
     async def _emit_intent_event(

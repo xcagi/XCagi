@@ -270,6 +270,38 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         return identity.model_dump(mode="json")
 
 
+def _host_verified_autonomy_level() -> int | None:
+    """Read the independent receipt on each admission; absence/replacement fails closed."""
+    import os
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from app.build_identity import verified_autonomy_deployment_binding
+    from app.domain.identity.certification import (
+        MAX_RECEIPT_BYTES,
+        TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM,
+        verify_certificate,
+    )
+
+    configured = os.environ.get("XCAGI_INDEPENDENT_AUTONOMY_CERTIFICATE_PATH", "").strip()
+    if not configured or not TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM:
+        return None
+    try:
+        path = Path(configured)
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_RECEIPT_BYTES + 1)
+        return verify_certificate(
+            raw,
+            binding=verified_autonomy_deployment_binding(),
+            public_keys=TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM,
+            now=datetime.now(UTC),
+        )
+    except (OSError, ValueError, TypeError, UnicodeError, ImportError, RuntimeError):
+        return None
+
+
 def enterprise_autonomy_facts(actor_id: int, prefs: dict[str, Any]) -> dict[str, Any]:
     """Company rights come from its owner; member memberships do not change them."""
     from app.application.tenant_subscription_app_service import subscription_status_for_user
@@ -296,6 +328,7 @@ def enterprise_autonomy_facts(actor_id: int, prefs: dict[str, Any]) -> dict[str,
         membership=None,
         enterprise_active=active,
         execution_level=workspace_intelligence_level(prefs),
+        verified_level=_host_verified_autonomy_level(),
     )
 
 
@@ -367,8 +400,10 @@ def enforce_autonomy_for_actor(actor_id: int, *, required_level: int = 4) -> Non
     if facts["entitled_autonomy_level"] < required_level:
         raise ValueError("enterprise_license_inactive")
     verified = facts["verified_autonomy_level"]
-    if type(verified) is not int or verified < required_level:
+    if type(verified) is not int:
         raise ValueError("independent_certification_missing")
+    if verified < required_level:
+        raise ValueError("independent_certification_insufficient")
 
 
 def workspace_intelligence_level(prefs: dict[str, Any]) -> int | None:

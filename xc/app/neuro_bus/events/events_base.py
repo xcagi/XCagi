@@ -94,7 +94,7 @@ class NeuroEvent:
                 dedup_key=None,
             )
 
-        if not self.metadata.dedup_key:
+        if self.event_type == "intent.process" or not self.metadata.dedup_key:
             self.metadata.dedup_key = self._generate_dedup_key()
 
     def remint_queue_identity(self) -> None:
@@ -114,6 +114,17 @@ class NeuroEvent:
             "payload_keys": sorted(self.payload.keys()),
             "timestamp": int(self.metadata.timestamp * 1000),  # 毫秒级
         }
+        if self.event_type == "intent.process":
+            # A response belongs to this original request and actor. Historical
+            # queue receipts may carry a key based only on the millisecond.
+            context = self.payload.get("context")
+            key_data = {
+                "type": self.event_type,
+                "event": self.metadata.event_id,
+                "user": str(self.payload.get("user_id") or ""),
+                "tenant": str(context.get("tenant_id")) if isinstance(context, dict) else "",
+                "text": str(self.payload.get("text") or self.payload.get("query") or ""),
+            }
         import hashlib
 
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:32]

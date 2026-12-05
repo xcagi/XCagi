@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -16,6 +17,12 @@ from app.domain.neuro.reflex_arc import (
     ReflexResult,
     ReflexType,
     get_reflex_arc,
+)
+from app.domain.task_lifecycle.results import (
+    execution_result_error,
+    execution_result_outcome_unknown,
+    execution_result_pending_state,
+    execution_result_states,
 )
 from app.neuro_bus.domains.intent_domain import get_intent_domain
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -91,6 +98,9 @@ class NeuroIntentResult:
     ai_enhanced: bool = False
     recognizer_result: Any | None = None
     routing_decision: dict[str, Any] | None = None
+    execution_state: str = "completed"
+    requires_reconciliation: bool = False
+    event_id: str | None = None
 
 
 class NeuroIntentRecognizer:
@@ -259,94 +269,113 @@ class NeuroIntentRecognizer:
         processor_type: ProcessorType,
         start_time: float,
     ) -> NeuroIntentResult | None:
-        """Invoke ConsciousProcessor ``intent.process`` when handlers are registered.
+        """Delegate once and return to the unified recognizer only before submission."""
+        from app.domain.neuro.processors.conscious import (
+            get_conscious_processor,
+            intent_fallback_allowed,
+        )
+        from app.neuro_async_bridge import get_neuro_main_loop, run_coroutine_on_neuro_loop
+        from app.neuro_bus.events.events_base import EventMetadata, EventPriority, NeuroEvent
 
-        Production dialogue previously skipped ProcessorCoordinator entirely; this
-        path makes registered cognition handlers reachable, with unified fallback.
-        """
         try:
-            from app.domain.neuro.processors.conscious import get_conscious_processor
-            from app.neuro_async_bridge import run_coroutine_on_neuro_loop
-            from app.neuro_bus.events.events_base import (
-                EventMetadata,
-                EventPriority,
-                NeuroEvent,
-            )
-
             processor = get_conscious_processor()
-            handlers = getattr(processor, "_handlers", {}) or {}
-            if "intent.process" not in handlers:
-                return None
+        except (ImportError, FileNotFoundError, ConnectionError, TimeoutError):
+            return None
+        if "intent.process" not in processor._handlers:
+            return None
 
-            event = NeuroEvent(
-                event_type="intent.process",
-                payload={
-                    "text": text,
-                    "user_id": user_id,
-                    "context": dict(context_data or {}),
-                    "processor_type": processor_type.value,
-                },
-                priority=EventPriority.NORMAL,
-                metadata=EventMetadata(
-                    domain="intent",
-                    source="neuro_intent_recognizer",
-                ),
-            )
+        loop = get_neuro_main_loop()
+        try:
+            caller_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            caller_loop = None
+        # Synchronous callers cannot block their own consumer loop. The async
+        # public entry point runs this bridge on a worker with the same context.
+        if (loop is not None and loop.is_closed()) or (
+            caller_loop is not None
+            and (loop is caller_loop or loop is None or not loop.is_running())
+        ):
+            return None
+
+        event = NeuroEvent(
+            event_type="intent.process",
+            payload={
+                "text": text,
+                "user_id": user_id,
+                "context": dict(context_data or {}),
+                "processor_type": processor_type.value,
+            },
+            priority=EventPriority.NORMAL,
+            metadata=EventMetadata(domain="intent", source="neuro_intent_recognizer"),
+        )
+        intent = "unknown"
+        confidence = 0.0
+        entities: dict[str, Any] = {}
+        state = "unknown"
+        try:
             report = run_coroutine_on_neuro_loop(processor.process(event), timeout=8.0)
-            if not getattr(report, "success", False):
-                return None
-
-            data = getattr(report, "data", None)
-            intent = "unknown"
-            confidence = 0.55
-            entities: dict[str, Any] = {}
+        except PermissionError:
+            state = "blocked"
+        except RECOVERABLE_ERRORS:
+            logger.debug(
+                "Conscious intent outcome unknown: %s", event.metadata.event_id, exc_info=True
+            )
+        else:
+            data = report.data
             if isinstance(data, dict):
-                intent = str(
-                    data.get("intent")
-                    or data.get("primary_intent")
-                    or data.get("response_intent")
-                    or "conscious_processed"
-                )
-                try:
-                    confidence = float(data.get("confidence") or confidence)
-                except (TypeError, ValueError):
-                    confidence = 0.55
-                if isinstance(data.get("entities"), dict):
-                    entities = dict(data["entities"])
-            elif data is not None:
+                if execution_result_outcome_unknown(data, include_execution=True):
+                    state = "unknown"
+                elif pending := execution_result_pending_state(data):
+                    state = pending
+                elif execution_result_states(data) & {"rejected", "blocked", "denied"}:
+                    state = "blocked"
+                elif intent_fallback_allowed(data):
+                    return None
+                elif report.success and data and not execution_result_error(data):
+                    intent = str(
+                        data.get("intent")
+                        or data.get("primary_intent")
+                        or data.get("response_intent")
+                        or "conscious_processed"
+                    )
+                    try:
+                        confidence = float(data.get("confidence", 0.55))
+                    except (TypeError, ValueError):
+                        confidence = 0.55
+                    if isinstance(data.get("entities"), dict):
+                        entities = dict(data["entities"])
+                    state = "completed"
+            elif report.success and data is not None:
                 intent = "conscious_processed"
+                confidence = 0.55
                 entities = {"processor_data": str(data)[:500]}
+                state = "completed"
 
-            latency_ms = (time.perf_counter() - start_time) * 1000
-            try:
-                get_intent_domain().emit_intent_recognized(
-                    intent_type=intent,
-                    confidence=confidence,
-                    entities=entities,
-                    raw_text=text,
-                    processor_used=processor_type.value,
-                    latency_ms=latency_ms,
-                )
-            except RECOVERABLE_ERRORS:
-                logger.debug("emit_intent_recognized skipped", exc_info=True)
-
-            return NeuroIntentResult(
-                intent=intent,
+        latency_ms = (time.perf_counter() - start_time) * 1000
+        try:
+            get_intent_domain().emit_intent_recognized(
+                intent_type=intent,
                 confidence=confidence,
-                source="conscious_processor",
-                processor_type=processor_type,
-                latency_ms=latency_ms,
                 entities=entities,
-                reflex_used=False,
-                ai_enhanced=True,
-                recognizer_result=None,
+                raw_text=text,
+                processor_used=processor_type.value,
+                latency_ms=latency_ms,
             )
         except RECOVERABLE_ERRORS:
-            logger.debug("conscious processor path failed; fallback unified", exc_info=True)
-            return None
-        except RECOVERABLE_ERRORS:
-            logger.debug("conscious processor path failed; fallback unified", exc_info=True)
-            return None
+            logger.debug("emit_intent_recognized skipped", exc_info=True)
+
+        return NeuroIntentResult(
+            intent=intent,
+            confidence=confidence,
+            source="conscious_processor",
+            processor_type=processor_type,
+            latency_ms=latency_ms,
+            entities=entities,
+            ai_enhanced=state == "completed",
+            execution_state=state,
+            requires_reconciliation=state == "unknown",
+            event_id=event.metadata.event_id,
+        )
 
     def _build_conscious_result(
         self,
@@ -357,7 +386,7 @@ class NeuroIntentRecognizer:
         start_time: float,
         processor_type: ProcessorType = ProcessorType.CONSCIOUS,
     ) -> NeuroIntentResult:
-        """先走 ConsciousProcessor（若已注册），失败则 fallback unified_recognizer。"""
+        """已注册的处理器优先，仅在可证实未提交时交给统一识别器。"""
         from app.domain.shared_services.unified_intent_recognizer import RecognizerResult
 
         processed = self._try_conscious_processor(
@@ -421,7 +450,7 @@ class NeuroIntentRecognizer:
         )
 
     async def recognize_async(self, text: str, user_id: str = "") -> NeuroIntentResult:
-        return self.recognize(text, user_id)
+        return await asyncio.to_thread(self.recognize, text, user_id)
 
     def should_use_reflex(self, text: str) -> bool:
         return self._reflex.should_handle(text)
