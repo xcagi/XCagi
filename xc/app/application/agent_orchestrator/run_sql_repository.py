@@ -1472,6 +1472,7 @@ class SQLAlchemyAgentRunRepository:
                 # 只解析任务归属字段，避免构建每条运行的完整对象。
                 rows = (
                     db.query(
+                        AgentRunRecord.run_id,
                         *_sqlite_identity_columns(
                             AgentRunRecord.payload_json,
                             "$.user_id",

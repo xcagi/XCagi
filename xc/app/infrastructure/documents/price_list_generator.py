@@ -1,7 +1,7 @@
 """
 价格表生成器
 
-生成客户价格表 PDF 文档并支持打印
+生成客户价格表 Word 文档并支持打印
 """
 
 import logging
@@ -50,10 +50,10 @@ class PriceListGenerator:
             filename = f"{safe_name}_价格表_{timestamp}.docx"
             filepath = self.output_dir / filename
 
-            # 生成 PDF 内容
+            # 生成 Word 文档
             self._create_price_list_pdf(filepath, customer_name, products)
 
-            logger.info("[PriceListGenerator] PDF 生成成功：%s", filepath)
+            logger.info("[PriceListGenerator] Word 生成成功：%s", filepath)
 
             # 如果指定了打印机，执行打印
             if printer_name:
@@ -96,15 +96,18 @@ class PriceListGenerator:
 
                 from app.infrastructure.documents.price_list_export import (
                     build_price_list_docx_bytes,
+                    resolve_price_list_docx_template,
                 )
 
                 template_path = fhd_root / "424" / "模板.docx"
                 if not template_path.exists():
-                    raise FileNotFoundError(f"模板文件不存在: {template_path}")
+                    template_path, _ = resolve_price_list_docx_template()
+                builtin = not template_path.exists()
 
                 # 使用模板生成文档
                 docx_bytes = build_price_list_docx_bytes(
-                    template_path=template_path,
+                    template_path=None if builtin else template_path,
+                    builtin_default=builtin,
                     customer_name=customer_name,
                     quote_date=datetime.now().strftime("%Y-%m-%d"),
                     products=products,
@@ -204,48 +207,6 @@ class PriceListGenerator:
                 # 保存 Word 文件
                 doc.save(str(filepath))
                 logger.info("[PriceListGenerator] 使用 python-docx 生成 Word 成功")
-
-            except ImportError:
-                # python-docx 不可用，生成文本文件
-                logger.warning("[PriceListGenerator] python-docx 不可用，生成文本文件")
-                txt_filepath = filepath.with_suffix(".txt")
-                with open(txt_filepath, "w", encoding="utf-8") as f:
-                    f.write(f"{customer_name}价格表\n")
-                    f.write("=" * 80 + "\n")
-                    f.write(f"生成日期：{datetime.now().strftime('%Y年%m月%d日')}\n\n")
-
-                    f.write(
-                        f"{'序号':<6}{'型号':<15}{'产品名称':<30}{'规格':<15}{'单位':<8}{'单价 (元)':<10}\n"
-                    )
-                    f.write("-" * 84 + "\n")
-
-                    for idx, product in enumerate(products, 1):
-                        # 支持字典和 Pydantic 模型
-                        if isinstance(product, dict):
-                            model_number = product.get("model_number", "")
-                            name = product.get("name", "")
-                            spec = product.get("spec", "")
-                            unit = product.get("unit", "")
-                            unit_price = product.get("unit_price", "")
-                        else:
-                            model_number = getattr(product, "model_number", "")
-                            name = getattr(product, "name", "")
-                            spec = getattr(product, "spec", "")
-                            unit = getattr(product, "unit", "")
-                            unit_price = getattr(product, "unit_price", "")
-
-                        f.write(
-                            f"{idx:<6}"
-                            f"{model_number:<15}"
-                            f"{name:<30}"
-                            f"{spec:<15}"
-                            f"{unit:<8}"
-                            f"{unit_price:<10}\n"
-                        )
-
-                    f.write("\n" + "=" * 80 + "\n")
-
-                logger.info("[PriceListGenerator] 文本文件生成成功：%s", txt_filepath)
 
         except RECOVERABLE_ERRORS as e:
             logger.error("[PriceListGenerator] 创建 Word 失败：%s", e, exc_info=True)

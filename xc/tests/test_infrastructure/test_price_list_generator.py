@@ -123,6 +123,44 @@ class TestPriceListGeneratorGenerate:
 
 
 class TestPriceListGeneratorCreatePdf:
+    @pytest.mark.parametrize("template_kind", ["builtin", "registered", "legacy"])
+    def test_standalone_generation_reads_real_word_document(
+        self, tmp_path, monkeypatch, template_kind
+    ):
+        from docx import Document
+
+        monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+        monkeypatch.setattr(
+            "app.infrastructure.documents.price_list_generator.resolve_fhd_repo_root",
+            lambda **_: tmp_path,
+        )
+        # No physical print job should be submitted during document verification.
+        monkeypatch.setattr(PriceListGenerator, "_get_default_printer", lambda self: None)
+        if template_kind != "builtin":
+            path = (
+                tmp_path
+                / "424"
+                / (
+                    "模板.docx"
+                    if template_kind == "legacy"
+                    else "document_templates/price_list_default.docx"
+                )
+            )
+            path.parent.mkdir(parents=True)
+            doc = Document()
+            doc.add_paragraph("核对模板 {{客户}}")
+            doc.save(path)
+
+        generator = PriceListGenerator(str(tmp_path / "generated"))
+        result = generator.generate("验收客户", [{"model_number": "C300", "unit_price": 12.5}])
+        assert result["success"], result
+        doc = Document(result["filepath"])
+        assert any("验收客户" in paragraph.text for paragraph in doc.paragraphs)
+        assert ("核对模板 验收客户" in [p.text for p in doc.paragraphs]) == (
+            template_kind != "builtin"
+        )
+        assert [cell.text for cell in doc.tables[0].rows[1].cells] == ["C300", "", "", "12.50"]
+
     @patch("app.infrastructure.documents.price_list_generator.resolve_fhd_repo_root")
     def test_create_pdf_with_template(self, mock_resolve, tmp_path):
         mock_resolve.return_value = _setup_template_dir(tmp_path)
@@ -227,13 +265,7 @@ class TestPriceListGeneratorCreatePdf:
 
     @patch("app.infrastructure.documents.price_list_generator.resolve_fhd_repo_root")
     def test_create_pdf_fallback_to_text(self, mock_resolve, tmp_path):
-        """When build_price_list_docx_bytes raises ImportError and python-docx also fails,
-        the ImportError from python-docx propagates to the outer RECOVERABLE_ERRORS handler
-        which re-raises it. The text fallback (second except ImportError) is dead code
-        because the first except ImportError as e always catches ImportError first.
-
-        Test that the error is properly caught and re-raised by the outer handler.
-        """
+        """Propagate a missing Word writer so the caller can report the failure."""
         mock_resolve.return_value = _setup_template_dir(tmp_path)
 
         gen = PriceListGenerator(output_dir=str(tmp_path))
