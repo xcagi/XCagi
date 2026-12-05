@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from app.desktop_automation import windows_controls
+from app.desktop_automation import control_grounding, windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -243,21 +243,53 @@ class PyAutoGuiComputer:
             "data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
         }, image
 
-    def observe(self, *, include_controls: bool = False) -> dict[str, Any]:
+    def observe(
+        self, *, include_controls: bool = False, grounding_query: str | None = None
+    ) -> dict[str, Any]:
         try:
+            query = (
+                control_grounding.validate_query(grounding_query)
+                if grounding_query is not None
+                else None
+            )
             gui = self._load()
-            observation, _ = self._capture(gui)
-            if include_controls:
+            observation, image = self._capture(gui)
+            controls = None
+            if include_controls or (query is not None and platform.system() == "Windows"):
                 controls = windows_controls.inspect_window_controls()
-                if controls is None:
+                if controls is None and include_controls:
                     return _failed("controls_unavailable", "无法读取前台窗口的 Windows 原生控件")
+                if controls is not None:
+                    observation["native_controls"] = controls
+            if query is not None:
+                candidates = (
+                    control_grounding.native_candidates(controls["controls"], query)
+                    if controls is not None
+                    else []
+                )
+                if controls is not None and candidates:
+                    observation["grounding"] = {
+                        "source": "uia",
+                        "status": "candidate"
+                        if len(candidates) == 1 and not controls["truncated"]
+                        else "ambiguous",
+                        "match_count": len(candidates),
+                        "candidates": candidates,
+                        "truncated": controls["truncated"],
+                    }
+                else:
+                    observation["grounding"] = control_grounding.ground_text(
+                        image, query, (observation["input_width"], observation["input_height"])
+                    )
+            if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if any(latest[k] != observation[k] for k in (*_SPACE_FIELDS, "sha256")):
-                    return _failed("stale_observation", "读取控件时屏幕发生变化，请重新观察")
-                observation["native_controls"] = controls
+                    return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
             return observation
         except _DesktopError as exc:
             return _failed(exc.code, str(exc))
+        except ValueError:
+            return _failed("invalid_input", "桌面定位查询无效")
         except BOUNDARY_ERRORS:
             return _failed("observation_unavailable", "桌面观察失败")
 

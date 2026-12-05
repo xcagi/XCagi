@@ -531,3 +531,74 @@ def test_native_observe_is_opt_in_and_rejects_mismatched_screens(desktop, monkey
     monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
     assert computer.observe(include_controls=True)["code"] == "controls_unavailable"
     assert computer.observe()["success"]
+
+
+def test_grounding_native_candidates_never_click(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    button = {"name": "保存", "enabled": True, "control_type": "Button", "automation_id": "save"}
+    monkeypatch.setattr(
+        module.windows_controls,
+        "inspect_window_controls",
+        lambda: {"controls": [button], "truncated": False, "window_handle": 1, "process_id": 2},
+    )
+    result = computer.observe(grounding_query="保存")
+    assert result["success"]
+    assert result["grounding"]["candidates"] == [button]
+    assert result["grounding"]["status"] == "candidate"
+    assert not gui.calls
+
+
+def test_grounding_ambiguous_native_never_falls_back(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    button = {"name": "保存", "enabled": True, "control_type": "Button", "automation_id": "save"}
+    monkeypatch.setattr(
+        module.windows_controls,
+        "inspect_window_controls",
+        lambda: {"controls": [button, button], "truncated": False, "window_handle": 1, "process_id": 2},
+    )
+    fallback = Mock(side_effect=AssertionError("ambiguous control cannot trigger fallback"))
+    monkeypatch.setattr(module.control_grounding, "ground_text", fallback)
+    result = computer.observe(grounding_query="保存")
+    assert result["grounding"]["status"] == "ambiguous"
+    fallback.assert_not_called()
+    assert not gui.calls
+
+
+def test_grounding_visual_observation_rejects_changed_screen(desktop, monkeypatch):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.windows_controls, "inspect_window_controls", lambda: None)
+
+    def ground(*args):
+        gui.image.putpixel((0, 0), (1, 2, 3))
+        return {"status": "candidate", "candidate": {"x": 2, "y": 3}}
+
+    monkeypatch.setattr(module.control_grounding, "ground_text", ground)
+    result = computer.observe(grounding_query="保存")
+    assert not result["success"]
+    assert result["code"] == "stale_observation"
+    assert not gui.calls
+
+
+@pytest.mark.parametrize("query", ["", "a" * 129, "bad\x00"])
+def test_grounding_rejects_invalid_query(desktop, query):
+    computer, gui, _, _ = desktop
+    assert not computer.observe(grounding_query=query)["success"]
+    assert not gui.calls
+
+
+def test_agent_s_text_geometry_preserves_hidpi_and_ambiguity():
+    from app.desktop_automation.control_grounding import text_candidates
+
+    block = {
+        "text": "保存", "confidence": 0.96, "left": 4, "top": 6, "width": 8, "height": 4,
+    }
+    dimensions = {"image_size": (32, 24), "input_size": (16, 12)}
+    assert text_candidates([block], "保存", **dimensions) == [
+        {"valid": True, "x": 4, "y": 4, "confidence": 0.96}
+    ]
+    assert len(text_candidates([block, {**block, "confidence": 0.2}], "保存", **dimensions)) == 2
+    assert text_candidates([{**block, "left": -1}], "保存", **dimensions) == [{"valid": False}]
+    assert text_candidates([{**block, "width": float("nan")}], "保存", **dimensions) == [
+        {"valid": False}
+    ]
+    assert text_candidates([{**block, "text": "保存并退出"}], "保存", **dimensions) == []
