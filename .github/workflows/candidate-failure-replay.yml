@@ -102,7 +102,6 @@ jobs:
           XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
           REQUIRE_RESILIENCE_TOOLS: "1"
           REPLAY_OUTPUT: ${{ runner.temp }}/shard-evidence
-          COVERAGE_FILE: ${{ runner.temp }}/.coverage.replay
         run: |
           control="$GITHUB_WORKSPACE/qa-control/.github/replay-control"
           python "$control/run_group.py" "$control/plan.json" "$REPLAY_GROUP"
