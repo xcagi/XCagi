@@ -59,22 +59,31 @@ def _timezone() -> ZoneInfo:
 
 
 def _next_daily_run(now: datetime, hour: int, minute: int) -> datetime:
-    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate <= now:
-        candidate += timedelta(days=1)
-    return candidate
+    today = _initial_daily_run(now, hour, minute)
+    if today.astimezone(UTC) <= now.astimezone(UTC):
+        return _initial_daily_run(now + timedelta(days=1), hour, minute)
+    return today
 
 
 def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
-    """Recover the latest missed daily slot, not an unbounded offline backlog."""
-    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    """Use the first occurrence of an ambiguous time and shift gaps forward."""
+    local = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+    return local.astimezone(UTC).astimezone(now.tzinfo)
+
+
+def _latest_daily_run(now: datetime, hour: int, minute: int) -> datetime:
+    today = _initial_daily_run(now, hour, minute)
+    if today.astimezone(UTC) > now.astimezone(UTC):
+        return _initial_daily_run(now - timedelta(days=1), hour, minute)
+    return today
 
 
 def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Manual verification must never consume an upcoming automatic slot."""
-    today = _initial_daily_run(now, job.hour, job.minute)
-    latest = today if today <= now else today - timedelta(days=1)
-    return min(job.next_run_at, latest) if job.next_run_at is not None else latest
+    latest = _latest_daily_run(now, job.hour, job.minute)
+    if job.next_run_at is not None and job.next_run_at.astimezone(UTC) < latest.astimezone(UTC):
+        return job.next_run_at
+    return latest
 
 
 def _is_non_retryable_configuration_error(error: str) -> bool:
@@ -253,8 +262,11 @@ def _restore_today_due_slot(job: EmployeeCronJob, now: datetime) -> None:
     """
     if not job.enabled or job.next_run_at is None:
         return
-    today = now.replace(hour=job.hour, minute=job.minute, second=0, microsecond=0)
-    if today <= now < job.next_run_at and job.next_run_at.date() > today.date():
+    today = _initial_daily_run(now, job.hour, job.minute)
+    if (
+        today.astimezone(UTC) <= now.astimezone(UTC) < job.next_run_at.astimezone(UTC)
+        and job.next_run_at.date() > today.date()
+    ):
         job.next_run_at = today
 
 
@@ -371,10 +383,10 @@ def _seconds_until_next_due() -> float:
                 continue
             nxt = _job_next_due(job)
             if nxt is not None:
-                due_times.append(nxt)
+                due_times.append(nxt.astimezone(UTC))
     if not due_times:
         return 60.0
-    now = datetime.now(due_times[0].tzinfo or UTC)
+    now = datetime.now(UTC)
     return max(1.0, min(60.0, (min(due_times) - now).total_seconds()))
 
 
@@ -383,21 +395,13 @@ def _due_job_ids() -> list[str]:
         if not _auto_cron_enabled():
             return []
         _ensure_jobs_locked()
-        now_by_tz: dict[str, datetime] = {}
+        now = datetime.now(UTC)
         due: list[str] = []
         for job in _jobs.values():
             if not job.enabled or job.running:
                 continue
-            tz_name = job.timezone or "UTC"
-            now = now_by_tz.get(tz_name)
-            if now is None:
-                try:
-                    now = datetime.now(ZoneInfo(tz_name))
-                except ZoneInfoNotFoundError:
-                    now = datetime.now(UTC)
-                now_by_tz[tz_name] = now
             nxt = _job_next_due(job)
-            if nxt is not None and nxt <= now:
+            if nxt is not None and nxt.astimezone(UTC) <= now:
                 due.append(job.job_id)
         return due
 

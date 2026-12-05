@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from app.infrastructure.persistence.compat_db.compat_db_base import _EXPORT_MAX_ROWS
 from app.infrastructure.persistence.compat_db.product_queries import (
     _load_products_all_for_export,
     _load_products_list_impl_pg,
@@ -664,21 +665,14 @@ class TestOperationalErrorOuter:
 
 
 class TestLoadProductsAllForExport:
-    def test_delegates_with_export_max_rows(self) -> None:
+    def test_reads_one_extra_row_to_detect_overflow(self) -> None:
         with patch(
             "app.infrastructure.persistence.compat_db.product_queries._load_products_list_impl_pg",
             return_value=([{"id": 1}], 1, None),
         ) as mock_impl:
             result = _load_products_all_for_export("paint", "桶")
         assert result == [{"id": 1}]
-        mock_impl.assert_called_once()
-        # Verify page=1 and per_page=_EXPORT_MAX_ROWS
-        args = mock_impl.call_args[0]
-        assert args[0] == 1
-        # args[1] is per_page which should be _EXPORT_MAX_ROWS (50000)
-        from app.infrastructure.persistence.compat_db.compat_db_base import _EXPORT_MAX_ROWS
-
-        assert args[1] == _EXPORT_MAX_ROWS
+        mock_impl.assert_called_once_with(1, _EXPORT_MAX_ROWS + 1, "paint", "桶")
 
     def test_delegates_with_none_kwargs(self) -> None:
         with patch(
@@ -687,4 +681,4 @@ class TestLoadProductsAllForExport:
         ) as mock_impl:
             with pytest.raises(ValueError, match="error"):
                 _load_products_all_for_export(None, None)
-        mock_impl.assert_called_once_with(1, 50000, None, None)
+        mock_impl.assert_called_once_with(1, _EXPORT_MAX_ROWS + 1, None, None)

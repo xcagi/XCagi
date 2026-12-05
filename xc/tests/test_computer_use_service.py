@@ -116,12 +116,96 @@ def test_replays_only_original_receipt_without_repeating_input(setup):
     service, adapter, params, context, *_ = setup
     assert service.invoke("computer_execute", params, context)["verified"] is True
     reloaded = ComputerUseService(service.root)
+    lookup = reloaded.invoke("computer_result", {"request_id": params["request_id"]}, context)
+    assert lookup["success"] and lookup["verified"]
     replay = reloaded.invoke("computer_execute", params, context)
     assert replay["replayed"] is True and replay["verified"] is True
     assert len(adapter.calls) == 1
     saved = list(service.root.rglob("effect-*.json"))[0].read_text()
     assert "data:image" not in saved and "aria_snapshot" not in saved
     assert replay["observation"]["width"] == 100
+
+
+@pytest.mark.parametrize("damaged", [b"{}", b"{", b"[]", b"\xff", b'{"state":"finished"}'])
+def test_unreadable_effect_cannot_repeat_input_after_restart(setup, monkeypatch, damaged):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    path.write_bytes(damaged)
+    restarted = ComputerUseService(service.root)
+    monkeypatch.setattr(restarted, "_browser", lambda: adapter)
+
+    query = {"request_id": params["request_id"]}
+    for action, body in (
+        ("computer_result", query),
+        ("computer_stop", query),
+        ("computer_execute", params),
+    ):
+        result = restarted.invoke(action, body, context)
+        assert result["outcome"] == "unknown" and result["reconciliation_required"]
+        assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert len(adapter.calls) == 1
+    assert path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    ["", "a" * 63, "a" * 65, "g" * 64, "A" * 64],
+    ids=["empty", "short", "long", "nonhex", "uppercase"],
+)
+def test_malformed_effect_fingerprint_requires_reconciliation(setup, fingerprint):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"]
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    service._write(path, {**service._read(path), "fingerprint": fingerprint})
+    damaged = path.read_bytes()
+    restarted = ComputerUseService(service.root)
+
+    query = {"request_id": params["request_id"]}
+    for action, body in (
+        ("computer_result", query),
+        ("computer_stop", query),
+        ("computer_execute", params),
+    ):
+        result = restarted.invoke(action, body, context)
+        assert result["error_code"] == "computer_outcome_unknown"
+        assert result["reconciliation_required"]
+        assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert path.read_bytes() == damaged and len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "unfinished", "missing_success", "other_request", "missing_request",
+        "other_run", "missing_verified", "unverified",
+    ],
+)
+def test_readback_requires_a_matching_terminal_result(setup, damage):
+    service, adapter, params, context, *_ = setup
+    assert service.invoke("computer_execute", params, context)["verified"] is True
+    path = service._path(service._owner(context), "effect", params["request_id"])
+    record = service._read(path)
+    if damage == "unfinished":
+        record["state"] = "running"
+    elif damage == "missing_success":
+        del record["result"]["success"]
+    elif damage == "missing_request":
+        del record["result"]["request_id"]
+    elif damage == "other_request":
+        record["result"]["request_id"] = "other-request"
+    elif damage == "other_run":
+        record["result"]["run_id"] = "other-run"
+    elif damage == "missing_verified":
+        del record["result"]["verified"]
+    else:
+        record["result"]["verified"] = False
+    service._write(path, record)
+    query = {"request_id": params["request_id"]}
+    for action, body in (("computer_result", query), ("computer_execute", params)):
+        result = service.invoke(action, body, context)
+        assert result["reconciliation_required"] and not result["success"]
+    assert len(adapter.calls) == 1
 
 
 def test_same_request_with_changed_plan_is_never_executed(setup):

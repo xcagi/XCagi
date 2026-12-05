@@ -278,8 +278,7 @@ def _slot_admitted(row: dict[str, Any], scheduled_for: datetime | None) -> bool:
 def _latest_due_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Coalesce downtime to the latest elapsed daily slot, not tomorrow's slot."""
     local = now.astimezone(ZoneInfo(job.timezone or "UTC"))
-    due = local.replace(hour=job.hour, minute=job.minute, second=0, microsecond=0)
-    return due if due <= local else due - timedelta(days=1)
+    return _facade()._latest_daily_run(local, job.hour, job.minute)
 
 
 def _covers_slot(receipt: dict[str, Any] | None, slot: datetime) -> bool:
@@ -396,7 +395,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies):
             if discovery_failed or unaccounted:
                 current.next_run_at = slot
                 current.retry_count = min(current.retry_count + 1, 6)
-                current.next_retry_at = now + timedelta(
+                current.next_retry_at = now.astimezone(UTC) + timedelta(
                     seconds=min(300, 15 * 2 ** (current.retry_count - 1))
                 )
                 current.last_error = "定时轮次尚未全部入账；将重新核对原任务"

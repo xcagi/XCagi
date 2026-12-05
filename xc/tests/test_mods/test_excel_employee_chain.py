@@ -281,3 +281,18 @@ def test_excel_generator_retains_request_text_from_json_or_runtime(
         workbook.close()
     assert result["row_count"] == 1
     assert source.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize("fmt,ext", [("csv", "csv"), ("excel", "xlsx")])
+def test_table_writer_rejects_malformed_text_before_replacing_output(tmp_path, fmt, ext):
+    module = _load_module(
+        f"{fmt}_malformed_table",
+        FHD_ROOT
+        / f"mods/_employees/{fmt}-generate-employee/backend/vendor/{fmt}_generate/convert.py",
+    )
+    source, target = tmp_path / "report.txt", tmp_path / f"output.{ext}"
+    source.write_text('客户,备注\n甲,"未闭合', encoding="utf-8")
+    target.write_bytes(b"previous delivery")
+    with pytest.raises(ValueError, match="表格文本格式错误"):
+        asyncio.run(module.convert_file(source, target, payload={}, ctx={}, rule_spec={}))
+    assert target.read_bytes() == b"previous delivery"

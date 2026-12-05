@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,6 +16,7 @@ from app.application.agent_orchestrator.run_knowledge import RunKnowledge
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
 from app.application.agent_orchestrator.trace_payloads import agent_node_output
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_result_verification_engine import _passed, _receipt
 from tests.test_services.test_conversation_service_push import storage as storage
 
@@ -44,8 +45,11 @@ def remember(monkeypatch):
         "app.application.agent_runtime.pipeline.agent_runtime_hooks_enabled", lambda: True
     )
     monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.remember_run_outcome",
-        lambda **kw: calls.append(kw) or True,
+        "app.application.agent_runtime.pipeline.record_run_outcome",
+        lambda **kw: (
+            calls.append(kw)
+            or {"remembered": False, "memory_status": "pending", "memory_id": "candidate"}
+        ),
     )
     return calls
 
@@ -59,7 +63,9 @@ def test_verified_feedback_keeps_original_identity_and_deduplicates(monkeypatch,
     planning = RunKnowledge(repository)
     planning.remember_run_outcome_for(run)
     planning.remember_run_outcome_for(run)
-    assert len(remember) == 1
+    assert len(remember) == 2
+    assert remember[0] == remember[1]
+    assert sum(event.event_type == "runtime.memory_writeback" for event in run.events) == 1
     assert remember[0]["success"] is True
     metadata = remember[0]["metadata"]
     assert metadata["run_id"] == run.run_id
@@ -69,7 +75,8 @@ def test_verified_feedback_keeps_original_identity_and_deduplicates(monkeypatch,
     assert metadata["tenant_id"] == "7"
     assert metadata["verification_status"] == "verified"
     assert len(metadata["evidence_sha256"]) == 64
-    assert run.metadata["memory_feedback"]["remembered"] is True
+    assert run.metadata["memory_feedback"]["remembered"] is False
+    assert run.metadata["memory_feedback"]["memory_id"] == "candidate"
 
 
 @pytest.mark.parametrize(
@@ -86,7 +93,7 @@ def test_disabled_memory_writeback_is_observable_and_respects_capture(
 ):
     calls = []
     monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.remember_run_outcome",
+        "app.application.agent_runtime.pipeline.record_run_outcome",
         lambda **kwargs: calls.append(kwargs) or True,
     )
     if hooks is None:
@@ -210,6 +217,24 @@ def test_failed_run_memory_uses_the_failure_not_an_earlier_success(monkeypatch, 
     assert remember[0]["metadata"]["status"] == "failed"
 
 
+def test_failed_feedback_uses_only_the_committed_task_and_evidence(monkeypatch, remember):
+    run = verified_run(monkeypatch)
+    run.status, run.error = "failed", "Export failed"
+    repo = InMemoryAgentRunRepository()
+    repo.save(run)
+    knowledge = RunKnowledge(repo)
+    knowledge.remember_run_outcome_for(run)
+    run.message, run.error = "unstored task", "unstored failure"
+    run.tool_calls[0].metadata["verification"].update(
+        status="inconclusive", evidence_sha256="uncommitted"
+    )
+    knowledge.remember_run_outcome_for(run)
+    assert len(remember) == 2
+    assert remember[0] == remember[1]
+    assert remember[1]["summary"] == "Export failed"
+    assert remember[1]["task"] == "Create A"
+
+
 def test_receipt_projection_preserves_identity_and_negative_verification(monkeypatch):
     run = verified_run(monkeypatch)
     run.metadata["verification"] = {"status": "inconclusive", "accepted": False}
@@ -247,19 +272,49 @@ def test_verification_binds_original_credential_and_rechecks_revocation(monkeypa
     assert result["code"] == "verification_binding_invalid"
 
 
-def test_feedback_retry_keeps_one_original_conversation_receipt(monkeypatch, storage):
-    from app.application.agent_runtime.pipeline import remember_run_outcome
+def test_foreign_transcript_cannot_supply_memory(monkeypatch, storage, trusted_actor):
+    from app.application.agent_runtime.pipeline import record_run_outcome
+
+    history, _factory, _push = storage
+    actor = trusted_actor(user_id=43)
+    history.save_message("foreign-chat", "42", "user", "private")
+    authority = MagicMock()
+    monkeypatch.setattr(
+        "app.domain.shared_services.user_memory_service.get_user_memory_service", lambda: authority
+    )
+    receipt = record_run_outcome(
+        user_id="43",
+        context={**actor.context, "conversation_id": "foreign-chat"},
+        task="task",
+        summary="outcome",
+        session_id="foreign-chat",
+        success=True,
+        metadata={"feedback_id": "receipt", "run_id": "run"},
+    )
+    assert receipt["conversation_status"] == "denied"
+    assert receipt["reason"] == "conversation_binding_denied"
+    assert receipt["remembered"] is False
+    authority.propose_memory_candidate.assert_not_called()
+
+
+def test_feedback_retry_keeps_one_original_conversation_receipt(
+    monkeypatch, storage, trusted_actor
+):
+    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.application.agent_runtime.pipeline import record_run_outcome
+    from app.application.agent_task_context import scoped_personal_memory_id
     from app.db.models import AIConversation, AIConversationSession
 
     _, factory, push = storage
-    vector_writes = []
+    actor = trusted_actor(user_id=42)
+    context = {**actor.context, "conversation_id": "original-conversation"}
+    authority = MagicMock()
+    authority.propose_memory_candidate.return_value = {
+        "success": True,
+        "candidate": {"status": "pending", "memory_id": "candidate"},
+    }
     monkeypatch.setattr(
-        "app.application.user_memory_vector_app_service.get_user_memory_vector_ingest_app_service",
-        lambda: SimpleNamespace(
-            ingest_chunks=lambda owner, chunks: (
-                vector_writes.append((owner, chunks)) or {"success": True}
-            )
-        ),
+        "app.domain.shared_services.user_memory_service.get_user_memory_service", lambda: authority
     )
     metadata = {
         "feedback_id": "original-evidence-digest",
@@ -269,13 +324,17 @@ def test_feedback_retry_keeps_one_original_conversation_receipt(monkeypatch, sto
         "verification_status": "verified",
     }
     for _ in range(2):
-        assert remember_run_outcome(
+        receipt = record_run_outcome(
             user_id="42",
+            context=context,
+            success=True,
             task="Create A",
             summary="Created A",
             session_id="original-conversation",
             metadata=metadata,
         )
+        assert receipt["memory_status"] == "pending"
+        assert receipt["conversation_status"] == "written"
     with factory() as db:
         rows = db.query(AIConversation).order_by(AIConversation.id).all()
         assert [(row.role, row.content) for row in rows] == [
@@ -287,9 +346,13 @@ def test_feedback_retry_keeps_one_original_conversation_receipt(monkeypatch, sto
             json.loads(row.conversation_metadata)["task_id"] == "original-task" for row in rows
         )
     push.assert_called_once()
-    assert len(vector_writes) == 2
-    assert vector_writes[0][0] == vector_writes[1][0] == "42"
-    assert vector_writes[0][1][0].chunk_id == vector_writes[1][1][0].chunk_id
+    first, second = authority.propose_memory_candidate.call_args_list
+    assert first == second
+    assert first.args[:3] == (
+        scoped_personal_memory_id(context),
+        "episodic",
+        "agent_run:" + canonical_hash("original-evidence-digest"),
+    )
 
 
 def _classified_runtime(*, business=False):

@@ -30,16 +30,19 @@ def decode_delimited(raw: bytes) -> tuple[str, str]:
     raise ValueError("CSV/TSV encoding is unsupported; refusing lossy decoding")
 
 
-def delimited_reader(raw: bytes, *, suffix: str = ".csv") -> tuple[TextIO, DelimitedReader, dict]:
+def delimited_reader(
+    raw: bytes, *, suffix: str = ".csv", delimiter: str | None = None
+) -> tuple[TextIO, DelimitedReader, dict]:
     text, encoding = decode_delimited(raw)
-    try:
-        delimiter = (
-            "\t"
-            if suffix == ".tsv"
-            else csv.Sniffer().sniff(text[:8192], delimiters=",;\t|").delimiter
-        )
-    except csv.Error:
-        delimiter = ","
+    if delimiter is None:
+        try:
+            delimiter = (
+                "\t"
+                if suffix == ".tsv"
+                else csv.Sniffer().sniff(text[:8192], delimiters=",;\t|").delimiter
+            )
+        except csv.Error:
+            delimiter = ","
     handle = StringIO(text, newline="")
     # No splitlines, whitespace trimming or DictReader: all three lose native facts.
     reader = csv.reader(handle, delimiter=delimiter, strict=True)

@@ -83,24 +83,22 @@ class TestHooksGatePipelineContracts:
         result = recall_knowledge_context(query="q", dataset_id="")
         assert result["status"] == "skipped"
 
-    def test_remember_primitive_does_not_self_gate(self, monkeypatch):
-        monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
+    def test_legacy_unscoped_call_cannot_write(self):
         with (
+            patch("app.domain.shared_services.conversation_service.ConversationService") as history,
             patch(
-                "app.domain.shared_services.conversation_service.ConversationService",
-                lambda: MagicMock(),
-            ),
-            patch(
-                "app.application.user_memory_vector_app_service."
-                "get_user_memory_vector_ingest_app_service",
-                lambda: MagicMock(
-                    **{"ingest_chunks.return_value": {"success": True, "written": 1}}
-                ),
-            ),
+                "app.domain.shared_services.user_memory_service.get_user_memory_service"
+            ) as memory,
         ):
-            assert (
-                remember_run_outcome(user_id="u1", task="t", summary="s", session_id="s1") is True
+            assert not remember_run_outcome(
+                user_id="9",
+                task="t",
+                summary="s",
+                session_id="s1",
+                metadata={"run_id": "original", "feedback_id": "verified"},
             )
+        history.assert_not_called()
+        memory.assert_not_called()
 
 
 class TestCompletionUsage:
@@ -198,58 +196,160 @@ class TestRecallKnowledgeContext:
 
 
 class TestRememberRunOutcome:
-    def test_writes_short_term_and_long_term(self, monkeypatch):
-        saved = []
-        ingested = []
+    @pytest.mark.parametrize(
+        "history_fails,candidate_fails,expected_history,expected_memory",
+        [
+            (False, False, "written", "pending"),
+            (False, True, "written", "unavailable"),
+            (True, False, "unavailable", "unavailable"),
+            (True, True, "unavailable", "unavailable"),
+        ],
+    )
+    def test_independent_write_receipts(
+        self,
+        monkeypatch,
+        trusted_actor,
+        history_fails,
+        candidate_fails,
+        expected_history,
+        expected_memory,
+    ):
+        from app.application.agent_runtime.pipeline import record_run_outcome
+        from app.application.agent_task_context import scoped_personal_memory_id
 
-        svc = MagicMock()
-        svc.save_message.side_effect = lambda *a, **k: saved.append(a)
+        actor = trusted_actor()
+        context = {**actor.context, "conversation_id": "history"}
+        history, authority = MagicMock(), MagicMock()
+        if history_fails:
+            history.save_turn.side_effect = ConnectionError("history unavailable")
+        if candidate_fails:
+            authority.propose_memory_candidate.side_effect = ConnectionError(
+                "authority unavailable"
+            )
+        else:
+            authority.propose_memory_candidate.return_value = {
+                "success": True,
+                "candidate": {"status": "pending", "memory_id": "candidate-1"},
+            }
         monkeypatch.setattr(
-            "app.domain.shared_services.conversation_service.ConversationService", lambda: svc
-        )
-
-        from app.application.user_memory_vector_app_service import UserMemoryVectorChunk
-
-        ingest = MagicMock()
-        ingest.ingest_chunks.side_effect = lambda user_id, chunks: (
-            ingested.append((user_id, chunks)) or {"success": True, "written": len(chunks)}
+            "app.domain.shared_services.conversation_service.ConversationService", lambda: history
         )
         monkeypatch.setattr(
-            "app.application.user_memory_vector_app_service."
-            "get_user_memory_vector_ingest_app_service",
-            lambda: ingest,
+            "app.domain.shared_services.user_memory_service.get_user_memory_service",
+            lambda: authority,
         )
+        with patch(
+            "app.application.user_memory_vector_app_service.get_user_memory_vector_ingest_app_service"
+        ) as raw_vectors:
+            receipt = record_run_outcome(
+                user_id=str(actor.user_id),
+                context=context,
+                task="private task",
+                summary="private result",
+                success=True,
+                session_id="history",
+                metadata={"run_id": "original", "feedback_id": "receipt"},
+                tool_calls=(
+                    ("customers", "query"),
+                    ("private-unregistered-tool", "private-result"),
+                ),
+            )
+        raw_vectors.assert_not_called()
+        assert receipt["conversation_status"] == expected_history
+        assert receipt["memory_status"] == expected_memory
+        assert receipt["remembered"] is False
+        assert history.save_turn.call_args.kwargs["user_id"] == str(actor.user_id)
+        if history_fails:
+            assert receipt["reason"] == "conversation_write_unconfirmed"
+            authority.propose_memory_candidate.assert_not_called()
+            return
+        authority.propose_memory_candidate.assert_called_once()
+        proposal = authority.propose_memory_candidate.call_args
+        assert proposal.args[0] == scoped_personal_memory_id(context)
+        assert proposal.args[3]["actions"] == ["customers.query"]
+        assert "private" not in repr(proposal)
+        assert proposal.kwargs["source"] == "workflow_observation"
 
-        ok = remember_run_outcome(
-            user_id="u1",
-            task="查产品库存",
-            summary="查询完成，共 3 条",
-            success=True,
-            session_id="s1",
-            metadata={"run_id": "run-1"},
-        )
-        assert ok is True
-        assert len(saved) == 2  # user task + assistant summary
-        assert ingested and ingested[0][0] == "u1"
-        chunk: UserMemoryVectorChunk = ingested[0][1][0]
-        assert chunk.content.startswith("[agent_run]")
-        assert chunk.metadata["source"] == "agent_runtime"
+    @pytest.mark.parametrize(
+        "review,expected",
+        [("reject", "rejected"), ("delete", "withdrawn"), ("correct", "withdrawn")],
+    )
+    def test_terminal_replay_respects_owner_review(
+        self, monkeypatch, trusted_actor, tmp_path, review, expected
+    ):
+        from app.application.agent_runtime.pipeline import record_run_outcome
+        from app.application.agent_task_context import scoped_personal_memory_id
+        from tests.test_application.test_terminal_memory_recall import _open_memory_stores
+
+        monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "memory.json"))
+        monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+        service = _open_memory_stores(monkeypatch, tmp_path)
+        actor = trusted_actor()
+        owner = scoped_personal_memory_id(actor.context)
+        options = {
+            "user_id": str(actor.user_id),
+            "task": "private task",
+            "summary": "private summary",
+            "success": True,
+            "session_id": "",
+            "context": actor.context,
+            "metadata": {"run_id": "r", "feedback_id": "a" * 64, "evidence_sha256": "b" * 64},
+        }
+        initial = record_run_outcome(**options, tool_calls=(("customers", "query"),))
+        memory_id = initial["memory_id"]
+        (candidate,) = service.list_memories(owner)
+        assert candidate["evidence"][0]["evidence_sha256"] == options["metadata"]["evidence_sha256"]
+        if review == "reject":
+            result = service.reject_memory_candidate(owner, memory_id)
+        elif review == "delete":
+            result = service.delete_memory(owner, memory_id)
+        else:
+            result = service.confirm_memory_candidate(
+                owner,
+                memory_id,
+                correction={"key": "reviewed-event", "value": {"statement": "corrected"}},
+            )
+        assert result["success"]
+        # A stale worker or a changed tool catalogue cannot restore the old proposal.
+        replay = record_run_outcome(**options, tool_calls=())
+        assert replay["memory_status"] == expected
+        assert replay["remembered"] is False
+        assert [row["memory_id"] for row in service.list_memories(owner)] == [memory_id]
+
+    @pytest.mark.parametrize("opt_out", ["context", "environment"])
+    def test_direct_write_and_compatibility_api_respect_capture(
+        self, monkeypatch, trusted_actor, opt_out
+    ):
+        from app.application.agent_runtime.pipeline import record_run_outcome
+
+        actor = trusted_actor()
+        context = {**actor.context, "conversation_id": "history"}
+        if opt_out == "context":
+            context["memory_capture_enabled"] = False
+        else:
+            monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "off")
+        args = {
+            "user_id": str(actor.user_id),
+            "context": context,
+            "task": "t",
+            "summary": "s",
+            "success": True,
+            "session_id": "history",
+            "metadata": {"run_id": "r", "feedback_id": "f"},
+        }
+        with (
+            patch("app.domain.shared_services.conversation_service.ConversationService") as history,
+            patch(
+                "app.domain.shared_services.user_memory_service.get_user_memory_service"
+            ) as memory,
+        ):
+            assert record_run_outcome(**args)["reason"] == "memory_capture_disabled"
+            assert remember_run_outcome(**args) is False
+        memory.assert_not_called()
+        history.assert_not_called()
 
     def test_empty_payload_returns_false(self):
         assert remember_run_outcome(user_id="u1", task="", summary="") is False
-
-    def test_backend_failure_degrades_false(self, monkeypatch):
-        svc = MagicMock()
-        svc.save_message.side_effect = ConnectionError("db down")
-        monkeypatch.setattr(
-            "app.domain.shared_services.conversation_service.ConversationService", lambda: svc
-        )
-        monkeypatch.setattr(
-            "app.application.user_memory_vector_app_service."
-            "get_user_memory_vector_ingest_app_service",
-            MagicMock(side_effect=ConnectionError("vector down")),
-        )
-        assert remember_run_outcome(user_id="u1", task="t", summary="s", session_id="s1") is False
 
 
 class TestOrchestratorMainLinkWiring:
@@ -273,8 +373,8 @@ class TestOrchestratorMainLinkWiring:
                 return_value=True,
             ),
             patch(
-                "app.application.agent_runtime.pipeline.remember_run_outcome",
-                return_value=True,
+                "app.application.agent_runtime.pipeline.record_run_outcome",
+                return_value={"remembered": False, "memory_status": "pending"},
             ) as mock_remember,
         ):
             orch._remember_run_outcome_for(run)
@@ -301,7 +401,7 @@ class TestOrchestratorMainLinkWiring:
         if caller_fills_root:
             run.metadata["task_context"]["root_run_id"] = "uncommitted-root"
         with patch(
-            "app.application.agent_runtime.pipeline.remember_run_outcome", return_value=True
+            "app.application.agent_runtime.pipeline.record_run_outcome", return_value=True
         ) as mock_remember:
             orch._remember_run_outcome_for(run)
         mock_remember.assert_not_called()
@@ -331,7 +431,7 @@ class TestOrchestratorMainLinkWiring:
         before = orch._repo.get(run.run_id).to_dict()
         run.metadata["task_context"][field] = "uncommitted-identity"
         with patch(
-            "app.application.agent_runtime.pipeline.remember_run_outcome", return_value=True
+            "app.application.agent_runtime.pipeline.record_run_outcome", return_value=True
         ) as mock_remember:
             orch._remember_run_outcome_for(run)
         mock_remember.assert_not_called()
@@ -349,7 +449,7 @@ class TestOrchestratorMainLinkWiring:
 
         run = AgentRun(user_id="u1", message="查库存")
         run.status = "completed"
-        with patch("app.application.agent_runtime.pipeline.remember_run_outcome") as mock_remember:
+        with patch("app.application.agent_runtime.pipeline.record_run_outcome") as mock_remember:
             orch._remember_run_outcome_for(run)
         mock_remember.assert_not_called()
 
@@ -363,7 +463,7 @@ class TestOrchestratorMainLinkWiring:
         run.status = "completed"
         run.final_output = {"node_outputs": {"n1": {"message": "库存充足"}}}
         with patch(
-            "app.application.agent_runtime.pipeline.remember_run_outcome",
+            "app.application.agent_runtime.pipeline.record_run_outcome",
             return_value=False,
         ):
             orch._remember_run_outcome_for(run)
@@ -398,8 +498,8 @@ class TestOrchestratorMainLinkWiring:
                 return_value={"success": True, "data": [{"model_number": "XG-5003"}]},
             ),
             patch(
-                "app.application.agent_runtime.pipeline.remember_run_outcome",
-                return_value=True,
+                "app.application.agent_runtime.pipeline.record_run_outcome",
+                return_value={"remembered": False, "memory_status": "pending"},
             ) as mock_remember,
         ):
             run = orch.start_run_from_plan(

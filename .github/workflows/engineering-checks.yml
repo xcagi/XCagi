@@ -164,8 +164,12 @@ jobs:
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
           uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
+          uv run --no-sync pytest -q \
+            tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
+            tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
+            tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
             tests/application/test_employee_result_verifier.py \
             tests/application/test_employee_runtime_metrics.py \
             tests/test_infrastructure/test_excel_query_pipeline.py
@@ -180,6 +184,7 @@ jobs:
           prefix = "test_pending_debit_refund_reconciliation_preserves_original_key"
           names = {case.attrib["name"] for case in suite.findall("testcase")}
           for backend in ("sqlite", "postgres"):
+              assert f"test_handoff_recovery_fences_a_parent_cancelled_after_its_read[{backend}]" in names
               for uncertain_effect in (False, True):
                   assert f"{prefix}[{backend}-{uncertain_effect}]" in names
           PY
@@ -260,10 +265,19 @@ jobs:
           name: workbook-recalculation-${{ github.sha }}
           path: ${{ runner.temp }}/workbook-recalculation.xml
           if-no-files-found: error
+      - name: Verify delivered office files against their source rows
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_erp_agent_document_tools.py::test_table_employee_delivers_quoted_cells_intact
+          tests/test_mods/test_excel_employee_chain.py::test_table_writer_rejects_malformed_text_before_replacing_output
+          tests/test_routes/test_product_compat_boundaries.py::test_word_export_delivers_all_matching_rows_or_rejects
       - name: Verify proactive delivery and scheduler reliability
         run: >-
           uv run --no-sync pytest -q
           tests/test_application/test_scheduler_cov.py
+          tests/application/test_employee_runtime_scheduler.py::test_fall_back_restart_reuses_daily_sql_run
+          tests/application/test_employee_runtime_scheduler.py::test_daily_schedule_recovers_across_spring_gap
+          tests/application/test_employee_runtime_scheduler.py::test_fall_back_admission_recheck_uses_elapsed_seconds
           tests/test_services/test_replenishment_service.py
           tests/test_application/test_proactive_service.py
           tests/test_application/test_skill_registry.py
@@ -271,6 +285,7 @@ jobs:
           tests/test_application/test_task_complexity_runtime.py
           tests/test_application/test_employee_handoff_durability.py::test_reconnect_reads_original_handoff_after_target_goes_offline
           tests/test_application/test_employee_handoff_durability.py::test_unavailable_handoff_target_cannot_start_a_child
+          tests/test_application/test_employee_handoff_durability.py::test_startup_recovers_original_read_under_registered_bridge
           --junitxml="$RUNNER_TEMP/proactive-runtime-regression.xml"
       - name: Preserve proactive runtime regression receipt
         if: always()
@@ -358,7 +373,11 @@ jobs:
           tests/test_application/test_loop_observation.py
           tests/test_application/test_terminal_metric_persistence.py
           tests/test_application/test_xiaox_goal_source_evidence.py
-          tests/test_application/test_verified_result_feedback.py::test_disabled_memory_writeback_is_observable_and_respects_capture
+          tests/test_application/test_verified_result_feedback.py
+          tests/test_application/test_agent_runtime_pipeline.py
+          tests/test_application/test_terminal_memory_recall.py
+          tests/test_application/test_terminal_memory_recovery.py
+          tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once
           tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
           tests/test_application/test_agent_run_diagnostics.py
           tests/test_application/test_agent_diagnostic_evidence.py
