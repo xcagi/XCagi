@@ -16,6 +16,8 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 @pytest.fixture
 def reader_runtime(tmp_path, monkeypatch, trusted_actor):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.elt.service_uploads import register_chat_upload
     from app.application.employee_runtime import executor
     from app.application.tools import workflow_spreadsheet_scope as scope
@@ -28,7 +30,16 @@ def reader_runtime(tmp_path, monkeypatch, trusted_actor):
     (tmp_path / "installed-mods").mkdir()
     monkeypatch.setenv("XCAGI_MODS_ROOT", str(tmp_path / "installed-mods"))
     owner = trusted_actor(user_id=17, role="admin")
-    context = {**owner.context, "run_id": "reader-json-handoff"}
+    parent = AgentRun(user_id=str(owner.user_id), message="读取 CSV", status="running")
+    parent.metadata["runtime_context"] = dict(owner.context)
+    SQLAlchemyAgentRunRepository(session_factory=owner.factory).save(parent)
+    # Step-scoped readers resolve the durable parent and revalidate the original actor.
+    repository = SQLAlchemyAgentRunRepository(session_factory=owner.factory)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: repository,
+    )
+    context = {**owner.context, "run_id": parent.run_id}
     content = b"A,B\nretained,0\n"
     uploaded = register_chat_upload(
         user=SimpleNamespace(id=owner.user_id, tenant_id=owner.tenant_id),
