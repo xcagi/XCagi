@@ -159,6 +159,7 @@ jobs:
           tests/test_scripts/test_autonomy_operating_gate.py
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingInstallLocalDataConversion
           tests/test_routes/test_xcmax_admin_branch_cov.py::TestOpsStaffingCloseGap
+          tests/test_routes/test_xcmax_admin_ext2.py::TestRemoteDutyHealth
       - name: Verify product employee archives
         env:
           PYTHONPATH: packages/xcagi_common
