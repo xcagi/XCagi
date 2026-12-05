@@ -131,6 +131,7 @@ class AgentTaskDispatcher:
         )
         self._instance_id = f"task-dispatcher-{uuid.uuid4().hex}"
         self._active: dict[str, _ActiveWorker] = {}
+        self._retired: dict[tuple[str, str, int], _ActiveWorker] = {}
         self._active_lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -175,7 +176,7 @@ class AgentTaskDispatcher:
         if coordinator is not None:
             coordinator.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._active_lock:
-            workers = [item.thread for item in self._active.values()]
+            workers = [item.thread for item in (*self._active.values(), *self._retired.values())]
             workers.extend(
                 item.thread for item in self._outcome_workers.values() if item.thread is not None
             )
@@ -198,8 +199,9 @@ class AgentTaskDispatcher:
                     "run_id": item.execution.run_id,
                     "task_id": item.execution.task_id,
                     "owner_id": item.owner_id,
+                    "execution_count": item.execution.execution_count,
                 }
-                for item in self._active.values()
+                for item in (*self._active.values(), *self._retired.values())
             ]
             recovery = {
                 name: {
@@ -269,6 +271,12 @@ class AgentTaskDispatcher:
                 daemon=True,
             )
             with self._active_lock:
+                previous = self._active.get(execution.run_id)
+                if previous is not None and previous.thread.is_alive():
+                    # A reclaimed lease does not terminate the previous Python thread.
+                    # Keep counting and joining it, but never renew its replaced claim.
+                    key = (execution.run_id, previous.owner_id, previous.execution.execution_count)
+                    self._retired[key] = previous
                 self._active[execution.run_id] = _ActiveWorker(
                     execution=execution,
                     owner_id=owner_id,
@@ -693,11 +701,14 @@ class AgentTaskDispatcher:
 
     def _active_count(self) -> int:
         with self._active_lock:
-            return len(self._active)
+            return len(self._active) + len(self._retired)
 
     def _prune_and_heartbeat(self) -> None:
         now = time.monotonic()
         with self._active_lock:
+            for key, worker in list(self._retired.items()):
+                if not worker.thread.is_alive():
+                    self._retired.pop(key, None)
             active = list(self._active.items())
         for run_id, item in active:
             if not item.thread.is_alive():
@@ -867,6 +878,7 @@ class AgentTaskDispatcher:
 
                     recover_terminal_outcome(execution.run_id, repository=self._run_repo)
             with self._active_lock:
+                self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
                 current = self._active.get(execution.run_id)
                 if current is not None and (
                     current.owner_id,
