@@ -49,18 +49,11 @@ class IntakeHandlers:
             "use_llm": body.use_llm,
         }
         result = await self.employee(payload)
-        mark_demand_intake_sent = self.services.mark_demand_intake_sent
-        normalize_demand_intake_result = self.services.normalize_demand_intake_result
-        result, employee_ok = normalize_demand_intake_result(
+        result, _ = self.services.normalize_demand_intake_result(
             result,
             signed_url=signed_url,
             fallback_url=body.form_url or "https://xiu-ci.com/contact.html",
         )
-        if body.market_user_id and employee_ok:
-            try:
-                mark_demand_intake_sent(int(body.market_user_id))
-            except self.environment.boundary_errors():
-                self.environment.logger().exception("pipeline update after demand intake failed")
         return result
 
     async def user_cs_demand_form_sync(self, body: DemandFormSyncBody, request: Request) -> Payload:
