@@ -1,3 +1,4 @@
+# Modified by XCagi after the Retort 0.4.0 import.
 from __future__ import annotations
 
 import json
@@ -56,7 +57,7 @@ def build_review_calibration_policy(
     weights = (
         dict(BASE_CONTEXT_WEIGHTS)
         if enabled
-        else {context: 0 for context in BASE_CONTEXT_WEIGHTS}
+        else dict.fromkeys(BASE_CONTEXT_WEIGHTS, 0)
     )
     if enabled and int(rollback_summary.get("rollback_verified_count") or 0) >= 3:
         weights["ci_config"] += 15

@@ -1,3 +1,4 @@
+# Modified by XCagi after the Retort 0.4.0 import.
 from __future__ import annotations
 
 import json
@@ -57,7 +58,7 @@ def test_refactor_execution_blocks_missing_component_boundary(tmp_path: Path) ->
 
     assert result["status"] == "blocked"
     assert any(
-        "workflow_ci:missing_module:retort_engine/absorption_workflow.py" == item
+        item == "workflow_ci:missing_module:retort_engine/absorption_workflow.py"
         for item in result["missing"]
     )
 
