@@ -218,12 +218,19 @@ def settled_import_status(run: AgentRun, session: Session | None = None) -> str 
             nullcontext(session) if session is not None else get_db() as db,
         ):
             row = original_import_approval(db, run)
-            if row is None or row.status != "approved" or str(row.tenant_id) != tenant_id_of_run(run):
+            if (
+                row is None
+                or row.status != "approved"
+                or str(row.tenant_id) != tenant_id_of_run(run)
+            ):
                 return None
             snapshot = _validated_snapshot(row)
-            if not snapshot:
+            if (
+                not snapshot
+                or snapshot["runtime_context"].get("cross_module_checkpoint") != checkpoint
+            ):
                 return None
-            chain._approved_products(snapshot, run, checkpoint, request_no)
+            products = chain._approved_products(snapshot, run, checkpoint, request_no)
             approval = json.loads(row.business_data)
             claim = approval.get("agent_execution_claim")
             if (
@@ -245,14 +252,36 @@ def settled_import_status(run: AgentRun, session: Session | None = None) -> str 
     if not isinstance(body, dict):
         return None
     workflow, data = body.get("workflow"), body.get("data")
+    result = (run.final_output or {}).get("business_result")
+    if not isinstance(workflow, dict) or not isinstance(data, dict) or not isinstance(result, dict):
+        return None
     phase = stored.get("execution_status")
+    sha = checkpoint.get("result_sha256")
+    binding = {
+        "idempotency_key": checkpoint["idempotency_key"],
+        "request_digest": checkpoint["approval_fingerprint"],
+        "business_result_ref": _business_result_ref(checkpoint),
+    }
     if (
         phase not in ("completed", "partial")
         or body.get("execution_status") != phase
-        or not isinstance(workflow, dict)
-        or not isinstance(data, dict)
-        or stored.get("request_digest") != checkpoint.get("approval_fingerprint")
-        or stored.get("business_result_ref") != _business_result_ref(checkpoint)
+        or stored.get("http_status") != 200
+        or data.get("status") != run.status
+        or workflow.get("verification_status") != phase
+        or result.get("status") != phase
+        or result.get("success") is not (phase == "completed")
+        or result.get("loaded_from_storage") is not True
+        or not sha
+        or workflow.get("result_sha256") != sha
+        or result.get("sha256") != sha
+        or workflow.get("stored_count") != len(products)
+        or data.get("stored_count") != len(products)
+        or any(
+            row.get(field) is not True
+            for row in (workflow, result)
+            for field in ("employee_success", "source_unchanged")
+        )
+        or any(stored.get(k) != value or body.get(k) != value for k, value in binding.items())
         or body.get("success") is not True
         or workflow.get("success") is not True
         or workflow.get("workflow_executed") is not True

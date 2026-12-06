@@ -375,6 +375,36 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
         changed = deepcopy(original)
         changed.metadata["approval_request_id"] = "different"
         assert settled_import_status(changed) is None
+
+        # Historical inconsistent receipts in this private, rolled-back transaction.
+        from app.application.agent_orchestrator.cross_module_chain import _RESPONSE_MODULE
+        from app.domain.task_lifecycle.control import SessionBook
+
+        checkpoint = original.metadata["runtime_context"]["cross_module_checkpoint"]
+        key = (_RESPONSE_MODULE, checkpoint["tenant_id"], checkpoint["idempotency_key"])
+        other_phase = "completed" if partial else "partial"
+        with env["factory"]() as db:
+            book = SessionBook(db)
+            prior = book.get(*key)
+            for field, value in (
+                ("verification_status", other_phase),
+                ("source_unchanged", False),
+                ("employee_success", False),
+                ("result_sha256", "mismatched"),
+                ("stored_count", 0),
+            ):
+                inconsistent = deepcopy(prior)
+                inconsistent["body"]["workflow"][field] = value
+                book.put(*key, inconsistent)
+                assert settled_import_status(original, db) is None, field
+            inconsistent = deepcopy(prior)
+            changed = deepcopy(original)
+            changed.final_output["business_result"]["status"] = other_phase
+            inconsistent["body"]["data"]["final_output"] = changed.final_output
+            book.put(*key, inconsistent)
+            assert settled_import_status(changed, db) is None
+            db.rollback()
+        assert settled_import_status(original) == phase
     finally:
         env["engine"].dispose()
 
