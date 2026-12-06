@@ -1,0 +1,100 @@
+name: Verify hard-death recovery on customer files with the exact candidate
+on:
+  push:
+    branches: [verification/interrupted-customer-staging-68e9ba8f]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 68e9ba8fc1ee9b2eef3cbbdbdc74ac3298ac128d
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 68e9ba8fc1ee9b2eef3cbbdbdc74ac3298ac128d
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_pipeline.py --junitxml="$RUNNER_TEMP/receipts/customer-files.xml"
+          cat > "$RUNNER_TEMP/customer_stage_probe.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          
+          from app.domain.shared_services import user_cs_pipeline as pipeline
+          
+          
+          def interrupted(uid, seq):
+              original = os.replace
+              def stop(source, target):
+                  if pathlib.Path(target).name == f"{uid}.json":
+                      os.kill(os.getpid(), signal.SIGKILL)
+                  return original(source, target)
+              os.replace = stop
+              pipeline.save_pipeline({"market_user_id": uid, "stage": "quoted", "sequence": seq})
+          
+          
+          def terminate(uid, seq):
+              child = subprocess.run([sys.executable, __file__, str(uid), str(seq)], timeout=15)
+              assert child.returncode == -signal.SIGKILL
+          
+          
+          if len(sys.argv) == 3:
+              interrupted(int(sys.argv[1]), int(sys.argv[2]))
+              raise AssertionError("writer returned")
+          
+          
+          with tempfile.TemporaryDirectory() as root:
+              os.environ["XCAGI_DATA_DIR"] = root
+              first = pipeline.load_pipeline(901)
+              primary = pipeline._pipeline_file(901)
+              before = primary.read_bytes()
+              counts = []
+              for seq in range(3):
+                  terminate(901, seq)
+                  files = list(primary.parent.glob("901.json.*.tmp"))
+                  counts.append(len(files))
+                  assert len(files) == 1 and json.loads(files[0].read_bytes())["sequence"] == seq
+                  assert primary.read_bytes() == before
+              pipeline.save_pipeline({**first, "sequence": 17})
+              assert not list(primary.parent.glob("901.json.*.tmp"))
+              assert pipeline.load_pipeline(901)["sequence"] == 17
+              terminate(902, 42)
+              missing = pipeline._pipeline_file(902)
+              files = list(missing.parent.glob("902.json.*.tmp"))
+              assert len(files) == 1 and not missing.exists()
+              staged = files[0].read_bytes()
+              rejected = []
+              for op in [lambda: pipeline.load_pipeline(902), lambda: pipeline.save_pipeline({"market_user_id":902})]:
+                  try: op()
+                  except pipeline.PipelineStorageError: rejected.append(True)
+                  else: raise AssertionError("sole record was replaced")
+              assert staged == files[0].read_bytes() and not missing.exists()
+              assert json.loads(staged)["sequence"] == 42
+              assert pipeline.load_pipeline(903)["stage"] == "idle"
+              output = {"signal":-int(signal.SIGKILL), "staging_counts":counts, "original_retained_on_all_terminations":True,
+                        "normal_retry_committed":17,"remaining_after_success":0,"unique_recoverable_sha256":hashlib.sha256(staged).hexdigest(),
+                        "unique_staged_sequence":42,"primary_created_while_unresolved":missing.exists(),
+                        "new_read_and_write_refused":rejected,"independent_customer":903}
+              pathlib.Path(os.environ["RUNNER_TEMP"],"receipts","customer-stage.json").write_text(json.dumps(output,indent=2))
+          PY
+          PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/customer_stage_probe.py"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
