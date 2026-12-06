@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import inspect
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from app.db.models import Product as ProductModel
 from app.db.session import get_db
@@ -308,6 +308,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                 for batch_start in range(0, len(products_data), batch_size):
                     batch = products_data[batch_start : batch_start + batch_size]
                     batch_records = []
+                    record_indices = []
 
                     for index, data in enumerate(batch):
                         try:
@@ -338,6 +339,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                                     "updated_at": now,
                                 }
                             )
+                            record_indices.append(batch_start + index)
 
                         except RECOVERABLE_ERRORS:
                             failed_products.append(
@@ -350,22 +352,29 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                     if batch_records:
                         try:
                             db.bulk_insert_mappings(ProductModel, batch_records)
-                            db.commit()
-                            success_count += len(batch_records)
-                        except SQLAlchemyError:
+                        except (IntegrityError, DataError):
                             db.rollback()
-                            for idx, record in enumerate(batch_records):
+                            # Only known rejected writes are eligible for fallback.
+                            # Commit each accepted row before counting it.
+                            for index, record in zip(record_indices, batch_records, strict=True):
                                 try:
                                     product = ProductModel(**record)
                                     db.add(product)
                                     db.flush()
-                                    product_ids.append(product.id)
-                                    success_count += 1
-                                except RECOVERABLE_ERRORS:
+                                    product_id = product.id
+                                except (IntegrityError, DataError):
+                                    db.rollback()
                                     failed_products.append(
-                                        {"index": batch_start + idx, "reason": "单条插入失败"}
+                                        {"index": index, "reason": "单条插入失败"}
                                     )
+                                    continue
+                                db.commit()
+                                product_ids.append(product_id)
+                                success_count += 1
+                        else:
+                            # Commit failures are not replayed: the outcome may be unknown.
                             db.commit()
+                            success_count += len(batch_records)
 
             result = {
                 "success": len(failed_products) == 0,
