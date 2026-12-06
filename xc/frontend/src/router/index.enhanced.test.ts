@@ -328,11 +328,20 @@ describe('router/index enhanced', () => {
     expect(router.currentRoute.value.name).toBe('chat')
   })
 
-  it('opens an independent task workspace route', async () => {
-    await router.push('/workspaces/task-42?conversation=conversation-42')
-    expect(router.currentRoute.value.name).toBe('task-workspace')
-    expect(router.currentRoute.value.params.taskId).toBe('task-42')
+  it('redirects legacy task workspace links into the main chat without losing task or conversation identity', async () => {
+    await router.push('/workspaces/task-42?conversation=conversation-42#result')
+    expect(router.currentRoute.value.name).toBe('chat')
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(router.currentRoute.value.query.taskId).toBe('task-42')
     expect(router.currentRoute.value.query.conversation).toBe('conversation-42')
+    expect(router.currentRoute.value.hash).toBe('#result')
+  })
+
+  it('preserves task focus when a Mod offers a separate chat home', async () => {
+    mockResolvePlannerPagePath.mockReturnValue('/settings')
+    await router.push('/workspaces/task-42')
+    expect(router.currentRoute.value.name).toBe('chat')
+    expect(router.currentRoute.value.query).toMatchObject({ taskId: 'task-42', conversation: 'task-42' })
   })
 
   it('redirects /index.html to /', async () => {

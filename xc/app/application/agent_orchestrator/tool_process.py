@@ -442,6 +442,7 @@ def _worker(
         restore_worker_llm_client,
         scoped_route_metadata,
     )
+    from app.infrastructure.llm.model_admission import model_billing_run_scope
     from app.neuro_bus.tracer import TraceContext
     from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -536,6 +537,7 @@ def _worker(
             restore_worker_claim(surface_claim),
             restore_subtask_write_scope(subtask_scope),
             invocation_deadline(min(deadline, invocation_ceiling)) as budget,
+            model_billing_run_scope((llm_scope or {}).get("billing_run_id", "")),
             llm_client_factory_scope(restore_llm_scope) if llm_scope is not None else nullcontext(),
             _worker_stream(stream_connection) as finish_stream,
         ):

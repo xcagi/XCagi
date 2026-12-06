@@ -323,3 +323,89 @@ def test_history_rechecks_original_run_approval_and_business_outcome(
         )
     receipt = history.get("active_turn") or history["turn_receipt"]
     assert receipt["status"] == expected and receipt["run_id"] == original.run_id
+
+
+def test_running_stage_summary_is_derived_from_scoped_persisted_evidence(
+    store, turn_history, dialogue_db, monkeypatch
+):
+    from app.application.agent_orchestrator.run_events import RunEvent
+    from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.ai_chat import dialogue_memory as memory
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    memory.prepare_chat_turn("整理资料", turn_history)
+    original = AgentRun(
+        user_id="41",
+        message="整理资料",
+        status="running",
+        steps=[
+            AgentStep(node_id="one", tool_id="files", action="read", status="completed"),
+            AgentStep(node_id="two", tool_id="files", action="write", status="pending"),
+        ],
+        metadata={"runtime_context": dict(turn_history)},
+    )
+    event_data = {
+        "protocol": "xiaox.lifecycle.v1",
+        "thread_id": "thread-one",
+        "turn_id": "runtime-turn",
+        "item_id": "tool-one",
+        "item_type": "mcpToolCall",
+        "status": "completed",
+        "output": "must not leak tool data into a stage summary",
+    }
+    original.events = [
+        RunEvent(
+            run_id=original.run_id,
+            event_type="runtime.xiaox.item.completed",
+            data=event_data,
+        ),
+        RunEvent(
+            run_id=original.run_id,
+            event_type="runtime.xiaox.item.completed",
+            data=event_data,
+        ),
+    ]
+    repository = SQLAlchemyAgentRunRepository(session_factory=dialogue_db)
+    original = repository.save(original)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: repository,
+    )
+    memory.settle_chat_turn(
+        "整理资料", turn_history, {"run_id": original.run_id, "response": "旧进度"}, "running"
+    )
+    with tenant_scope(12):
+        kwargs = dict(
+            session_id="employee-history",
+            user_id=41,
+            mod_id="employee-mod",
+            turn_id="original-turn",
+        )
+        first = store.get_history(**kwargs)["active_turn"]
+        second = store.get_history(**kwargs)["active_turn"]
+        assert first["stage_summary"] == second["stage_summary"] == first["message"]
+        assert first["status"] == "running"
+        assert "1/2 个执行步骤结束" in first["stage_summary"]
+        assert "1 次工具调用结束" in first["stage_summary"]
+        assert "业务结果尚未确认" in first["stage_summary"]
+        assert "must not leak" not in first["stage_summary"]
+        assert "active_turn" not in store.get_history(**{**kwargs, "user_id": 42})
+    assert repository.get(original.run_id).status == "running"
+
+
+def test_stage_summary_does_not_infer_work_from_model_activity_or_a_broken_event_history():
+    from app.application.agent_orchestrator.run_events import RunEvent
+    from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+    from app.application.task_conversation_store import _stage_summary
+
+    run = AgentRun(user_id="41", message="task", status="running")
+    run.events = [
+        RunEvent(run_id=run.run_id, event_type="runtime.model.started", sequence=1),
+    ]
+    assert _stage_summary(run) == ""
+    run.steps = [
+        AgentStep(node_id="one", tool_id="files", action="read", status="completed"),
+    ]
+    run.events[0].sequence = 3
+    assert _stage_summary(run) == ""

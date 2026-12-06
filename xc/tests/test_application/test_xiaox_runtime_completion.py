@@ -569,3 +569,49 @@ def test_final_message_replaces_delta_and_requires_terminal_event(setup_runtime)
         invoke(incomplete, Transport(incomplete, completed("收到")[:-1]), completion_mode="reply")
     )
     assert result["ok"] is False
+
+
+def test_explicit_resume_feedback_uses_original_goal_evidence_once():
+    run = AgentRun(user_id="71", message="整理销售数据", status="queued")
+    contract = build_goal_contract(run)
+    run.metadata.update(
+        runtime_goal_contract=contract,
+        runtime_goal_digest=contract["digest"],
+        runtime_current_request_key="feedback-request",
+        runtime_requests={"feedback-request": {"state": "admitted"}},
+    )
+    metadata = {"calls": {"original": {"state": "completed"}}, "active_seconds": 5}
+    before = copy.deepcopy(metadata)
+
+    for _ in range(2):
+        runtime._apply_user_feedback(run, metadata, "剩余报表按客户分类", None)
+
+    assert metadata == before
+    assert run.metadata["runtime_goal_contract"] == contract
+    assert validate_runtime_goal(run) == contract["digest"]
+    assert len(goal_answers(run)) == 1
+    assert goal_answers(run)[0]["answer"] == "剩余报表按客户分类"
+    assert goal_answers(run)[0]["question"] is None
+    assert len([e for e in run.events if e.event_type == "observation.recorded"]) == 1
+    assert "剩余报表按客户分类" in runtime._input_text(
+        run.message, None, None, goal=contract, answers=goal_answers(run)
+    )
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "waiting_auth", "paused", "completed"])
+def test_explicit_feedback_cannot_bypass_an_independent_gate(status):
+    run = AgentRun(user_id="71", message="整理销售数据", status=status)
+    run.metadata.update(
+        runtime_current_request_key="feedback-request",
+        runtime_requests={"feedback-request": {"state": "admitted"}},
+    )
+    with pytest.raises(XiaoxBindingError, match="安全续跑状态"):
+        runtime._apply_user_feedback(run, {}, "改用客户分类", None)
+    assert not goal_answers(run)
+    assert run.status == status
+
+
+def test_unchanged_resume_does_not_add_a_feedback_obligation():
+    run = AgentRun(user_id="71", message="整理销售数据", status="queued")
+    runtime._apply_user_feedback(run, {}, run.message, None)
+    assert not goal_answers(run)

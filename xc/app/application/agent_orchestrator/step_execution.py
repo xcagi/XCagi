@@ -609,8 +609,12 @@ class StepExecution:
                     from app.application.agent_orchestrator.tool_timeouts import (
                         tool_timeout_seconds,
                     )
+                    from app.infrastructure.llm.model_admission import model_billing_run_scope
 
-                    with subtask_write_scope(self.repository, run, step=step):
+                    with (
+                        subtask_write_scope(self.repository, run, step=step),
+                        model_billing_run_scope(run.run_id),
+                    ):
                         output = execute_with_tool_deadline(
                             self.executor,
                             step,

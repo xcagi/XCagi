@@ -5,10 +5,10 @@
     data-testid="agent-run-trace"
   >
     <summary class="art-summary" @click.prevent="userOpen = !(userOpen ?? defaultOpen)">
-      <i class="fa fa-sitemap art-trace-icon" aria-hidden="true"></i>
+      <i class="fa art-trace-icon" :class="toolCount === 1 ? phaseIconClass(toolPhases[0]) : 'fa-sitemap'" aria-hidden="true"></i>
       <span class="art-task-title">{{ taskTitle }}</span>
       <span v-if="toolCount" class="art-tool-count">{{ toolCount }} 个工具</span>
-      <span :class="['art-status-pill', `is-${trace.status}`]">{{ statusLabel }}</span>
+      <span :class="['art-status-pill', `is-${trace.status}`]"><ToolStatusIcon :state="trace.status" />{{ statusLabel }}</span>
       <span v-if="durationLabel" class="art-duration">{{ durationLabel }}</span>
       <i class="fa fa-angle-down art-chevron" aria-hidden="true"></i>
     </summary>
@@ -40,7 +40,8 @@
             <span v-if="isTool(phase) && phase.retries > 0" class="art-step-badge is-retry">重试 {{ phase.retries }}</span>
             <span v-if="isTool(phase) && phase.waiting_approval" class="art-step-badge is-waiting">需确认</span>
             <span v-if="phase.duration_ms != null" class="art-step-duration">{{ formatDuration(phase.duration_ms) }}</span>
-            <i class="fa art-step-status" :class="statusIconClass(phase.status)" aria-hidden="true"></i>
+            <ToolStatusIcon class="art-step-status" :state="phase.status" />
+            <span class="sr-only">{{ stepStateLabel(phase.status) }}</span>
             <i v-if="hasPhaseDetails(phase)" class="fa fa-chevron-right art-step-chevron" aria-hidden="true"></i>
           </summary>
 
@@ -102,6 +103,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ToolStatusIcon from './ToolStatusIcon.vue'
+import { stepStateLabel } from '@/utils/agentStepChain'
 import type {
   AgentRunTraceData,
   TracePhase,
@@ -110,6 +113,7 @@ import type {
   TraceToolPhase,
 } from '@/utils/agentRunTraceModel'
 import { executionObservationDetails, pendingTraceApproval } from '@/utils/agentRunTraceModel'
+import { toolDisplayName, actionDisplayName, toolIconClass, executionActivityLabel, executionProgressDisplayText, executionToolTitle } from '@/utils/toolLabels'
 import { getToolPermission, setToolPermission, type ToolPermissionScope } from '@/utils/toolPermissionCache'
 
 const props = defineProps<{
@@ -123,42 +127,13 @@ const emit = defineEmits<{
 }>()
 
 const STATUS_LABELS: Record<string, string> = {
-  running: '执行中',
+  running: '小C正在执行…',
   success: '已完成',
   failed: '执行失败',
   waiting: '等待确认',
   blocked: '已阻断',
   paused: '已暂停',
   cancelled: '已取消',
-}
-
-const TOOL_LABELS: Array<[RegExp, string]> = [
-  [/business[_-]?db|database|sql/i, '业务数据库'],
-  [/browser|web/i, '浏览器'],
-  [/search/i, '搜索'],
-  [/shell|terminal|command|exec/i, '终端'],
-  [/file|document|word|pdf/i, '文档'],
-  [/excel|sheet/i, '表格'],
-  [/mail|message|wechat|wecom/i, '消息'],
-  [/approval|approve/i, '审批中心'],
-  [/customer/i, '客户资料'],
-  [/product|material|inventory/i, '业务资料'],
-]
-
-const ACTION_LABELS: Record<string, string> = {
-  write: '写入',
-  create: '创建',
-  update: '更新',
-  delete: '删除',
-  query: '查询',
-  list: '读取列表',
-  search: '搜索',
-  read: '读取',
-  import: '导入',
-  export: '导出',
-  execute: '执行',
-  send: '发送',
-  approve: '审批',
 }
 
 const INTENT_LABELS: Record<string, string> = {
@@ -168,7 +143,7 @@ const INTENT_LABELS: Record<string, string> = {
   document_generation: '办公文档生成',
 }
 
-const statusLabel = computed(() => STATUS_LABELS[props.trace.status] || props.trace.status)
+const statusLabel = computed(() => STATUS_LABELS[props.trace.status] || '状态待核对')
 const defaultOpen = computed(() => props.trace.status === 'waiting')
 const userOpen = ref<boolean>()
 const phaseOpen = ref<Record<string, boolean>>({})
@@ -181,10 +156,12 @@ const taskTitle = computed(() => {
   if (INTENT_LABELS[intent]) return INTENT_LABELS[intent]
   const primary = toolPhases.value[0]
   if (primary && toolPhases.value.length === 1) {
-    return `${toolDisplayName(primary.tool_id)} · ${actionDisplayName(primary.action)}`
+    const tool = toolDisplayName(primary.tool_id)
+    const action = actionDisplayName(primary.action)
+    return tool === action || !primary.action ? tool : `${tool} · ${action}`
   }
-  if (intent) {
-    const readable = intent.replace(/[_-]+/g, ' ').trim()
+  if (intent && /[\u3400-\u9fff]/.test(intent)) {
+    const readable = executionProgressDisplayText(intent)
     return readable.length > 36 ? `${readable.slice(0, 36)}…` : readable
   }
   return toolPhases.value.length > 1 ? '多工具协同任务' : '智能任务'
@@ -213,57 +190,24 @@ function formatDuration(ms: number): string {
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`
 }
 
-function toolDisplayName(toolId: string): string {
-  const raw = String(toolId || '').trim()
-  const match = TOOL_LABELS.find(([pattern]) => pattern.test(raw))
-  return match?.[1] || raw.replace(/[_-]+/g, ' ') || '工具'
-}
-
-function actionDisplayName(action: string): string {
-  const raw = String(action || '').trim().toLowerCase()
-  return ACTION_LABELS[raw] || raw.replace(/[_-]+/g, ' ') || '执行'
-}
-
-function toolIconClass(toolId: string, action = ''): string {
-  const raw = `${toolId} ${action}`
-  if (/business[_-]?db|database|sql|customer|product|material|inventory/i.test(raw)) return 'fa-database'
-  if (/browser|web/i.test(raw)) return 'fa-globe'
-  if (/search|query|find/i.test(raw)) return 'fa-search'
-  if (/shell|terminal|command|exec|code/i.test(raw)) return 'fa-terminal'
-  if (/excel|sheet|table/i.test(raw)) return 'fa-table'
-  if (/file|document|word|pdf/i.test(raw)) return 'fa-file-text-o'
-  if (/mail|message|wechat|wecom|send/i.test(raw)) return 'fa-envelope-o'
-  if (/approval|approve/i.test(raw)) return 'fa-check-square-o'
-  if (/upload|import/i.test(raw)) return 'fa-upload'
-  return 'fa-wrench'
-}
-
 function phaseIconClass(phase: TracePhase): string {
   if (isTool(phase)) return toolIconClass(phase.tool_id, phase.action)
   if (isPlanner(phase)) return 'fa-list-ul'
   return 'fa-flag-checkered'
 }
 
-function statusIconClass(status: string): string {
-  if (status === 'success') return 'fa-check-circle'
-  if (status === 'failed') return 'fa-times-circle'
-  if (status === 'waiting') return 'fa-pause-circle'
-  if (status === 'paused') return 'fa-pause-circle'
-  if (status === 'cancelled') return 'fa-ban'
-  if (status === 'blocked') return 'fa-ban'
-  return 'fa-circle-o-notch fa-spin'
-}
-
 function phaseDisplayTitle(phase: TracePhase): string {
-  if (isTool(phase)) return toolDisplayName(phase.tool_id)
-  if (isPlanner(phase)) return phase.status === 'success' ? '执行计划已生成' : phase.title || '正在生成执行计划'
-  return phase.status === 'success' ? '任务执行完成' : phase.title || '任务结束'
+  if (isTool(phase)) return executionToolTitle(phase.tool_id, phase.action, phase.status, toolDisplayName(phase.tool_id))
+  if (isPlanner(phase)) return phase.status === 'success' ? '执行计划已生成'
+    : phase.status === 'running' ? executionActivityLabel(phase.title, '小C正在制定计划…')
+      : executionProgressDisplayText(phase.title, '计划状态待核对')
+  return phase.status === 'success' ? '任务执行完成' : executionProgressDisplayText(phase.title, '任务结束')
 }
 
 function phaseDisplaySubtitle(phase: TracePhase): string {
   if (isTool(phase)) return actionDisplayName(phase.action)
   if (isPlanner(phase) && phase.step_count) return `${phase.step_count} 个计划步骤`
-  return phase.subtitle || ''
+  return phase.subtitle ? executionProgressDisplayText(phase.subtitle, '') : ''
 }
 
 function hasPhaseDetails(phase: TracePhase): boolean {

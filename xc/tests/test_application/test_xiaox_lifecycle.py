@@ -560,3 +560,16 @@ def test_repeated_agent_message_start_does_not_conflict_with_draft_evolution(lif
     assert _record(lifecycle, _notice("item/completed", text="final"))
     with pytest.raises(XiaoxBindingError):
         _record(lifecycle, _notice("item/completed", text="different final"))
+
+
+def test_runtime_feedback_returns_the_original_committed_event_after_reopen(lifecycle):
+    state = lifecycle
+    committed = _record(state, _notice("turn/started", "inProgress"))
+    assert committed is not None
+    reopened = _reopen(state)
+    original = _events(reopened.get(state.run.run_id).run)[0]
+    assert committed.to_dict() == original.to_dict()
+    assert committed.run_id == state.run.run_id
+    assert committed.data["sequence"] == 1
+    assert _record(state, _notice("turn/started", "inProgress"), store=reopened) is None
+    assert len(_events(reopened.get(state.run.run_id).run)) == 1

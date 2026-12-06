@@ -369,10 +369,17 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
   MobileSessionData _withConfigDefaults(MobileSessionData session) {
     // Bootstrap a new client only. An identified or switched session owns
     // its credentials across services, including deliberately empty tokens.
-    if (_authGeneration != 0 || !session.allowCredentialBootstrap || session.hasAuth || session.userId > 0 ||
-        session.username.trim().isNotEmpty || session.accountKind.trim().isNotEmpty ||
-        session.sessionId.trim().isNotEmpty || session.refreshToken.trim().isNotEmpty ||
-        session.marketRefreshToken.trim().isNotEmpty) return session;
+    if (_authGeneration != 0 ||
+        !session.allowCredentialBootstrap ||
+        session.hasAuth ||
+        session.userId > 0 ||
+        session.username.trim().isNotEmpty ||
+        session.accountKind.trim().isNotEmpty ||
+        session.sessionId.trim().isNotEmpty ||
+        session.refreshToken.trim().isNotEmpty ||
+        session.marketRefreshToken.trim().isNotEmpty) {
+      return session;
+    }
     return session.mergePreferNonBlank(MobileSessionData(
       accessToken: _config.accessToken,
       sessionId: _config.sessionId,

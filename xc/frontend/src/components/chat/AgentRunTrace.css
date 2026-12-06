@@ -56,6 +56,9 @@
 }
 
 .art-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex-shrink: 0;
   color: var(--art-muted);
   font-size: 11px;

@@ -85,6 +85,50 @@ def _message_suffix(db: Any, session_id: str, user_id: int, message_id: int):
     )
 
 
+def _stage_summary(run: Any) -> str:
+    """Read-only progress from the scoped run ledger, not a new business receipt."""
+    from app.application.agent_orchestrator.run_events import EventCursorExpired, events_after
+
+    steps = run.steps
+    settled = sum(step.status in {"completed", "failed", "skipped"} for step in steps)
+    failed = sum(step.status == "failed" for step in steps)
+    try:
+        events = events_after(run.run_id, run.events)
+    except EventCursorExpired:
+        # Do not manufacture progress from incomplete or conflicting evidence.
+        return ""
+    calls: dict[tuple[str, str, str], set[str]] = {}
+    turns: set[tuple[str, str]] = set()
+    for event in events:
+        data = event.data
+        if data.get("protocol") != "xiaox.lifecycle.v1":
+            continue
+        thread = str(data.get("thread_id") or "")
+        turn = str(data.get("turn_id") or "")
+        if not thread or not turn:
+            continue
+        if event.event_type == "runtime.xiaox.turn.completed" and data.get("status") == "completed":
+            turns.add((thread, turn))
+        item = str(data.get("item_id") or "")
+        if (
+            event.event_type == "runtime.xiaox.item.completed"
+            and data.get("item_type") == "mcpToolCall"
+            and item
+        ):
+            calls.setdefault((thread, turn, item), set()).add(str(data.get("status") or "unknown"))
+    facts = []
+    if settled:
+        facts.append(f"已有 {settled}/{len(steps)} 个执行步骤结束（失败 {failed} 个）")
+    if calls:
+        completed = sum(states == {"completed"} for states in calls.values())
+        facts.append(f"已记录 {len(calls)} 次工具调用结束（{completed} 次调用状态为完成）")
+    if turns:
+        facts.append(f"已结束 {len(turns)} 轮执行")
+    if not facts:
+        return ""
+    return "阶段性总结：" + "；".join(facts) + "。小C正在继续原任务，业务结果尚未确认。"
+
+
 def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] | None:
     """Read the original durable receipt and refresh only its bound execution."""
     from app.application.agent_orchestrator.trace_payloads import _payload_status
@@ -162,13 +206,15 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
         message = str(payload.get("response") or payload.get("message") or "")
     state = execution_result_pending_state(payload) or _payload_status(payload)
     state = {"accepted": "queued", "pending": "queued", "processing": "running"}.get(state, state)
+    stage_summary = _stage_summary(run) if run_id and state in {"running", "planning", "retrying"} else ""
     return {
         **view,
         "status": state,
         "requires_reconciliation": state == "unknown",
+        **({"stage_summary": stage_summary} if stage_summary else {}),
         "message": _plain_text(message)
         if state == "completed"
-        else {
+        else stage_summary or {
             "failed": "原任务执行失败，请查看任务回执。",
             "cancelled": "原任务已取消。",
             "rejected": "原任务已被拒绝。",
@@ -263,6 +309,10 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
                 "unknown": "原任务已停止，已有调用的结果仍待核对，请勿重复提交。",
             }.get(status, "原任务尚未完成，请继续查看回执。"),
         )
+        if status in {"running", "planning", "retrying"}:
+            stage_summary = _stage_summary(run)
+            if stage_summary:
+                view.update(stage_summary=stage_summary, message=stage_summary)
     return view
 
 

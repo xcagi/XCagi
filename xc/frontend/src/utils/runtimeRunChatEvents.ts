@@ -1,6 +1,7 @@
 import type { AgentRunEvent } from '@/api/agentRuns'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
 import { asRecord, asString } from '@/utils/typeGuards'
+import { actionDisplayName, toolDisplayName } from '@/utils/toolLabels'
 
 /** Project durable SDK observations into the existing chat event vocabulary. */
 export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
@@ -28,6 +29,39 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     node_id: asString(data.item_id), tool_id: asString(data.tool_id), action: asString(data.action),
     label: started ? '正在调用授权工具…' : '工具调用结束，正在核对回执…',
   }]
+}
+
+
+/** Active chat body is a bounded read-only projection, never a final reply or a new receipt. */
+export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, statusText: string): string {
+  const seen = new Set<string>()
+  const notes: string[] = []
+  for (const event of events) {
+    if (event.run_id !== runId || !event.event_id || seen.has(event.event_id)) continue
+    seen.add(event.event_id)
+    for (const projected of runtimeRunChatEvents(event)) {
+      if (projected.type === 'model_activity') {
+        notes.push(event.event_type === 'runtime.xiaox.turn.started' ? '已进入新的执行轮次。' : '小C正在分析任务…')
+      } else if (projected.type === 'thinking') {
+        notes.push(projected.delta)
+      } else if (projected.type === 'tool_call') {
+        if (projected.phase === 'started') {
+          const tool = toolDisplayName(projected.tool_id || '')
+          const action = actionDisplayName(projected.action || '')
+          // Do not copy unknown identifiers, arguments, output or candidate text into chat.
+          const safeTool = tool === (projected.tool_id || '').trim().replace(/[_-]+/g, ' ') ? '授权工具' : tool
+          const safeAction = action === (projected.action || '').trim().toLowerCase().replace(/[_-]+/g, ' ') ? '执行' : action
+          notes.push(`正在使用${safeTool}${safeAction}…`)
+        } else {
+          notes.push('工具调用结束，正在核对回执…')
+        }
+      }
+    }
+  }
+  if (!notes.length) return statusText
+  const start = Math.max(0, notes.length - 8)
+  const recent = notes.slice(start).map((note, index) => `${start + index + 1}. ${note}`)
+  return [statusText, `执行进展（已收到 ${notes.length} 条，显示最近 ${recent.length} 条）`, ...recent].join('\n\n')
 }
 
 /** Rebuild ordered notes from the original SQL ledger, not a transport buffer. */

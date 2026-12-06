@@ -2151,8 +2151,14 @@ class _GitReceiptApi extends _FreshPairedRelayApi {
       String clientRequestId = '', String? baseUrl, String? expectedConnectionBase}) async {
     requestKey = clientRequestId;
     createdRelayTasks++;
-    if (offlineRefusal) throw const MobileApiException(statusCode: 409,
-        errorCode: 'relay_desktop_offline', message: '电脑离线', body: {});
+    if (offlineRefusal) {
+      throw const MobileApiException(
+        statusCode: 409,
+        errorCode: 'relay_desktop_offline',
+        message: '电脑离线',
+        body: {},
+      );
+    }
     throw const SocketException('host accepted; response lost');
   }
 

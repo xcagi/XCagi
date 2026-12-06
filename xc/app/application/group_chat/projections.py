@@ -66,7 +66,13 @@ class ChatProjection:
     def public_message(row: dict[str, Any]) -> dict[str, Any]:
         kind = str(row.get("kind") or "")
         body = str(row.get("body") or "")
-        if kind in {"work_report", "work_progress", "relay_work_report", "work_acceptance"}:
+        if kind in {
+            "work_report",
+            "work_progress",
+            "work_progress_summary",
+            "relay_work_report",
+            "work_acceptance",
+        }:
             body = ChatProjection.clean_public_chat_body(body)
             if kind == "work_acceptance":
                 body = ChatProjection.compact_public_acceptance_body(body)
