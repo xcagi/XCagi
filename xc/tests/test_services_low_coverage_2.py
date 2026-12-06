@@ -130,51 +130,48 @@ class TestMaybeSendConnectedWelcome:
 
 
 class TestFinalizeIntakeSubmission:
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
+    @pytest.fixture(autouse=True)
+    def local_records(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "app.domain.shared_services.user_cs_pipeline._pipeline_roots", lambda: [tmp_path]
+        )
+
     @patch("app.domain.shared_services.user_cs_crm_store.sync_crm_from_pipeline_doc")
-    def test_basic_finalize(self, mock_sync, mock_save):
+    def test_basic_finalize(self, mock_sync):
         mock_sync.side_effect = lambda d: d
-        mock_save.side_effect = lambda d: d
         doc = {"intake_form": {"company": "测试公司"}}
         result_doc, meta = finalize_intake_submission(1, doc)
         assert meta["erp_linked"] is True
         assert result_doc["erp_customer_name"] == "测试公司"
 
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
     @patch("app.domain.shared_services.user_cs_crm_store.sync_crm_from_pipeline_doc")
-    def test_no_company(self, mock_sync, mock_save):
+    def test_no_company(self, mock_sync):
         mock_sync.side_effect = lambda d: d
-        mock_save.side_effect = lambda d: d
         doc = {"intake_form": {}}
         result_doc, meta = finalize_intake_submission(1, doc)
         assert meta["erp_linked"] is False
 
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
     @patch("app.domain.shared_services.user_cs_crm_store.sync_crm_from_pipeline_doc")
-    def test_crm_opportunity_id_set(self, mock_sync, mock_save):
+    def test_crm_opportunity_id_set(self, mock_sync):
         mock_sync.side_effect = lambda d: d
-        mock_save.side_effect = lambda d: d
         doc = {"intake_form": {"company": "测试公司"}}
         result_doc, meta = finalize_intake_submission(1, doc)
         assert result_doc["crm_opportunity_id"] == 1
 
     @patch("app.domain.shared_services.user_cs_intake_notice.maybe_send_intake_form_notice")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
     @patch("app.domain.shared_services.user_cs_crm_store.sync_crm_from_pipeline_doc")
-    def test_notify_wechat(self, mock_sync, mock_save, mock_notice):
+    def test_notify_wechat(self, mock_sync, mock_notice):
         mock_sync.side_effect = lambda d: d
-        mock_save.side_effect = lambda d: d
         mock_notice.return_value = {"sent": True}
         doc = {"intake_form": {"company": "测试公司"}}
         result_doc, meta = finalize_intake_submission(1, doc, notify_wechat=True)
         assert meta["wechat_notice"]["sent"] is True
 
     @patch("app.domain.shared_services.user_cs_intake_notice.maybe_send_intake_form_notice")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
     @patch("app.domain.shared_services.user_cs_crm_store.sync_crm_from_pipeline_doc")
-    def test_notify_wechat_failure(self, mock_sync, mock_save, mock_notice):
+    def test_notify_wechat_failure(self, mock_sync, mock_notice):
         mock_sync.side_effect = lambda d: d
-        mock_save.side_effect = lambda d: d
         mock_notice.side_effect = ConnectionError("send failed")
         doc = {"intake_form": {"company": "测试公司"}}
         # Should not raise

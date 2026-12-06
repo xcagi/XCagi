@@ -103,7 +103,7 @@ def test_local_delivery_receipt_updates_only_current_customer_fields(
             if advanced:
                 current["stage"] = "quoted"
             pipelines.save_pipeline(current)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             worker_errors.append(exc)
 
     class LocalMailbox:
