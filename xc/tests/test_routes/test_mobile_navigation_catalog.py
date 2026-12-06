@@ -30,6 +30,20 @@ def _installed(relative):
     }
 
 
+def test_employee_graph_requires_the_enterprise_core_parent():
+    catalog = json.loads((ROOT / "config/core_navigation.json").read_text())
+    parent = next(row for row in catalog["core"] if row["key"] == "employee-workflow")
+    graph = next(row for row in parent["children"] if row["key"] == "workflow-employee-stitch-full")
+    assert _menu(tenant=True)["employee-workflow"]["employee_graph_path"] == graph["path"]
+    mod = {"id": "office", "frontend_menu": [{"id": "employee-workflow", "path": "/mod/office"}]}
+    for context in (
+        {"account_kind": "personal"},
+        {"tenant": True, "tenant_member": True},
+        {"account_kind": "admin"},
+    ):
+        assert all("employee_graph_path" not in row for row in _menu([mod], **context).values())
+
+
 def test_host_navigation_uses_desktop_catalog_without_uninstalled_business_pages():
     menu = _menu()
     assert menu["employee-workflow"]["path"] == "/employee-workbench"

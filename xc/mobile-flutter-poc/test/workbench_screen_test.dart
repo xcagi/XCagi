@@ -14,7 +14,10 @@ import 'package:xcagi_flutter_poc/src/features/discover/discover_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/approval/native_approval_workspace.dart';
 import 'package:xcagi_flutter_poc/src/features/tasks/task_list_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/webview/desktop_tool_webview_screen.dart';
+import 'package:xcagi_flutter_poc/src/features/workspace/employee_workspace_screen.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
+
+import 'employee_workspace_fixture.dart' as workspace;
 
 MobileNavMenuItem _nav(String key, String name, String group,
         {bool desktop = false, String? path}) =>
@@ -175,6 +178,50 @@ void main() {
         find.byType(DesktopToolWebViewScreen));
     expect(web.path, '/ai-ecosystem');
     expect(web.api, same(repository.client));
+  });
+
+  testWidgets(
+      'opens the host employee graph by tapping through the authorized workbench',
+      (tester) async {
+    const graphPath = '/workflow-employee-space/stitch-full';
+    final repository = _Repository(api: workspace.Api())
+      ..menu = [
+        MobileNavMenuItem.fromJson({
+          'key': 'employee-workflow',
+          'name': '编制工作台',
+          'mobile_group': 'tasks',
+          'path': '/employee-workbench',
+          'employee_graph_path': graphPath,
+        }),
+      ];
+    await _show(tester, repository);
+    await tester.tap(find.text('编制工作台'));
+    await tester.pumpAndSettle();
+    final screen = tester.widget<EmployeeWorkspaceScreen>(
+        find.byType(EmployeeWorkspaceScreen));
+    expect(screen.graphPath, graphPath);
+    expect(find.text('员工与任务'), findsOneWidget);
+    await tester.ensureVisible(find.text('员工图谱'));
+    await tester.tap(find.text('员工图谱'));
+    await tester.pumpAndSettle();
+    final graph = tester.widget<DesktopToolWebViewScreen>(
+        find.byType(DesktopToolWebViewScreen));
+    expect(graph.path, graphPath);
+    expect(graph.api, same(repository.client));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a workbench without a granted graph path has no graph shortcut',
+      (tester) async {
+    final repository = _Repository(api: workspace.Api())
+      ..menu = [_nav('employee-workflow', '编制工作台', 'tasks')];
+    await _show(tester, repository);
+    await tester.tap(find.text('编制工作台'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EmployeeWorkspaceScreen), findsOneWidget);
+    expect(find.text('员工与任务'), findsOneWidget);
+    expect(find.text('员工图谱'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(
