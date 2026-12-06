@@ -119,9 +119,20 @@ def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
     )
 
 
+def native_item_completion_missing(metadata: dict[str, Any]) -> bool:
+    """A successful native turn must not hide a started but unfinished item."""
+    attempt = metadata.get("runtime_attempt") or {}
+    turn = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
+        attempt.get("turn_id")
+    ) or {}
+    return turn.get("state") == "completed" and any(
+        item.get("state") not in _TERMINAL for item in (turn.get("items") or {}).values()
+    )
+
+
 def require_settled_runtime_attempt(metadata: dict[str, Any]) -> None:
     """An unfinished native dispatch cannot be replayed from a later host start."""
-    if native_attempt_unsettled(metadata):
+    if native_attempt_unsettled(metadata) or native_item_completion_missing(metadata):
         from app.infrastructure.xiaox.binding import XiaoxBindingError
 
         raise XiaoxBindingError(

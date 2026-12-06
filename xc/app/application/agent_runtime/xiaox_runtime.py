@@ -803,9 +803,25 @@ async def run_xiaox_agent(
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
-            from app.infrastructure.xiaox.lifecycle import native_attempt_unsettled
+            from app.infrastructure.xiaox.lifecycle import (
+                native_attempt_unsettled,
+                native_item_completion_missing,
+            )
 
             native_end_missing = native_attempt_unsettled(binding.metadata)
+            native_items_missing = native_item_completion_missing(binding.metadata) or bool(
+                result.get("native_item_completion_missing")
+            )
+            if native_items_missing:
+                withhold_runtime_output(
+                    result,
+                    status="blocked",
+                    error="原生条目完成回执缺失，已保留原任务及业务回执；不得重复执行未知效果。",
+                )
+                result.update(
+                    native_item_completion_missing=True,
+                    error_code="runtime_event_reconciliation_required",
+                )
             if native_end_missing and runtime_status in {"running", "failed", "interrupted"} and (
                 not result.get("error_code")
                 or result.get("error_code") in {
@@ -1092,10 +1108,17 @@ async def run_xiaox_agent(
                     run.metadata["recovery"] = {"state": "manual_reconciliation_required"}
                 run.add_event(
                     "runtime.xiaox.finished",
-                    "宿主运行已退出；原生终态待核对" if native_end_missing else "Xiaox 轮次与业务回执已核对",
+                    (
+                        "宿主运行已退出；原生终态待核对"
+                        if native_end_missing
+                        else "原生轮次已结束；条目完成回执待核对"
+                        if native_items_missing
+                        else "Xiaox 轮次与业务回执已核对"
+                    ),
                     {
                         "runtime_status": runtime_status,
                         "native_terminal_observed": not native_end_missing,
+                        "native_item_completion_missing": native_items_missing,
                         "business_completed": result["business_completed"],
                         "receipt_count": len(rows),
                     },
@@ -1873,6 +1896,16 @@ async def run_xiaox_agent(
                             if close_iterator := getattr(iterator, "aclose", None):
                                 await close_iterator()
                         if runtime_status != "completed":
+                            break
+                        from app.infrastructure.xiaox.lifecycle import native_item_completion_missing
+
+                        # The turn may have ended while a native item completion was lost.
+                        # Neither unfinished items nor delta-only text authorize delivery.
+                        if native_item_completion_missing(store.get(run_id).metadata) or (
+                            set(texts).difference(agent_message_keys)
+                        ):
+                            result["native_item_completion_missing"] = True
+                            texts.clear()
                             break
                         output = "\n\n".join(value for value in texts.values() if value.strip())
                         rows = store.receipt_snapshot(run_id)
