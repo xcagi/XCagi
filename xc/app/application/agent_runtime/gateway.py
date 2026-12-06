@@ -40,7 +40,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
 )
 from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result
-from app.domain.task_lifecycle.budget import apply_ai_budget_metadata
+from app.domain.task_lifecycle.budget import apply_ai_budget_metadata, extract_ai_cost_budget_units
 from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 from app.infrastructure.llm.response_completion import required_model_capabilities
@@ -546,6 +546,7 @@ async def run_runtime_task_async(
                     conversation_history_len=len(history or []),
                     profile=context.get("llm_profile"),
                     required_capabilities=required_capabilities,
+                    cost_budget_units=extract_ai_cost_budget_units(context),
                 ),
                 routing_scope=RoutingScope(
                     repository=repository,

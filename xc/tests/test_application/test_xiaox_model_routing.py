@@ -514,3 +514,37 @@ def test_stale_standby_is_not_frozen_as_fresh_authorization(account, monkeypatch
     assert selected.route.identity == primary.route.identity
     assert selected.authorized_fallbacks == ()
     assert len(account.attempts) == 2
+
+def test_auto_routing_respects_original_cost_ceiling(account, monkeypatch):
+    from app.infrastructure.billing.model_usage import estimate_llm_cost_units
+
+    small, large, _ = qualified_routes(account, monkeypatch)
+    cap = 2 * estimate_llm_cost_units(total_tokens=small.route.context_window)
+    request = RoutingRequest("分析本月销售", cost_budget_units=cap)
+    router = get_model_router()
+    assert router.select_qualified(request, [small, large]) is small
+    assert router.status()["last_selection"].endswith("_within_task_budget")
+    with pytest.raises(RuntimePolicyError, match="budget"):
+        router.select_qualified(replace(request, cost_budget_units=cap - 1), [small, large])
+
+    # The default is now the larger model. The smaller route may become the
+    # primary, but the task cannot freeze an unaffordable larger standby.
+    account.snapshot["model"] = "large-qualified"
+    routing_request = configuration.get_account_runtime_settings(
+        "41", task_routing=True, routing_request=request
+    )
+    assert routing_request.authorized_route_identities() == [small.route.identity]
+    assert len(account.attempts) == 2
+
+
+def test_unaffordable_pinned_model_refuses_before_paid_qualification(account, monkeypatch):
+    monkeypatch.setattr(
+        configuration,
+        "enterprise_model_for_actor",
+        lambda _owner: ("litellm", "team-model", "platform"),
+    )
+    with pytest.raises(configuration.RuntimeSetupError, match="费用不足"):
+        configuration.get_account_runtime_settings(
+            "41", task_routing=True, routing_request=RoutingRequest("hello", cost_budget_units=0)
+        )
+    assert not account.attempts

@@ -490,7 +490,15 @@ def account_task_routes(
                 read_qualification_attempt(attempt_path, candidate.qualification_file)
             ):
                 continue
-            replace(settings, authorized_fallbacks=(*fallbacks, candidate))
+            try:
+                replace(settings, authorized_fallbacks=(candidate,))
+            except RuntimePolicyError:
+                if routing_request is None:
+                    raise
+                # A smaller qualified route can be a primary, even though it
+                # cannot safely replace the larger route mid-task. Validate the
+                # reverse direction with the same account/runtime constraints.
+                replace(candidate, authorized_fallbacks=(settings,))
         except (RuntimeSetupError, RuntimePolicyError):
             continue
         fallbacks.append(candidate)
@@ -555,6 +563,9 @@ def account_task_routes(
         try:
             if routing_request is not None:
                 candidate.require_capabilities(routing_request.required_capabilities)
+                assert candidate.route is not None
+                if not router.fits_task_budget(routing_request, candidate.route):
+                    continue
             replace(selected, authorized_fallbacks=(*compatible, candidate))
         except RuntimePolicyError:
             continue
