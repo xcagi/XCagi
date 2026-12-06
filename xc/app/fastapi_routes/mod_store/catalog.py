@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 
-from app.application.mod_store.http_port_contracts import (
+from app.application.mod_store.protocols import (
     JsonGet,
     MarketPage,
     PageMapper,
