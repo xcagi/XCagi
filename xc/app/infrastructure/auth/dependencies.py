@@ -42,10 +42,7 @@ def get_current_user(
         )
     if user is not None and getattr(user, "id", None) is not None:
         return CurrentUser(user_id=int(user.id), raw_header=x_user_id)
-    from app.infrastructure.auth.agent_principal import verified_mobile_principal
-
-    mobile = verified_mobile_principal(request.headers.get("Authorization", ""))
-    return CurrentUser(user_id=int(mobile[0].user_id) if mobile else None, raw_header=x_user_id)
+    return CurrentUser(user_id=None, raw_header=x_user_id)
 
 
 def require_identified_user(

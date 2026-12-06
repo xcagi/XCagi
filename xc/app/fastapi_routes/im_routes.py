@@ -77,6 +77,11 @@ def _uid(user: CurrentUser) -> int:
 def _uid_for_request(request: Request, user: CurrentUser) -> int:
     if user is not None and user.user_id is not None:
         return int(user.user_id)
+    from app.infrastructure.auth.agent_principal import verified_mobile_principal
+
+    mobile = verified_mobile_principal(request.headers.get("Authorization", ""))
+    if mobile is not None:
+        return int(mobile[0].user_id)
     raise HTTPException(
         status_code=401,
         detail={"error": "user_id_required", "message": "请先登录后再执行此操作。"},

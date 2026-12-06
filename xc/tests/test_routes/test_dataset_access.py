@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.fastapi_routes import dataset_access
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 class _PermissionService:
@@ -127,22 +130,57 @@ def test_desktop_rejects_forged_admin_headers_even_with_opt_in(monkeypatch) -> N
     assert context.is_admin is False
 
 
-def test_production_can_explicitly_trust_gateway_headers(monkeypatch) -> None:
-    monkeypatch.setenv("FHD_ENV", "production")
-    monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", "1")
+@pytest.mark.parametrize("environment", ["production", "test"])
+@pytest.mark.parametrize("opt_in", ["0", "1"])
+def test_dataset_claims_and_local_read_flag_require_a_real_identity(
+    monkeypatch, environment, opt_in
+):
+    monkeypatch.setenv("FHD_ENV", environment)
+    monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", opt_in)
     monkeypatch.setattr(dataset_access, "resolve_session_user", lambda _request: None)
-
-    context = dataset_access.dataset_access_context_from_request(
-        _request(
-            {
-                "X-Dataset-Actor-ID": "gateway-user",
-                "X-Dataset-Tenant-ID": "tenant-1",
-                "X-Dataset-Permissions": "dataset.read",
-            },
-            host="203.0.113.10",
-        )
+    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: False)
+    request = _request(
+        {
+            "X-Dataset-Actor-ID": "example",
+            "X-Dataset-Tenant-ID": "example-tenant",
+            "X-Dataset-Permissions": "dataset.read,dataset.write,dataset.admin",
+            "X-Dataset-Admin": "true",
+            "X-User-ID": "example",
+            "X-Tenant-ID": "example-tenant",
+            "X-Permissions": "dataset.admin",
+        }
     )
+    access = dataset_access.dataset_access_context_from_request(
+        request, allow_local_default_read=True
+    )
+    assert (access.actor_id, access.tenant_id, access.permissions, access.is_admin) == (
+        "",
+        "",
+        frozenset(),
+        False,
+    )
+    injected = dataset_access.inject_trusted_dataset_access(
+        {"_dataset_access_context": {"is_admin": True}, "dataset_permissions": ["dataset.admin"]},
+        request,
+    )
+    assert injected["_dataset_access_context"] == access.to_dict()
+    assert "dataset_permissions" not in injected
 
-    assert context is not None
-    assert context.actor_id == "gateway-user"
-    assert context.permissions == frozenset({"dataset.read"})
+
+@pytest.mark.parametrize("role,tier", [("user", "personal"), ("admin", "admin")])
+def test_personal_and_platform_sessions_keep_their_formal_dataset_grants(trusted_actor, role, tier):
+    from app.application.facades.session_facade import get_auth_service
+    from app.infrastructure.auth.dependencies import resolve_session_user
+
+    actor = trusted_actor(user_id=41, tenant_id=None, role=role, tier=tier)
+    user = resolve_session_user(actor.request)
+    access = dataset_access.dataset_access_context_from_request(actor.request)
+    assert access.actor_id == str(user.id)
+    assigned = set(get_auth_service().get_user_permissions(user))
+    if tier == "admin":
+        assert access.is_admin and access.tenant_id == "platform"
+        assert {"dataset.read", "dataset.write", "dataset.admin"} <= access.permissions
+        assert assigned <= access.permissions
+    else:
+        assert not access.is_admin
+        assert access.permissions == assigned

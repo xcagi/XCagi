@@ -134,11 +134,11 @@ def test_second_invalid_line_blocks_generator_store_repository_and_hooks():
 
 
 def test_direct_store_and_legacy_generator_reject_before_write_or_number():
-    from app.infrastructure.persistence.shipment_record_store_impl import (
-        SQLAlchemyShipmentRecordStore,
-    )
     from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
+    )
+    from app.infrastructure.persistence.shipment_record_store_impl import (
+        SQLAlchemyShipmentRecordStore,
     )
 
     products = [{"name": "first", "quantity_kg": 2}, {"name": "bad", "quantity_tins": 3}]
@@ -290,10 +290,10 @@ def test_real_kg_document_and_record_keep_null_spec(tmp_path, monkeypatch):
 
     from app.db.db_base import Base
     from app.db.models import ShipmentRecord
-    from app.infrastructure.persistence import shipment_record_store_impl as module
     from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
+    from app.infrastructure.persistence import shipment_record_store_impl as module
     from tests.test_legacy.test_legacy_shipment_template_merge import (
         _build_merged_customer_template,
     )

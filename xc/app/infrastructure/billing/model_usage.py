@@ -107,7 +107,7 @@ def _safe_metadata(value: Any) -> dict[str, Any]:
     try:
         json.dumps(value, ensure_ascii=False, default=str)
         return dict(value)
-    except TypeError:  # noqa: intentional JSON-safe coerce
+    except TypeError:
         return {str(key): str(item) for key, item in value.items()}
 
 

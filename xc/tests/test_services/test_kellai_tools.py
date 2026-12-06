@@ -495,12 +495,11 @@ def test_pending_send_converges_on_original_run_without_resending(approved, monk
 
 
 def test_registered_send_is_approval_required_and_not_auto_retryable():
-    from resources.config.risk_actions_loader import requires_write_approval
-
     from app.application.agent_orchestrator.tool_spec import (
         get_tool_action_spec,
         validate_tool_call,
     )
+    from resources.config.risk_actions_loader import requires_write_approval
 
     spec = get_tool_action_spec("kellai", "send")
     assert spec.risk == "high" and spec.idempotent is False
