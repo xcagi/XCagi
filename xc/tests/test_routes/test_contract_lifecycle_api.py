@@ -486,17 +486,6 @@ def test_esign_start_unavailable_does_not_create_pipeline(
     save.assert_not_called()
 
 
-def test_esign_domain_refuses_placeholder_task() -> None:
-    from app.domain.shared_services.contract_lifecycle import start_esign_flow
-
-    original = {"contract_lifecycle": {"status": "signed", "esign_task": {"task_id": "existing"}}}
-    with pytest.raises(NotImplementedError):
-        start_esign_flow(original, party_a="A", party_b="B", amount_cents=1)
-    assert original == {
-        "contract_lifecycle": {"status": "signed", "esign_task": {"task_id": "existing"}}
-    }
-
-
 def test_esign_start_missing_party_a_returns_422(client: TestClient) -> None:
     r = client.post("/api/contract-lifecycle/esign/start", json={"market_user_id": 1})
     assert r.status_code == 422
@@ -821,14 +810,20 @@ def test_original_task_rejects_a_different_document_owner() -> None:
     assert task["status"] == "pending"
 
 
-def test_replacement_signing_task_starts_unconfirmed() -> None:
+@pytest.mark.parametrize("registered", [False, True])
+def test_unavailable_replacement_preserves_signed_contract(registered: bool) -> None:
+    from copy import deepcopy
+
     from app.domain.shared_services.contract_lifecycle import start_esign_flow
 
-    original = {"contract_lifecycle": {"status": "signed"}}
-    pending = start_esign_flow(original, party_a="A", party_b="B", amount_cents=None)
-    assert original["contract_lifecycle"]["status"] == "signed"
-    assert pending["contract_lifecycle"]["status"] == "esign_pending"
-    assert pending["contract_lifecycle"]["esign_task"]["status"] == "pending"
+    contract = {"status": "signed"}
+    if registered:
+        contract["esign_task"] = {"task_id": "existing", "status": "signed"}
+    original = {"contract_lifecycle": contract}
+    before = deepcopy(original)
+    with pytest.raises(NotImplementedError):
+        start_esign_flow(original, party_a="A", party_b="B", amount_cents=None)
+    assert original == before
 
 
 def test_esign_webhook_fadada_header_routes_to_fadada_handler(
