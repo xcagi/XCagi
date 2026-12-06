@@ -483,6 +483,7 @@ jobs:
           tests/application/test_employee_runtime_triggers_unit.py
           tests/test_application/test_employee_pack_http_admission.py
           tests/test_mod_sdk/test_customer_service_bridge_routes.py
+          tests/test_mod_sdk/test_customer_service_external_crm.py
           tests/test_top_architect_blueprints.py
           tests/test_core_workflow_mod.py
           tests/test_routes/test_agent_workspace_authority.py::test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee
