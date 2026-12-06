@@ -11,7 +11,7 @@ from fastapi import FastAPI
 
 from app.fastapi_routes.mounts import (
     register_business_routes,
-    register_essential_compat_routes,
+    register_essential_routes,
     register_health_routes,
     register_infrastructure_routes,
     register_lan_routes,
@@ -86,7 +86,7 @@ def register_deferred_routes(app: FastAPI) -> None:
         "on",
     ):
         logger.info("Skipped legacy compat routes (XCAGI_SKIP_LEGACY_COMPAT_ROUTES)")
-        register_essential_compat_routes(app)
+        register_essential_routes(app)
     else:
         register_legacy_compat_routes(app)
 
