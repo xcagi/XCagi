@@ -92,11 +92,24 @@ class TestInstallResolver:
         resolver = InstallResolver()
         assert resolver.mods_root == "/tmp/mods"
 
-    @patch("app.infrastructure.mods.install_resolver.get_mod_manager")
-    def test_init_custom_root(self, mock_get_mm, mock_mm):
-        mock_get_mm.return_value = mock_mm
-        resolver = InstallResolver(mods_root="/custom/path")
-        assert resolver.mods_root == os.path.abspath("/custom/path")
+    def test_init_custom_root(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        expected = tmp_path / "custom" / "mods"
+        assert not expected.exists()
+
+        resolver = InstallResolver(mods_root=os.path.join("custom", "mods"))
+
+        assert resolver.mods_root == str(expected)
+        assert expected.is_dir()
+
+    def test_init_custom_root_rejects_existing_file(self, tmp_path):
+        existing = tmp_path / "mods"
+        existing.write_bytes(b"existing contents")
+
+        with pytest.raises(FileExistsError):
+            InstallResolver(mods_root=str(existing))
+
+        assert existing.read_bytes() == b"existing contents"
 
     @patch("app.infrastructure.mods.install_resolver.get_mod_manager")
     def test_install_package_dispatch_read_error(self, mock_get_mm, mock_mm):
