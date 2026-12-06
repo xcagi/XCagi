@@ -2,6 +2,25 @@
   "schema": 1,
   "groups": [
     {
+      "name": "admin-duty-panel-consolidation",
+      "reason": "Verify administrator access, host staffing receipts and job access when the duty tab uses the existing operations panel. Cover both sides of the archived component move.",
+      "paths": [
+        "modules/admin-duty-tab/XCmaxAdminDutyTab.vue.txt",
+        "xc/admin-console/src/components/admin/XCmaxAdminDutyTab.vue",
+        "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue",
+        "xc/admin-console/src/views/XCmaxAdminView.vue"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts",
+        "xc/frontend/src/components/DutyGap.admin-console.test.ts",
+        "xc/frontend/src/utils/roleMenuProfile.test.ts"
+      ],
+      "backend": [
+        "xc/tests/routes/test_xcmax_admin.py",
+        "xc/tests/test_routes/test_xcmax_admin_branch_cov.py"
+      ]
+    },
+    {
       "name": "service-container",
       "reason": "The shared service container supplies database and workflow services, replaceable dependencies, and the original contract expiry delivery repository.",
       "paths": [
