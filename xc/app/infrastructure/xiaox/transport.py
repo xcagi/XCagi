@@ -578,22 +578,28 @@ class XiaoxTransport:
             return None
         return matches[0]
 
-    def _readback_messages(self, turn: dict[str, Any], open_messages: set[str]):
-        """Recover only actual final item bodies from a complete original snapshot."""
-        if turn.get("status") != "completed" or turn.get("itemsView") != "full":
+    def _readback_items(self, turn: dict[str, Any], open_items: dict[str, str]):
+        """Recover observed items only from the full original native terminal turn."""
+        from app.infrastructure.xiaox.lifecycle import native_snapshot_item_terminal
+
+        if (
+            turn.get("id") != self.turn_id
+            or turn.get("status") != "completed"
+            or turn.get("itemsView") != "full"
+        ):
             return
         items = turn.get("items") or []
-        for identity in sorted(open_messages):
-            matches = [item for item in items if item.get("id") == identity]
-            if len(matches) != 1:
+        # Keep native order, not lexical item ID order. Duplicate identities,
+        # changed types and unfinished bodies are not completion evidence.
+        for item in items:
+            identity = item.get("id")
+            if identity not in open_items or item.get("type") != open_items[identity]:
                 continue
-            item = matches[0]
-            if (
-                item.get("type") != "agentMessage"
-                or not isinstance(item.get("text"), str)
-                or not item["text"].strip()
-                or item.get("status", "completed") != "completed"
-            ):
+            if sum(row.get("id") == identity for row in items) != 1:
+                continue
+            if not native_snapshot_item_terminal(item):
+                continue
+            if item["type"] == "agentMessage" and not isinstance(item.get("text"), str):
                 continue
             yield {
                 "method": "item/completed",
@@ -603,7 +609,7 @@ class XiaoxTransport:
                 "observation_source": "native_snapshot",
                 "payload": {"threadId": self.thread_id, "turnId": self.turn_id, "item": item},
             }
-            open_messages.discard(identity)
+            del open_items[identity]
 
     async def stream_turn(
         self,
@@ -621,7 +627,8 @@ class XiaoxTransport:
         self._streaming = True
         completed = False
         client = self._client
-        open_messages: set[str] = set()
+        open_items: dict[str, str] = {}
+        completed_items: set[str] = set()
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
                 if goal_feedback is None:
@@ -713,10 +720,10 @@ class XiaoxTransport:
                             "observation_source": "native_snapshot",
                             "payload": {"threadId": self.thread_id, "turn": terminal},
                             "terminal_readback_pending": bool(
-                                terminal["status"] == "completed" and open_messages
+                                terminal["status"] == "completed" and open_items
                             ),
                         }
-                        for recovered in self._readback_messages(terminal, open_messages):
+                        for recovered in self._readback_items(terminal, open_items):
                             yield recovered
                         break
                     payload = notice.payload
@@ -737,11 +744,15 @@ class XiaoxTransport:
                         event["item_id"] = payload["item"].get("id")
                     elif "itemId" in payload:
                         event["item_id"] = payload["itemId"]
-                    if payload.get("item", {}).get("type") == "agentMessage":
+                    identity = event.get("item_id")
+                    if notice.method == "item/completed" and identity:
+                        completed_items.add(identity)
+                        open_items.pop(identity, None)
+                    elif identity and identity not in completed_items:
                         if notice.method == "item/started":
-                            open_messages.add(event["item_id"])
-                        elif notice.method == "item/completed":
-                            open_messages.discard(event["item_id"])
+                            open_items.setdefault(identity, payload["item"]["type"])
+                        elif notice.method == "item/agentMessage/delta":
+                            open_items.setdefault(identity, "agentMessage")
                     if notice.method == "turn/completed":
                         turn = payload.get("turn", {})
                         if turn.get("id") != self.turn_id or turn.get("status") not in {
@@ -758,16 +769,16 @@ class XiaoxTransport:
                         # readback can block, fail, or be cancelled by the host.
                         completed = True
                         event["terminal_readback_pending"] = bool(
-                            turn["status"] == "completed" and open_messages
+                            turn["status"] == "completed" and open_items
                         )
                         yield event
                         if event["terminal_readback_pending"]:
-                            for recovered in self._readback_messages(turn, open_messages):
+                            for recovered in self._readback_items(turn, open_items):
                                 yield recovered
-                            if open_messages:
+                            if open_items:
                                 terminal = await self._read_terminal_turn(self.turn_id)
                                 if terminal and terminal["status"] == turn["status"]:
-                                    for recovered in self._readback_messages(terminal, open_messages):
+                                    for recovered in self._readback_items(terminal, open_items):
                                         yield recovered
                         break
                     yield event

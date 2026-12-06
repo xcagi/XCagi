@@ -1548,7 +1548,8 @@ async def run_xiaox_agent(
                             admit=admit,
                         )
                         texts.clear()
-                        agent_message_keys: list[str] = []
+                        pending_message_keys: set[str] = set()
+                        completed_message_keys: set[str] = set()
                         result.pop("goal_response", None)
                         runtime_status = "running"
                         if goal_feedback is not None:
@@ -1605,14 +1606,31 @@ async def run_xiaox_agent(
                                 turn_id = turn_id or event_turn
                                 method, payload = event.get("method"), event.get("payload") or {}
                                 item = payload.get("item") or {}
-                                if terminal_readback_pending and (
-                                    method != "item/completed"
-                                    or event.get("observation_source") != "native_snapshot"
-                                    or item.get("type") != "agentMessage"
-                                ):
-                                    raise XiaoxBindingError(
-                                        "runtime_event_conflict", "终态后仅允许原生消息回读"
+                                if terminal_readback_pending:
+                                    from app.infrastructure.xiaox.lifecycle import (
+                                        native_snapshot_item_terminal,
                                     )
+
+                                    identity = item.get("id") or event.get("item_id")
+                                    ledger = store.get(run_id).metadata.get("lifecycle") or {}
+                                    prior_item = (
+                                        (ledger.get("turns") or {}).get(turn_id, {}).get("items")
+                                        or {}
+                                    ).get(identity, {})
+                                    observed = prior_item.get("type") == item.get("type") or (
+                                        item.get("type") == "agentMessage"
+                                        and identity in pending_message_keys
+                                    )
+                                    if (
+                                        method != "item/completed"
+                                        or event.get("observation_source") != "native_snapshot"
+                                        or not identity
+                                        or not observed
+                                        or not native_snapshot_item_terminal(item)
+                                    ):
+                                        raise XiaoxBindingError(
+                                            "runtime_event_conflict", "终态后仅允许原生已观察条目回读"
+                                        )
                                 if method in {
                                     "turn/started",
                                     "turn/completed",
@@ -1663,25 +1681,23 @@ async def run_xiaox_agent(
                                     key = str(
                                         event.get("item_id") or payload.get("itemId") or "message"
                                     )
-                                    texts[key] = texts.get(key, "") + str(
-                                        payload.get("delta") or ""
-                                    )
+                                    # Deltas only identify outstanding messages. Their text
+                                    # cannot amend a durably observed completion body.
+                                    if key not in completed_message_keys:
+                                        pending_message_keys.add(key)
                                 if (
                                     method == "item/completed"
                                     and item.get("type") == "agentMessage"
                                 ):
                                     key = str(item.get("id") or event.get("item_id") or "message")
-                                    if item.get("phase") == "commentary":
-                                        texts.pop(key, None)
-                                    else:
-                                        texts[key] = str(item.get("text") or "")
-                                        # Only the last agent message is the public
-                                        # answer; earlier progress narration inside
-                                        # the same turn must not leak into it.
-                                        for prior in agent_message_keys:
-                                            if prior != key:
-                                                texts.pop(prior, None)
-                                        agent_message_keys.append(key)
+                                    completed_message_keys.add(key)
+                                    pending_message_keys.discard(key)
+                                    if item.get("phase") != "commentary":
+                                        # Only the last durably completed agent message is
+                                        # the public answer, never its subsequent deltas.
+                                        texts.clear()
+                                        if data["status"] == "completed":
+                                            texts[key] = str(item.get("text") or "")
                                 if method == "turn/plan/updated":
                                     from app.infrastructure.xiaox.lifecycle import (
                                         RuntimeEventUnchanged,
@@ -1775,8 +1791,9 @@ async def run_xiaox_agent(
                         )
 
                         # A completed turn alone cannot authorize delta-only or unfinished items.
-                        if native_item_completion_missing(store.get(run_id).metadata) or (
-                            set(texts).difference(agent_message_keys)
+                        if (
+                            native_item_completion_missing(store.get(run_id).metadata)
+                            or pending_message_keys
                         ):
                             result["native_item_completion_missing"] = True
                             texts.clear()

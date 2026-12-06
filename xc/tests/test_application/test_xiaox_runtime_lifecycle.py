@@ -238,6 +238,35 @@ def test_transport_interruption_has_durable_unknown_terminal(
 
     assert run_state_dimensions(store.run)["execution_status"] == "unknown"
 
+@pytest.mark.parametrize("phase", ["final_answer", "commentary"])
+def test_late_delta_cannot_change_completed_message_or_block_final_answer(setup_runtime, phase):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, message, finish = completed("原始完整答复")
+    message["payload"]["item"]["phase"] = phase
+    late_delta = event(
+        "item/agentMessage/delta", {"delta": "迟到且未经核验的内容"}, item_id="message-one"
+    )
+    notices = [start, message, late_delta, copy.deepcopy(message)]
+    if phase == "commentary":
+        notices.append(
+            event(
+                "item/completed",
+                {"item": {"id": "final", "type": "agentMessage", "text": "原始完整答复"}},
+            )
+        )
+    notices.append(finish)
+    result = asyncio.run(
+        invoke(store, Transport(store, notices), completion_mode="reply")
+    )
+    assert result["ok"] and result["output"] == "原始完整答复"
+    assert "迟到且未经核验" not in repr(store.run.final_output)
+    completions = [
+        row for row in store.run.events if row.event_type == "runtime.xiaox.item.completed"
+    ]
+    assert len(completions) == (2 if phase == "commentary" else 1)
+    assert completions[0].data["item_id"] == "message-one"
+
 @pytest.mark.parametrize("readback", ["success", "eof", "disconnect"])
 def test_native_terminal_commits_before_optional_message_readback(setup_runtime, readback):
     invoke, _ = setup_runtime
