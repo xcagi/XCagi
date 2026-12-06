@@ -50,9 +50,8 @@ def knowledge_api(tmp_path, monkeypatch, trusted_actor, local_tools):
     monkeypatch.setattr(
         "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
     )
-    monkeypatch.setattr(
-        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
-    )
+    # The write getter and independent durable readback share the same repository.
+    monkeypatch.setattr("app.application.dataset_rag_app_service._dataset_rag_app_service", service)
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     with TestClient(app, headers=actor.headers) as client:
