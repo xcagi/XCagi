@@ -60,7 +60,7 @@ test('JSONL evidence rejects a malformed newline-terminated record', t => {
 
 /** The device transport and model are local test doubles; the actual agent, CLI subprocess,
  * workspace clone, git publication, claim file and report outbox all run unmodified. */
-async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = false, managed = false,
+async function worker(t, { mode, tool = 'codex', entry = 'para_e2e_agent.mjs', reportOnly = false, managed = false,
   loseCancellationAck = false, control = false, cancelBeforeStart = false, scoped = false, env = {} }) {
   const root = mkdtempSync(join(tmpdir(), 'para-codex-contract-'));
   const source = join(root, 'source'), remote = join(root, 'remote.git'), workspaceRoot = join(root, 'workspaces');
@@ -77,7 +77,7 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
   git(root, 'clone', '--bare', source, remote);
   const base = git(source, 'rev-parse', 'HEAD'), id = randomUUID();
   const task = { type: 'execute_task', task_id: id, subtask_id: 'subtask-1', attempt: 1,
-    tool: 'codex', work_branch: 'devfleet/codex/' + id, base_branch: 'main', repo_url: remote,
+    tool, work_branch: `devfleet/${tool}/${id}`, base_branch: 'main', repo_url: remote,
     title: (managed ? `[xcmax:${'a'.repeat(32)}:${'b'.repeat(32)}] ` : '') + 'Native protocol fixture',
     description: reportOnly ? 'MODSTORE_REPORT_ONLY=1\nReview the code.' : 'Apply the bounded fixture edit.' };
   const auditFile = join(home, '.xcmax', 'credential-audit.jsonl');
@@ -230,7 +230,7 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
   const submitNext = () => {
     const next = { ...task, task_id: randomUUID(), subtask_id: 'subtask-2',
       title: `[xcmax:${'e'.repeat(32)}:${'f'.repeat(32)}] Second independent task` };
-    next.work_branch = 'devfleet/codex/' + next.task_id;
+    next.work_branch = `devfleet/${next.tool}/${next.task_id}`;
     writeFileSync(taskFile, JSON.stringify(next)); return next;
   };
   return { root, task, base, remote, workspace, reports, receipt, terminal, stop, start, submitNext, auditFile,
@@ -461,8 +461,22 @@ test('an approved stop already waiting on the original device queue launches no 
   assert.equal(git(current.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/devfleet'), '');
 });
 
-test('a non-Codex override cannot claim not_started or a native cancellation receipt', native, async t => {
-  const current = await worker(t, { mode: 'override-cancel', managed: true, control: true,
+test('a conflicting host override refuses the assigned Codex task before either executor starts', native, async t => {
+  const current = await worker(t, { mode: 'override-cancel', tool: 'codex', managed: true, control: true,
+    env: { DEVFLEET_FORCE_TRAE: '1' } });
+  const report = await current.terminal();
+  assert.equal(report.task_id, current.task.task_id);
+  assert.equal(report.subtask_id, current.task.subtask_id);
+  assert.equal(report.status, 'failed');
+  assert.match(report.report, /control_executor_host_policy_conflict/);
+  assert.equal(current.calls().length, 0);
+  assert.equal(existsSync(join(current.root, 'replayed')), false);
+  assert.equal(existsSync(current.workspace), false);
+  assert.equal(git(current.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/devfleet'), '');
+});
+
+test('an assigned Trae executor cannot claim not_started or a native Codex cancellation receipt', native, async t => {
+  const current = await worker(t, { mode: 'override-cancel', tool: 'trae', managed: true, control: true,
     env: { DEVFLEET_FORCE_TRAE: '1' } });
   await waitFor(() => existsSync(join(current.root, 'replayed')), current.diagnostics);
   current.requestControlStop();
