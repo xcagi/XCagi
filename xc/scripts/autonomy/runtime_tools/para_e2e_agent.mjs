@@ -48,6 +48,7 @@ import {
   enqueueByPriority,
 } from './para_queue_policy.mjs';
 import {
+  controlExecutorDecision,
   effectiveToolName,
   forcedToolName,
   pausedByOpenCodePolicy,
@@ -1442,6 +1443,11 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
     return;
   }
   await checkTaskControl(task);
+  const controlDecision = controlExecutorDecision(task);
+  if (controlDecision && (controlDecision.reason || !isAvailable(controlDecision.tool))) {
+    await failTask(ws, task, controlDecision.reason || 'control_executor_unavailable');
+    return;
+  }
   // Budget refusal precedes workspace fetches, credential grants and model probes.
   const reportOnly = isReportOnlyTask(task);
   const targetBranch = reportOnlyTargetBranch(task);
@@ -1548,7 +1554,7 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
       workspaceGrant,
       runAgent,
     }));
-  } else if (requestedTool || devTool || reportOnly) {
+  } else if (controlDecision || requestedTool || devTool || reportOnly) {
     toolError = 'requested_executor_unavailable';
   }
   // A dirty workspace or a model's answer never overrides an executor failure.
@@ -1629,7 +1635,10 @@ const runningTaskIdsByTool = new Map();
 const knownSubtasks = new Set();
 
 function taskToolName(task) {
-  return effectiveToolName({ task, fallback: 'codex' });
+  const control = controlExecutorDecision(task);
+  // Invalid assignments enter a bounded queue only to produce the original
+  // failure receipt. handleTask rejects them before preparing any workspace.
+  return control ? (control.tool || 'codex') : effectiveToolName({ task, fallback: 'codex' });
 }
 
 function acceptTask(ws, task) {
