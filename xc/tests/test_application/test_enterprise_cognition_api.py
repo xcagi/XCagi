@@ -796,7 +796,7 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
     from app.application import tenant_workspace_prefs as workspace_prefs
     from app.application.enterprise_cognition.projection import consume_entity_event
     from app.application.proactive.service import ProactiveService
-    from app.db.models.accounting import JournalEntry
+    from app.db.models.accounting import JournalEntry, POSTED_BALANCED_CONSTRAINT
     from app.db.models.tenant import Tenant
     from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
 
@@ -851,7 +851,20 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
     assert changed("balanced")
     assert not events  # payload is not the journal authority
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
-        db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+        # Seed a legacy row in this fixture's private SQLite database. Current
+        # business writes enforce balanced posted journals at the database.
+        from sqlalchemy.exc import IntegrityError
+
+        with pytest.raises(IntegrityError, match=POSTED_BALANCED_CONSTRAINT), db.begin_nested():
+            db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+            db.flush()
+        connection = db.connection()
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
+        try:
+            db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+            db.flush()
+        finally:
+            connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
     gates.clear()
     with monkeypatch.context() as isolated:
         def revoked(owner, *, required_level, expected_scope):

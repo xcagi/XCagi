@@ -201,12 +201,14 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
         unawaited(_readAutonomy(owner, () => current() && read == _intelligenceRead));
       }
     } catch (error) {
-      if (current()) setState(() {
-        _enabled = null;
-        _prefsError = mobileErrorText(error);
-        _autonomyStatus = null;
-        _intelligenceOwner = null;
-      });
+      if (current()) {
+        setState(() {
+          _enabled = null;
+          _prefsError = mobileErrorText(error);
+          _autonomyStatus = null;
+          _intelligenceOwner = null;
+        });
+      }
     }
   }
 
