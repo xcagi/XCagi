@@ -53,11 +53,7 @@ platform :ios do
     UI.user_error!("match did not expose a distribution certificate name") if certificate_name.to_s.empty?
 
     build_local_distribution(
-      team_id: team_id, profile_name: profile_name, certificate_name: certificate_name,
-      xcargs: [
-        "FLUTTER_BUILD_NAME=#{Shellwords.escape(ENV.fetch('IOS_MARKETING_VERSION'))}",
-        "FLUTTER_BUILD_NUMBER=#{Shellwords.escape(ENV.fetch('IOS_BUILD_NUMBER'))}"
-      ].join(" ")
+      team_id: team_id, profile_name: profile_name, certificate_name: certificate_name
     )
   end
 
@@ -107,7 +103,10 @@ platform :ios do
           APP_IDENTIFIER => profile_name
         }
       },
-      xcargs: options[:xcargs]
+      xcargs: [
+        "FLUTTER_BUILD_NAME=#{Shellwords.escape(ENV.fetch('IOS_MARKETING_VERSION'))}",
+        "FLUTTER_BUILD_NUMBER=#{Shellwords.escape(ENV.fetch('IOS_BUILD_NUMBER'))}"
+      ].join(" ")
     )
   end
 

@@ -1,10 +1,13 @@
 import datetime as dt
 import hashlib
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
-from scripts.release.ios_candidate_signer import BUNDLE_ID, select_signer
+from scripts.release.ios_candidate_signer import BUNDLE_ID, select_signer, verify_embedded_profile
 
 
 NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
@@ -59,31 +62,89 @@ def test_incompatible_signing_asset_prevents_build(change):
         select_signer({**existing_profile(), **change}, IDENTITIES, "TEAM", NOW)
 
 
+def test_embedded_profile_respects_selected_mode_and_validates_both():
+    profile = {**existing_profile(), "IsXcodeManaged": True}
+    verify_embedded_profile(profile, "TEAM", NOW, "xcode-managed", None)
+    with pytest.raises(ValueError, match="different Apple team"):
+        verify_embedded_profile(profile, "OTHER", NOW, "xcode-managed", None)
+    with pytest.raises(ValueError, match="differs"):
+        verify_embedded_profile(existing_profile(), "TEAM", NOW, "offline", "OTHER")
+    verify_embedded_profile(existing_profile(), "TEAM", NOW, "offline", profile["UUID"].upper())
+    with pytest.raises(ValueError, match="unknown"):
+        verify_embedded_profile(profile, "TEAM", NOW, "", None)
+
+
 def test_ios_candidate_reuses_runner_only_signing_and_checks_real_ipa():
     root = Path(__file__).resolve().parents[3]
     workflow = (root / ".github/workflows/build-all-packages.yml").read_text()
     ios = workflow.split("\n  mobile-ios:", 1)[1].split("\n  mobile-ohos:", 1)[0]
     assert "PROVISIONING_PROFILE_SPECIFIER=" not in ios
     assert "CODE_SIGN_STYLE=Manual" not in ios
-    assert "-allowProvisioningUpdates" not in ios
+    wf = yaml.safe_load(workflow)
+    mode = wf[True]["workflow_dispatch"]["inputs"]["ios_signing_mode"]
+    assert mode["default"] == "offline" and mode["options"] == ["offline", "xcode-managed"]
+    steps = {step["name"]: step for step in wf["jobs"]["mobile-ios"]["steps"] if "name" in step}
+    managed = steps["Build authorized Xcode-managed IPA"]
+    assert managed["if"] == "inputs.ios_signing_mode == 'xcode-managed'"
+    assert managed["run"].count("-allowProvisioningUpdates") == 2
+    assert "<key>destination</key><string>export</string>" in managed["run"]
+    assert steps["Build offline IPA"]["if"] == "inputs.ios_signing_mode == 'offline'"
+    assert "if" not in steps["Verify signed IPA"]
+    assert "--verify-embedded" in steps["Verify signed IPA"]["run"]
+    assert "fastlane ios distribute" not in ios
+    for step in steps.values():
+        if step is not managed:
+            assert "-allowProvisioningUpdates" not in step.get("run", "")
+            assert "APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" not in step.get("env", {})
     assert "IOS_PROVISION_PROFILE_ENTERPRISE_BASE64:-" in ios
     assert "bundle exec fastlane ios build_installed_ipa" in ios
     assert 'codesign --verify --deep --strict "$app"' in ios
     assert "github.ref == 'refs/heads/main'" in ios
     raw_upload = ios.split("- name: Preserve signed IPA in the private repository", 1)[1]
-    assert raw_upload.index("if: github.event.repository.private == true") < raw_upload.index("name: xcagi-ios-ipa")
+    assert raw_upload.index("if: github.event.repository.private == true") < raw_upload.index(
+        "name: xcagi-ios-ipa"
+    )
     assert "xcagi-ios-signing-receipt-" in ios
     assert "if-no-files-found: error" in ios
     fastfile = (root / "xc/mobile-flutter-poc/ios/fastlane/Fastfile").read_text()
-    installed = fastfile.split("lane :build_installed_ipa do", 1)[1].split(
-        "private_lane", 1
-    )[0]
+    installed = fastfile.split("lane :build_installed_ipa do", 1)[1].split("private_lane", 1)[0]
     assert "build_local_distribution(" in installed and "match(" not in installed
-    signing = fastfile.split("private_lane :build_local_distribution", 1)[1].split(
-        "  desc ", 1
-    )[0]
-    assert (
-        'targets: ["Runner"]' in signing
-        and 'build_configurations: ["Release"]' in signing
-    )
+    signing = fastfile.split("private_lane :build_local_distribution", 1)[1].split("  desc ", 1)[0]
+    assert 'targets: ["Runner"]' in signing and 'build_configurations: ["Release"]' in signing
     assert "upload_to_app_store" not in signing
+
+
+@pytest.mark.parametrize(
+    ("marketing", "build", "accepted"),
+    [
+        ("1.0.0", "10", True),
+        ("1.0.0.8", "10", False),
+        ("1.0.0", "", False),
+        ("", "10", False),
+        ("1.0.0", "10.1", False),
+    ],
+)
+def test_ios_store_tuple_is_explicit_and_consumed_by_build_and_readback(marketing, build, accepted):
+    root = Path(__file__).resolve().parents[3]
+    wf = yaml.safe_load((root / ".github/workflows/build-all-packages.yml").read_text())
+    job = wf["jobs"]["mobile-ios"]
+    steps = {s["name"]: s["run"] for s in job["steps"] if "name" in s and "run" in s}
+    env = {**os.environ, "IOS_MARKETING_VERSION": marketing, "IOS_BUILD_NUMBER": build}
+    checked = subprocess.run(["bash", "-c", steps["Verify iOS store version inputs"]], env=env)
+    assert (checked.returncode == 0) == accepted
+    unsigned = steps["Prepare Flutter release"]
+    verify = steps["Verify signed IPA"]
+    assert '--build-name "$IOS_MARKETING_VERSION" --build-number "$IOS_BUILD_NUMBER"' in unsigned
+    for field, key in (
+        ("CFBundleShortVersionString", "IOS_MARKETING_VERSION"),
+        ("CFBundleVersion", "IOS_BUILD_NUMBER"),
+    ):
+        assert f"Print :{field}" in verify
+        assert f'= "${key}"' in verify
+    assert '"$PRODUCT_VERSION" "$IOS_MARKETING_VERSION" "$IOS_BUILD_NUMBER"' in verify
+    fastfile = (root / "xc/mobile-flutter-poc/ios/fastlane/Fastfile").read_text()
+    common = fastfile.split("private_lane :build_local_distribution do", 1)[1].split("  desc ", 1)[
+        0
+    ]
+    assert "FLUTTER_BUILD_NAME=" in common and "IOS_MARKETING_VERSION" in common
+    assert "FLUTTER_BUILD_NUMBER=" in common and "IOS_BUILD_NUMBER" in common
