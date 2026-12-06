@@ -163,3 +163,10 @@ it('retains the original live message but does not persist authenticated draft r
   expect(localChatCacheRows([row], 'anonymous', 'conversation')).toEqual([{ role: 'ai', content: '处理中' }])
   expect(row.draftArtifacts).toHaveLength(1)
 })
+
+it.each(['anonymous', 'local', 'user:17'])('omits all server-authorized file links from the %s browser cache', scope => {
+  const token = { name: 'final.docx', uri: '/api/agent/runs/run/artifacts/file' }
+  const row = { role: 'ai', content: 'ready', draftArtifacts: [token], intermediateArtifacts: [token], outputArtifacts: [token] }
+  expect(localChatCacheRows([row], scope, 'session')).toEqual([{ role: 'ai', content: 'ready' }])
+  expect(row.outputArtifacts).toEqual([token])
+})

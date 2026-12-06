@@ -1,7 +1,7 @@
 import { ref, computed, shallowRef, watch, getCurrentScope, onScopeDispose, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import chatApi from '../api/chat'
-import { boundedChatMessageCache, CHAT_HISTORY_PAGE_SIZE, isServerHistoryCopy, localChatCacheRows, LOCAL_CHAT_CACHE_VERSION, localMessagePersistence, samePersistedMessage, useChatMessagePersistence } from './useChatMessagePersistence'
+import { boundedChatMessageCache, CHAT_HISTORY_PAGE_SIZE, clearChatFileDownloads, isServerHistoryCopy, localChatCacheRows, LOCAL_CHAT_CACHE_VERSION, localMessagePersistence, samePersistedMessage, useChatMessagePersistence } from './useChatMessagePersistence'
 import { speakText, stopSpeaking, cleanTextForSpeech } from '../utils/tts'
 import { useModsStore } from '@/stores/mods'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
@@ -748,6 +748,8 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
     persistMessagesCache()
   }
 
+  let latestHistoryRead = 0
+
   async function syncFromServer(options: { required?: boolean; isCurrent?: () => boolean; onConversation?: (data: unknown) => void } = {}): Promise<boolean> {
     try {
       const sid = String(sessionId.value || '').trim()
@@ -756,10 +758,20 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
       const epoch = historyEpoch
       const scope = [sid, activeModId.value, productReadAccountEpoch.value]
       const revision = historySyncSnapshot()
-      const data = await chatApi.getConversation(sid)
-      if (!sessionCurrent() || epoch !== historyEpoch || options.isCurrent?.() === false ||
-        scope.some((value, i) => value !== [sessionId.value, activeModId.value, productReadAccountEpoch.value][i])
-        || revision !== historySyncSnapshot()) {
+      const read = ++latestHistoryRead
+      const sameScope = () => sessionCurrent() && !disposed && epoch === historyEpoch && options.isCurrent?.() !== false
+        && scope.every((value, i) => value === [sessionId.value, activeModId.value, productReadAccountEpoch.value][i])
+      let data
+      try {
+        data = await chatApi.getConversation(sid)
+      } catch (error) {
+        const status = asRecord(error).status
+        if (read === latestHistoryRead && sameScope() && (status === 401 || status === 403 || status === 404)) {
+          messages.value.forEach(clearChatFileDownloads)
+        }
+        throw error
+      }
+      if (!sameScope() || read !== latestHistoryRead || revision !== historySyncSnapshot()) {
         if (options.required) throw new Error('当前会话已改变，请重试')
         return false
       }
@@ -771,6 +783,9 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
       const sameRevision = historyRevision !== null && historyRevision === dataRow.revision
       const serverMessages = asArray(dataRow.messages)
       if (!serverMessages.length) {
+        if (dataRow.success === true && dataRow.id === sid && Array.isArray(dataRow.messages)) {
+          messages.value.forEach(clearChatFileDownloads)
+        }
         if (dataRow.success === true && dataRow.durable === true && isDurableChatScope(resolveChatStorageScope())) {
           loadMessages(messages.value.filter(message => !isServerHistoryCopy(message)
             && (!message.persistence?.request || (message.persistence.request.expected_revision ?? 0) === (dataRow.revision ?? 0))), dataRow)
@@ -804,6 +819,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         const index = localList.findIndex((local, i) => !matched.has(i) && samePersistedMessage(local, server, toPlainText))
         if (index < 0) return server
         matched.add(index)
+        clearChatFileDownloads(localList[index])
         return Object.assign(localList[index], server, { uiKey: chatMessageKey(localList[index]) })
       })
       const unsaved = localList.filter((local, index) => {

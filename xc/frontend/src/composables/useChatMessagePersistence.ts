@@ -18,13 +18,20 @@ export function isServerHistoryCopy(value: unknown): boolean {
     || typeof row.serverMessageId === 'number' && Number.isSafeInteger(row.serverMessageId) && row.serverMessageId > 0
 }
 
+const chatFileFields = ['draftArtifacts', 'intermediateArtifacts', 'outputArtifacts'] as const
+
+/** Download controls require a current authorized run or history read. */
+export function clearChatFileDownloads(value: unknown): void {
+  const row = asRecord(value)
+  for (const field of chatFileFields) delete row[field]
+}
+
 export function localChatCacheRows<T>(rows: T[], scope: string, sessionId: string): T[] {
-  // Draft names and version receipts are restored only by the authenticated run/history read.
   const localRows = rows.map(value => {
     const row = asRecord(value)
-    if (!('draftArtifacts' in row)) return value
+    if (!chatFileFields.some(field => field in row)) return value
     const copy = { ...row }
-    delete copy.draftArtifacts
+    clearChatFileDownloads(copy)
     return copy as T
   })
   if (!isDurableChatScope(scope)) return localRows
