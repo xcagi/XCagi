@@ -1,0 +1,136 @@
+name: Fixed approval and delivery acceptance
+on:
+  push:
+    branches: ['verification/approval-delivery-1eda32c3']
+permissions:
+  contents: read
+jobs:
+  approval-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1eda32c3b707d8c63254136dc9c6012ab3c9ffaa
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run unchanged approval, recovery and delivery tests
+        run: |
+          uv run --no-sync python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import sqlite3
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+          from openpyxl import load_workbook
+          from shutil import copyfile
+          
+          source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert source == "1eda32c3b707d8c63254136dc9c6012ab3c9ffaa"
+          root = Path(os.environ["RUNNER_TEMP"])
+          out = root / "approval-delivery"
+          out.mkdir()
+          metadata = {"product_sha": source, "workflow_sha": os.environ["GITHUB_SHA"], "groups": []}
+          print(metadata, flush=True)
+          groups = {
+            "projection": [
+              "tests/test_application/test_state_dimension_consumers.py"
+            ],
+            "workspace": [
+              "tests/test_application/test_core_execution_reliability.py::test_create_parks_a_real_queue_row_before_approval",
+              "tests/test_application/test_core_execution_reliability.py::test_approval_runs_through_one_claim_and_replay_returns_the_body",
+              "tests/test_application/test_core_execution_reliability.py::test_rejection_survives_reload_and_blocks_another_write"
+            ],
+            "commit-recovery": [
+              "tests/test_application/test_core_execution_reliability.py::test_interrupted_commit_rolls_back_and_recovery_inserts_once",
+              "tests/test_application/test_core_execution_reliability.py::test_crash_after_commit_replays_the_stored_body_without_a_second_insert"
+            ],
+            "withdraw-request": [
+              "tests/test_phase41_routes.py::test_approval_withdraw_pending_request",
+              "tests/test_phase41_routes.py::test_approval_withdraw_forbidden_for_non_applicant"
+            ],
+            "delivery": [
+              "tests/test_application/test_business_full_chain_acceptance.py::test_separate_reviewer_resumes_original_approval_then_delivers_reconciled_order"
+            ],
+            "wrong-workbook": [
+              "tests/test_application/test_business_full_chain_acceptance.py::test_approved_worker_delivers_once_and_rejects_wrong_money_in_valid_workbook"
+            ],
+            "withdraw-message": [
+              "tests/test_application/test_sales_closed_loop_restart.py::test_persisted_sales_plan_survives_restart_and_exports_once[False-withdraw]"
+            ],
+            "sale-restart": [
+              "tests/test_application/test_sales_closed_loop_restart.py::test_sale_process_loss_and_backup_restore_preserve_one_original_effect[committed]"
+            ],
+            "signed-grant": [
+              "tests/test_routes/test_agent_routes.py::test_continue_rejects_missing_mismatched_and_replayed_grants",
+              "tests/test_routes/test_agent_routes.py::test_durable_http_approval_rolls_back_enqueue_failure_and_retries"
+            ],
+            "concurrent-retry": [
+              "tests/test_application/test_native_task_recovery_receipts.py::test_concurrent_retry_preserves_original_write_receipt_and_atomically_requeues_same_run"
+            ]
+          }
+          for name, selectors in groups.items():
+              temp = root / ("fixtures-" + name)
+              xml = out / (name + ".xml")
+              cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-o", "junit_suite_name="+source, "--basetemp="+str(temp), "--junitxml="+str(xml), *selectors]
+              with (out / (name + ".log")).open("w") as log:
+                  status = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+              row = {"name": name, "selectors": selectors, "exit": status}
+              if xml.is_file():
+                  suite = ET.parse(xml).getroot().find("testsuite")
+                  row.update({k: int(suite.attrib[k]) for k in ("tests","errors","failures","skipped")})
+                  assert suite.get("name") == source
+              metadata["groups"].append(row)
+              (out / "runs.json").write_text(json.dumps(metadata, indent=2))
+              print(row, flush=True)
+              if name == "withdraw-message":
+                  for marker_path in temp.glob("test_*0/marker.json"):
+                      marker = json.loads(marker_path.read_text())
+                      db_path = marker_path.with_name("sales.db")
+                      with sqlite3.connect(db_path.resolve().as_uri()+"?mode=ro", uri=True) as db:
+                          col, raw = db.execute("SELECT status,payload_json FROM agent_runs WHERE run_id=?", (marker["run_id"],)).fetchone()
+                          run = json.loads(raw)
+                          approval, business = db.execute("SELECT status,business_data FROM approval_requests WHERE id=? AND request_no=?", (marker["request_id"],marker["request_no"])).fetchone()
+                          revision, deleted = db.execute("SELECT revision,deleted_at FROM ai_conversation_sessions WHERE session_id=? AND user_id=?", (marker["conversation_id"],marker["user_id"])).fetchone()
+                          readback = {"product_sha":source,"original_run_id":marker["run_id"],"same_run":json.loads(business)["agent_run_id"] == marker["run_id"],"run_status":col,"payload_status":run["status"],"initial_revision":marker["conversation_revision"],"revision":revision,"deleted":bool(deleted),"approval_status":approval,"audit_actions":[r[0] for r in db.execute("SELECT action FROM ai_action_audit ORDER BY id")],"business_rows":{table:db.execute("SELECT count(*) FROM "+table).fetchone()[0] for table in ("sales_orders","sales_order_items","inventory_transactions","journal_entries")}}
+                      (out / "withdraw-message-readback.json").write_text(json.dumps(readback, ensure_ascii=False, indent=2))
+              if name == "delivery" and status == 0:
+                  for file in temp.rglob("*.xlsx"):
+                      try:
+                          with file.open("rb") as fp:
+                              book = load_workbook(fp, read_only=True, data_only=True)
+                              try:
+                                  match = book.sheetnames == ["sales"] and list(book["sales"].values) == [("product_name","quantity","amount"),("产品 B",10,1000)]
+                              finally:
+                                  book.close()
+                      except (OSError,ValueError):
+                          continue
+                      if match:
+                          copyfile(file,out/"verified-sales.xlsx")
+                          break
+          readback = json.loads((out / "withdraw-message-readback.json").read_text())
+          assert readback["same_run"] and readback["run_status"] == readback["payload_status"] == "blocked"
+          assert readback["revision"] == readback["initial_revision"] + 1 and not readback["deleted"]
+          assert readback["approval_status"] == "cancelled" and not any(readback["business_rows"].values())
+          for path in sorted(out.iterdir()):
+              print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name)
+          assert len(metadata["groups"]) == 10 and sum(g.get("tests", 0) for g in metadata["groups"]) == 32
+          assert all(g["exit"] == 0 and g.get("tests", 0) > 0 and not any(g[k] for k in ("errors","failures","skipped")) for g in metadata["groups"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: approval-delivery-1eda32c3
+          path: ${{ runner.temp }}/approval-delivery
+          if-no-files-found: error
+          retention-days: 30
