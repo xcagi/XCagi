@@ -159,7 +159,7 @@ jobs:
           set -euo pipefail
           : "${PRODUCT_VERSION:?Prepared product version is required}"
           : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
-          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=offline)
+          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=xcode-managed)
           if tuple=$(jq -ers --arg v "$PRODUCT_VERSION" '
             select(length == 1) | .[0] | select(type == "object") | .[$v]
             | select(type == "object")
