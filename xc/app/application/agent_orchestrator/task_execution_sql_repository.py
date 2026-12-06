@@ -28,6 +28,7 @@ from app.domain.task_lifecycle.adapters import (
     WAITING_STATES,
     canonical_execution_state,
 )
+from app.domain.task_lifecycle.machine import TERMINAL
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
@@ -819,7 +820,7 @@ class SQLAlchemyTaskExecutionRepository:
                 open_effects=bool(body.get("effects")),
             )
             available_at = None
-            if visible == "queued" and str(state) in {"failed", "timed_out"}:
+            if visible == "queued" and requested == "failed":
                 available_at = _deadline(
                     now,
                     jittered_delay(
@@ -872,7 +873,7 @@ class SQLAlchemyTaskExecutionRepository:
             if available_at:
                 values[AgentTaskExecutionRecord.available_at] = available_at
                 values[AgentTaskExecutionRecord.finished_at] = None
-            elif visible in {"succeeded", "failed", "timed_out", "cancelled", "rejected"}:
+            elif visible in TERMINAL:
                 values[AgentTaskExecutionRecord.finished_at] = now
             # Ownership must be checked by the UPDATE itself. Reading the owner
             # then flushing an ORM object permits an expired worker to overwrite

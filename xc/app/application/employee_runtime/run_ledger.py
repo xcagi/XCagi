@@ -15,6 +15,7 @@ from app.domain.task_lifecycle.adapters import (
     canonicalize,
 )
 from app.domain.task_lifecycle.control import SessionBook
+from app.domain.task_lifecycle.machine import TERMINAL
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +134,7 @@ def finish_employee_run_log(
         row.verified = 0
         row.finished_at = (
             datetime.now(UTC).replace(tzinfo=None)
-            if canonicalize("employee", row.status)
-            in {"succeeded", "failed", "timed_out", "cancelled", "rejected"}
+            if canonicalize("employee", row.status) in TERMINAL
             else None
         )
         db.commit()

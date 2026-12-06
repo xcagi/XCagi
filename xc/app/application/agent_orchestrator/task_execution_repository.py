@@ -37,6 +37,7 @@ from app.domain.task_lifecycle.adapters import (
     LegacyTransitionError,
     execution_requeue_allowed,
 )
+from app.domain.task_lifecycle.machine import TERMINAL
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_repository import AgentRunRepository
@@ -377,7 +378,7 @@ class InMemoryTaskExecutionRepository:
             open_effects=bool(body.get("effects")),
         )
         now = utc_now_iso()
-        if visible == "queued" and canonical_execution_state(state) == "failed":
+        if visible == "queued" and requested == "failed":
             delay = jittered_delay(
                 row.execution_count, jitter_ratio=self._jitter_ratio, rng=self._rng
             )
@@ -410,7 +411,7 @@ class InMemoryTaskExecutionRepository:
         row.heartbeat_at = ""
         row.last_error_code = str(error_code or "")[:64]
         row.updated_at = now
-        if visible in {"succeeded", "failed", "timed_out", "cancelled", "rejected"}:
+        if visible in TERMINAL:
             row.finished_at = now
         if error_code != "needs_verification":
             body["effects"] = []

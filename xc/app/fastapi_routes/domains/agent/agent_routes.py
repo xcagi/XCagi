@@ -32,6 +32,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 )
 from app.application.agent_orchestrator.worker_repository import task_state_snapshot
 from app.domain.shared_services.conversation_service import ConversationRevisionError
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.fastapi_routes.domains.agent.artifact_routes import (
     download_agent_artifact as download_agent_artifact,
 )
@@ -546,14 +547,7 @@ def continue_agent_run(
             runs = get_agent_run_repository()
             queue = get_task_execution_repository()
             execution = queue.get(run_id)
-            if execution is not None and execution.state in {
-                "rejected",
-                "completed",
-                "succeeded",
-                "cancelled",
-                "failed",
-                "timed_out",
-            }:
+            if execution is not None and execution.state in AGENT_TERMINAL_STATES:
                 return JSONResponse(
                     {"success": False, "message": "任务已结束，不能审批通过后执行"},
                     status_code=409,
