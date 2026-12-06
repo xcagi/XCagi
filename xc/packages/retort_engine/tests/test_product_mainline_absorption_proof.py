@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from retort_engine.contracts import validate_contract
 from retort_engine.product_mainline_absorption_proof import (
     build_product_mainline_absorption_proof,
