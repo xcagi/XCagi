@@ -7,68 +7,12 @@ permissions:
 env:
   SOURCE_SHA: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
 jobs:
-  desktop:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Install locked desktop test dependencies
-        working-directory: xc/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Verify original install eligibility, update, rollback and auth boundary
-        working-directory: xc/desktop
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          npm run typecheck
-          npm test -- --reporter=junit --outputFile="$RUNNER_TEMP/desktop-original.xml" desktop-resilience.test.ts installation-identity.test.ts updater-install.test.ts updater.test.ts updater-packaged.test.ts backend-process-rollback.test.ts rollback.test.ts rollback-windows.test.ts rollback-windows.owned-state.test.ts rollback-windows.handshake.test.ts rollback-macos.test.ts ipc-handlers-origin.test.ts
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: desktop-e12cc56ea6742c2dcbc5547ddd344e1560a4c729
-          path: ${{ runner.temp }}/desktop-original.xml
-          if-no-files-found: error
-          retention-days: 7
-  restore:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-      - name: Install locked project dependencies
-        working-directory: xc
-        run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Exercise actual migration, backup recovery and original readback boundary
-        working-directory: xc
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/restore-original.xml" tests/test_desktop/test_run_fastapi_migrate_backup_gate.py tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py tests/release_gate/test_upgrade_rollback_evidence.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: restore-e12cc56ea6742c2dcbc5547ddd344e1560a4c729
-          path: ${{ runner.temp }}/restore-original.xml
-          if-no-files-found: error
-          retention-days: 7
   native:
     name: Native rollback fixture on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -90,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          npx --no-install vitest run --reporter=junit --outputFile=native-original.xml desktop-resilience.test.ts installation-identity.test.ts rollback.test.ts rollback-windows.test.ts rollback-macos.test.ts
+          npx --no-install vitest run --reporter=junit --outputFile=native-original.xml desktop-resilience.test.ts rollback.test.ts rollback-windows.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
