@@ -17,6 +17,23 @@ from app.application.workflow.planning_graph_policy import validate_required_par
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
 
+def test_tool_schema_uses_domain_value_predicates():
+    from importlib.util import find_spec
+
+    from app.application.agent_orchestrator import tool_schema
+    from app.domain.task_lifecycle import tool_schema_values
+
+    assert tool_schema.allows_empty_value is tool_schema_values.allows_empty_value
+    assert tool_schema._type_matches is tool_schema_values.type_matches
+    assert find_spec("app.application.agent_orchestrator.tool_schema_values") is None
+
+    assert tool_schema._type_matches(None, ["string", "null"])
+    assert not tool_schema._type_matches(True, "integer")
+    assert not tool_schema._type_matches(False, "number")
+    assert tool_schema.allows_empty_value("", {"type": "string", "minLength": 0})
+    assert not tool_schema.allows_empty_value("", {"type": "string", "minLength": False})
+
+
 def test_cold_action_contract_does_not_load_execution_backends():
     worker = dedent(
         """
