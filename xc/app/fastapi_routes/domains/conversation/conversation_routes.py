@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["legacy-conversation"], deprecated=True)
 
 
-def _trace_ai_message_save(payload: dict, *, body: dict) -> dict:
+def _trace_ai_message_save(payload: dict, *, body: dict, scope: dict) -> dict:
     if not isinstance(payload, dict) or payload.get("run_id") or payload.get("agent_run_id"):
         return payload
     try:
@@ -29,6 +29,11 @@ def _trace_ai_message_save(payload: dict, *, body: dict) -> dict:
             "content_preview": str(body.get("content") or "")[:500],
         }
         message = str(body.get("content") or "message saved")
+        receipt_context = dict(scope)
+        if scope and payload.get("success"):
+            receipt_context.update(
+                session_id=safe_body["session_id"], _conversation_revision=payload["revision"]
+            )
         run = create_chat_trace_run(
             {
                 "success": bool(payload.get("success", False)),
@@ -37,6 +42,7 @@ def _trace_ai_message_save(payload: dict, *, body: dict) -> dict:
             },
             message=message,
             runtime_context={
+                **receipt_context,
                 "route": "/api/ai/message/save",
                 "source": "legacy_conversation",
                 "action": "message_save",
@@ -56,11 +62,12 @@ def _trace_ai_message_save(payload: dict, *, body: dict) -> dict:
         return payload
 
 
-def _history_actor(request: Request) -> str:
+def _history_identity(request: Request) -> tuple[str, dict]:
     from app.application.task_conversation_store import durable_user_id
     from app.infrastructure.auth.dependencies import get_logged_in_user
 
-    actor = durable_user_id(getattr(get_logged_in_user(request), "id", None))
+    user = get_logged_in_user(request)
+    actor = durable_user_id(getattr(user, "id", None))
     if actor is None:
         raise HTTPException(status_code=401, detail="请先登录后再访问会话。")
     from app.request_active_mod_ctx import get_request_active_mod_id, parse_active_mod_header
@@ -79,7 +86,23 @@ def _history_actor(request: Request) -> str:
             or get_request_active_mod_id() != selected
         ):
             raise HTTPException(status_code=403, detail="无权访问该 Mod 的会话")
-    return str(actor)
+        return str(actor), {
+            "tenant_id": principal.tenant_id,
+            "mod_id": selected,
+            "_mod_authorization": dict(binding),
+        }
+    # The industry middleware supplies the effective tenant for tutorial sessions.
+    tenant = (
+        getattr(request.state, "tenant_id", None)
+        if getattr(request.state, "tutorial_active", False) is True
+        else getattr(user, "tenant_id", None)
+    )
+    return str(actor), {"tenant_id": str(tenant), "mod_id": ""} if tenant is not None else {}
+
+
+def _history_actor(request: Request) -> str:
+    owner, _scope = _history_identity(request)
+    return owner
 
 
 @router.get("/api/conversations/active")
@@ -232,7 +255,7 @@ def ai_message_save(request: Request, body: dict = Body(default_factory=dict)):
     if not content:
         return JSONResponse({"success": False, "message": "消息内容不能为空"}, status_code=400)
 
-    user_id_str = _history_actor(request)
+    user_id_str, scope = _history_identity(request)
     body = {**body, "user_id": user_id_str}
     expected_revision = body.get("expected_revision", 0)
     if type(expected_revision) is not int or expected_revision < 0:
@@ -248,7 +271,9 @@ def ai_message_save(request: Request, body: dict = Body(default_factory=dict)):
             expected_revision=expected_revision,
         )
         return _trace_ai_message_save(
-            {"success": True, "message_id": message_id, "revision": expected_revision}, body=body
+            {"success": True, "message_id": message_id, "revision": expected_revision},
+            body=body,
+            scope=scope,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="无权写入该会话。") from exc
@@ -256,5 +281,7 @@ def ai_message_save(request: Request, body: dict = Body(default_factory=dict)):
         raise HTTPException(status_code=409, detail="会话已变更，请重新读取历史记录") from exc
     except RECOVERABLE_ERRORS:
         logger.exception("conversation message save failed")
-        traced = _trace_ai_message_save({"success": False, "message": "消息保存失败"}, body=body)
+        traced = _trace_ai_message_save(
+            {"success": False, "message": "消息保存失败"}, body=body, scope=scope
+        )
         return JSONResponse(traced, status_code=500)
