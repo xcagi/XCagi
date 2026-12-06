@@ -121,3 +121,61 @@ def test_host_and_mod_share_same_publish_implementation(monkeypatch):
     assert not rt.publish_neuro_event_runtime("test.evt", {"x": 1}, "test")
     assert not adapter.publish("test.evt", {"x": 1}, "test")
     assert len(bus.events) == 2
+
+
+@pytest.mark.parametrize("via_mod", [False, True])
+def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(monkeypatch, via_mod):
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+    from app.mod_sdk import neuro_bus_runtime as rt
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_factory")
+    bundle = mod.create_bus_runtime_bundle()
+
+    class Bus:
+        is_running = True
+
+        def __init__(self):
+            self.events = []
+
+        def publish(self, event):
+            self.events.append(event)
+            return True
+
+    bus = Bus()
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
+    monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: via_mod)
+    monkeypatch.setattr(rt, "_get_bundle", lambda: bundle)
+    monkeypatch.setattr(bridge, "_stack_on", lambda: True)
+    context = {
+        "tenant_id": 7, "local_user_id": 3, "conversation_id": "session",
+        "turn_id": "turn", "task_id": "original-task",
+    }
+    bridge.neuro_notify_chat_received("user", "same", None, context)
+    bridge.neuro_notify_chat_received("user", "same", None, {**context, "tenant_id": 8})
+    bridge.neuro_notify_chat_received("user", "same", None, {**context, "turn_id": "other"})
+    bridge.neuro_notify_chat_completed(
+        "user", "same", {"success": False, "run_id": "original-run",
+                         "history_persistence": {"status": "failed"}},
+        dict(context), "waiting_approval",
+    )
+    received, other_tenant, other_turn, returned = bus.events
+    assert received.metadata.correlation_id == returned.metadata.correlation_id
+    assert received.metadata.correlation_id == received.payload["request_id"]
+    assert len({received.metadata.event_id, returned.metadata.event_id}) == 2
+    assert len({received.metadata.correlation_id, other_tenant.metadata.correlation_id,
+                other_turn.metadata.correlation_id}) == 3
+    assert returned.payload["task_id"] == "original-task"
+    assert returned.payload["run_id"] == "original-run"
+    assert returned.payload["execution_state"] == "waiting_approval"
+    assert returned.payload["history_status"] == "failed"
+    assert returned.payload["success"] is False
+
+    # Legacy unscoped observations must not manufacture a shared turn identity.
+    bridge.neuro_notify_chat_received("user", "same")
+    assert bus.events[-1].metadata.correlation_id == bus.events[-1].metadata.event_id
+    assert "request_id" not in bus.events[-1].payload
+    rt.publish_neuro_event_runtime(
+        "unrelated.event", {"request_id": received.payload["request_id"]}, "ai_service"
+    )
+    assert bus.events[-1].metadata.correlation_id == bus.events[-1].metadata.event_id
