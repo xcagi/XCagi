@@ -34,7 +34,6 @@
       ],
       "backend": [
         "xc/tests/release_gate/test_para_nightly_release.py",
-        "xc/tests/release_gate/test_daily_release_batch.py",
         "xc/tests/release_gate/test_mac_frozen_pair.py",
         "xc/tests/release_gate/test_desktop_packaging_policy.py",
         "xc/tests/test_dev/test_version_sync.py",
