@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from dataclasses import dataclass
@@ -74,6 +75,16 @@ class ExcelVectorIngestApplicationService:
 
         texts = [chunk.content for chunk in chunks]
         embeddings = self._embedder.embed_texts(texts)
+        if (
+            len(embeddings) != len(chunks)
+            or not embeddings[0]
+            or any(
+                len(vector) != len(embeddings[0])
+                or not all(math.isfinite(value) for value in vector)
+                for vector in embeddings
+            )
+        ):
+            return {"success": False, "message": "向量生成不完整或维度不一致，原索引未变更"}
         store_payload: list[dict[str, Any]] = []
         for chunk, embedding in zip(chunks, embeddings):
             store_payload.append(
@@ -85,14 +96,16 @@ class ExcelVectorIngestApplicationService:
                 }
             )
 
-        if hasattr(self._vector_store, "create_or_update_index"):
-            self._vector_store.create_or_update_index(
-                index_id=target_index_id,
-                name=name,
-                source_file=path.name,
-            )
-
-        written = self._vector_store.upsert_chunks(target_index_id, store_payload)
+        written = self._vector_store.replace_index(
+            index_id=target_index_id, name=name, source_file=path.name, chunks=store_payload
+        )
+        if written != len(store_payload):
+            return {
+                "success": False,
+                "index_id": target_index_id,
+                "message": "向量持久化数量与待写入数量不一致",
+                "chunk_count": written,
+            }
         return {
             "success": True,
             "index_id": target_index_id,
