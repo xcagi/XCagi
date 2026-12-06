@@ -1,0 +1,54 @@
+name: Verify production server candidate without publication
+on:
+  push:
+    branches: [codex/verify-service-candidate-63f462b9]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 63f462b9fc36c15ae07d5e940266328d7c3c7d31
+          persist-credentials: false
+      - name: Verify source and shared frontend artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = 63f462b9fc36c15ae07d5e940266328d7c3c7d31
+          test "$(gh api repos/${GITHUB_REPOSITORY}/actions/runs/47693375962 --jq .head_sha)" = "$sha"
+          test "$(gh api repos/${GITHUB_REPOSITORY}/actions/artifacts/16006135871 --jq '.workflow_run.id')" = 47693375962
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 16006135871
+          run-id: 47693375962
+          github-token: ${{ github.token }}
+          path: xc/templates/vue-dist
+          merge-multiple: true
+      - name: Build the canonical production Docker target without registry credentials
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test -s templates/vue-dist/index.html
+          python3 scripts/dev/verify_version_anchors.py
+          . scripts/deploy/lib/version.sh
+          version="$(product_version)"
+          sha="$(git rev-parse HEAD)"
+          tag="xcagi-server-candidate:$sha"
+          docker buildx build --platform linux/amd64 --target production --load \
+            --label "org.opencontainers.image.revision=$sha" --label "org.opencontainers.image.version=$version" \
+            --tag "$tag" --file Dockerfile .
+          head_id="$(docker inspect --format '{{.Id}}' "$tag")"
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$sha"
+          test "$(docker inspect --format '{{index .Config.Labels "version"}}' "$tag")" = "$version"
+          docker run --rm --network none --entrypoint python "$tag" -c 'from pathlib import Path; import fastapi, gunicorn; assert Path("/app/templates/vue-dist/index.html").is_file()'
+          docker run --rm --network none --entrypoint python "$tag" scripts/dev/provision_memory_model.py --verify-only
+          docker save "$tag" | gzip -1 > "$RUNNER_TEMP/xcagi-server-linux-amd64.tar.gz"
+          gzip -t "$RUNNER_TEMP/xcagi-server-linux-amd64.tar.gz"
+          sha256sum "$RUNNER_TEMP/xcagi-server-linux-amd64.tar.gz"
+          printf 'source=%s version=%s image_id=%s\n' "$sha" "$version" "$head_id"
