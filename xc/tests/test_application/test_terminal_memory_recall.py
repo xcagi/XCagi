@@ -80,7 +80,7 @@ def test_reviewed_terminal_feedback_is_recalled_only_in_its_authorized_scope(
         )
     assert result["success"] and result["data"][0]["contact_person"] == contact_marker
 
-    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
+    monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
     monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
     monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
     monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
