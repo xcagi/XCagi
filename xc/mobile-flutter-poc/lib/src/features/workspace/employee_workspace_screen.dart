@@ -14,11 +14,13 @@ import '../../widgets/app_avatar.dart';
 import '../../policy/avatar_policy.dart';
 import '../contacts/employee_profile_screen.dart';
 import '../tasks/task_list_screen.dart';
+import '../webview/desktop_tool_webview_screen.dart';
 
 /// Native counterpart of EmployeeWorkspaceView: account employees, shared
-/// workspace switches and task status. Never renders a desktop document.
+/// workspace switches and task status. The graph opens the current host's page.
 class EmployeeWorkspaceScreen extends StatefulWidget {
-  const EmployeeWorkspaceScreen({super.key, this.repository});
+  const EmployeeWorkspaceScreen({super.key, this.repository, this.graphPath});
+  final String? graphPath;
   final MobileRepository? repository;
 
   @override
@@ -397,6 +399,18 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
                               ])),
                       const SizedBox(height: 16),
                       WeCellGroup(children: [
+                        if (widget.graphPath == '/workflow-employee-space/stitch-full')
+                          WeCell(
+                            title: '员工图谱',
+                            icon: Icons.account_tree_outlined,
+                            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                              builder: (_) => DesktopToolWebViewScreen(
+                                title: '员工图谱',
+                                path: widget.graphPath!,
+                                api: _repository.client,
+                              ),
+                            )),
+                          ),
                         if (_autonomyStatus != null)
                           WeCell(
                             title: '企业自治授权',

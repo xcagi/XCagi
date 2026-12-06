@@ -76,6 +76,7 @@ class MobileNavMenuItem {
     required this.path,
     required this.source,
     required this.modId,
+    this.employeeGraphPath,
     this.mobileGroup = 'business',
     this.requiresDesktop = false,
   });
@@ -86,6 +87,7 @@ class MobileNavMenuItem {
   final String path;
   final String source;
   final String? modId;
+  final String? employeeGraphPath;
   final String mobileGroup;
   final bool requiresDesktop;
 
@@ -97,6 +99,7 @@ class MobileNavMenuItem {
       path: _readString(json, const ['path', 'url', 'route']),
       source: _readString(json, const ['source']).ifEmpty('core'),
       modId: _readOptionalString(json, const ['mod_id']),
+      employeeGraphPath: _readOptionalString(json, const ['employee_graph_path']),
       mobileGroup:
           _readString(json, const ['mobile_group']).ifEmpty('business'),
       requiresDesktop: _readBool(json, const ['requires_desktop']),
