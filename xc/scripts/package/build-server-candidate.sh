@@ -19,7 +19,7 @@ if ! [[ "${ADMIN_ARCHIVE_ID:-}" =~ ^[1-9][0-9]*$ && "${ADMIN_ARCHIVE_SHA256:-}" 
   echo "Missing same-run admin archive identity" >&2
   exit 1
 fi
-admin_tree_sha="$(python3 -m scripts.package.verify_admin_candidate "$admin_dir")"
+admin_tree_sha="$(python3 scripts/deploy/lib/verify_admin_console.py --root "$admin_dir" --expected-git-sha "$sha" | jq -er .sha256)"
 admin_index_sha="$(sha256sum "$admin_dir/index.html" | cut -d ' ' -f1)"
 
 tag="xcagi-server-candidate:$sha"
@@ -44,8 +44,8 @@ test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainer
 
 index_sha="$(sha256sum "$index" | cut -d ' ' -f1)"
 test "$(docker run --rm --network none --entrypoint sha256sum "$tag" "/app/$index" | cut -d ' ' -f1)" = "$index_sha"
-docker run --rm --network none --entrypoint python "$tag" -m scripts.package.verify_admin_candidate \
-  "$admin_dir" --verify-mounted "$admin_tree_sha"
+docker run --rm --network none --entrypoint python "$tag" -m scripts.deploy.lib.verify_admin_console \
+  --root "$admin_dir" --expected-git-sha "$sha" --expected-sha256 "$admin_tree_sha" --verify-mounted
 docker run --rm --network none --entrypoint gunicorn "$tag" --check-config --config gunicorn_config.py run:app
 docker run --rm --network none --entrypoint python "$tag" scripts/dev/provision_memory_model.py --verify-only
 (cd "$packages" && sha256sum "$archive") > "$receipts/SHA256SUMS"

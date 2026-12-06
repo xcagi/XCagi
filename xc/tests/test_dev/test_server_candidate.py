@@ -28,6 +28,8 @@ def test_server_reuses_same_run_frontend_and_only_publishes_raw_archive_privatel
     admin_job = workflow["jobs"]["admin-console"]
     archive = admin_job["steps"][-1]
     assert archive["id"] == "archive" and archive["with"]["if-no-files-found"] == "error"
+    assert archive["with"]["include-hidden-files"] is True
+    assert "--stamp-git-sha" in admin_job["steps"][-2]["run"]
     assert archive["with"]["path"] == admin["with"]["path"]
     assert admin_job["outputs"]["archive_sha256"] == "${{ steps.archive.outputs.artifact-digest }}"
     assert build["env"] == {
@@ -46,7 +48,7 @@ def test_server_reuses_same_run_frontend_and_only_publishes_raw_archive_privatel
 def candidate(tmp_path):
     for path in (
         SCRIPT,
-        "scripts/package/verify_admin_candidate.py",
+        "scripts/deploy/lib/verify_admin_console.py",
         "scripts/deploy/lib/version.sh",
         "scripts/dev/verify_version_anchors.py",
         "VERSION.md",
@@ -76,7 +78,13 @@ def candidate(tmp_path):
     index.write_text("shared frontend")
     admin_index = tmp_path / "templates/admin-vue-dist/index.html"
     admin_index.parent.mkdir()
-    admin_index.write_text("archived admin")
+    from scripts.deploy.lib.verify_admin_console import stamp_root
+
+    admin_index.write_text(
+        f'<meta name="xcmax-release-git-sha" content="{sha}"><script type="module" src="/admin/main.js"></script>'
+    )
+    (admin_index.parent / "main.js").write_text("fixture JS")
+    stamp_root(admin_index.parent, sha)
     binary = tmp_path / "docker"
     # This fixture exercises failure handling. A real production build runs in the candidate workflow.
     binary.write_text("""#!/bin/bash
@@ -160,7 +168,10 @@ def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate,
     archive = root / "xcagi-server-package" / data["filename"]
     assert data["admin_console"]["artifact_id"] == "42"
     assert data["admin_console"]["archive_sha256"] == "a" * 64
-    assert data["admin_console"]["index_sha256"] == hashlib.sha256(b"archived admin").hexdigest()
+    assert (
+        data["admin_console"]["index_sha256"]
+        == hashlib.sha256((root / "templates/admin-vue-dist/index.html").read_bytes()).hexdigest()
+    )
     assert len(data["admin_console"]["tree_sha256"]) == 64
     assert data["source_sha"] == env["GITHUB_SHA"] and data["version"] == env["PRODUCT_VERSION"]
     assert (
@@ -177,25 +188,36 @@ def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate,
 @pytest.mark.parametrize("fault", ["none", "missing-module", "foreign-origin", "stale-file"])
 def test_admin_verifier_checks_real_same_origin_assets(tmp_path, monkeypatch, fault):
     from app.fastapi_app import static_mounts
-    from scripts.package.verify_admin_candidate import tree_digest, verify_routes
+    from scripts.deploy.lib.verify_admin_console import stamp_root, verify_mounted, verify_root
 
     root = tmp_path / "templates/admin-vue-dist"
     assets = root / "assets"
     assets.mkdir(parents=True)
-    module = "/admin/assets/main.js"
+    index = (
+        f'<meta name="xcmax-release-git-sha" content="{"a" * 40}">'
+        '<link rel="stylesheet" href="/admin/assets/main.css">'
+        '<script type="module" src="/admin/assets/main.js"></script>'
+    )
     if fault == "foreign-origin":
-        module = "https://outside.invalid/main.js"
-    index = f'<link rel="stylesheet" href="/admin/assets/main.css"><script type="module" src="{module}"></script>'
+        index += '<script type="module" src="https://outside.invalid/main.js"></script>'
     (root / "index.html").write_text(index)
     (assets / "main.css").write_bytes(b"body{color:red}")
     if fault != "missing-module":
         (assets / "main.js").write_bytes(b"console.log('fixture')")
-    original = tree_digest(root)
+    if fault == "missing-module":
+        with pytest.raises(ValueError):
+            stamp_root(root, "a" * 40)
+        return
+    identity = stamp_root(root, "a" * 40)
     if fault == "stale-file":
         (assets / "main.css").write_bytes(b"different content")
     monkeypatch.setattr(static_mounts, "get_base_dir", lambda: str(tmp_path))
-    if fault == "none":
-        verify_routes(root, original)
+    if fault == "foreign-origin":
+        with pytest.raises(ValueError, match="same-origin"):
+            verify_mounted(root)
+    elif fault == "none":
+        verify_root(root, "a" * 40, identity["sha256"])
+        assert verify_mounted(root) == 3
     else:
         with pytest.raises((ValueError, FileNotFoundError)):
-            verify_routes(root, original)
+            verify_root(root, "a" * 40, identity["sha256"])
