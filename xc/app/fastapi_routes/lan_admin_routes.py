@@ -17,13 +17,13 @@
 
 import logging
 import time
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_network
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
 from app.security.lan_config import LAN_LICENSE_SECRET_MIN_LENGTH, get_lan_config
-from app.security.lan_ip import get_client_ip
+from app.security.lan_ip import get_client_ip, ip_in_admin_hosts
 from app.security.license_store import (
     AccessRequest,
     AllowedClient,
@@ -55,23 +55,7 @@ router = APIRouter(prefix="/api/lan/admin", tags=["lan-admin"])
 
 
 def _is_admin_host_ip(ip: str | None) -> bool:
-    if not ip:
-        return False
-    cfg = get_lan_config()
-    try:
-        addr = ip_address(ip)
-    except ValueError:
-        return False
-    for entry in cfg.admin_host_ips:
-        e = (entry or "").strip()
-        if not e:
-            continue
-        try:
-            if addr == ip_address(e):
-                return True
-        except ValueError:
-            continue
-    return False
+    return bool(ip) and ip_in_admin_hosts(ip, get_lan_config().admin_host_ips)
 
 
 def require_admin_host(request: Request) -> dict:
