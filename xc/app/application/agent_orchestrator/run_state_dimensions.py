@@ -326,6 +326,15 @@ def _raw_execution(output: dict[str, Any], *, running: bool = False) -> str:
 
 def _execution_status(run: Any, children: list[dict[str, Any]]) -> str:
     native = _mapping(run.metadata.get("xiaox_runtime"))
+    result = _mapping(run.final_output.get("xiaox_result"))
+    if (
+        result.get("error_code") == "runtime_event_reconciliation_required"
+        and result.get("reconciliation_required") is True
+        and result.get("execution_state") == "unknown"
+    ):
+        # The host has stopped observing an admitted native attempt. Neither
+        # an old running child nor a failed transport settles its business effect.
+        return "unknown"
     decision = _mapping(run.metadata.get("approval_decision"))
     latest = {call.step_id: call for call in run.tool_calls}
     states = []

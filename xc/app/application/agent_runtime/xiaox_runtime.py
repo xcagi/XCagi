@@ -538,6 +538,7 @@ async def run_xiaox_agent(
     cancelled: asyncio.CancelledError | None = None
     turn_deadline: asyncio.Timeout | None = None
     fatal_error: Exception | None = None
+    transport_outcome_unknown = False
     verification_only = False
 
     def mutate(
@@ -822,16 +823,22 @@ async def run_xiaox_agent(
                     error_code="runtime_event_reconciliation_required",
                 )
             if native_end_missing and runtime_status in {"running", "failed", "interrupted"} and (
-                not result.get("error_code")
+                transport_outcome_unknown
+                or not result.get("error_code")
                 or result.get("error_code") in {
                     "xiaox_connection_lost", "xiaox_timeout", "xiaox_request_failed",
                     "xiaox_native_stream_incomplete", "runtime_event_conflict",
                 }
             ):
-                result.update(
-                    native_failure_code=result.get("error_code") or "xiaox_native_stream_incomplete",
-                    error_code="runtime_event_reconciliation_required",
+                failure_code = result.get("error_code") or "xiaox_native_stream_incomplete"
+                withhold_runtime_output(
+                    result,
+                    status="blocked",
                     error="原生轮次结束回执缺失，已保留原任务及业务回执；不得重复执行未知效果。",
+                )
+                result.update(
+                    native_failure_code=failure_code,
+                    error_code="runtime_event_reconciliation_required",
                 )
             if result.get("error_code") == "runtime_event_reconciliation_required":
                 # A settled model HTTP request cannot prove that the original
@@ -1721,10 +1728,11 @@ async def run_xiaox_agent(
                         iterator = stream.__aiter__()
                         pending = asyncio.ensure_future(anext(iterator))
                         turn_id = ""
+                        terminal_readback_pending = False
                         try:
                             # The outer asyncio.timeout(remaining) keeps the original task deadline.
                             # Each 0.5s poll rechecks revocation without renewing that deadline.
-                            # EOF or turn/completed exits; finally cancels the pending read.
+                            # Only explicitly pending original snapshot readback may follow a terminal.
                             while True:
                                 done, _ = await asyncio.wait(
                                     {pending}, timeout=_CONTROL_POLL_SECONDS
@@ -1735,9 +1743,20 @@ async def run_xiaox_agent(
                                 try:
                                     event = pending.result()
                                 except StopAsyncIteration:
+                                    if terminal_readback_pending:
+                                        break
                                     raise XiaoxTransportError(
                                         "xiaox_native_stream_incomplete",
                                         "原生事件流结束但未收到轮次终态",
+                                        outcome_unknown=True,
+                                    ) from None
+                                except (OSError, EOFError) as exc:
+                                    # The dispatch intent is already durable. A lost
+                                    # transport cannot establish a failed business effect.
+                                    raise XiaoxTransportError(
+                                        "xiaox_timeout" if isinstance(exc, TimeoutError)
+                                        else "xiaox_connection_lost",
+                                        "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
                                     ) from None
                                 if event.get("thread_id") != thread_id:
@@ -1752,6 +1771,14 @@ async def run_xiaox_agent(
                                 turn_id = turn_id or event_turn
                                 method, payload = event.get("method"), event.get("payload") or {}
                                 item = payload.get("item") or {}
+                                if terminal_readback_pending and (
+                                    method != "item/completed"
+                                    or event.get("observation_source") != "native_snapshot"
+                                    or item.get("type") != "agentMessage"
+                                ):
+                                    raise XiaoxBindingError(
+                                        "runtime_event_conflict", "终态后仅允许原生消息回读"
+                                    )
                                 if method in {
                                     "turn/started",
                                     "turn/completed",
@@ -1894,7 +1921,12 @@ async def run_xiaox_agent(
                                     terminal_metadata = store.get(run_id).metadata
                                     if not native_item_completion_missing(terminal_metadata):
                                         require_settled_runtime_attempt(terminal_metadata)
-                                    break
+                                    terminal_readback_pending = (
+                                        runtime_status == "completed"
+                                        and event.get("terminal_readback_pending") is True
+                                    )
+                                    if not terminal_readback_pending:
+                                        break
                                 pending = asyncio.ensure_future(anext(iterator))
                         finally:
                             if not pending.done():
@@ -2039,6 +2071,8 @@ async def run_xiaox_agent(
             if isinstance(exc, XiaoxBindingError) and exc.code.startswith("react_")
             else "Xiaox 运行未完成，原任务和执行回执已保留",
         )
+        if isinstance(exc, XiaoxTransportError):
+            transport_outcome_unknown = exc.outcome_unknown
         if isinstance(exc, XiaoxBindingError) and exc.code == "runtime_event_conflict":
             # Preserve the precise rejected native invariant, without accepting the event.
             result["native_event_error"] = str(exc)

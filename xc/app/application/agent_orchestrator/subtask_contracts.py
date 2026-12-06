@@ -613,14 +613,17 @@ def check_subtask_execution(
     action: str = "",
     read_control: Callable[[str], Any] | None = None,
     admitting: bool = False,
+    check_uncontracted_control: bool = False,
 ) -> None:
-    """Fresh pre-effect check. Old receipts remain readable; legacy uncontracted runs stay readable.
+    """Fresh pre-effect check. Old receipts remain readable.
 
-    Only a run that carries a frozen subtask contract is gated here. Imported or
-    legacy child runs keep executing under their original admission path.
+    Contracted children must satisfy every frozen ancestor boundary. A business
+    transaction also checks the durable control of its original run even when
+    there is no child contract (a root or legacy execution).
     """
     context = run.metadata.get("runtime_context") or {}
-    if not context.get("parent_run_id") or CONTRACT_KEY not in (run.metadata or {}):
+    contracted = bool(context.get("parent_run_id") and CONTRACT_KEY in (run.metadata or {}))
+    if not contracted and not check_uncontracted_control:
         return
     if read_control is None:
         read_control = getattr(getattr(read_run, "__self__", None), "latest_task_control", None)
@@ -645,7 +648,9 @@ def check_subtask_execution(
                 and command.action in {"cancel", "pause"}
             )
         ):
-            raise SubtaskContractError("subtask_parent_stopped", "原父任务已停止或暂停")
+            raise SubtaskContractError("subtask_parent_stopped", "原任务或父任务已停止或暂停")
+        if not contracted:
+            return  # Only the original run is authoritative for an uncontracted write.
         ancestor = (current.metadata.get("runtime_context") or {}).get("parent_run_id")
         if not ancestor:
             break

@@ -108,10 +108,9 @@ def _apply_desktop_local_market_env() -> None:
 
 
 def _ensure_sys_path() -> None:
-    for p in (_REPO_ROOT, _XCAGI_DIR):
-        s = str(p)
-        if s not in sys.path:
-            sys.path.insert(0, s)
+    """Prefer this installation even if PYTHONPATH already names its root."""
+    local = [str(_REPO_ROOT), str(_XCAGI_DIR)]
+    sys.path[:] = local + [entry for entry in sys.path if entry not in local]
 
 
 def _is_frozen() -> bool:

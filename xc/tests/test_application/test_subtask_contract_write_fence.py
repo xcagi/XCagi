@@ -443,3 +443,58 @@ def test_real_orchestrator_binds_child_before_executor_and_commit_fault(
     assert business_calls == [True], (result.error, [step.output for step in result.steps])
     with tenant_scope(env.actor.tenant_id), factory() as db:
         assert db.query(InventoryTransaction).count() == 0
+
+
+@pytest.mark.parametrize("storage", ["same", "mod"])
+@pytest.mark.parametrize(
+    ("action", "command_status", "allowed"),
+    [
+        (None, None, True),
+        ("pause", "requested", False),
+        ("cancel", "requested", False),
+        ("pause", "applied", False),
+        ("cancel", "applied", False),
+        ("pause", "rejected", True),
+        ("cancel", "superseded", True),
+    ],
+)
+def test_root_claim_cannot_write_after_durable_stop(
+    write_fence_env, monkeypatch, tmp_path, storage, action, command_status, allowed
+):
+    """An active queue lease is not permission to write after a committed stop."""
+    env = write_fence_env
+    factory = _business_store(env, monkeypatch, tmp_path, storage)
+    try:
+        if action is not None:
+            command = env.repository.request_task_control(
+                env.root.run_id, action, requested_by=env.root.user_id
+            )
+            if command_status != "requested":
+                env.repository.mark_task_control(command.command_id, command_status)
+        assert env.repository.get(env.root.run_id).status == "running"
+        assert env.queue.get(env.root.run_id).lease_owner == "native-root-worker"
+        with (
+            tenant_scope(env.actor.tenant_id),
+            worker_claim_scope(env.repository, env.claim, "native-root-worker"),
+        ):
+            assert capture_subtask_write_scope() is None
+
+            def write():
+                return InventoryService().inventory_in(
+                    product_id=None, warehouse_id=None, **env.child.steps[0].params
+                )
+
+            if allowed:
+                assert write()["success"] is True
+            else:
+                with pytest.raises(SubtaskContractError) as denied:
+                    write()
+                assert denied.value.code == "subtask_parent_stopped"
+        with tenant_scope(env.actor.tenant_id), factory() as db:
+            assert db.query(InventoryTransaction).count() == int(allowed)
+            assert [float(row.quantity) for row in db.query(InventoryLedger)] == (
+                [5.0] if allowed else []
+            )
+    finally:
+        if factory.kw["bind"] is not env.actor.factory.kw["bind"]:
+            factory.kw["bind"].dispose()
