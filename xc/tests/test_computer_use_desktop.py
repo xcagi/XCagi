@@ -730,3 +730,63 @@ def test_click_text_cannot_promote_visual_prediction_or_ambiguous_text(desktop, 
             computer.execute(step, None, expected, lambda: False)["code"] == "control_unavailable"
         )
     assert not gui.calls
+
+
+def test_batch_spatial_action_stops_when_first_action_changes_screen(desktop):
+    result = run(desktop, [{"action": "click", "x": 1, "y": 1}] * 2)
+    assert result["code"] == "stale_observation"
+    assert result["status"] == "outcome_unknown"
+    assert result["steps_completed"] == 1 and result["may_have_executed"] is True
+    assert len(desktop[1].calls) == 1
+    assert result["screen_change"] == {
+        "status": "changed", "bounds": [4, 6, 5, 7], "coordinate_space": "screenshot_pixels",
+    }
+
+
+def test_batch_spatial_actions_continue_on_unchanged_screen(desktop, monkeypatch):
+    calls = desktop[1].calls
+    monkeypatch.setattr(desktop[1], "click", lambda *args, **kwargs: calls.append(args))
+    result = run(desktop, [{"action": "click", "x": 1, "y": 1}] * 2)
+    assert result["steps_completed"] == 2 and len(calls) == 2
+    assert result["screen_change"]["status"] == "unchanged"
+    assert result["screen_change"]["bounds"] is None
+
+
+def test_spatial_action_rechecks_screen_after_initial_capture(desktop, monkeypatch):
+    original = desktop[1].screenshot
+    count = 0
+
+    def changed():
+        nonlocal count
+        count += 1
+        if count == 2:
+            desktop[1].image.putpixel((3, 2), (0, 0, 0))
+        return original()
+
+    monkeypatch.setattr(desktop[1], "screenshot", changed)
+    result = run(desktop)
+    assert result["code"] == "stale_observation" and result["executed"] is False
+    assert desktop[1].calls == []
+    assert result["screen_change"]["bounds"] == [3, 2, 4, 3]
+
+
+def test_screen_change_reports_exact_pixel_bounds(desktop):
+    result = run(desktop)
+    assert result["screen_change"] == {
+        "status": "changed", "bounds": [4, 6, 5, 7], "coordinate_space": "screenshot_pixels",
+    }
+    assert result["verified"] is False
+
+
+def test_ocr_far_edge_stays_inside_scaled_input():
+    from app.desktop_automation.control_grounding import text_candidates
+
+    block = {"text": "Save", "confidence": 0.96, "left": 31, "top": 23, "width": 1, "height": 1}
+    assert text_candidates([block], "Save", image_size=(32, 24), input_size=(16, 12)) == [
+        {"valid": True, "x": 15, "y": 11, "confidence": 0.96}
+    ]
+
+
+def test_capture_rejects_dimensions_outside_input_contract(desktop):
+    desktop[1].image = Image.new("RGB", (32769, 1))
+    assert desktop[0].observe()["code"] == "capture_invalid"

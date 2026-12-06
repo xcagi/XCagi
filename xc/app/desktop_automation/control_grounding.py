@@ -142,8 +142,10 @@ def text_candidates(
             left, top, w, h = values
             if w > 0 and h > 0 and 0 <= left < left + w <= width and 0 <= top < top + h <= height:
                 # Agent S generate_text_coords / resize_coordinates.
-                x = round((left + w / 2) * input_width / width)
-                y = round((top + h / 2) * input_height / height)
+                # The valid image center is half-open; rounding at the far edge
+                # must not turn an in-bounds pixel into an out-of-bounds input.
+                x = min(input_width - 1, round((left + w / 2) * input_width / width))
+                y = min(input_height - 1, round((top + h / 2) * input_height / height))
                 if 0 <= x < input_width and 0 <= y < input_height:
                     candidate = {"valid": True, "x": x, "y": y, "confidence": score}
         # Even low-confidence duplicate text must prevent a unique suggestion.

@@ -22,11 +22,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from PIL import ImageChops
+
 from app.desktop_automation import control_grounding, windows_controls
 from app.desktop_automation.drivers import MacDriver
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 _SPACE_FIELDS = ("width", "height", "input_width", "input_height", "coordinate_space")
+_COORDINATE_ACTIONS = frozenset({"click", "move", "drag", "scroll"})
 _FIELDS = {
     "click": {"action", "x", "y", "button", "clicks"},
     "invoke_button": {"action", "automation_id"},
@@ -43,6 +46,18 @@ def _same_observation(left: dict, right: dict, *, pixels: bool = True) -> bool:
     """One coordinate-space contract; preconditions also require the original image."""
     fields = (*_SPACE_FIELDS, "sha256") if pixels else _SPACE_FIELDS
     return all(left[key] == right[key] for key in fields)
+
+
+def _screen_change(before: Any, after: Any) -> dict[str, Any]:
+    """Exact RGB pixel bounds, not a semantic window or business assertion."""
+    if before.size != after.size:
+        return {"status": "coordinate_space_changed", "bounds": None}
+    bounds = ImageChops.difference(before, after).getbbox()
+    return {
+        "status": "changed" if bounds else "unchanged",
+        "bounds": list(bounds) if bounds else None,
+        "coordinate_space": "screenshot_pixels",
+    }
 
 
 class _DesktopError(ValueError):
@@ -220,7 +235,7 @@ class PyAutoGuiComputer:
         try:
             image = gui.screenshot()
             width, height = image.size
-            if width * height > 40_000_000 or width < 1 or height < 1:
+            if not (1 <= width <= 32768 and 1 <= height <= 32768) or width * height > 40_000_000:
                 raise _DesktopError("capture_invalid", "截图尺寸超出限制")
             image = image.convert("RGB")
             output = io.BytesIO()
@@ -537,7 +552,7 @@ class PyAutoGuiComputer:
                     steps = [{"action": "invoke_button", "automation_id": current["automation_id"]}]
                 else:
                     steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
-            before, _image = self._capture(gui)
+            before, before_image = self._capture(gui)
             if not _same_observation(before, expected):
                 return _failed(
                     "stale_observation",
@@ -586,6 +601,26 @@ class PyAutoGuiComputer:
                     completed += 1
                     continue
                 previous = self._clipboard_text() if _uses_clipboard(step) else None
+                # Every spatial action is tied to the approved screen, not merely its size.
+                # After a prior effect, a changed screen requires a fresh observation and
+                # separate approval; the partial effect remains non-replayable.
+                if step["action"] in _COORDINATE_ACTIONS:
+                    latest, latest_image = self._capture(gui)
+                    if not _same_observation(latest, expected):
+                        same_space = _same_observation(latest, expected, pixels=False)
+                        return {
+                            **_failed(
+                                "stale_observation" if same_space else "coordinate_space_changed",
+                                "坐标动作前屏幕已变化，请重新观察后规划",
+                                status="outcome_unknown" if completed else "stale_observation",
+                                completed=completed,
+                            ),
+                            "screen_change": _screen_change(before_image, latest_image),
+                        }
+                    if cancelled():
+                        return _failed(
+                            "cancelled", "桌面操作已停止", status="cancelled", completed=completed
+                        )
                 started = True
                 restored = self._step(gui, step, previous)
                 if restored is not None:
@@ -625,6 +660,7 @@ class PyAutoGuiComputer:
                 "steps_completed": completed,
                 "verified": verified,
                 "observation": after,
+                "screen_change": _screen_change(before_image, image),
                 "verification": {
                     "scope": "visual_pixels",
                     "checks": checks,
