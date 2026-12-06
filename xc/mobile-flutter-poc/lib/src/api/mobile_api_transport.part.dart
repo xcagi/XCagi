@@ -129,8 +129,9 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     );
   }
 
-  Future<String> resolveSessionBaseUrl() async {
-    final session = await loadSession();
+  Future<String> resolveSessionBaseUrl() async => sessionBaseUrl(await loadSession());
+
+  String sessionBaseUrl(MobileSessionData session) {
     final mode = session.serverMode.trim().toLowerCase();
     final host = session.fhdHost.trim();
     final configBase = _config.baseUrl.trim();

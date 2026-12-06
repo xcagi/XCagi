@@ -30,9 +30,16 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     }
     if (generation != _authGeneration) return _lastSession;
     final session = decodedStored.mergePreferNonBlank(_configSession());
+    if (_externalConnectionChanged(session)) _beginAuthChange();
     _rememberSession(session);
     return session;
   }
+
+  bool _externalConnectionChanged(MobileSessionData current) =>
+      _lastSessionGeneration == _authGeneration &&
+      _lastSession.hasAuth &&
+      current.hasAuth &&
+      _connectionIdentity(_lastSession) != _connectionIdentity(current);
 
   Future<void> _updateSession(
     MobileSessionData? Function(MobileSessionData current) update, {
@@ -42,12 +49,20 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     void Function(int generation)? onCommitted,
   }) {
     final generation = authGeneration ?? _authGeneration;
-    final write = _sessionWrites.then((_) async {
+    Future<void> commit() async {
       if (generation != _authGeneration) return;
       final current = await _sessionStore.load().catchError(
             (_) => MobileSessionData.empty,
           );
       if (generation != _authGeneration) return;
+      final visibleCurrent = current.mergePreferNonBlank(_configSession());
+      if (_externalConnectionChanged(visibleCurrent)) {
+        final refreshed = await _decodeSavedCredential(visibleCurrent);
+        if (generation != _authGeneration) return;
+        _beginAuthChange();
+        _rememberSession(refreshed);
+        throw StateError('连接已变更，请在当前连接重试');
+      }
       final candidate = update(current);
       if (candidate == null) return;
       var stored = candidate;
@@ -85,7 +100,9 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
         onCommitted?.call(_authGeneration);
         _rememberSession(visible);
       }
-    });
+    }
+
+    final write = _sessionWrites.then((_) => FileMobileSessionStore.withWorkerWritesPaused(commit));
     // Keep later logout/login writes ordered even when an earlier write fails.
     _sessionWrites = write.catchError((Object _) {});
     return write;
@@ -260,12 +277,16 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
 
   Future<void> saveSyncState({
     int? syncCursor,
+    int? expectedCursor,
     String? lastSyncAt,
     bool? autoSync,
     int? authGeneration,
   }) async {
     await _updateSession((current) {
       var next = current;
+      if (expectedCursor != null && current.syncCursor != expectedCursor) {
+        throw StateError('本设备同步进度已更新，请重新同步');
+      }
       if (syncCursor != null) {
         next = next.copyWith(syncCursor: syncCursor < 0 ? 0 : syncCursor);
       }

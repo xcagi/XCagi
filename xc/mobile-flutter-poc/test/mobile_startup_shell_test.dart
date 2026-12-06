@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_models.dart';
@@ -26,6 +27,34 @@ void main() {
     MobileOfflineStore.installSharedForTest(store);
   });
   tearDown(MobileOfflineStore.resetSharedForTest);
+
+  test('background work receives the same paired and cloud routes as foreground requests', () async {
+    const channel = MethodChannel('test/xcagi_background_route');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Map<Object?, Object?>? scheduled;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      scheduled = Map<Object?, Object?>.from(call.arguments as Map);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final api = MobileApiClient(sessionStore: MemoryMobileSessionStore());
+    addTearDown(api.dispose);
+    const session = MobileSessionData(
+      accessToken: 'device-only',
+      fhdHost: 'paired.local:5011',
+      localBaseUrl: 'https://paired.local/enterprise/proxy',
+      relayBaseUrl: 'https://relay.example/relay',
+      serverMode: 'lan',
+    );
+
+    await const PlatformBackgroundWorkScheduler(channel: channel).reconcile(session, api);
+
+    expect(scheduled?['lanRoute'], 'https://paired.local/enterprise/proxy/');
+    expect(scheduled?['probeRoute'], session.localBaseUrl);
+    expect(scheduled?['cloudRoute'], api.sessionBaseUrl(session.copyWith(serverMode: 'cloud')));
+    expect(scheduled?.values, isNot(contains(session.accessToken)));
+    expect(scheduled?.values, isNot(contains(session.relayBaseUrl)));
+  });
 
   test('missing remote legal config cannot skip first-run consent', () {
     expect(
@@ -837,7 +866,7 @@ class _FakeBackgroundWorkScheduler extends PlatformBackgroundWorkScheduler {
   final sessions = <MobileSessionData>[];
 
   @override
-  Future<void> reconcile(MobileSessionData session) async {
+  Future<void> reconcile(MobileSessionData session, MobileApiClient api) async {
     sessions.add(session);
   }
 }

@@ -21,6 +21,7 @@ class _FakeSyncApi extends MobileApiClient {
     this.conflicts = const [],
     this.changes = const [],
     this.cursor = 0,
+    this.acked,
     this.accountCursor = false,
     this.switchAt = '',
     int startCursor = 0,
@@ -30,6 +31,7 @@ class _FakeSyncApi extends MobileApiClient {
   final List<Map<String, Object?>> conflicts;
   final List<Map<String, Object?>> changes;
   final int cursor;
+  final int? acked;
   final bool accountCursor;
   final String switchAt;
   MobileSessionData session;
@@ -58,11 +60,13 @@ class _FakeSyncApi extends MobileApiClient {
   @override
   Future<void> saveSyncState({
     int? syncCursor,
+    int? expectedCursor,
     String? lastSyncAt,
     bool? autoSync,
     int? authGeneration,
   }) async {
     calls.add('save');
+    _maybeFail('save');
     session = session.copyWith(
       syncCursor: syncCursor ?? session.syncCursor,
       lastSyncAt: lastSyncAt ?? session.lastSyncAt,
@@ -97,6 +101,14 @@ class _FakeSyncApi extends MobileApiClient {
   }
 
   @override
+  Future<MobileEnvelope<Map<String, Object?>>> syncAck(int cursor) async {
+    calls.add('ack');
+    expect(session.syncCursor, cursor);
+    _maybeFail('ack');
+    return _ok({'acked': acked ?? cursor});
+  }
+
+  @override
   Future<MobileEnvelope<Map<String, Object?>>> syncConflicts() async {
     calls.add('conflicts');
     _maybeFail('conflicts');
@@ -119,6 +131,35 @@ class _FakeSyncApi extends MobileApiClient {
 }
 
 void main() {
+  test('an older receipt cannot overwrite a concurrently persisted device page', () async {
+    final store = MemoryMobileSessionStore(const MobileSessionData(syncCursor: 3));
+    final api = MobileApiClient(sessionStore: store);
+    addTearDown(api.dispose);
+    await api.loadSession();
+    await store.save(const MobileSessionData(syncCursor: 9));
+    await expectLater(
+      api.saveSyncState(syncCursor: 5, expectedCursor: 3),
+      throwsStateError,
+    );
+    expect((await store.load()).syncCursor, 9);
+  });
+
+  test('resuming after a native route change fences the previous backend', () async {
+    const lan = MobileSessionData(accessToken: 'a', serverMode: 'lan', fhdHost: 'desk', syncCursor: 8);
+    final store = MemoryMobileSessionStore(lan);
+    final api = MobileApiClient(sessionStore: store);
+    addTearDown(api.dispose);
+    await api.loadSession();
+    final generation = api.authGeneration;
+    await store.save(lan.copyWith(serverMode: 'cloud', syncCursor: 0));
+    final resumed = await api.loadSession(forceReload: true);
+    expect(resumed.serverMode, 'cloud');
+    expect(resumed.syncCursor, 0);
+    expect(api.authGeneration, greaterThan(generation));
+    await api.saveSyncState(syncCursor: 19, authGeneration: generation);
+    expect((await store.load()).syncCursor, 0);
+  });
+
   for (final step in ['status', 'push', 'pull', 'conflicts']) {
     test('account switch during $step stops the original sync', () async {
       final api = _FakeSyncApi(startCursor: 31, cursor: 99, switchAt: step);
@@ -155,6 +196,47 @@ void main() {
     await runMobileSync(api);
     expect(api.pulledSince, 900);
     expect(api.session.syncCursor, 12);
+  });
+
+  test('host receipt from another device never skips local changes', () async {
+    final api = _FakeSyncApi(cursor: 9, acked: 55, accountCursor: true);
+    await runMobileSync(api);
+    expect(api.calls, ['status', 'push', 'pull', 'conflicts', 'save', 'ack', 'save']);
+    expect(api.session.syncCursor, 9);
+    expect(api.session.lastSyncAt, isNotEmpty);
+  });
+
+  test('retries an interrupted receipt from the saved page', () async {
+    final offline = _FakeSyncApi(cursor: 9, accountCursor: true, failStep: 'ack');
+    await expectLater(runMobileSync(offline), throwsA(contains('确认同步进度失败')));
+    expect(offline.session.syncCursor, 9);
+    expect(offline.session.lastSyncAt, isEmpty);
+    final reconnect = _FakeSyncApi(cursor: 9, accountCursor: true)
+      ..session = offline.session;
+    await runMobileSync(reconnect);
+    expect(reconnect.pulledSince, 9);
+    expect(reconnect.calls, contains('ack'));
+    expect(reconnect.session.lastSyncAt, isNotEmpty);
+  });
+
+  test('a failed cursor write is never acknowledged', () async {
+    final api = _FakeSyncApi(cursor: 9, accountCursor: true, failStep: 'save');
+    await expectLater(runMobileSync(api), throwsA(isA<MobileApiException>()));
+    expect(api.calls, isNot(contains('ack')));
+    expect(api.session.syncCursor, 0);
+  });
+
+  test('a short or stale host receipt cannot complete sync', () async {
+    final api = _FakeSyncApi(cursor: 9, acked: 8, accountCursor: true);
+    await expectLater(runMobileSync(api), throwsA(contains('宿主尚未确认本页')));
+    expect(api.session.lastSyncAt, isEmpty);
+  });
+
+  test('account change during receipt never marks the new session synced', () async {
+    final api = _FakeSyncApi(cursor: 9, accountCursor: true, switchAt: 'ack');
+    await expectLater(runMobileSync(api), throwsA(contains('同步上下文已变更')));
+    expect(api.session.syncCursor, 0);
+    expect(api.session.lastSyncAt, isEmpty);
   });
 
   test('push failure stops the flow and keeps the cursor', () async {
@@ -196,6 +278,6 @@ void main() {
     await tester.tap(find.text('同步'));
     await tester.pumpAndSettle();
     expect(find.text('同步失败，点「同步」重试'), findsOneWidget);
-    expect(find.text('拉取云端变更失败：同步服务暂不可用'), findsOneWidget);
+    expect(find.text('拉取同步变更失败：同步服务暂不可用'), findsOneWidget);
   });
 }

@@ -13,9 +13,8 @@ class MobileSyncResult {
       '${conflicts.isEmpty ? '无冲突' : '${conflicts.length} 条冲突待处理'}';
 }
 
-/// 「同步」按钮：状态 → 推送 → 拉取（推进游标，只进不退）→ 冲突。
-/// App 暂无离线写入队列，推送空列表与服务端完成握手。
-/// 任一步失败抛出 `<步骤>失败：<原因>`，不推进游标。
+/// Pull the host's delivery page, persist this device's cursor, then confirm receipt.
+/// Business writes use their original API. The empty push is only a handshake.
 Future<MobileSyncResult> runMobileSync(MobileApiClient api) async {
   final generation = api.authGeneration;
   void requireScope() {
@@ -41,17 +40,31 @@ Future<MobileSyncResult> runMobileSync(MobileApiClient api) async {
     }
   }
 
-  final since = (await api.loadSession()).syncCursor;
+  final since = (await api.loadSession(forceReload: true)).syncCursor;
   requireScope();
   await step('检查同步状态', api.syncStatus);
   final push = await step('推送本地变更', () => api.syncPush(const []));
-  final pull = await step('拉取云端变更', () => api.syncPull(sinceCursor: since));
+  final pull = await step('拉取同步变更', () => api.syncPull(sinceCursor: since));
   final items = (await step('读取同步冲突', api.syncConflicts))['items'];
   final cursor = int.tryParse('${pull['cursor']}');
+  if (pull['cursor_scope'] == 'account') {
+    if (cursor == null || cursor < 0) {
+      throw '拉取同步变更失败：无效的账号游标';
+    }
+    await api.saveSyncState(syncCursor: cursor, expectedCursor: since, authGeneration: generation);
+    final receipt = await step('确认同步进度', () => api.syncAck(cursor));
+    final acked = int.tryParse('${receipt['acked']}');
+    if (acked == null || acked < cursor) {
+      throw '确认同步进度失败：宿主尚未确认本页';
+    }
+  }
+  // Other devices can advance the account receipt beyond this device's page.
+  // Only the cursor actually delivered to this device belongs in its session.
   await api.saveSyncState(
-    syncCursor: cursor != null && pull['cursor_scope'] == 'account' && cursor >= 0
-        ? cursor
+    syncCursor: pull['cursor_scope'] == 'account'
+        ? null
         : (cursor != null && cursor > since ? cursor : since),
+    expectedCursor: pull['cursor_scope'] == 'account' ? cursor : since,
     lastSyncAt: DateTime.now().toIso8601String(),
     authGeneration: generation,
   );

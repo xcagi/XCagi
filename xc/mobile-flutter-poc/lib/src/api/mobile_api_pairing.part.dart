@@ -96,6 +96,11 @@ abstract class _ApiPairingBase extends _ApiCsAuthBase {
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
+  Future<MobileEnvelope<Map<String, Object?>>> syncAck(int cursor) async {
+    final json = await postJson(XcagiMobileEndpoints.syncAck, {'cursor': cursor});
+    return MobileEnvelope.fromJson(json, _asObjectMap);
+  }
+
   Future<MobileEnvelope<Map<String, Object?>>> syncConflicts() async {
     final json = await getJson(XcagiMobileEndpoints.syncConflicts);
     return MobileEnvelope.fromJson(json, _asObjectMap);

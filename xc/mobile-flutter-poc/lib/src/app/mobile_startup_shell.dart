@@ -123,7 +123,7 @@ class MobileStartupApp extends StatefulWidget {
   State<MobileStartupApp> createState() => _MobileStartupAppState();
 }
 
-class _MobileStartupAppState extends _MobileStartupStateBase {
+class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBindingObserver {
   bool _checkedRemoteConfig = false;
 
   String get _legalVersion =>
@@ -132,6 +132,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _sessionSubscription = _client.sessionChanges.listen(_handleSessionChanged);
     _deepLinkSubscription = widget.deepLinkBridge.routes.listen(_queueDeepLink);
     unawaited(_bootstrap());
@@ -139,7 +140,15 @@ class _MobileStartupAppState extends _MobileStartupStateBase {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_client.loadSession(forceReload: true));
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sessionSubscription?.cancel();
     _deepLinkSubscription?.cancel();
     _homeController.dispose();
@@ -345,7 +354,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase {
   Future<void> _reconcileBackgroundWork(
     MobileSessionData session,
   ) async {
-    await widget.backgroundWorkScheduler.reconcile(session).catchError((_) {});
+    await widget.backgroundWorkScheduler.reconcile(session, _client).catchError((_) {});
   }
 
   void _queueDeepLink(String route) {
