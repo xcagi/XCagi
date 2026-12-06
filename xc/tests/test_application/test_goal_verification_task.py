@@ -684,3 +684,67 @@ def test_expired_worker_lease_cannot_publish_a_late_semantic_verdict(review_task
     after = state.repository.get(state.run_id)
     assert after.metadata.get("runtime_goal_verification") is None
     assert after.metadata[JOB_KEY] == before.metadata[JOB_KEY]
+
+
+@pytest.mark.parametrize(
+    "defect", [None, "missing", "changed_body", "different_batch", "different_claim"]
+)
+def test_receipt_wakeup_consumes_only_the_model_request_that_released_it(defect):
+    from types import SimpleNamespace
+
+    from app.application.agent_runtime.verification_budget import VERIFIER_VERSION
+    from app.application.agent_runtime.xiaox_runtime import _verification_replay
+
+    def settled(text):
+        response = {"id": text, "status": "completed"}
+        return {
+            "state": "completed",
+            "purpose": "verification",
+            "model_identity_verified": True,
+            "verification_version": VERIFIER_VERSION,
+            "verification_job_id": "original-review",
+            "verification_input_digest": "same-input",
+            "verification_response": response,
+            "verification_response_digest": canonical_digest(response),
+            "reconciled_response": copy.deepcopy(response),
+        }
+
+    original = settled("original-response")
+    other = settled("different-response")
+    calls = {"model_original": original, "model_other": other}
+    claim = {
+        "source": "independent_goal_verification",
+        "model_checkpoint_request_id": "model_original",
+    }
+    queued = {"request_key": "wakeup", "model_checkpoint_request_id": "model_original"}
+    job = {
+        "job_id": "original-review",
+        "input_digest": "same-input",
+        "progress": {"state": "response_received", "response": other["verification_response"]},
+    }
+    binding = SimpleNamespace(
+        metadata={"model_requests": calls},
+        run=SimpleNamespace(
+            metadata={
+                "runtime_current_request_key": "wakeup",
+                "runtime_requests": {"wakeup": claim},
+                "_xiaox_queued_request": queued,
+            }
+        ),
+    )
+    if defect == "missing":
+        del calls["model_original"]
+    elif defect == "changed_body":
+        original["reconciled_response"]["id"] = "changed"
+    elif defect == "different_batch":
+        original["verification_batch_id"] = "batch-1"
+    elif defect == "different_claim":
+        queued["request_key"] = "different-wakeup"
+    if defect:
+        with pytest.raises(XiaoxBindingError) as caught:
+            _verification_replay(binding, job, verification_only=True)
+        assert caught.value.code == "goal_verification_evidence_changed"
+    else:
+        replay = _verification_replay(binding, job, verification_only=True)
+        assert replay["response"] == original["reconciled_response"]
+        assert replay["response_digest"] == original["verification_response_digest"]

@@ -23,7 +23,7 @@ from typing import Any, NoReturn, get_args
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from httpx_sse import EventSource
+from httpx_sse import EventSource, ServerSentEvent
 from sqlalchemy.exc import DBAPIError
 from starlette.types import Receive, Scope, Send
 
@@ -95,6 +95,43 @@ def model_phase_timeout_seconds(phase: str) -> float:
 
 class ModelRequestTimeout(TimeoutError):
     """One model request exhausted its single absolute wait budget."""
+
+
+class _ModelStreamInterrupted(ConnectionError):
+    code = "model_stream_interrupted"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("Upstream stream ended before a verified terminal response")
+        self.reason = reason
+
+
+@contextmanager
+def _model_body_read() -> Iterator[None]:
+    """These errors follow accepted headers, even when no response bytes arrived."""
+    try:
+        yield
+    except httpx.ReadTimeout as exc:
+        raise _ModelStreamInterrupted("read_timeout") from exc
+    except (httpx.ReadError, httpx.RemoteProtocolError) as exc:
+        raise _ModelStreamInterrupted("read_error") from exc
+
+
+async def _next_model_event(
+    source: AsyncGenerator[ServerSentEvent, None], deadline: float
+) -> ServerSentEvent:
+    import anyio
+
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        with anyio.move_on_after(remaining):
+            with _model_body_read():
+                event = await anext(source, None)
+            if event is None:
+                raise _ModelStreamInterrupted("eof")
+            if event.data == "[DONE]":
+                raise _ModelStreamInterrupted("premature_done")
+            return event
+    raise _ModelStreamInterrupted("event_timeout")
 
 
 def model_request_deadline(binding: Any) -> float:
@@ -801,18 +838,7 @@ def _finish(
         if (
             not isinstance(current, dict)
             or metadata.get("coordinator_active")
-            or any(
-                current.get(field) != expected_request.get(field)
-                for field in (
-                    "state",
-                    "receipt_scope",
-                    "receipt_endpoint",
-                    "route_identity",
-                    "usage_key",
-                    "reserved_units",
-                    "reconciliation_after",
-                )
-            )
+            or current != expected_request
         ):
             raise ModelGatewayContractError(
                 "model_receipt_conflict", "Original request changed during reconciliation"
@@ -878,13 +904,22 @@ def _finish(
                     "model_receipt_conflict", "Original terminal receipt cannot change"
                 )
             call.setdefault(field, original)
+            call["gateway_receipt_state"] = "completed"
             if reconciled_response is not None:
                 call.update(
                     observed_model=reconciled_response["model"],
                     model_identity_verified=True,
                     gateway_attempts_verified=True,
                     termination_reason=termination_reason(reconciled_response),
+                    provider_response_digest=canonical_digest(reconciled_response),
                 )
+                response_id = reconciled_response.get("id")
+                if (
+                    isinstance(response_id, str)
+                    and 0 < len(response_id) <= 256
+                    and response_id.isprintable()
+                ):
+                    call["provider_response_id"] = response_id
             if reconciled_rejection is not None:
                 from app.infrastructure.llm.retry_policy import (
                     MODEL_CONTEXT_LIMIT,
@@ -937,8 +972,8 @@ def _finish(
             # Losing that connection never requires a second metered request.
             response_key, digest_key = f"{prefix}_response", f"{prefix}_response_digest"
             digest = canonical_digest(response)
-            if response_key in call and (
-                call.get(digest_key) != digest or canonical_digest(call[response_key]) != digest
+            if (digest_key in call and call[digest_key] != digest) or (
+                response_key in call and canonical_digest(call[response_key]) != digest
             ):
                 raise ModelGatewayContractError(
                     f"{prefix}_response_conflict",
@@ -949,6 +984,10 @@ def _finish(
         if terminal:
             return
         call.update(usage=usage, cost_units=settled["cost_units"])
+        if state == "failed" and (reconciled_response is not None or reconciled_rejection is not None):
+            from app.infrastructure.xiaox.model_checkpoint import record_checkpoint_rejection
+
+            record_checkpoint_rejection(run, request_id, call)
         run.add_event(
             "runtime.model.completed" if state == "completed" else "runtime.model.failed",
             data={"request_id": request_id, "purpose": call.get("purpose")},
@@ -1358,6 +1397,7 @@ async def forward_responses(request: Request):
                 stream_phase=stream_phase,
                 stream_frame=stream_frame,
             )
+            transport_error = error.__cause__ if isinstance(error, _ModelStreamInterrupted) else error
             timeout_phase = next(
                 (
                     name
@@ -1367,7 +1407,7 @@ async def forward_responses(request: Request):
                         ("write", httpx.WriteTimeout),
                         ("read", httpx.ReadTimeout),
                     )
-                    if isinstance(error, cls)
+                    if isinstance(transport_error, cls)
                 ),
                 request_phase,
             )
@@ -1389,6 +1429,15 @@ async def forward_responses(request: Request):
                 )
             if isinstance(error, ModelGatewayContractError):
                 details.update(failure_kind=error.code, failure_reason=str(error), retryable=False)
+            if isinstance(error, _ModelStreamInterrupted):
+                details.update(
+                    failure_kind=error.code,
+                    failure_reason=str(error),
+                    stream_end_reason=error.reason,
+                    error_type=type(error.__cause__ or error).__name__,
+                    outcome="unknown",
+                    retryable=False,
+                )
             if isinstance(error, _ModelSettlementStorageError):
                 details.update(
                     error.diagnostic,
@@ -1558,6 +1607,7 @@ async def forward_responses(request: Request):
                     )
                 except (ModelCircuitOpenError, ModelConcurrencyLimitError, ModelRateLimitError) as exc:
                     close_slot(exc)
+                    admission_code = exc.code
                     delay = retry_delay(3 - admission_retries_left, str(exc.retry_after))
                     will_retry = admission_retries_left > 0 and request_remaining(deadline) > delay
 
@@ -1572,7 +1622,7 @@ async def forward_responses(request: Request):
                             {
                                 "request_group": request_group,
                                 "route_identity": route.identity,
-                                "failure_kind": exc.code,
+                                "failure_kind": admission_code,
                                 "retry_after_seconds": delay,
                                 "retryable": will_retry,
                                 "outcome": "not_started",
@@ -1819,7 +1869,7 @@ async def forward_responses(request: Request):
         assert upstream is not None and client is not None
         slot_failure = None
         if not body.get("stream"):
-            with anyio.fail_after(request_remaining(inference_deadline)):
+            with anyio.fail_after(request_remaining(inference_deadline)), _model_body_read():
                 response = strict_json_loads(await upstream.aread())
             await observe_identity(response)
             _validate_model_output(response)
@@ -1868,7 +1918,7 @@ async def forward_responses(request: Request):
             held: list[bytes] = []
             held_bytes = 0
             hold_tools = False
-            stream_phase = "event_shape"
+            stream_phase = "first_event"
             stream_frame = 0
             sequenced: bool | None = None
             last_sequence: int | None = None
@@ -1877,9 +1927,23 @@ async def forward_responses(request: Request):
                 # The stream closes on the same absolute clock that bounded
                 # the header wait; downstream slowness cannot extend it, and
                 # a reconnect never re-issues this request.
-                with anyio.fail_after(request_remaining(inference_deadline)):
-                    async for event in EventSource(upstream).aiter_sse():
-                        if event.data == "[DONE]":
+                async with AsyncExitStack() as reads:
+                    reads.enter_context(anyio.fail_after(request_remaining(inference_deadline)))
+                    source = await reads.enter_async_context(
+                        aclosing(EventSource(upstream).aiter_sse())
+                    )
+                    read_deadline = time.monotonic() + model_phase_timeout_seconds("first_event")
+                    idle_timeout = model_phase_timeout_seconds("stream_idle")
+                    while True:
+                        stream_phase = "stream_idle" if stream_frame else "first_event"
+                        event = await _next_model_event(source, read_deadline)
+                        # httpx-sse retains the last event ID. A later comment
+                        # can therefore surface as an empty event carrying it.
+                        if (
+                            not event.data
+                            and event.event == "message"
+                            and (event.id or event.retry is not None)
+                        ):
                             continue
                         stream_frame += 1
                         stream_phase = "event_shape"
@@ -2001,18 +2065,24 @@ async def forward_responses(request: Request):
                             yield frame
                         if completed:
                             break
-                    if not terminal:
-                        raise ModelReservationError("Gateway stream ended without completion")
+                        # Only an accepted Responses event advances the idle
+                        # deadline. Heartbeats and duplicate frames do not.
+                        read_deadline = time.monotonic() + idle_timeout
             except BOUNDARY_ERRORS as exc:
                 failure = exc
+                if isinstance(exc, TimeoutError) and stream_phase in {"first_event", "stream_idle"}:
+                    # The shared inference/request deadline may expire before
+                    # the per-event timer while the upstream read is pending.
+                    failure = _ModelStreamInterrupted("inference_deadline")
+                    failure.__cause__ = exc
                 await record_failure(
-                    exc,
+                    failure,
                     output_started=output_visible,
                     stream_phase=stream_phase,
                     stream_frame=stream_frame,
                 )
                 error_payload = {
-                    "code": getattr(exc, "code", "model_stream_error"),
+                    "code": getattr(failure, "code", "model_stream_error"),
                     "message": (
                         "Model stream output was rejected"
                         if terminal
@@ -2078,6 +2148,10 @@ async def forward_responses(request: Request):
         raise HTTPException(
             429, "Model request admission was denied", headers={"Retry-After": str(exc.retry_after)}
         ) from exc
+    except _ModelStreamInterrupted as exc:
+        slot_failure = exc
+        await record_failure(exc, stream_phase="response_body")
+        raise HTTPException(502, "Qualified model gateway is unavailable") from exc
     except httpx.HTTPError as exc:
         slot_failure = exc
         raise HTTPException(502, "Qualified model gateway is unavailable") from exc

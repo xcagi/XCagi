@@ -373,6 +373,73 @@ def _apply_user_feedback(
     record_user_feedback(run, event)
 
 
+def _verification_replay(binding: Any, job: dict, *, verification_only: bool) -> dict | None:
+    """Read the exact response that released a parked review under its original queue claim."""
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    metadata = binding.run.metadata
+    pending = metadata.get("_xiaox_queued_request") or {}
+    request_key = metadata.get("runtime_current_request_key")
+    admitted = (metadata.get("runtime_requests") or {}).get(request_key) or {}
+    checkpoint = admitted.get("model_checkpoint_request_id")
+    calls = binding.metadata.get("model_requests") or {}
+    pinned = verification_only and (
+        checkpoint is not None or "model_checkpoint_request_id" in pending
+    )
+    error = "原核验检查点与已结算的模型响应不一致"
+    if pinned:
+        if (
+            not isinstance(checkpoint, str)
+            or not checkpoint
+            or pending.get("model_checkpoint_request_id") != checkpoint
+            or pending.get("request_key") != request_key
+            or admitted.get("source") != "independent_goal_verification"
+        ):
+            raise XiaoxBindingError("goal_verification_evidence_changed", error)
+        candidates = (calls.get(checkpoint) or {},)
+    else:
+        progress = job.get("progress") or {}
+        if progress.get("state") == "response_received":
+            return progress
+        candidates = reversed(list(calls.values()))
+
+    batch = job.get("batch_checkpoint")
+    batch_id = f"batch-{len(batch.get('reports') or [])}" if batch else None
+    for call in candidates:
+        raw = call.get("verification_response")
+        if (
+            call.get("state") != "completed"
+            or not isinstance(raw, dict)
+            or call.get("verification_job_id") != job["job_id"]
+            or call.get("verification_input_digest") != job["input_digest"]
+            or (batch and call.get("verification_batch_id") != batch_id)
+        ):
+            continue
+        digest = canonical_digest(raw)
+        if call.get("verification_response_digest") != digest:
+            continue
+        if pinned and (
+            call.get("purpose") != "verification"
+            or call.get("verification_version") != VERIFIER_VERSION
+            or call.get("verification_batch_id") != batch_id
+            or call.get("reconciled_response") != raw
+            or call.get("model_identity_verified") is not True
+        ):
+            continue
+        return {
+            "state": "response_received",
+            "response": raw,
+            "verifier_version": VERIFIER_VERSION,
+            "response_digest": digest,
+            "attempt": 1,
+            "batch_id": call.get("verification_batch_id"),
+            "input": review_input_identity(job),
+        }
+    if pinned:
+        raise XiaoxBindingError("goal_verification_evidence_changed", error)
+    return None
+
+
 async def run_xiaox_agent(
     *,
     run_id: str,
@@ -419,6 +486,7 @@ async def run_xiaox_agent(
     fatal_error: Exception | None = None
     transport_outcome_unknown = False
     verification_only = False
+    checkpoint_source = ""
 
     def mutate(
         fn: Callable[[AgentRun, dict[str, Any]], None],
@@ -464,35 +532,7 @@ async def run_xiaox_agent(
         )
         verify_artifact_bytes(rows)
         binding = store.get(run_id)
-        replay = job.get("progress")
-        if not replay or replay.get("state") != "response_received":
-            replay = None
-            # The gateway retains an original settled response even if the
-            # coordinator lost it. Parsing it again is not another billed call.
-            for call in reversed(list((binding.metadata.get("model_requests") or {}).values())):
-                raw = call.get("verification_response")
-                if (
-                    call.get("state") == "completed"
-                    and isinstance(raw, dict)
-                    and call.get("verification_job_id") == job["job_id"]
-                    and call.get("verification_input_digest") == job["input_digest"]
-                    and call.get("verification_response_digest") == canonical_digest(raw)
-                    and (
-                        not job.get("batch_checkpoint")
-                        or call.get("verification_batch_id")
-                        == f"batch-{len(job['batch_checkpoint'].get('reports') or [])}"
-                    )
-                ):
-                    replay = {
-                        "state": "response_received",
-                        "response": raw,
-                        "verifier_version": VERIFIER_VERSION,
-                        "response_digest": canonical_digest(raw),
-                        "attempt": 1,
-                        "batch_id": call.get("verification_batch_id"),
-                        "input": review_input_identity(job),
-                    }
-                    break
+        replay = _verification_replay(binding, job, verification_only=verification_only)
 
         def progress(value):
             save_verification_progress(
@@ -776,11 +816,52 @@ async def run_xiaox_agent(
                             error_code="goal_inventory_interrupted",
                             error="执行前目标核验中断，原任务和已结算响应已保留",
                         )
+            # A unique host-only model request can wait for its exact platform response.
+            # Native and business uncertainty retain the normal manual reconciliation fence.
+            from app.infrastructure.xiaox.model_checkpoint import (
+                checkpoint_recovery_exhausted,
+                pending_model_checkpoint,
+            )
+
+            pending_model = ""
+            if (
+                result.get("reconciliation_required")
+                and not native_items_missing
+                and not native_end_missing
+                and cancelled is None
+                and fatal_error is None
+                and runtime_status in {"interrupted", "failed", "completed"}
+                and result.get("error_code") != "runtime_event_reconciliation_required"
+            ):
+                pending_model = pending_model_checkpoint(binding.run, rows)
+            if pending_model and checkpoint_recovery_exhausted(binding.run, pending_model):
+                pending_model = ""
+                result.update(
+                    error_code="model_checkpoint_retries_exhausted",
+                    error="原任务已达到核验恢复次数上限，原模型计量仍需核对。",
+                    output="原任务已达到核验恢复次数上限，原模型计量仍需核对。",
+                )
+            if pending_model:
+                status = "blocked"
+                result.update(
+                    execution_state="blocked",
+                    exit_status="model_receipt_pending",
+                    error_code="model_receipt_pending",
+                    pending_model_checkpoint=pending_model,
+                    reconciliation_required=False,
+                    needs_verification=False,
+                    retryable=False,
+                    resume_required=False,
+                    runtime_completed=False,
+                    error="等待原模型请求的终态与计量回执。",
+                    output="等待原模型请求的终态与计量回执。",
+                )
             budget_stop = _budget_stop_reason(binding)
             if budget_stop:
                 result["planning_stop_reason"] = budget_stop
             if (
                 budget_stop
+                and not pending_model
                 and not result.get("reconciliation_required")
                 and status not in {"running", "waiting_user"}
             ):
@@ -861,6 +942,7 @@ async def run_xiaox_agent(
                     run,
                     metadata,
                     cancelled=runtime_status == "cancelled",
+                    awaiting_model_receipt=bool(pending_model),
                     fatal_error_code=(
                         str(result.get("error_code") or "goal_verification_failed")
                         if fatal_error is not None or runtime_status == "failed"
@@ -1125,7 +1207,12 @@ async def run_xiaox_agent(
             ):
                 raise XiaoxBindingError("binding_conflict", "该任务已有活动的 Xiaox 执行者")
             rows = store.receipt_snapshot(run_id)
+            from app.infrastructure.xiaox.model_checkpoint import queued_checkpoint_source
+
             verification_only = resumable_verification(previous.run, rows, respect_backoff=False)
+            checkpoint_source = queued_checkpoint_source(
+                previous.run, verification_only=verification_only
+            )
             if (
                 verification_only
                 and answer_to_waiting_input
@@ -1330,6 +1417,10 @@ async def run_xiaox_agent(
 
             # Preserve native-turn reconciliation; semantic inventory is not an execution prerequisite.
             require_settled_runtime_attempt(binding.metadata)
+            if checkpoint_source == "independent_goal_inventory":
+                from app.infrastructure.xiaox.model_checkpoint import resume_stored_inventory
+
+                await resume_stored_inventory(store, run_id, actual_config, generation)
         from app.application.agent_runtime.task_complexity import (
             initialize_complexity,
             recognition_instructions,

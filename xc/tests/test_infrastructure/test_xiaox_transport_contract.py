@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,6 +172,7 @@ def thread():
     return {"id":"thread-1","sessionId":"thread-1","cliVersion":"0.171.0", "createdAt":1,
       "updatedAt":1,"cwd":os.getcwd(),"ephemeral":False,"modelProvider":"xcmax_gateway",
       "preview":"","source":"unknown","status":{"type":"idle"},"turns":[]}
+read_count = 0
 for line in sys.stdin:
     msg = json.loads(line)
     with log.open("a") as out:
@@ -195,6 +197,10 @@ for line in sys.stdin:
         notify("turn/started", {"threadId":"thread-1", "turn":turn()})
         if mode == "disconnect":
             sys.exit(0)
+        if mode in ("late-terminal-receipt", "still-running-receipt"):
+            notify("item/agentMessage/delta", {"threadId":"thread-1","turnId":"turn-1",
+              "itemId":"message-1","delta":"draft"})
+            continue
         if mode in ("late-message", "delta-only"):
             if mode == "late-message":
                 notify("item/started", {"threadId":"thread-1","turnId":"turn-1",
@@ -213,7 +219,9 @@ for line in sys.stdin:
             finish("failed" if mode == "failure" else "completed")
     elif method == "thread/read":
         saved = thread()
-        terminal = turn("completed")
+        read_count += 1
+        pending = mode == "still-running-receipt" or (mode == "late-terminal-receipt" and read_count == 1)
+        terminal = turn("inProgress" if pending else "completed")
         terminal["items"] = [{"type":"agentMessage","id":"message-1","text":"readback reply","phase":"final_answer"}]
         saved["turns"] = [terminal]
         send({"id":msg["id"],"result":{"thread":saved}})
@@ -437,6 +445,45 @@ def test_notification_eof_exits_without_replaying_turn(
     asyncio.run(scenario())
     messages = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([m for m in messages if m.get("method") == "turn/start"]) == 1
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_notification_loss_while_original_turn_receipt_is_pending(
+    config, fake_runtime, monkeypatch, settles
+):
+    binary, log = fake_runtime
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            mode = "late-terminal-receipt" if settles else "still-running-receipt"
+            stream = runtime.stream_turn(mode)
+            async with aclosing(stream):
+                assert (await anext(stream))["method"] == "turn/started"
+                assert (await anext(stream))["method"] == "item/agentMessage/delta"
+                monkeypatch.setattr(
+                    type(runtime._client), "next_turn_notification", lambda *_: None
+                )
+                if settles:
+                    terminal, message = [event async for event in stream]
+                    assert terminal["payload"]["turn"]["status"] == "completed"
+                    assert message["payload"]["item"]["text"] == "readback reply"
+                    assert (
+                        terminal["observation_source"]
+                        == message["observation_source"]
+                        == "native_snapshot"
+                    )
+                else:
+                    with pytest.raises(XiaoxTransportError) as caught:
+                        await anext(stream)
+                    assert caught.value.code == "xiaox_connection_lost"
+                    assert caught.value.outcome_unknown
+
+    asyncio.run(scenario())
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(row.get("method") == "turn/start" for row in calls) == 1
+    reads = [row["params"] for row in calls if row.get("method") == "thread/read"]
+    assert reads == [{"threadId": "thread-1", "includeTurns": True}] * (2 if settles else 3)
 
 
 def test_timeout_closes_runtime_without_starting_another_turn(config, fake_runtime):
