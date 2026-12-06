@@ -631,11 +631,12 @@ def _result_source(run: Any) -> dict[str, Any]:
             for step in execution_steps
         )
     )
-    independent = (
+    execution_verified = (
         settled
         and bool(execution_steps)
         and all(verified_effect_receipt(run, step) for step in execution_steps)
     )
+    independent = execution_verified and verification_supports_business_completion(summary)
     native = run.metadata.get("runtime_type") == "xiaox"
     native_calls = (run.metadata.get("xiaox_runtime") or {}).get("calls", {}) if native else {}
     if native:
@@ -712,7 +713,14 @@ def _result_source(run: Any) -> dict[str, Any]:
         step = next((row for row in steps if row.step_id == call.step_id), None)
         latest = latest_step_call(run, step) if step is not None else None
         current = latest is not None and latest.call_id == call.call_id
-        fact_verified = step is not None and current and verified_effect_receipt(run, step)
+        # A transport, admission or surface receipt can settle its own operation
+        # without supplying independent business facts to the goal reviewer.
+        fact_verified = (
+            step is not None
+            and current
+            and verified_effect_receipt(run, step)
+            and verification_supports_business_completion(call.metadata.get("verification"))
+        )
         payload = redact(copy.deepcopy(call.output))
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
         evidence.append(
@@ -741,7 +749,7 @@ def _result_source(run: Any) -> dict[str, Any]:
     if (
         not native
         and run.status == "completed"
-        and independent
+        and execution_verified
         and execution_state in {"pending", "accepted", "queued", "running", "processing"}
     ):
         from app.application.agent_orchestrator.trace_payloads import _payload_status
