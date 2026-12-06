@@ -140,7 +140,7 @@ def git_branches_from_remote() -> list[dict[str, Any]]:
     remote_url = str(
         os.environ.get("XCMAX_GIT_REMOTE_URL")
         or os.environ.get("FHD_GIT_REMOTE_URL")
-        or "https://github.com/42433422/XCMAX.git"
+        or "https://github.com/xcagi/XCagi.git"
     ).strip()
     if not remote_url:
         return []
