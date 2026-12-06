@@ -83,7 +83,7 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
         document = Document(package)
         # Inline recall requires complete body data. A footnotes part often
         # contains just template separators, so inspect actual body references.
-        if budget is not None and (
+        if (
             document.element.xpath(
                 ".//w:sdt | .//w:ins | .//w:del | .//w:moveFrom | .//w:moveTo | .//w:drawing | "
                 ".//w:pict | .//w:object | .//w:altChunk | .//w:footnoteReference | .//w:endnoteReference"
@@ -302,6 +302,7 @@ def _decode(
 def resolve_attachment_inputs(
     context: dict[str, Any], *, inline_context: bool = False, limit_prompt_preview: bool = True,
     offset: int | None = None,
+    include_goal_source: bool = False,
 ) -> list[dict[str, Any]]:
     ids = context.get("attachment_upload_ids")
     if ids is None:
@@ -358,6 +359,16 @@ def resolve_attachment_inputs(
                 raise AttachmentInputError("附件解析失败，请重新上传可读取的文件") from exc
             if not text.strip():
                 raise AttachmentInputError("附件没有可读取的文字，请重新上传清晰文件")
+            # Preserve complete parser output independently of the display preview.
+            goal_source = (
+                {"text": text, "coverage": dict(coverage)}
+                if include_goal_source
+                and budget is None
+                and offset is None
+                and coverage.get("truncated") is False
+                and coverage.get("method") != "ocr_unverified"
+                else None
+            )
             if budget is None and limit_prompt_preview and len(text) > 2000:
                 # Bound the per-file prompt preview so 16 bound workbooks do not
                 # overflow the model context; full content stays tool-readable.
@@ -381,6 +392,7 @@ def resolve_attachment_inputs(
                     "uri": "",
                     "summary": "已验证账户归属的附件",
                     "preview": {"text": text, "coverage": coverage},
+                    **({"goal_source": goal_source} if goal_source is not None else {}),
                     "metadata": {
                         "upload_id": row.id,
                         "sha256": row.sha256,
@@ -396,7 +408,7 @@ def resolve_attachment_inputs(
 
 def resolve_attachment_context(context: dict[str, Any]):
     """Shared planning boundary for chat, streaming chat and durable Agent runs."""
-    artifacts = resolve_attachment_inputs(context)
+    artifacts = resolve_attachment_inputs(context, include_goal_source=True)
     if not artifacts:
         return dict(context), artifacts
     return {

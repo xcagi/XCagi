@@ -6,12 +6,14 @@ on:
     paths:
       - ".github/workflows/computer-use-desktop.yml"
       - "xc/app/application/computer_use.py"
+      - "xc/app/application/agent_orchestrator/result_verification.py"
       - "xc/app/application/agent_orchestrator/tool_executor.py"
       - "xc/app/application/agent_orchestrator/verification_surface.py"
       - "xc/app/desktop_automation/**"
       - "xc/app/infrastructure/document_parsing/ocr.py"
       - "xc/tests/fixtures/computer_use_runtime.py"
       - "xc/tests/fixtures/windows_controls_live.ps1"
+      - "xc/tests/test_computer_use_macos_live.py"
       - "xc/tests/test_computer_use_x11_live.py"
       - "xc/tests/test_windows_controls_live.py"
       - "xc/pyproject.toml"
@@ -29,8 +31,12 @@ jobs:
         include:
           - os: ubuntu-latest
             expected_tests: 1
+            extras: --extra computer-use --extra pdf-ocr
           - os: windows-latest
             expected_tests: 4
+            extras: --extra computer-use
+          - os: macos-latest
+            expected_tests: 1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -53,7 +59,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends xvfb xauth scrot tk fonts-dejavu-core
       - name: Install locked dependencies
-        run: uv sync --locked --python 3.12 --extra server-api --extra dev --extra computer-use ${{ runner.os == 'Linux' && '--extra pdf-ocr' || '' }}
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev ${{ matrix.extras }}
       - name: Exercise OCR and mouse input on a private X11 display
         if: runner.os == 'Linux'
         env:
@@ -69,6 +75,13 @@ jobs:
           XCAGI_TEST_WINDOWS_UIA_LIVE: "1"
         run: |
           uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:GITHUB_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py
+      - name: Launch TextEdit through Agent approval and observe its process
+        if: runner.os == 'macOS'
+        env:
+          XCAGI_COMPUTER_USE_MACOS_LIVE: "1"
+        run: |
+          uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_macos_live.py
       - name: Check source revision and zero skipped tests
         shell: python
         env:

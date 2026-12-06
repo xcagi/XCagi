@@ -4,7 +4,7 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-06 09:47 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-06 10:40 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
 > 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
@@ -18,7 +18,7 @@
 | 工具链兼容版本 | `1.0.0` | `xc/VERSION.md` |
 | 发布火车 product_version | `1.0.0.8` | `release_train.json` |
 | 发布火车 current | `1.0.0.8` | `release_train.json` |
-| 版本演进世代（非正式发布次数） | 18 | `download_release.json#release_history` |
+| 版本演进世代（非正式发布次数） | 19 | `download_release.json#release_history` |
 | 下载清单 version_lock | `1.0.0.8` | `download_release.json` |
 | 下载清单 download_version | `1.0.0.8` | `download_release.json` |
 | 下载清单 marketing_version | `1.0.0.8` | `download_release.json` |

@@ -18,6 +18,9 @@ from fastapi import Query as FastAPIQuery  # noqa: F401 -- legacy helper export
 from fastapi import UploadFile as UploadFile
 from fastapi.responses import JSONResponse
 
+from app.application.knowledge.serialization import (
+    _public_dataset_payload as _public_dataset_payload,
+)
 from app.fastapi_routes.dataset_access import require_desktop_knowledge_access
 from app.fastapi_routes.knowledge.access import (
     _dataset_access_context_from_request as _dataset_access_context_from_request,
@@ -79,9 +82,6 @@ from app.fastapi_routes.knowledge.schemas import (
 )
 from app.fastapi_routes.knowledge.schemas import (
     _ensure_bounded_metadata as _ensure_bounded_metadata,
-)
-from app.fastapi_routes.knowledge.serialization import (
-    _public_dataset_payload as _public_dataset_payload,
 )
 from app.fastapi_routes.knowledge.uploads import DocumentUpload
 from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes

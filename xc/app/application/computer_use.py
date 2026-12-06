@@ -258,34 +258,45 @@ class ComputerUseService:
             message = "需要 macOS 驱动与档案中的 mac_bundle_id"
             return {"success": False, "error": message, "message": message}
         if target is not None and target != {"app_id": app_id, "mac_bundle_id": bundle}:
-            return _failure("desktop_app_target_changed", "应用档案与原审批目标不同，请重新选择应用")
+            return _failure(
+                "desktop_app_target_changed", "应用档案与原审批目标不同，请重新选择应用"
+            )
         result = {
             "workflow": action,
             "app_id": app_id,
             "mac_bundle_id": bundle,
             "accessibility_trusted": self._mac.accessibility_trusted(),
         }
-        try:
-            if action == "open_app":
+        if action == "open_app":
+            try:
                 opened = self._mac.open_app(bundle)
-                if not opened["success"]:
-                    return {**result, **opened, "message": opened.get("error") or "应用未能打开"}
+            except (OSError, subprocess.SubprocessError):
+                return {
+                    **result,
+                    **_failure(
+                        "desktop_app_launch_unconfirmed",
+                        "无法确认系统是否已接收启动请求",
+                        uncertain=True,
+                    ),
+                }
+            if not opened["success"]:
+                return {**result, **opened, "message": opened.get("error") or "系统拒绝启动请求"}
+            result["launch_accepted"] = True
+        try:
             running = self._mac.is_running(bundle)
         except (OSError, subprocess.SubprocessError):
-            return {
-                **result,
-                **_failure(
-                    "desktop_app_status_unavailable",
-                    "无法确认应用运行状态",
-                    uncertain=action == "open_app",
-                ),
-            }
+            if action == "app_status":
+                return {
+                    **result,
+                    **_failure("desktop_app_status_unavailable", "无法确认应用运行状态"),
+                }
+            running = None
         if action == "open_app":
             return {
                 **result,
                 "running": running,
-                "success": running,
-                "message": "应用已打开" if running else "应用未能打开",
+                "success": True,
+                "message": "系统已接收应用启动请求",
             }
         return {
             **result,

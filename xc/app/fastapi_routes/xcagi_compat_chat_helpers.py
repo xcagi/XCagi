@@ -21,6 +21,9 @@ from fastapi import HTTPException, Request
 from app.application.agent_orchestrator.chat_trace import (
     attach_chat_trace_run as attach_chat_trace_run,
 )
+from app.application.ai_chat.compat.reply_payload import (
+    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
+)
 from app.application.modstore_conversation_app import (
     create_modstore_openai_client_from_request as create_modstore_openai_client_from_request,
 )
@@ -37,9 +40,6 @@ from app.domain.context.session_context import (
 )
 from app.domain.context.session_context import (
     runtime_context_after_workflow_interrupt as runtime_context_after_workflow_interrupt,
-)
-from app.fastapi_routes.domains.conversation.reply_helpers import (
-    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
 )
 from app.infrastructure.auth.db_token import effective_db_read_token
 from app.infrastructure.chat_stream_lifetime import StreamLifetime, StreamWorker, current_lifetime

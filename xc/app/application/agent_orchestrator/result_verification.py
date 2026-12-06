@@ -17,7 +17,6 @@ from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
     AgentStep,
@@ -26,6 +25,7 @@ from app.application.agent_orchestrator.run_models import (
     utc_now_iso,
 )
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, execution_tool_identity
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_error,
@@ -718,6 +718,25 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
                 error_code="result_verification_required",
             )
         return output
+    if (
+        call is not None
+        and (step.tool_id, step.action) == ("desktop_automation", "open_app")
+        and _accepted_report_valid(run, step, call)
+    ):
+        for check in call.metadata["verification"]["checks"]:
+            state = check.get("evidence") or {}
+            if (
+                check.get("source") == "application_process"
+                and check.get("status") == "passed"
+                and state.get("running") is True
+            ):
+                return {
+                    **copy.deepcopy(call.output),
+                    "running": True,
+                    "accessibility_trusted": state["accessibility_trusted"],
+                    "message": "已核实应用正在运行",
+                    "execution_receipt": copy.deepcopy(call.output),
+                }
     if (
         call is not None
         and (step.tool_id, step.action) == ("employee", "execute")

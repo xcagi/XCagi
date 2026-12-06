@@ -8,12 +8,12 @@ import 'package:xcagi_flutter_poc/src/features/webview/desktop_tool_webview_scre
 
 import 'employee_workspace_fixture.dart';
 
-Future<void> show(WidgetTester tester, Api api) async {
+Future<void> show(WidgetTester tester, Api api, {List<MobileTaskSummary> tasks = const []}) async {
   tester.view.physicalSize = const Size(430, 1400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final repository = Repository(api);
+  final repository = Repository(api, tasks: tasks);
   addTearDown(repository.dispose);
   addTearDown(api.dispose);
   await tester.pumpWidget(
@@ -33,6 +33,25 @@ void main() {
     final uncertain = MobileTaskSummary.fromJson({'status': 'completed', 'outcome_uncertain': true});
     expect(uncertain.employeeStatus('employee-one'), 'unknown');
   });
+  testWidgets('employee cards and approval total distinguish different waits', (tester) async {
+    await show(tester, Api(), tasks: [
+      for (final fields in <Map<String, Object?>>[
+        {'title': '补充订单', 'attention_state': 'input_required'},
+        {'title': '批准订单', 'approval_status': 'pending'},
+        {'title': '核对订单', 'outcome_uncertain': true, 'approval_required': true},
+      ]) MobileTaskSummary.fromJson({
+        'status': 'waiting_user', 'employee_ids': ['employee-one'], ...fields,
+      }),
+      MobileTaskSummary.fromJson({'status': 'waiting_user'}),
+    ]);
+    final approvalCard = find.ancestor(of: find.text('待审批'), matching: find.byType(Card));
+    expect(find.descendant(of: approvalCard, matching: find.text('1')), findsOneWidget);
+    expect(find.text('等待补充信息 · 补充订单'), findsOneWidget);
+    expect(find.text('待审批 · 批准订单'), findsOneWidget);
+    expect(find.text('结果待核对 · 核对订单'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('native employee cards search without creating a WebView',
       (tester) async {
     final api = Api();

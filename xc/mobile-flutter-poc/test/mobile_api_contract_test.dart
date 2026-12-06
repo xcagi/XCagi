@@ -45,6 +45,7 @@ Map<String, String> _flutterMobileEndpointTemplates() => {
       'CIRCLE_COMMENTS': XcagiMobileEndpoints.circleCommentsTemplate,
       'SYNC_STATUS': XcagiMobileEndpoints.syncStatus,
       'SYNC_PULL': XcagiMobileEndpoints.syncPull,
+      'SYNC_ACK': XcagiMobileEndpoints.syncAck,
       'SYNC_PUSH': XcagiMobileEndpoints.syncPush,
       'SYNC_CONFLICTS': XcagiMobileEndpoints.syncConflicts,
       'DEVICES_REGISTER': XcagiMobileEndpoints.devicesRegister,
@@ -147,6 +148,7 @@ Set<String> _flutterFhdApiEndpointPairs() => {
       'GET ${XcagiMobileEndpoints.adminHome}',
       'GET ${XcagiMobileEndpoints.syncStatus}',
       'POST ${XcagiMobileEndpoints.syncPull}',
+      'POST ${XcagiMobileEndpoints.syncAck}',
       'POST ${XcagiMobileEndpoints.syncPush}',
       'GET ${XcagiMobileEndpoints.syncConflicts}',
       'GET ${XcagiMobileEndpoints.inventoryItems}',
@@ -214,7 +216,7 @@ void main() {
 
   test('mobile endpoints are complete Flutter contract entries', () {
     final flutterEndpoints = _flutterMobileEndpointTemplates();
-    expect(flutterEndpoints, hasLength(78));
+    expect(flutterEndpoints, hasLength(79));
     expect(flutterEndpoints['CONVERSATION_STATES'],
         'api/mobile/v1/conversations/states');
     expect(flutterEndpoints.values, everyElement(isNotEmpty));
@@ -224,7 +226,7 @@ void main() {
 
   test('HTTP surface keeps the published Flutter API coverage', () {
     final flutterEndpointPairs = _flutterFhdApiEndpointPairs();
-    expect(flutterEndpointPairs.length, 104);
+    expect(flutterEndpointPairs.length, 105);
     expect(flutterEndpointPairs, contains('GET api/mobile/v1/admin/home'));
     expect(flutterEndpointPairs, contains('POST api/mobile/v1/ai-groups'));
   });

@@ -13,6 +13,7 @@ from app.domain.task_lifecycle.goal_review_models import (
     goal_review_spans,
     obligation_review_errors,
     review_obligations,
+    reviews_at_delivery,
     validate_inventory_contract,
 )
 from app.domain.task_lifecycle.goal_review_models import (
@@ -122,6 +123,7 @@ def build_goal_contract(
     attachments: list[dict[str, Any]] | None = None,
     context_evidence: list[dict[str, Any]] | None = None,
     obligations: dict[str, Any] | None = None,
+    review_at_delivery: bool = False,
 ) -> dict[str, Any]:
     """Persist the user's request; this contract neither plans nor authorizes actions."""
     if not isinstance(run.message, str) or not run.message.strip():
@@ -140,6 +142,8 @@ def build_goal_contract(
             and isinstance(row.get("content"), str)
         ],
     }
+    if review_at_delivery:
+        request["review_at_delivery"] = True
     contract = {"protocol": GOAL_PROTOCOL, "scope": goal_scope(run), "request": request}
     if obligations is not None:
         contract["obligations"] = copy.deepcopy(obligations)
@@ -186,6 +190,7 @@ def validate_runtime_goal(run: Any) -> str:
         attachments=contract["request"].get("attachments"),
         context_evidence=contract["request"].get("context_evidence"),
         obligations=contract.get("obligations"),
+        review_at_delivery=reviews_at_delivery(contract),
     ):
         raise AgentRuntimeContractError("goal_changed", "原任务、历史或授权范围已改变")
     return str(contract["digest"])
@@ -318,6 +323,8 @@ def runtime_file_evidence(
         if item.get("source") != "owned_elt_upload":
             continue
         metadata, preview = item.get("metadata") or {}, item.get("preview") or {}
+        if reviews_at_delivery(contract) and item.get("goal_source"):
+            preview = item["goal_source"]
         upload_id = metadata.get("upload_id")
         if isinstance(upload_id, str) and upload_id:
             upload_ids.add(upload_id)
@@ -561,7 +568,7 @@ def validate_goal_review(
         source_batch=source_batch,
     )
     spans = goal_review_spans(contract, snapshot["answers"])
-    if source_batch is not None or len(spans) > GOAL_REVIEW_BATCH_SIZE:
+    if reviews_at_delivery(contract) or source_batch is not None or len(spans) > GOAL_REVIEW_BATCH_SIZE:
         expected = {row["span_id"]: row for row in source_batch or spans}
         covered = set()
         for goal in review.goals:
@@ -634,6 +641,8 @@ def validate_goal_review(
             errors.append(
                 f"goal_source_mismatch: 目标 {goal.goal_id} 的引用不匹配来源 {goal.source_id}，缺少原始请求证据"
             )
+        if source is not None and goal.kind not in source["allowed_kinds"]:
+            errors.append(f"goal_source_kind_invalid: 目标 {goal.goal_id} 超出来源允许的交付类型")
         if (goal.source_id == "history" or goal.source_id.startswith("history:")) and not (
             current_reply
             and goal.kind in {"reply", "constraint"}
@@ -844,7 +853,7 @@ def goal_report_coverage(
         spans = goal_review_spans(contract, snapshot["answers"])
         required_spans = [span["span_id"] for span in spans]
         source_proof = report.get("source_coverage")
-        if len(spans) > GOAL_REVIEW_BATCH_SIZE and (
+        if (reviews_at_delivery(contract) or len(spans) > GOAL_REVIEW_BATCH_SIZE) and (
             not isinstance(source_proof, dict)
             or source_proof.get("version") != 1
             or source_proof.get("manifest_digest") != canonical_digest(spans)

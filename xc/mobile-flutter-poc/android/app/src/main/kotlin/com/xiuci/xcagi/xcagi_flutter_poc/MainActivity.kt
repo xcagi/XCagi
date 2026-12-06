@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.work.workDataOf
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
@@ -62,6 +63,21 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         pendingDeepLinkRoute = parseDeepLinkRoute(intent)
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        WorkerSessionFile.setVisible(this, true)
+    }
+
+    override fun onPause() {
+        WorkerSessionFile.setVisible(this, false)
+        super.onPause()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        WorkerSessionFile.detach(this)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -163,7 +179,15 @@ class MainActivity : FlutterFragmentActivity() {
             }
             val autoSync = call.argument<Boolean>("autoSync") ?: true
             val autoLanProbe = call.argument<Boolean>("autoLanProbe") ?: false
-            val state = XcagiBackgroundWork.reconcile(this, autoSync, autoLanProbe)
+            val loggedIn = call.argument<Boolean>("loggedIn") ?: false
+            val routes = workDataOf(
+                "host" to call.argument<String>("host").orEmpty(),
+                "localBase" to call.argument<String>("localBase").orEmpty(),
+                "cloudRoute" to call.argument<String>("cloudRoute").orEmpty(),
+                "lanRoute" to call.argument<String>("lanRoute").orEmpty(),
+                "probeRoute" to call.argument<String>("probeRoute").orEmpty(),
+            )
+            val state = XcagiBackgroundWork.reconcile(this, loggedIn, autoSync, autoLanProbe, routes)
             result.success(state)
         }
         MethodChannel(
@@ -171,8 +195,16 @@ class MainActivity : FlutterFragmentActivity() {
             "xcagi/session_store",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "beginWrite" -> {
+                    WorkerSessionFile.beginWrite(this)
+                    result.success(null)
+                }
+                "endWrite" -> {
+                    WorkerSessionFile.endWrite(this)
+                    result.success(null)
+                }
                 "sessionFilePath" -> {
-                    result.success(resolveSessionFile().absolutePath)
+                    result.success(synchronized(WorkerSessionFile::class.java) { resolveSessionFile().absolutePath })
                 }
                 else -> result.notImplemented()
             }
@@ -602,7 +634,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 }
 
-private object CredentialCipher {
+internal object CredentialCipher {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "xcagi_credential_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"

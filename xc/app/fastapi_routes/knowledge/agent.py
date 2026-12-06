@@ -8,7 +8,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from app.application.knowledge.protocols import RecallMerger
-from app.fastapi_routes.knowledge.serialization import _public_dataset_payload
+from app.application.knowledge.serialization import _public_dataset_payload
 from app.fastapi_routes.tools_execute import run_tools_execute_agent
 
 

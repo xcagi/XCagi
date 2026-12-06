@@ -602,18 +602,33 @@ def _profile_readback(step: Any, output: dict, context: dict, contract: dict) ->
             or observed.get("success") is not True
             or observed.get("workflow") != "app_status"
             or output.get("workflow") != step.action
-            or set(output) - set(observed)
+            or output.get("success") is not True
+            or type(observed.get("running")) is not bool
+            or type(observed.get("accessibility_trusted")) is not bool
+            or type(output.get("accessibility_trusted")) is not bool
             or any(
                 observed.get(key) != value or output.get(key) != value
                 for key, value in target.items()
             )
-            or any(
-                type(observed.get(key)) is not bool or output.get(key) is not observed[key]
-                for key in ("running", "accessibility_trusted")
-            )
-            or (step.action == "open_app" and observed["running"] is not True)
         ):
             return _report("inconclusive", "result_surface_postcondition_unmet", scope)
+        if step.action == "open_app":
+            # Historical successful launch receipts observed the process before returning.
+            accepted = output.get("launch_accepted", output.get("running"))
+            if (
+                accepted is not True
+                or "running" not in output
+                or (output["running"] is not None and type(output["running"]) is not bool)
+                or set(output) - (set(observed) | {"launch_accepted"})
+                or observed["running"] is not True
+            ):
+                return _report("inconclusive", "result_surface_postcondition_unmet", scope)
+        elif (
+            set(output) - set(observed)
+            or output.get("running") is not observed["running"]
+            or output.get("accessibility_trusted") is not observed["accessibility_trusted"]
+        ):
+            return _report("inconclusive", "result_surface_observation_changed", scope)
         evidence = {
             **target,
             "running": observed["running"],

@@ -18,6 +18,7 @@ from fastapi import HTTPException as HTTPException
 from fastapi import Query as Query
 from fastapi import UploadFile as UploadFile
 
+from app.application.mod_store import projection
 from app.application.mod_store.protocols import EmployeePackWriter, InstalledMods, Payload
 from app.application.mod_store_catalog_app import (
     catalog_base_url,
@@ -28,7 +29,7 @@ from app.application.mod_store_catalog_app import (
     normalize_package_zip_path,
     sync_modstore_library_to_local,
 )
-from app.fastapi_routes.mod_store import foundation, projection, requests, workbench
+from app.fastapi_routes.mod_store import foundation, requests, workbench
 from app.fastapi_routes.mod_store.catalog import CatalogPorts, CatalogViews
 from app.fastapi_routes.mod_store.catalog_routes import CatalogRoutes
 from app.fastapi_routes.mod_store.commands import LocalCommands

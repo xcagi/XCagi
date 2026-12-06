@@ -41,18 +41,20 @@ from app.infrastructure.persistence.compat_db.queries import (
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .export_flow import ProductExports
-from .export_routes import ProductExportRoutes
-from .mutation_flow import ProductMutations, mutation_preflight, service_enabled
-from .mutation_routes import ProductMutationRoutes
+from .export_routes import ProductExportRoutes, ProductExports
+from .mutation_routes import (
+    ProductMutationRoutes,
+    ProductMutations,
+    mutation_preflight,
+    service_enabled,
+)
 from .port_contracts import (
     load_business_visibility,
     load_product_dispatcher,
     load_product_lookup,
     load_product_service_facade,
 )
-from .query_flow import ProductQueries
-from .query_routes import ProductQueryRoutes
+from .query_routes import ProductQueries, ProductQueryRoutes
 
 router = APIRouter(
     tags=["xcagi-compat"],

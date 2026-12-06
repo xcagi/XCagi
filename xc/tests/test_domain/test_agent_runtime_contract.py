@@ -428,3 +428,27 @@ def test_historical_constraint_keeps_explicit_text_evidence_marker(
     if not valid:
         errors = validate_goal_review(raw, contract, snapshot, output)[1]
         assert any(error.startswith("goal_history_scope_invalid:") for error in errors)
+
+
+def test_delivery_review_contract_uses_complete_attachment_without_preflight_inventory():
+    from app.domain.task_lifecycle.agent_runtime_contract import validate_runtime_goal
+    from app.domain.task_lifecycle.goal_review_models import review_obligations
+
+    run = AgentRun(user_id="71", message="简单回答附件中的全部题目")
+    attachment = {
+        "source": "owned_elt_upload",
+        "metadata": {"upload_id": "exam", "sha256": "a" * 64},
+        "preview": {"text": "题1", "coverage": {"truncated": True}},
+        "goal_source": {"text": "题1\n题22", "coverage": {"truncated": False}},
+    }
+    contract = build_goal_contract(run, attachments=[attachment], review_at_delivery=True)
+    run.metadata["runtime_goal_contract"] = contract
+    assert validate_runtime_goal(run) == contract["digest"]
+    assert review_obligations(contract) == []
+    source = goal_source_catalogue(contract)["attachment:exam"]
+    assert source["text"] == "题1\n题22"
+    assert source["allowed_kinds"] == ["reply", "constraint"]
+    legacy = build_goal_contract(run, attachments=[attachment])
+    assert "attachment:exam" not in goal_source_catalogue(legacy)
+    with pytest.raises(ValueError, match="goal_inventory_missing"):
+        review_obligations(legacy)

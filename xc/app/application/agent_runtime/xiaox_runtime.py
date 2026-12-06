@@ -1414,62 +1414,8 @@ async def run_xiaox_agent(
         if not verification_only and not binding.metadata.get("waiting_input"):
             from app.infrastructure.xiaox.lifecycle import require_settled_runtime_attempt
 
-            # Do not rewrite inventory or replay an unfinished native turn from a settled model receipt.
+            # Preserve native-turn reconciliation; semantic inventory is not an execution prerequisite.
             require_settled_runtime_attempt(binding.metadata)
-            from app.application.agent_runtime.goal_admission import (
-                INVENTORY_KEY,
-                advance_goal_inventory,
-                prepare_goal_inventory,
-                require_goal_inventory,
-            )
-            from app.application.agent_runtime.goal_verifier import invoke_goal_inventory
-            from app.domain.task_lifecycle.agent_runtime_contract import AgentRuntimeContractError
-
-            def advance_inventory(run: AgentRun, metadata: dict[str, Any]) -> None:
-                store._validate_current(run, metadata, generation)
-                if run.status in {"queued", "planning", "retrying", "blocked"}:
-                    run.status = "running"
-                prepare_goal_inventory(run, metadata)
-                advance_goal_inventory(run, metadata)
-
-            try:
-                # Consume settled responses before spending the original execution budget.
-                mutate(advance_inventory)
-                binding = store.get(run_id)
-                batch_count = binding.run.metadata[INVENTORY_KEY].get("batch_count", 1)
-                for _ in range(2 * batch_count):
-                    inventory = binding.run.metadata[INVENTORY_KEY]
-                    if inventory["state"] == "frozen":
-                        break
-                    phase = inventory["phase"]
-                    remaining = float(binding.metadata["execution_deadline_at"]) - time.time()
-                    if remaining <= 0:
-                        raise XiaoxBindingError(
-                            "goal_inventory_unavailable", "原执行预算不足以冻结完整目标，未执行业务"
-                        )
-                    store.authenticate(grant.model_token, "model")
-                    async with asyncio.timeout(remaining):
-                        await asyncio.to_thread(
-                            invoke_goal_inventory,
-                            binding,
-                            replace(actual_config, turn_timeout_seconds=remaining),
-                        )
-                    store.authenticate(grant.model_token, "model")
-                    mutate(advance_inventory)
-                    binding = store.get(run_id)
-                    after = binding.run.metadata[INVENTORY_KEY]
-                    if (
-                        after["state"] != "frozen"
-                        and after["phase"] == phase
-                        and after.get("batch") == inventory.get("batch")
-                    ):
-                        raise XiaoxBindingError(
-                            "goal_inventory_unavailable", "原义务核验尚无已结算证据，未执行业务"
-                        )
-                require_goal_inventory(store.get(run_id).run)
-            except AgentRuntimeContractError as exc:
-                raise XiaoxBindingError(exc.code, str(exc)) from exc
-            binding = store.get(run_id)
         from app.application.agent_runtime.task_complexity import (
             initialize_complexity,
             recognition_instructions,

@@ -67,9 +67,10 @@ class Api extends MobileApiClient {
 }
 
 class Repository extends MobileRepository {
-  Repository(Api api) : super(client: api);
+  Repository(Api api, {this.tasks = const []}) : super(client: api);
+  final List<MobileTaskSummary> tasks;
   @override
   Future<List<AiEmployeeProfile>> loadAiEmployees() async => [employee];
   @override
-  Future<List<MobileTaskSummary>> loadTasks({int limit = 50}) async => [];
+  Future<List<MobileTaskSummary>> loadTasks({int limit = 50}) async => tasks;
 }

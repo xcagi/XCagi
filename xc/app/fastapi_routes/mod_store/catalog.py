@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 
+from app.application.mod_store.projection import safe_text
 from app.application.mod_store.protocols import (
     JsonGet,
     MarketPage,
@@ -19,7 +20,6 @@ from app.application.mod_store.protocols import (
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .projection import safe_text
 from .schemas import (
     ModStoreCatalogPayload,
     ModStoreCatalogResponse,

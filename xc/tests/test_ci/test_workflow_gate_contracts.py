@@ -449,7 +449,9 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
     assert not job.get("if") and not job.get("continue-on-error")
     steps = job["steps"]
     named = {step.get("name"): index for index, step in enumerate(steps) if step.get("name")}
-    checkout = named["Check out the pinned store and dashboard contracts"]
+    checkout = named["Check out the pinned store and employee contracts"]
+    host = named["Verify host Mod lifecycle without external contracts"]
+    dashboard = named["Verify the published dashboard HTML and script"]
     install = named["Install the locked employee frontend compiler"]
     for name in (
         "Verify worksheet selection and submission receipts",
@@ -460,10 +462,45 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
         assert install < index < checkout, name
         assert steps[index]["working-directory"] == "xc/frontend"
         assert not steps[index].get("if") and not steps[index].get("continue-on-error")
+    assert install < host < dashboard < checkout
+    assert not steps[host].get("if") and not steps[host].get("continue-on-error")
+    assert not steps[dashboard].get("if") and not steps[dashboard].get("continue-on-error")
     assert not steps[checkout].get("if") and not steps[checkout].get("continue-on-error")
+    assert not steps[host].get("env", {}).get("XCAGI_MODSTORE_CONTRACT_ROOT")
+    host_targets = (
+        "tests/release_gate/test_wave2_scaffold.py",
+        "tests/test_dev/test_build_mod.py",
+        "tests/test_infrastructure/test_mod_install_receipts.py",
+        "tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile",
+        "tests/test_infrastructure/test_mod_runtime_lifecycle.py",
+        "tests/test_infrastructure/test_mod_bundle_lifecycle.py",
+        "tests/test_deep_mods/test_mod_http_uninstall.py",
+        "tests/test_deep_mods/test_mod_rollback.py",
+        "tests/test_deep_mods/test_mod_uninstall_authorization.py",
+        "tests/test_application/test_mod_update_discovery.py",
+        "tests/test_application/test_mod_delivery_receipt_outbox.py",
+        "tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py",
+    )
+    external_targets = (
+        "tests/test_application/test_mod_store_sibling_contract.py",
+        "tests/test_application/test_market_wallet_cross_process_eval.py",
+        "tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence",
+        "tests/test_deep_mods/test_private_employee_delivery.py",
+    )
+    external = named["Verify signed Mod lifecycle and store receipts"]
+    for target in host_targets:
+        assert target in steps[host]["run"].split()
+        assert target not in steps[external]["run"].split()
+    for target in external_targets:
+        assert target in steps[external]["run"].split()
+        assert target not in steps[host]["run"].split()
+    assert any(
+        step.get("with", {}).get("name") == "host-mod-ecosystem-junit"
+        and host < index < checkout and step.get("if") == "always()"
+        for index, step in enumerate(steps)
+    )
     for name in (
         "Verify the four split employee blueprint contracts",
-        "Verify the external dashboard against the shipped HTML and script",
         "Verify signed Mod lifecycle and store receipts",
     ):
         index = named[name]

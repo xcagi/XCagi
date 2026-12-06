@@ -661,11 +661,13 @@ class XiaoxToolBridge:
         call_id = args.get("call_id")
         if not isinstance(call_id, str) or not call_id.strip() or len(call_id) > 160:
             raise XiaoxBindingError("invalid_call", "工具调用标识无效")
-        from app.application.agent_runtime.goal_admission import require_goal_inventory
-        from app.domain.task_lifecycle.agent_runtime_contract import AgentRuntimeContractError
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            AgentRuntimeContractError,
+            validate_runtime_goal,
+        )
 
         try:
-            require_goal_inventory(binding.run)
+            validate_runtime_goal(binding.run)
         except AgentRuntimeContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"

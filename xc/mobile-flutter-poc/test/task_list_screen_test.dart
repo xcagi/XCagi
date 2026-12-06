@@ -122,6 +122,34 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('task rows and approval count preserve the host evidence', (tester) async {
+    final api = TaskApi();
+    final repo = Tasks(api)..load = () async => [
+      for (final fields in <Map<String, Object?>>[
+        {'task_id': 'generic'},
+        {'task_id': 'input', 'attention_state': 'input_required', 'execution_target': 'cloud'},
+        {'task_id': 'approval', 'approval_status': 'pending', 'execution_target': 'desktop:mac-1'},
+        {'task_id': 'uncertain', 'outcome_uncertain': true, 'approval_required': true},
+      ]) MobileTaskSummary.fromJson({'status': 'waiting_user', ...fields}),
+    ];
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pumpAndSettle();
+    expect(find.text('1 项任务需要你确认'), findsOneWidget);
+    for (final row in [
+      ('generic', '等待处理', '执行端未知'), ('input', '等待补充信息', '云端'),
+      ('approval', '待审批', '桌面端'), ('uncertain', '结果待核对', '执行端未知'),
+    ]) {
+      final cell = find.byKey(ValueKey<String>(row.$1));
+      expect(find.descendant(of: cell, matching: find.text(row.$2)), findsOneWidget);
+      expect(find.descendant(of: cell, matching: find.text(row.$3)), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final count in [1000, 10000]) {
     testWidgets('task list lazily mounts rows for $count tasks', (tester) async {
       final api = TaskApi();
