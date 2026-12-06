@@ -45,6 +45,8 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
   bool _foreground = true;
   DateTime? _taskVerifiedAt;
   int _prefsRevision = 0;
+  int _intelligenceRead = 0;
+  String? _intelligenceOwner, _autonomyStatus;
 
   String _key(MobileSessionData session) =>
       '${_repository.client.authGeneration}|${session.serverMode}|${session.fhdHost}|${session.localBaseUrl}';
@@ -105,15 +107,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
         }).catchError((Object error) {
           if (active()) setState(() { _taskError = mobileErrorText(error); });
         }),
-        if (_saving == null)
-          api.workspacePreferences().then((response) {
-            if (prefsActive()) {
-              final values = _preferences(response);
-              setState(() { _enabled = values; _prefsError = null; });
-            }
-          }).catchError((Object error) {
-            if (prefsActive()) setState(() { _enabled = null; _prefsError = mobileErrorText(error); });
-          }),
+        if (_saving == null) _readPreferences(prefsActive),
       ]);
     } finally {
       _refreshing = false;
@@ -156,22 +150,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
             });
           }
         }),
-        api.workspacePreferences().then((response) {
-          final values = _preferences(response);
-          if (active()) {
-            setState(() {
-              _enabled = values;
-              _prefsError = null;
-            });
-          }
-        }).catchError((Object error) {
-          if (active()) {
-            setState(() {
-              _enabled = null;
-              _prefsError = mobileErrorText(error);
-            });
-          }
-        }),
+        _readPreferences(active),
         _repository.loadTasks(limit: 200).then((rows) {
           if (active()) {
             setState(() {
@@ -202,6 +181,51 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
         });
       }
     }
+  }
+
+  Future<void> _readPreferences(bool Function() current) async {
+    final read = ++_intelligenceRead;
+    try {
+      final response = await _repository.client.workspacePreferences();
+      if (!current()) return;
+      final values = _preferences(response);
+      final owner = response['owner_id'];
+      setState(() {
+        _enabled = values;
+        _prefsError = null;
+        if (owner != _intelligenceOwner) _autonomyStatus = null;
+        _intelligenceOwner = owner is String ? owner : null;
+      });
+      if (owner is String && owner.startsWith('tenant:')) {
+        // An unavailable host assessment must not delay the employee list or its switches.
+        unawaited(_readAutonomy(owner, () => current() && read == _intelligenceRead));
+      }
+    } catch (error) {
+      if (current()) setState(() {
+        _enabled = null;
+        _prefsError = mobileErrorText(error);
+        _autonomyStatus = null;
+        _intelligenceOwner = null;
+      });
+    }
+  }
+
+  Future<void> _readAutonomy(String owner, bool Function() current) async {
+    String? status;
+    try {
+      final snapshot = await _repository.client.workspaceIntelligence();
+      if (snapshot['owner_id'] == owner) {
+        final effective = snapshot['effective_autonomy_level'];
+        if (effective is int && effective >= 1 && effective <= 6) {
+          status = '当前生效 L$effective';
+        } else if (effective == null && snapshot.containsKey('effective_autonomy_level')) {
+          status = snapshot['level'] == null ? '尚未授权' : '当前没有生效的自治授权';
+        }
+      }
+    } catch (_) {
+      // Grant state is optional; the workspace's other reads keep their own result.
+    }
+    if (current()) setState(() => _autonomyStatus = status ?? '暂未同步');
   }
 
   Map<String, bool> _preferences(Map<String, Object?> response) {
@@ -371,6 +395,13 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
                               ])),
                       const SizedBox(height: 16),
                       WeCellGroup(children: [
+                        if (_autonomyStatus != null)
+                          WeCell(
+                            title: '企业自治授权',
+                            subtitle: _autonomyStatus!,
+                            icon: Icons.verified_user_outlined,
+                            showArrow: false,
+                          ),
                         WeCell(
                             title: '任务与处理结果',
                             subtitle: _taskError == null

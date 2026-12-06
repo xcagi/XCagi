@@ -13,6 +13,10 @@ from anyio.to_thread import run_sync
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.enterprise_autonomy_grants import (
+    WorkspaceAutonomyAuthorizationError,
+    direct_grant_session,
+)
 from app.application.tenant_workspace_prefs import (
     ENTERPRISE_LEVEL_KEY,
     ENTERPRISE_MODEL_KEY,
@@ -72,7 +76,7 @@ class EnterprisePreferenceUpdate(BaseModel):
 
 
 class IntelligenceUpdate(EnterprisePreferenceUpdate):
-    level: int = Field(ge=1, le=6, strict=True)
+    level: int | None = Field(ge=1, le=6, strict=True)
 
 
 class ModelUpdate(EnterprisePreferenceUpdate):
@@ -93,13 +97,14 @@ def _intelligence_snapshot(
 ) -> dict[str, Any]:
     personal = owner == f"session:{actor_id}"
     level = workspace_intelligence_level(prefs, personal=personal)
-    facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs)
+    identity = workspace_life_identity(actor_id)
+    facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs, identity)
     return {
         "owner_id": owner,
         "editable": editable,
         "level": level,
         "revision": workspace_prefs_revision(prefs),
-        "life_identity": workspace_life_identity(actor_id),
+        "life_identity": identity,
         **facts,
     }
 
@@ -112,6 +117,13 @@ def _get_intelligence(request: Request):
     if scope is None:
         raise HTTPException(403, "缺少有效的个人或企业身份")
     owner, editable = scope
+    if editable and owner.startswith("tenant:"):
+        from app.db.session import get_host_db
+
+        with get_host_db() as db:
+            editable = direct_grant_session(
+                db, actor.id, actor.tenant_id, session_id_from_request(request)
+            )
     try:
         return actor.id, _intelligence_snapshot(
             actor.id, owner, editable, get_workspace_prefs(owner, strict=True)
@@ -153,7 +165,7 @@ async def get_enterprise_intelligence(request: Request, response: Response):
 
 
 def _save_intelligence(
-    body: IntelligenceUpdate, actor_id: int, snapshot: dict[str, Any]
+    body: IntelligenceUpdate, actor_id: int, snapshot: dict[str, Any], credential: str
 ) -> dict[str, Any]:
     owner = snapshot["owner_id"]
     personal = owner == f"session:{actor_id}"
@@ -161,7 +173,9 @@ def _save_intelligence(
         raise HTTPException(status_code=403, detail="仅本企业主账号可修改智能等级")
     if body.expected_owner_id != owner:
         raise HTTPException(status_code=409, detail="账号归属已变化，请重新读取智能等级")
-    if body.level > snapshot["entitled_autonomy_level"]:
+    if personal and body.level is None:
+        raise HTTPException(422, "个人账号请选择 L1 至 L6")
+    if body.level is not None and body.level > snapshot["entitled_autonomy_level"]:
         raise HTTPException(status_code=403, detail="所选等级超出当前授权范围")
     try:
         prefs = patch_workspace_prefs(
@@ -170,7 +184,11 @@ def _save_intelligence(
             expected_revision=body.expected_revision,
             personal_actor_id=actor_id if personal else None,
             enterprise_actor_id=None if personal else actor_id,
+            expected_life_id=None if personal else snapshot["life_identity"]["life_id"],
+            grant_session_id=None if personal else credential,
         )
+    except WorkspaceAutonomyAuthorizationError as exc:
+        raise HTTPException(403, "当前会话或企业授权已变化，请重新读取") from exc
     except WorkspacePrefsScopeConflict as exc:
         raise HTTPException(409, "账号归属已变化，请重新读取智能等级") from exc
     except WorkspacePrefsVersionConflict as exc:
@@ -183,7 +201,9 @@ async def set_enterprise_intelligence(body: IntelligenceUpdate, request: Request
     actor_id, snapshot = await run_sync(_get_intelligence, request)
     if snapshot["owner_id"] == f"session:{actor_id}":
         snapshot = await _with_subscription(actor_id, snapshot)
-    saved = await run_sync(_save_intelligence, body, actor_id, snapshot)
+    saved = await run_sync(
+        _save_intelligence, body, actor_id, snapshot, session_id_from_request(request)
+    )
     return await _with_subscription(actor_id, saved)
 
 

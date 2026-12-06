@@ -43,6 +43,22 @@ def isolated_login_host_db(tmp_path, monkeypatch):
         engine.dispose()
 
 
+def set_enterprise_autonomy_level(owner, level):
+    """Persist an owner's grant against its current tenant, life and preferences revision."""
+    from app.application import tenant_workspace_prefs as prefs
+
+    identity = prefs.workspace_life_identity(owner.user_id)
+    scope = f"tenant:{owner.tenant_id}"
+    return prefs.patch_workspace_prefs(
+        scope,
+        {prefs.ENTERPRISE_LEVEL_KEY: level},
+        enterprise_actor_id=owner.user_id,
+        expected_revision=prefs.workspace_prefs_revision(prefs.get_workspace_prefs(scope)),
+        expected_life_id=identity["life_id"],
+        grant_session_id=owner.session_id,
+    )
+
+
 @pytest.fixture
 def trusted_actor(tmp_path, monkeypatch):
     """Opt-in real host sessions, role grants and Principal binding for tool tests."""

@@ -3,6 +3,7 @@
 import json
 import sqlite3
 
+from tests.fixtures.backend_ci_isolation import set_enterprise_autonomy_level
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 import pytest
@@ -351,7 +352,6 @@ def test_appointed_employee_receives_one_waiting_task_and_revocation_blocks_read
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.application import tenant_workspace_prefs as prefs
     from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
     from app.application.enterprise_cognition.projection import consume_entity_event
     from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
@@ -387,11 +387,7 @@ def test_appointed_employee_receives_one_waiting_task_and_revocation_blocks_read
         lambda: repository,
     )
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    prefs.patch_workspace_prefs("tenant:7", {prefs.ENTERPRISE_LEVEL_KEY: 4})
-    # Only the independent deployment certification result is substituted.
-    # Admission, subscriptions, source rows, identities, review and budget use real SQL.
-    certified = [None]
-    monkeypatch.setattr(prefs, "_host_verified_autonomy_level", lambda _: certified[0])
+    set_enterprise_autonomy_level(owner, 3)
     api = FastAPI()
     api.include_router(router)
     client = TestClient(api)
@@ -420,8 +416,8 @@ def test_appointed_employee_receives_one_waiting_task_and_revocation_blocks_read
         deliver()
         with owner.factory() as db:
             assert db.query(AgentTaskRecord).count() == 0
-        certified[0] = 4
-        # Replay the durable source through the same runtime subscriber after the missing cert is restored.
+        set_enterprise_autonomy_level(owner, 4)
+        # With current authorization the same source may produce one review-only task.
         name, payload, domain = last
         from app.application.employee_runtime.inventory_review import replay_inventory_reviews
 
@@ -448,6 +444,15 @@ def test_appointed_employee_receives_one_waiting_task_and_revocation_blocks_read
             {"source_event_log_id": payload["event_log_id"], "_runtime_context": context},
         )
         assert before_revoke["success"] and before_revoke["data"][0]["suggest_quantity"] == 15
+    set_enterprise_autonomy_level(owner, 3)
+    with tenant_scope(7):
+        denied = execute_registered_workflow_tool(
+            "inventory",
+            "replenishment_suggest",
+            {"source_event_log_id": payload["event_log_id"], "_runtime_context": context},
+        )
+        assert denied == {"success": False, "error_code": "inventory_source_access_denied"}
+    set_enterprise_autonomy_level(owner, 4)
     assert (
         client.put(path, json=grant, headers=owner.headers).json()["duty"]["generation"]
         == duty["generation"]

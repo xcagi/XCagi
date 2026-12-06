@@ -273,7 +273,7 @@ class TestRiskGateCodeWrite:
         assert not result["ok"]
         assert result["decision"] == "require_human"
 
-    def test_high_risk_allowed_with_correct_token(self, monkeypatch):
+    def test_shared_token_alone_cannot_approve_high_risk(self, monkeypatch):
         monkeypatch.setenv("FHD_RISK_HIGH_GATE_TOKEN", "secret123")
         manifest = {"employee_config_v2": {}}
         result = gate_action_or_block(
@@ -286,8 +286,9 @@ class TestRiskGateCodeWrite:
                 "high_risk_gate_token": "secret123",
             },
         )
-        assert result["ok"]
-        assert result["decision"] == "approved"
+        assert not result["ok"]
+        assert result["decision"] == "require_human"
+        assert result["pending_approval"] is True
 
     def test_high_risk_allowed_with_explicit_human_approval(self):
         manifest = {"employee_config_v2": {}}

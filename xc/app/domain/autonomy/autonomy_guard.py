@@ -296,8 +296,6 @@ class AutonomyGuard:
                         context=ctx,
                     )
                 automatic_reason = "medium_risk_policy=cooldown_60min; first action in window"
-        elif risk == RiskLevel.HIGH and allow_auto:
-            automatic_reason = "HIGH risk action is registered for automatic execution"
         if automatic_reason:
             return self._decision(
                 action=action_name,

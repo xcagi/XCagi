@@ -299,7 +299,7 @@ def test_workflow_registry_projects_employee_through_authorized_capability(
     assert valid, reason
 
 
-def test_risk_gate_auto_approves_registered_high_action(monkeypatch):
+def test_risk_gate_requires_human_approval_for_registered_high_action(monkeypatch):
     from app.application.employee_runtime.risk_gate import gate_action_or_block
     from app.domain.autonomy.autonomy_guard import reload_autonomy_guard
 
@@ -308,9 +308,10 @@ def test_risk_gate_auto_approves_registered_high_action(monkeypatch):
 
     manifest = {"employee_config_v2": {"risk_level": "high"}}
     gate = gate_action_or_block("test", manifest, ["shell_exec"], {})
-    assert gate.get("ok") is True
+    assert gate.get("ok") is False
     assert gate.get("risk_level") == "high"
-    assert gate.get("decision") == "auto_approve"
+    assert gate.get("decision") == "require_human"
+    assert gate.get("pending_approval") is True
 
 
 @pytest.mark.parametrize("sku, admitted", [("personal", True), ("enterprise", False)])

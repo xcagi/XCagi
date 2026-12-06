@@ -40,11 +40,12 @@ class Api extends MobileApiClient {
                     accessToken: 'account-one')));
   bool enabled = false;
   bool failPrefs = false;
+  Map<String, Object?> grant = {'owner_id': 'tenant:42', 'effective_autonomy_level': 4};
   Completer<Map<String, Object?>>? pending;
   final writes = <(String, bool)>[];
   Map<String, Object?> response() => {
         'success': true,
-        'owner_id': 'owner-one',
+        'owner_id': 'tenant:42',
         'data': {
           'workflow_ai_employees': {'employee-one': enabled}
         }
@@ -54,6 +55,9 @@ class Api extends MobileApiClient {
     if (failPrefs) throw StateError('offline');
     return response();
   }
+
+  @override
+  Future<Map<String, Object?>> workspaceIntelligence() async => grant;
 
   @override
   Future<Map<String, Object?>> setWorkspaceEmployeeEnabled(
