@@ -19,12 +19,22 @@ def test_server_reuses_same_run_frontend_and_only_publishes_raw_archive_privatel
         (ROOT.parent / ".github/workflows/build-all-packages.yml").read_text()
     )
     job = workflow["jobs"]["server"]
-    assert set(job["needs"]) == {"candidate-version", "frontend"}
+    assert set(job["needs"]) == {"candidate-version", "frontend", "admin-console"}
     assert workflow["permissions"] == {"contents": "read"}
-    checkout, frontend, build, receipt, package = job["steps"]
+    checkout, frontend, admin, build, receipt, package = job["steps"]
     assert checkout["with"]["persist-credentials"] is False
     assert frontend["with"] == {"name": "xcagi-vue-dist", "path": "xc/templates/vue-dist"}
-    assert build["env"] == {"PRODUCT_VERSION": "${{ needs.candidate-version.outputs.version }}"}
+    assert admin["with"] == {"name": "xcagi-admin-console", "path": "xc/templates/admin-vue-dist"}
+    admin_job = workflow["jobs"]["admin-console"]
+    archive = admin_job["steps"][-1]
+    assert archive["id"] == "archive" and archive["with"]["if-no-files-found"] == "error"
+    assert archive["with"]["path"] == admin["with"]["path"]
+    assert admin_job["outputs"]["archive_sha256"] == "${{ steps.archive.outputs.artifact-digest }}"
+    assert build["env"] == {
+        "PRODUCT_VERSION": "${{ needs.candidate-version.outputs.version }}",
+        "ADMIN_ARCHIVE_ID": "${{ needs.admin-console.outputs.archive_id }}",
+        "ADMIN_ARCHIVE_SHA256": "${{ needs.admin-console.outputs.archive_sha256 }}",
+    }
     assert build["run"] == "bash " + SCRIPT
     assert receipt["with"]["path"] == "${{ runner.temp }}/xcagi-server-receipt/"
     assert package["with"]["path"] == "${{ runner.temp }}/xcagi-server-package/"
@@ -36,6 +46,7 @@ def test_server_reuses_same_run_frontend_and_only_publishes_raw_archive_privatel
 def candidate(tmp_path):
     for path in (
         SCRIPT,
+        "scripts/package/verify_admin_candidate.py",
         "scripts/deploy/lib/version.sh",
         "scripts/dev/verify_version_anchors.py",
         "VERSION.md",
@@ -63,6 +74,9 @@ def candidate(tmp_path):
     index = tmp_path / "templates/vue-dist/index.html"
     index.parent.mkdir(parents=True)
     index.write_text("shared frontend")
+    admin_index = tmp_path / "templates/admin-vue-dist/index.html"
+    admin_index.parent.mkdir()
+    admin_index.write_text("archived admin")
     binary = tmp_path / "docker"
     # This fixture exercises failure handling. A real production build runs in the candidate workflow.
     binary.write_text("""#!/bin/bash
@@ -83,6 +97,7 @@ case "$1 $2" in
   'run --rm')
     [[ " $* " == *" --network none "* ]]
     if [[ " $* " == *" --entrypoint sha256sum "* ]]; then echo "$INDEX_SHA  /app/templates/vue-dist/index.html"; fi
+    if [[ " $* " == *" --verify-mounted "* && "$MODE" == "bad-admin" ]]; then exit 23; fi
     if [[ " $* " == *" --entrypoint gunicorn "* && "$MODE" == "bad-server" ]]; then exit 42; fi ;;
   *) exit 93 ;;
 esac
@@ -93,6 +108,8 @@ esac
         "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
         "GITHUB_SHA": sha,
         "PRODUCT_VERSION": canonical_version(),
+        "ADMIN_ARCHIVE_ID": "42",
+        "ADMIN_ARCHIVE_SHA256": "a" * 64,
         "GITHUB_RUN_ID": "3",
         "GITHUB_RUN_ATTEMPT": "2",
         "RUNNER_TEMP": str(tmp_path),
@@ -105,7 +122,16 @@ esac
 
 @pytest.mark.parametrize(
     "fault",
-    ["wrong-source", "wrong-version", "missing-frontend", "wrong-frontend", "bad-server", "none"],
+    [
+        "wrong-source",
+        "wrong-version",
+        "missing-frontend",
+        "wrong-frontend",
+        "missing-admin",
+        "bad-admin",
+        "bad-server",
+        "none",
+    ],
 )
 def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate, fault):
     root, env = candidate
@@ -117,7 +143,9 @@ def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate,
         (root / "templates/vue-dist/index.html").unlink()
     elif fault == "wrong-frontend":
         env["INDEX_SHA"] = "0" * 64
-    elif fault == "bad-server":
+    elif fault == "missing-admin":
+        (root / "templates/admin-vue-dist/index.html").unlink()
+    elif fault in {"bad-server", "bad-admin"}:
         env["MODE"] = fault
     proc = subprocess.run(["bash", SCRIPT], cwd=root, env=env, capture_output=True, text=True)
     receipt = root / "xcagi-server-receipt/build-info.json"
@@ -130,6 +158,10 @@ def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate,
         return
     data = json.loads(receipt.read_text())
     archive = root / "xcagi-server-package" / data["filename"]
+    assert data["admin_console"]["artifact_id"] == "42"
+    assert data["admin_console"]["archive_sha256"] == "a" * 64
+    assert data["admin_console"]["index_sha256"] == hashlib.sha256(b"archived admin").hexdigest()
+    assert len(data["admin_console"]["tree_sha256"]) == 64
     assert data["source_sha"] == env["GITHUB_SHA"] and data["version"] == env["PRODUCT_VERSION"]
     assert (
         data["frontend_index_sha256"] == env["INDEX_SHA"] and data["size"] == archive.stat().st_size
@@ -140,3 +172,30 @@ def test_server_receipt_requires_a_reloaded_image_and_matching_source(candidate,
     ]
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     assert (receipt.parent / "SHA256SUMS").read_text().split() == [digest, data["filename"]]
+
+
+@pytest.mark.parametrize("fault", ["none", "missing-module", "foreign-origin", "stale-file"])
+def test_admin_verifier_checks_real_same_origin_assets(tmp_path, monkeypatch, fault):
+    from app.fastapi_app import static_mounts
+    from scripts.package.verify_admin_candidate import tree_digest, verify_routes
+
+    root = tmp_path / "templates/admin-vue-dist"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    module = "/admin/assets/main.js"
+    if fault == "foreign-origin":
+        module = "https://outside.invalid/main.js"
+    index = f'<link rel="stylesheet" href="/admin/assets/main.css"><script type="module" src="{module}"></script>'
+    (root / "index.html").write_text(index)
+    (assets / "main.css").write_bytes(b"body{color:red}")
+    if fault != "missing-module":
+        (assets / "main.js").write_bytes(b"console.log('fixture')")
+    original = tree_digest(root)
+    if fault == "stale-file":
+        (assets / "main.css").write_bytes(b"different content")
+    monkeypatch.setattr(static_mounts, "get_base_dir", lambda: str(tmp_path))
+    if fault == "none":
+        verify_routes(root, original)
+    else:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            verify_routes(root, original)
