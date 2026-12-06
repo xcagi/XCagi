@@ -16,7 +16,11 @@ from fastapi.responses import JSONResponse, Response
 
 from app.fastapi_routes.xcagi_compat_product_actions import (
     normalize_product_create as _normalize_products_create_payload,
+)
+from app.fastapi_routes.xcagi_compat_product_actions import (
     price_list_word_response,
+)
+from app.fastapi_routes.xcagi_compat_product_actions import (
     submit_product_action as _run_products_compat_agent,
 )
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission

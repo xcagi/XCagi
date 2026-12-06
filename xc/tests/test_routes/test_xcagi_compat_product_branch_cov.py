@@ -10,19 +10,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.legacy.routes.product import compat_routes as xp
+from app.fastapi_routes.domains.product import compat_routes as xp
 
 
 @_shared_scope_contextmanager
 def _shared_scope_case_0():
     with (
         patch(
-            "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+            "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
             return_value=False,
         ),
-        patch("app.legacy.routes.product.compat_routes._products_write_raise"),
+        patch("app.fastapi_routes.domains.product.compat_routes._products_write_raise"),
         patch(
-            "app.legacy.routes.product.compat_routes._business_mod_json_block",
+            "app.fastapi_routes.domains.product.compat_routes._business_mod_json_block",
             return_value=None,
         ),
     ):
@@ -137,7 +137,7 @@ class TestProductsCompatPreflight:
 
     def test_via_service_enabled_returns_none(self):
         with patch(
-            "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+            "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
             return_value=True,
         ):
             assert xp._products_compat_preflight(self._req(), "create", {}) is None
@@ -145,12 +145,12 @@ class TestProductsCompatPreflight:
     def test_business_mod_blocked_returns_gate(self):
         with (
             patch(
-                "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+                "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes._products_write_raise"),
+            patch("app.fastapi_routes.domains.product.compat_routes._products_write_raise"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.compat_routes._business_mod_json_block",
                 return_value={"success": False, "message": "blocked"},
             ),
         ):
@@ -161,15 +161,15 @@ class TestProductsCompatPreflight:
         payload = {"id": 42}
         with (
             patch(
-                "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+                "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes._products_write_raise"),
+            patch("app.fastapi_routes.domains.product.compat_routes._products_write_raise"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.compat_routes._business_mod_json_block",
                 return_value=None,
             ),
-            patch("app.legacy.routes.product.compat_routes._product_parse_id", return_value=42),
+            patch("app.fastapi_routes.domains.product.compat_routes._product_parse_id", return_value=42),
         ):
             assert xp._products_compat_preflight(self._req(), "update", payload) is None
             assert payload["id"] == 42
@@ -177,15 +177,15 @@ class TestProductsCompatPreflight:
     def test_update_invalid_id_raises(self):
         with (
             patch(
-                "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+                "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes._products_write_raise"),
+            patch("app.fastapi_routes.domains.product.compat_routes._products_write_raise"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.compat_routes._business_mod_json_block",
                 return_value=None,
             ),
-            patch("app.legacy.routes.product.compat_routes._product_parse_id", return_value=None),
+            patch("app.fastapi_routes.domains.product.compat_routes._product_parse_id", return_value=None),
         ):
             with pytest.raises(HTTPException) as exc_info:
                 xp._products_compat_preflight(self._req(), "update", {"id": "bad"})
@@ -195,15 +195,15 @@ class TestProductsCompatPreflight:
         payload = {"id": 7}
         with (
             patch(
-                "app.legacy.routes.product.compat_routes._products_compat_via_service_enabled",
+                "app.fastapi_routes.domains.product.compat_routes._products_compat_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes._products_write_raise"),
+            patch("app.fastapi_routes.domains.product.compat_routes._products_write_raise"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.compat_routes._business_mod_json_block",
                 return_value=None,
             ),
-            patch("app.legacy.routes.product.compat_routes._product_parse_id", return_value=7),
+            patch("app.fastapi_routes.domains.product.compat_routes._product_parse_id", return_value=7),
         ):
             assert xp._products_compat_preflight(self._req(), "delete", payload) is None
 
@@ -295,7 +295,7 @@ class TestProductsPriceListWordResponse:
                 return_value=(tpl, "tpl.docx"),
             ),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_all_for_export",
+                "app.fastapi_routes.domains.product.compat_routes._load_products_all_for_export",
                 return_value=[],
             ),
             patch(
@@ -319,7 +319,7 @@ class TestProductsPriceListWordResponse:
                 return_value=(tpl, "tpl.docx"),
             ),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_all_for_export",
+                "app.fastapi_routes.domains.product.compat_routes._load_products_all_for_export",
                 return_value=[{"name": "P1"}],
             ),
             patch(
@@ -344,7 +344,7 @@ class TestProductsPriceListWordResponse:
                 return_value=(tpl, "tpl.docx"),
             ),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_all_for_export",
+                "app.fastapi_routes.domains.product.compat_routes._load_products_all_for_export",
                 return_value=[],
             ),
             patch(

@@ -14,11 +14,10 @@ from fastapi.testclient import TestClient
 
 from app.fastapi_routes import ai_assistant
 from app.fastapi_routes.domains.customer import customer_routes
-from app.fastapi_routes.domains.product import product_routes
+from app.fastapi_routes.domains.product import compat_routes, product_routes
 from app.infrastructure.auth import business_scope_gate
 from app.legacy.routes import legacy_compat
 from app.http.route_inventory import iter_effective_routes
-from app.legacy.routes.product import compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 PRODUCT_PATHS = (
@@ -33,6 +32,22 @@ PRODUCT_PATHS = (
     ("PUT", "/api/products/{product_id}"),
     ("PATCH", "/api/products/{product_id}"),
 )
+
+
+def test_product_sdk_exports_resolve_to_the_same_http_handlers():
+    from app.mod_sdk import host_services
+
+    for name in (
+        "products_add",
+        "products_batch_delete",
+        "products_delete",
+        "products_export_docx",
+        "products_get_by_id",
+        "products_update",
+        "purchase_units_list",
+        "shipment_records_units",
+    ):
+        assert getattr(host_services, name) is getattr(compat_routes, name)
 
 
 @pytest.fixture
