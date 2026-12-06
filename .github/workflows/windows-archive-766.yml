@@ -95,9 +95,67 @@ jobs:
           print("Verified current owner-reviewed manual-package exception:", record["id"], record["expires_at"])
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned policy failed; original installer never started.' }
+          $env:ELECTRON_ENABLE_LOGGING = '1'
+          $env:ELECTRON_LOG_FILE = Join-Path $env:RUNNER_TEMP 'desktop-chromium.log'
+          $observer = Start-Job -ArgumentList $env:RUNNER_TEMP -ScriptBlock {
+            param($temp)
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            $out = Join-Path $temp 'desktop-observation.txt'
+            for ($n=0; $n -lt 120; $n++) {
+              $processes = @(Get-Process -Name XCAGI,xcagi-backend -ErrorAction SilentlyContinue)
+              $tcp = @(Get-NetTCPConnection -State Listen -LocalPort 17500 -ErrorAction SilentlyContinue)
+              $owners = @($tcp | ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName })
+              "sample $n apps=$(@($processes | Where-Object ProcessName -EQ XCAGI).Count) backends=$(@($processes | Where-Object ProcessName -EQ xcagi-backend).Count) port17500=$($tcp.Count) owners=$($owners -join ',')" | Add-Content $out
+              foreach ($proc in $processes | Where-Object MainWindowHandle -NE 0) {
+                try {
+                  $element = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                  $texts = $element.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                  foreach ($child in $texts) {
+                    $name = $child.Current.Name
+                    if ($name -match 'Error|Exception|Cannot find module|MODULE_NOT_FOUND|ENOENT|端口.*占用|找不到后端|启动失败|not.*found') {
+                      $name | Add-Content (Join-Path $temp 'desktop-errors-private.txt')
+                    }
+                  }
+                } catch {}
+              }
+              Start-Sleep -Seconds 4
+            }
+          }
           Set-Location xc
           & ./scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $pkg -ExpectedBuildSha $env:SOURCE_SHA -ExpectedProductVersion '1.0.0.8' -AllowUnsigned
           if (-not $?) { throw 'Installed original package smoke failed.' }
+      - name: Show sanitized process, endpoint, and package failure diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import collections, os, pathlib, re
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          obs = tmp / "desktop-observation.txt"
+          if obs.is_file():
+              print("Observed desktop/backend/listener states:", sorted(set(re.sub(r"sample \d+ ", "", line) for line in obs.read_text(encoding="utf-8-sig", errors="ignore").splitlines())))
+          files = [tmp/"desktop-errors-private.txt", tmp/"desktop-chromium.log"]
+          for env in ("APPDATA", "LOCALAPPDATA"):
+              base=pathlib.Path(os.environ[env])
+              for entry in base.glob("*"):
+                  if entry.is_dir() and "xcagi" in entry.name.lower():
+                      files += [p for p in entry.rglob("*.log") if p.name.lower() in {"electron-backend.log","main.log","error.log","xcagi.log","backend.log","chrome_debug.log"}]
+          for p in files:
+              if not p.is_file(): continue
+              src=p.read_text(encoding="utf-8-sig",errors="ignore")
+              print("Observed", p.name, p.stat().st_size, "bytes")
+              allowed = {
+                "missing module": r"(?i)(?:Cannot find module|No module named)\s*['\"]([.@\w/-]{1,120})",
+                "exception class": r"\b([A-Za-z][A-Za-z0-9_]*(?:Exception|Error))\b",
+                "node/OS error": r"\b(MODULE_NOT_FOUND|ERR_[A-Z_]+|ENOENT|EACCES|EADDRINUSE|ENOTFOUND|ECONNREFUSED)\b",
+                "exception reason": r"(?i)\b(Failed to load|is not a function|is not defined|Cannot read properties of undefined|port \d+ occupied after retry|backend executable missing|找不到后端程序|桌面启动失败|cannot find the specified module|permission denied)\b",
+                "trace source": r"(?i)([.A-Za-z0-9_-]{1,100}\.(?:c?js|py|dll|pyd))(?=[:'\"(,])",
+                "bootstrap stage": r"\[(bootstrap|spawn|cwd|rollback|backend|error|startup|crash)\]",
+              }
+              for label, pattern in allowed.items():
+                  found = sorted(set(re.findall(pattern,src)))
+                  if found: print(label, found[:60])
+          '@ | python -
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
