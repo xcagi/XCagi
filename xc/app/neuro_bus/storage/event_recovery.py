@@ -192,7 +192,11 @@ class EventRecovery:
                 "event_type": e.event.event_type,
                 "event_id": e.event.metadata.event_id,
                 "source": e.event.metadata.source,
-                "correlation_id": e.event.metadata.trace_id,
+                "correlation_id": e.event.metadata.correlation_id,
+                "trace_id": e.event.metadata.trace_id,
+                "causation_id": e.event.metadata.causation_id,
+                "span_id": e.event.metadata.span_id,
+                "parent_span_id": e.event.metadata.parent_span_id,
                 "payload_keys": list(e.event.payload.keys()),
             }
             for e in events

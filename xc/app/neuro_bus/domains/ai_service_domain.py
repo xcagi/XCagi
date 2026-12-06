@@ -54,6 +54,7 @@ class AIServiceNeuroDomain(NeuroDomain):
         return self.emit(
             "ai.requested",
             priority=EventPriority.HIGH,
+            metadata=EventMetadata(correlation_id=request_id),
             payload={
                 "request_id": request_id,
                 "model": model,
@@ -106,6 +107,7 @@ class AIServiceNeuroDomain(NeuroDomain):
         return self.emit(
             "ai.failed",
             priority=EventPriority.NORMAL,
+            metadata=EventMetadata(correlation_id=request_id),
             payload={
                 "request_id": request_id,
                 "model": model,

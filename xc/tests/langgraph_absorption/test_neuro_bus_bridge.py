@@ -80,6 +80,7 @@ def test_publish_state_update_records_state_update_event():
     neuro = bus.published[0]
     assert neuro.event_type == "state.update"
     assert neuro.metadata.domain == "workflow"
+    assert neuro.metadata.correlation_id == "p1"
     payload = neuro.payload
     assert payload["type"] == "state.update"
     assert payload["plan_id"] == "p1"

@@ -68,7 +68,7 @@ class ProductDomainHandlers:
                     "reason": "new_product_added",
                 },
                 source="product_domain",
-                correlation_id=event.metadata.event_id,
+                metadata=event.metadata.child(),
             )
             self.bus.publish(cache_event)
             result["actions"].append("cache_warmup_triggered")
@@ -117,7 +117,7 @@ class ProductDomainHandlers:
                         "unit_name": event.payload.get("unit_name"),
                     },
                     source="product_domain",
-                    correlation_id=event.metadata.event_id,
+                    metadata=event.metadata.child(),
                 )
                 self.bus.publish(price_event)
                 result["actions"].append("price_change_event_triggered")
@@ -129,7 +129,7 @@ class ProductDomainHandlers:
                     "unit_name": event.payload.get("unit_name"),
                 },
                 source="product_domain",
-                correlation_id=event.metadata.event_id,
+                metadata=event.metadata.child(),
             )
             self.bus.publish(cache_event)
             result["actions"].append("cache_invalidated")
@@ -170,7 +170,7 @@ class ProductDomainHandlers:
                     "reason": "product_deleted",
                 },
                 source="product_domain",
-                correlation_id=event.metadata.event_id,
+                metadata=event.metadata.child(),
             )
             self.bus.publish(cache_event)
             result["actions"].append("cache_invalidated")
@@ -216,7 +216,7 @@ class ProductDomainHandlers:
                     "affected_count": event.payload.get("count", 0),
                 },
                 source="product_domain",
-                correlation_id=event.metadata.event_id,
+                metadata=event.metadata.child(),
             )
             self.bus.publish(cache_event)
             result["actions"].append("bulk_cache_invalidated")
