@@ -245,7 +245,7 @@ def _record_request_result(
             )
 
     try:
-        store.update(run_id, finish)
+        committed = store.update(run_id, finish).run
     except RECOVERABLE_ERRORS:
         # A commit ACK can be lost. Read this exact request before reporting an
         # uncertain receipt; never replace its committed outcome with a failure.
@@ -259,6 +259,14 @@ def _record_request_result(
             and request.get("result") == result
         ):
             raise
+        committed = current
+
+    # Observe the final SQL payload after the request acknowledgement, not an
+    # earlier terminal snapshot whose digest the acknowledgement would change.
+    if isinstance(store.repository, SQLAlchemyAgentRunRepository):
+        from app.application.agent_orchestrator.run_knowledge import record_terminal_learning_feedback
+
+        record_terminal_learning_feedback(committed)
 
 
 def _request_persistence_uncertain(result: dict[str, Any]) -> dict[str, Any]:

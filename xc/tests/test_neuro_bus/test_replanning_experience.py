@@ -134,7 +134,9 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
 
     state.script = script
 
-    def build(*, holdout: bool = False, recall_event=None, exclude_event=None):
+    def build(
+        *, holdout: bool = False, recall_event=None, exclude_event=None, defer_feedback=False
+    ):
         nonlocal counter, expected_event_id, withdrawn_event_id
         expected_event_id, withdrawn_event_id = recall_event, exclude_event
         # Select request identities before admission. The host still creates and
@@ -160,24 +162,42 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             )
             if consumer._holdout({"extra": {"root_run_id": expected_root}}) is holdout:
                 break
-        result = asyncio.run(
-            gateway.run_runtime_task_async(
-                task="查询产品库存",
-                system_prompt="依据原始目标与当前权限执行，并独立核对业务结果。",
-                runtime_context=context,
-                allowed_actions=["products.query"],
-                completion_mode="business",
-                settings=state.settings,
-                _repository=state.repository,
+        with monkeypatch.context() as outage:
+            if defer_feedback:
+                original = service.record_verified_run_feedback
+
+                def unavailable(*, run_id, user_id):
+                    if run_id == expected_root:
+                        raise OSError("learning store temporarily unavailable")
+                    return original(run_id=run_id, user_id=user_id)
+
+                outage.setattr(service, "record_verified_run_feedback", unavailable)
+            result = asyncio.run(
+                gateway.run_runtime_task_async(
+                    task="查询产品库存",
+                    system_prompt="依据原始目标与当前权限执行，并独立核对业务结果。",
+                    runtime_context=context,
+                    allowed_actions=["products.query"],
+                    completion_mode="business",
+                    settings=state.settings,
+                    _repository=state.repository,
+                )
             )
-        )
         assert result.get("business_completed") is True, result
         run = state.repository.get(result["run_id"])
         assert run.run_id == run.metadata["task_context"]["root_run_id"] == expected_root
         assert run.metadata.get("replanning_local_outcomes")
-        feedback = service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
-        rows = store.replanning_samples(feedback["scope"], limit=500)
-        sample = next(row for row in rows if row["extra"]["run_id"] == run.run_id)
+        scope = storage.scope_for(run.metadata["replanning_decisions"][0])
+        rows = store.replanning_samples(scope, limit=500)
+        samples = [row for row in rows if row["extra"]["run_id"] == run.run_id]
+        if defer_feedback:
+            assert not samples
+            # Recover the original durable source; do not invoke the writer
+            # manually or execute the original business task again.
+            service.reconcile_verified_run_feedback()
+            rows = store.replanning_samples(scope, limit=500)
+            samples = [row for row in rows if row["extra"]["run_id"] == run.run_id]
+        (sample,) = samples
         assert service.verify_replanning_sources(
             scope=sample["scope"], event_ids=[sample["event_id"]], store=store
         ) == [sample]
@@ -186,11 +206,12 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     return SimpleNamespace(build=build, store=store, repository=state.repository, runtime=state)
 
 
+@pytest.mark.parametrize("defer_feedback", [False, True])
 def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
-    local_replanning_sources,
+    local_replanning_sources, defer_feedback,
 ):
     fixture = local_replanning_sources
-    first = fixture.build()
+    first = fixture.build(defer_feedback=defer_feedback)
     second = fixture.build(recall_event=first["event_id"])
     assert first["extra"]["root_run_id"] != second["extra"]["root_run_id"]
     assert second["action"] == first["action"] == "direct"
