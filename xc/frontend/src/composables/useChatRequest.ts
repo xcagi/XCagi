@@ -57,6 +57,14 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   const loadingProgressText = computed(() => progressBySession.value[progressKey()] || '处理中...')
   const queuedBatches = new Map<string, { messages: string[]; timer: number }>()
 
+  // All chat transports use the same current approval preference. A stale turn
+  // must never borrow the approval mode of a different authenticated scope.
+  function approvalContext(scope?: ChatRequestScope): Record<string, unknown> {
+    if (scope?.isCurrent?.() === false || (scope?.identity && scope.identity !== resolveChatIdentity())) return {}
+    const { enabled, mode } = approvalModeState
+    return enabled && (mode === 'auto' || mode === 'full') ? { chat_approval_mode: mode } : {}
+  }
+
   function runtimeContext(session: string, scope?: ChatRequestScope): Record<string, unknown> {
     if (scope?.isCurrent?.() === false || (scope?.identity && scope.identity !== resolveChatIdentity())) return {}
     const history = scope?.messages || (session === String(sessionId?.value || '').trim() ? messages.value : [])
@@ -121,10 +129,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       task_title: String(message || '')
         .trim()
         .slice(0, 80),
-      ...(approvalModeState.enabled &&
-      (approvalModeState.mode === 'auto' || approvalModeState.mode === 'full')
-        ? { chat_approval_mode: approvalModeState.mode }
-        : {}),
+      ...approvalContext(scope),
       ...(plannerOpts?.expectedWorkflowPlanId ? { expected_workflow_plan_id: plannerOpts.expectedWorkflowPlanId } : {}),
       ...(plannerOpts?.retryOf ? { retry_of: plannerOpts.retryOf, idempotency_key: plannerOpts.idempotencyKey || plannerOpts.retryOf } : {}),
       ...(plannerOpts?.destructiveConfirmed ? { destructive_confirmed: true, idempotency_key: plannerOpts.idempotencyKey || turnId } : {}),
@@ -208,6 +213,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       task_title: String(batchTexts[0] || '')
         .trim()
         .slice(0, 80),
+      ...approvalContext(scope),
     }
     const contextParts = [`最近对话 ${compactHistory.length} 条`]
     const artifactBatch = artifactsForTurn(scopedSessionId, turnId, undefined, scope)

@@ -728,7 +728,10 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   const taskOrderNumber = computed(() => getTaskOrderNumber(currentTask.value))
 
   // 自动审批沿用已登记的工作流入口。full 档额外自动续跑待确认的运行步骤。
-  const { state: approvalModeState } = useApprovalMode()
+  const { state: approvalModeState, invalidateFullConfirmation } = useApprovalMode()
+  watch([sessionId, chatIdentity], invalidateFullConfirmation, { flush: 'sync' })
+  onDeactivated(invalidateFullConfirmation)
+  onBeforeUnmount(invalidateFullConfirmation)
   const autoApprovalActive = computed(
     () =>
       approvalModeState.enabled &&

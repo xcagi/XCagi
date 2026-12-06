@@ -19,6 +19,13 @@ from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 
 logger = logging.getLogger(__name__)
 
+CONVERSATION_DISPLAY_OWNER_PREFIX = "conversation-display:"
+
+
+def _require_generic_preference_owner(user_id: str) -> None:
+    if isinstance(user_id, str) and user_id.startswith(CONVERSATION_DISPLAY_OWNER_PREFIX):
+        raise ValueError("conversation_display_requires_scoped_service")
+
 
 def _lock_preference_write(db, user_id: str, preference_key: str) -> None:
     """Serialize writes even before the first preference row exists."""
@@ -56,6 +63,7 @@ class UserPreferenceService(NeuroEventPublisherMixin):
         Returns:
             偏好值，如果不存在则返回 None
         """
+        _require_generic_preference_owner(user_id)
         with get_db() as db:
             preference = (
                 db.query(UserPreference)
@@ -94,6 +102,7 @@ class UserPreferenceService(NeuroEventPublisherMixin):
         """Read, transform and persist under one database transaction."""
         from app.domain.identity import LIFE_IDENTITY_RESERVED_PREFIX
 
+        _require_generic_preference_owner(user_id)
         if user_id.startswith(LIFE_IDENTITY_RESERVED_PREFIX):
             raise ValueError("life_identity_is_not_a_user_preference")
         with get_db() as db:
@@ -138,6 +147,7 @@ class UserPreferenceService(NeuroEventPublisherMixin):
         Returns:
             偏好字典 {key: value}
         """
+        _require_generic_preference_owner(user_id)
         with get_db() as db:
             preferences = db.query(UserPreference).filter(UserPreference.user_id == user_id).all()
 
@@ -156,6 +166,7 @@ class UserPreferenceService(NeuroEventPublisherMixin):
         """
         from app.domain.identity import LIFE_IDENTITY_RESERVED_PREFIX
 
+        _require_generic_preference_owner(user_id)
         if user_id.startswith(LIFE_IDENTITY_RESERVED_PREFIX):
             raise ValueError("life_identity_is_not_a_user_preference")
         if preference_key == "workspace_prefs":

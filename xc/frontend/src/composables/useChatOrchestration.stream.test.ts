@@ -332,6 +332,15 @@ describe('useChatOrchestration stream', () => {
         capabilities: { approve: true }, approval: { run_id: 'child', step_id: stepId, grant: `grant-${stepId}` } }
     }
 
+    it('expires full mode before a new conversation can submit a waiting step', async () => {
+      const { api, sessionId, mode } = approvalSession()
+      sessionId.value = 'another-chat'
+      expect(mode.state).toEqual({ enabled: false, mode: 'manual' })
+      api.messages.value = [{ role: 'ai', content: '', time: '', agentRunTrace: waiting('prepare') }]
+      await flushPromises()
+      expect(continueRun).not.toHaveBeenCalled()
+    })
+
     it('confirms the child card and consumes its bound step just once across both views', async () => {
       const { api } = approvalSession()
       getRun.mockResolvedValue(snapshot('prepare'))

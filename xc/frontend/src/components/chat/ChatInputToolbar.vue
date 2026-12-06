@@ -119,6 +119,7 @@ function toggleApproval() {
 /** 全权限自动：选择前弹窗二次确认，确认后高危写入也自动审批。 */
 async function selectFullAuto() {
   if (approvalMode.state.enabled && approvalMode.state.mode === 'full') return
+  const confirmCurrentScope = approvalMode.beginFullConfirmation()
   try {
     await ElMessageBox.confirm(t('chat.approvalFullConfirm'), t('chat.approvalMode'), {
       confirmButtonText: t('chat.approvalFull'),
@@ -128,8 +129,7 @@ async function selectFullAuto() {
   } catch {
     return
   }
-  approvalMode.setMode('full')
-  approvalMode.setEnabled(true)
+  confirmCurrentScope()
 }
 
 function triggerUpload() {

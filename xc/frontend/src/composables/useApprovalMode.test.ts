@@ -31,8 +31,8 @@ describe('useApprovalMode', () => {
   })
 
   it.each([
-    [true, 'full', true, 'full'],
-    [false, 'full', false, 'full'],
+    [true, 'full', false, 'manual'],
+    [false, 'full', false, 'manual'],
     [true, 'unknown', false, 'manual'],
     [true, 'auto', true, 'auto'],
     [false, 'auto', false, 'auto'],
@@ -45,6 +45,30 @@ describe('useApprovalMode', () => {
     vi.resetModules()
     const { useApprovalMode } = await import('./useApprovalMode')
     expect(useApprovalMode().state).toEqual({ enabled: expectedEnabled, mode: expectedMode })
+  })
+
+  it('requires a fresh confirmation after disable and never persists an active full mode', () => {
+    const mode = useApprovalMode()
+    mode.setEnabled(true)
+    mode.beginFullConfirmation()()
+    expect(mode.state.mode).toBe('full')
+    expect(localStorage.getItem('xcagi_approval_mode')).toBeNull()
+    mode.setEnabled(false)
+    mode.setEnabled(true)
+    expect(mode.state.mode).toBe('manual')
+  })
+
+  it('discards a delayed dialog after a scope change or a different mode choice', () => {
+    const mode = useApprovalMode()
+    mode.setEnabled(true)
+    const beforeSwitch = mode.beginFullConfirmation()
+    mode.invalidateFullConfirmation()
+    beforeSwitch()
+    expect(mode.state.mode).toBe('manual')
+    const beforeChoice = mode.beginFullConfirmation()
+    mode.setMode('auto')
+    beforeChoice()
+    expect(mode.state.mode).toBe('auto')
   })
 
   it('uses disabled manual mode when saved JSON is malformed', async () => {

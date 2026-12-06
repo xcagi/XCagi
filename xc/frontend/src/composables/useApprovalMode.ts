@@ -16,7 +16,7 @@ function readState(): ApprovalModeState {
     if (raw) {
       const parsed = JSON.parse(raw) as { enabled?: unknown; mode?: unknown } | null
       // A saved preference cannot renew a retired owner's authorization.
-      if (parsed?.mode === 'manual' || parsed?.mode === 'auto' || parsed?.mode === 'full') {
+      if (parsed?.mode === 'manual' || parsed?.mode === 'auto') {
         return {
           enabled: parsed.enabled === true,
           mode: parsed.mode,
@@ -31,10 +31,12 @@ function readState(): ApprovalModeState {
 
 /** 模块级单例：跨组件共享同一审批状态。 */
 const state = reactive<ApprovalModeState>(readState())
+let confirmationRevision = 0
 
 function persist(): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    if (state.mode === 'full') localStorage.removeItem(STORAGE_KEY)
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
   } catch {
     // 忽略配额 / 隐私模式错误
   }
@@ -46,14 +48,30 @@ function persist(): void {
  */
 export function useApprovalMode() {
   function setEnabled(enabled: boolean): void {
+    confirmationRevision++
+    if (!enabled && state.mode === 'full') state.mode = 'manual'
     state.enabled = enabled
     persist()
   }
 
   function setMode(mode: ApprovalMode): void {
+    confirmationRevision++
     state.mode = mode
     persist()
   }
 
-  return { state, setEnabled, setMode }
+  function invalidateFullConfirmation(): void {
+    confirmationRevision++
+    if (state.mode === 'full') setEnabled(false)
+  }
+
+  function beginFullConfirmation(): () => void {
+    const revision = ++confirmationRevision
+    return () => {
+      if (revision !== confirmationRevision || !state.enabled) return
+      setMode('full')
+    }
+  }
+
+  return { state, setEnabled, setMode, beginFullConfirmation, invalidateFullConfirmation }
 }

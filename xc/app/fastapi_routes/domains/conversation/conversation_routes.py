@@ -63,41 +63,10 @@ def _trace_ai_message_save(payload: dict, *, body: dict, scope: dict) -> dict:
 
 
 def _history_identity(request: Request) -> tuple[str, dict]:
-    from app.application.task_conversation_store import durable_user_id
+    from app.infrastructure.auth.conversation_scope import verified_conversation_identity
     from app.infrastructure.auth.dependencies import get_logged_in_user
 
-    user = get_logged_in_user(request)
-    actor = durable_user_id(getattr(user, "id", None))
-    if actor is None:
-        raise HTTPException(status_code=401, detail="请先登录后再访问会话。")
-    from app.request_active_mod_ctx import get_request_active_mod_id, parse_active_mod_header
-
-    selected = parse_active_mod_header(request.headers)
-    if selected or get_request_active_mod_id():
-        from app.infrastructure.auth.agent_principal import require_agent_principal
-
-        principal = require_agent_principal(request, x_user_id=None)
-        binding = principal.mod_authorization
-        if (
-            principal.user_id != str(actor)
-            or not selected
-            or not isinstance(binding, dict)
-            or binding.get("mod_id") != selected
-            or get_request_active_mod_id() != selected
-        ):
-            raise HTTPException(status_code=403, detail="无权访问该 Mod 的会话")
-        return str(actor), {
-            "tenant_id": principal.tenant_id,
-            "mod_id": selected,
-            "_mod_authorization": dict(binding),
-        }
-    # The industry middleware supplies the effective tenant for tutorial sessions.
-    tenant = (
-        getattr(request.state, "tenant_id", None)
-        if getattr(request.state, "tutorial_active", False) is True
-        else getattr(user, "tenant_id", None)
-    )
-    return str(actor), {"tenant_id": str(tenant), "mod_id": ""} if tenant is not None else {}
+    return verified_conversation_identity(request, get_logged_in_user(request))
 
 
 def _history_actor(request: Request) -> str:

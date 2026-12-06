@@ -298,6 +298,7 @@
   "/api/mobile/v1/circle/posts/{post_id}/comments",
   "/api/mobile/v1/circle/posts/{post_id}/like",
   "/api/mobile/v1/contacts/fixed",
+  "/api/mobile/v1/conversations/states",
   "/api/mobile/v1/conversations/{conversation_id}",
   "/api/mobile/v1/conversations/{conversation_id}/followed",
   "/api/mobile/v1/conversations/{conversation_id}/hidden",
