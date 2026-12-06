@@ -1,5 +1,6 @@
 /** Bind existing Para tasks to their original work-order budget before OpenCode. */
 import { createHash } from 'node:crypto';
+import { parseControlTaskTitle } from './control_receipt_outbox.mjs';
 import { modelChildEnv } from './credential_vault.mjs';
 import { OPENCODE_CREDENTIAL_ISOLATION } from './opencode_agent.mjs';
 import { controlServiceBase } from './strategic_report_controller.mjs';
@@ -66,14 +67,14 @@ export async function bindWorkspaceTask(task, { env = process.env, fetchControl 
   const repair = env.PARA_STRATEGIC_KIND === 'original_pr_repair';
   const schema = repair ? 'strategic-pr-repair/v1' : SCHEMA;
   const marker = createHash('sha256').update(request).digest('hex').slice(0, 32);
-  const match = String(task.title || '').match(/^\[xcmax:([0-9a-f]{32}):([0-9a-f]{32})\]/);
+  const frame = parseControlTaskTitle(task.title);
   if (env.GITHUB_ACTIONS !== 'true' || env.DEVFLEET_FORCE_OPENCODE !== '1'
       || request !== env.PARA_GITHUB_REQUEST_ID || env.GITHUB_RUN_ATTEMPT !== '1'
-      || !match || match[1] !== marker || task.auto_merge === true
+      || !frame || frame.correlation_id !== marker || task.auto_merge === true
       || !env.PARA_STRATEGIC_BOOTSTRAP_TOKEN) throw new Error(missing);
   const base = `${controlServiceBase(env)}/strategic-runs/${request}`;
   const identity = { phase: env.PARA_GITHUB_STAGE, run_id: Number(env.GITHUB_RUN_ID),
-    task_id: task.task_id, subtask_id: task.subtask_id, attempt_id: match[2],
+    task_id: task.task_id, subtask_id: task.subtask_id, attempt_id: frame.attempt_id,
     device_id: env.PARA_STRATEGIC_DEVICE_ID, title: task.title, description: task.description,
     repo_url: task.repo_url, base_branch: task.base_branch, work_branch: task.work_branch,
     auto_merge: false };

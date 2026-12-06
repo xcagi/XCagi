@@ -3,6 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+// The transport marker identifies an attempt. Each consumer verifies its original grant.
+export function parseControlTaskTitle(title) {
+  const match = /^\[xcmax:([0-9a-f]{32}):([0-9a-f]{32})\]/.exec(String(title || ''));
+  return match ? { correlation_id: match[1], attempt_id: match[2] } : null;
+}
+
 const canonical = (row) => JSON.stringify(row, (_key, value) => value && !Array.isArray(value) && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value);
 export function createReceiptOutbox({ directory, url, token, deviceId, fetcher = fetch }) {
@@ -14,9 +20,9 @@ export function createReceiptOutbox({ directory, url, token, deviceId, fetcher =
   const key = task => JSON.stringify([task.task_id, task.subtask_id]);
   const terminal = row => ['completed', 'failed', 'cancelled'].includes(row?.status);
   function bind(message) {
-    const match = String(message.title || '').match(/^\[xcmax:([0-9a-f]{32}):([0-9a-f]{32})\]/);
-    if (!active || !match || !message.task_id || !message.subtask_id) return;
-    const identity = { correlation_id: match[1], attempt_id: match[2], device_id: deviceId,
+    const frame = parseControlTaskTitle(message.title);
+    if (!active || !frame || !message.task_id || !message.subtask_id) return;
+    const identity = { ...frame, device_id: deviceId,
       task_id: message.task_id, subtask_id: message.subtask_id };
     const previous = links.get(key(message));
     if (previous) {
@@ -100,7 +106,7 @@ export function createParaReportOutbox({ directory, url, token, enabled, fetcher
     try { sequence = Number(readFileSync(join(directory, '.sequence'), 'utf8')) || 0; } catch { /* first start */ }
   }
   function bind(task) {
-    if (/^\[xcmax:[0-9a-f]{32}:[0-9a-f]{32}\]/.test(String(task.title || ''))) {
+    if (parseControlTaskTitle(task.title)) {
       links.set(`${task.task_id}:${task.subtask_id}`, Number(task.attempt) || 1);
     }
   }
