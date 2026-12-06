@@ -497,9 +497,14 @@ def save_office_file_elt(
     from app.infrastructure.tenant_scope import tenant_scope
 
     if attendance_only:
+        from app.application.elt.upload_content_gate import check_stored_content
+
         path = _resolve_office_path(file_path)
-        if path.suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
+        suffix = path.suffix.lower()
+        if suffix not in {".xls", ".xlsx", ".xlsm"}:
             raise EltConflict("ELT_TARGET_MISMATCH", "考勤确认仅支持 Excel 工作簿")
+        if suffix != ".xls":
+            check_stored_content(path, suffix)
         templates = _attendance_confirmation_templates(path) if template_index != -1 else []
         parsed = {}
     else:

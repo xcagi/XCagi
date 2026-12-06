@@ -829,3 +829,41 @@ def test_attendance_confirmation_checks_the_selected_workbook_before_approval(
         assert whole_file.json()["data"]["status"] == "awaiting_approval"
         assert captured["submit"]["template_id"] == ""
         assert captured["preview_target"] == "attendance"
+
+
+@pytest.mark.parametrize("kind", ["renamed_text", "truncated_archive", "other_archive", "csv"])
+def test_attendance_refuses_unreadable_or_unsupported_files_before_approval(
+    tmp_path, monkeypatch, kind
+):
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.platform_shell_routes import router
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda _: SimpleNamespace(id=4, tenant_id=3),
+    )
+    captured = _patch_save(monkeypatch, tmp_path)
+    path = tmp_path / ("attendance.csv" if kind == "csv" else "attendance.xlsx")
+    if kind == "other_archive":
+        with ZipFile(path, "w") as archive:
+            archive.writestr("readme.txt", "ordinary archive")
+    elif kind == "truncated_archive":
+        path.write_bytes(b"PK\x03\x04truncated")
+    else:
+        path.write_text("姓名,日期,工号,上班时间\n张三,2025-02-03,E1,09:00", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/platform-shell/office/confirm",
+            json={"intent": "attendance", "file_path": path.name, "template_index": 0},
+        )
+    assert response.status_code == (409 if kind == "csv" else 400)
+    assert response.json()["detail"]
+    assert "body" not in captured and "submit" not in captured
