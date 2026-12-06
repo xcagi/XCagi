@@ -335,15 +335,14 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 SQLAlchemyAgentRunRepository,
             )
             from app.application.agent_orchestrator.worker_repository import (
+                TaskStorageMismatch,
                 assert_shared_task_storage,
             )
 
-            if (
-                auto_execute
-                or not persist
-                or not isinstance(self._repo, SQLAlchemyAgentRunRepository)
-            ):
+            if auto_execute or not persist:
                 raise ValueError("后台计划必须通过原 SQL 任务和执行队列准入")
+            if not isinstance(self._repo, SQLAlchemyAgentRunRepository):
+                raise TaskStorageMismatch("后台计划必须通过原 SQL 任务和执行队列准入")
             assert_shared_task_storage(self._repo, execution_queue)
 
         def checkpoint(value: AgentRun) -> AgentRun:

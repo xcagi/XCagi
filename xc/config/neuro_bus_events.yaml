@@ -89,6 +89,8 @@ streams:
         - { type: "step.waiting_user",      const: STEP_WAITING_USER }
         - { type: "step.approved",         const: STEP_APPROVED }
         - { type: "step.auto_approved",    const: STEP_AUTO_APPROVED, payload_fields: [step_id, tool_id, action, risk, decision, reason] }
+        - { type: "step.owner_preauthorized", const: STEP_OWNER_PREAUTHORIZED, payload_fields: [step_id, node_id, tool_id, action, grant_id, actor] }
+        - { type: "owner_scope.confirmed", const: OWNER_SCOPE_CONFIRMED, payload_fields: [grant_id, owner_id, expires_at, step_count] }
         - { type: "approval.rejected",     const: APPROVAL_REJECTED }
         - { type: "approval.timed_out",    const: APPROVAL_TIMED_OUT }
         - { type: "step.repair_applied",    const: STEP_REPAIR_APPLIED }

@@ -126,9 +126,31 @@ def test_owner_scope_requires_same_owner_session_and_current_policy(business_own
         confirmed_plan(preview["preview"], context)
 
 
+def test_owner_preview_rejects_nonfinite_excel_cells_as_invalid_input(business_owner):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.domains.agent.agent_routes import router
+    from app.middleware.error_handler import register_exception_handlers
+
+    api = FastAPI()
+    register_exception_handlers(api)
+    api.include_router(router)
+    with TestClient(api, headers=business_owner.headers) as client:
+        # Valid JSON can encode a number too large for a finite Excel cell.
+        response = client.post(
+            "/api/agent/owner-plans/preview",
+            content='{"conversation_id":"scope-http","workbooks":[{"name":"test",'
+            '"rows":[{"quantity":1e400}]}]}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+
+
 def test_http_preview_revoke_and_submit_share_sql_queue_and_run(business_owner, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from sqlalchemy.exc import OperationalError
 
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -174,6 +196,29 @@ def test_http_preview_revoke_and_submit_share_sql_queue_and_run(business_owner, 
         second = preview()
         body = submission(second)
         assert client.post(url, json={**body, "confirmed": False}).status_code == 422
+
+        def unavailable(*args, **kwargs):
+            raise OperationalError("queue unavailable", (), OSError())
+
+        # Opening the durable queue fails before admission. A write failure after
+        # staging the run in the shared transaction must roll back both records.
+        from app.application.agent_orchestrator import task_execution_repository as queue_module
+
+        with monkeypatch.context() as outage:
+            outage.setenv("XCAGI_AGENT_RUN_REQUIRE_DURABLE", "1")
+            outage.setattr(queue_module, "_task_execution_repository", None)
+            outage.setattr(queue_module, "SQLAlchemyTaskExecutionRepository", unavailable)
+            outage.setattr(
+                owner_plan_routes,
+                "get_task_execution_repository",
+                queue_module.get_task_execution_repository,
+            )
+            assert client.post(url, json=body).status_code == 503
+        with monkeypatch.context() as outage:
+            outage.setattr(queue, "enqueue_in_session", unavailable)
+            assert client.post(url, json=body).status_code == 503
+        assert not runs.list_recent(limit=2)
+        assert queue.claim("check-atomic-admission", lease_seconds=120) is None
         accepted = client.post(url, json=body)
         assert accepted.status_code == 202, accepted.text
         assert "_owner_plan_grant" not in accepted.text

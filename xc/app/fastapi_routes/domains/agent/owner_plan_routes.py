@@ -18,6 +18,10 @@ from app.application.agent_orchestrator.task_dispatcher import notify_agent_task
 from app.application.agent_orchestrator.task_execution_repository import (
     get_task_execution_repository,
 )
+from app.application.agent_orchestrator.worker_repository import (
+    TaskStorageMismatch,
+    TaskStorageUnavailable,
+)
 from app.application.ai_chat.dialogue_memory import attach_execution_mode, bind_chat_turn_context
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
@@ -28,7 +32,7 @@ from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agen
 
 
 class Workbook(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     name: Annotated[
         str, StringConstraints(strip_whitespace=True, pattern=r"^[\p{L}\p{N} _-]{1,64}$")
     ]
@@ -113,15 +117,18 @@ def register_owner_plan_routes(router: APIRouter) -> None:
         except SQLAlchemyError as exc:
             raise HTTPException(503, "授权存储暂时不可用") from exc
         context["turn_id"] = f"turn_{claims['jti']}"
-        run = AgentOrchestrator().start_run_from_plan(
-            user_id=principal.user_id,
-            message=plan.intent,
-            plan=plan,
-            runtime_context=context,
-            auto_execute=False,
-            execution_queue=get_task_execution_repository(),
-            owner_preapproval=claims,
-        )
+        try:
+            run = AgentOrchestrator().start_run_from_plan(
+                user_id=principal.user_id,
+                message=plan.intent,
+                plan=plan,
+                runtime_context=context,
+                auto_execute=False,
+                execution_queue=get_task_execution_repository(),
+                owner_preapproval=claims,
+            )
+        except (SQLAlchemyError, TaskStorageUnavailable, TaskStorageMismatch) as exc:
+            raise HTTPException(503, "任务队列暂时不可用，请在授权有效期内重试原请求") from exc
         notify_agent_task_dispatcher()
         return run_response(run, principal=principal)
 

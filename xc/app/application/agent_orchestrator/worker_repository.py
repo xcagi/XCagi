@@ -17,6 +17,10 @@ class WorkerLeaseLost(RuntimeError):
     pass
 
 
+class TaskStorageUnavailable(RuntimeError):
+    """The durable run store or execution queue could not be opened."""
+
+
 class TaskStorageMismatch(ValueError):
     """Run facts and execution claims cannot be read from different stores."""
 

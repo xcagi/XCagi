@@ -29,6 +29,7 @@ from app.application.agent_orchestrator.task_models import (
     task_from_run,
     tenant_id_of_run,
 )
+from app.application.agent_orchestrator.worker_repository import TaskStorageUnavailable
 from app.domain.task_lifecycle.adapters import LegacyTransitionError, assert_legacy_transition
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -688,7 +689,7 @@ def get_agent_run_repository() -> AgentRunRepository:
                 repository = SQLAlchemyAgentRunRepository()
                 repository.list_recent(limit=1)
             except RECOVERABLE_ERRORS as exc:
-                raise RuntimeError("durable AgentRun repository unavailable") from exc
+                raise TaskStorageUnavailable("durable AgentRun repository unavailable") from exc
             _agent_run_repository = repository
             _agent_run_repository_status = {
                 "mode": "sqlalchemy",

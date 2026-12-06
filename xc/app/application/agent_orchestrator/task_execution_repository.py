@@ -13,6 +13,7 @@ from weakref import WeakSet
 
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
+from app.application.agent_orchestrator.worker_repository import TaskStorageUnavailable
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -669,7 +670,7 @@ def get_task_execution_repository() -> TaskExecutionRepository:
                 repository = SQLAlchemyTaskExecutionRepository()
                 repository.get("")
             except RECOVERABLE_ERRORS as exc:
-                raise RuntimeError("durable task execution queue unavailable") from exc
+                raise TaskStorageUnavailable("durable task execution queue unavailable") from exc
             _task_execution_repository = repository
     return _task_execution_repository
 
