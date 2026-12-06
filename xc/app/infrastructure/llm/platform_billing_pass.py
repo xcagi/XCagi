@@ -14,10 +14,12 @@ import logging
 from typing import Any, Mapping
 
 from app.domain.shared_services.conversation.billing_metadata import (
+    AuthenticatedPlatformCompletion,
     attach_billing_meta,
     billing_meta_from_headers,
     billing_meta_from_response,
 )
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -48,12 +50,19 @@ def record_platform_billing(
 
     provider = str(meta.get("provider") or "").strip()
     model = str(meta.get("resolved_model") or meta.get("model") or "").strip()
-    billed = bool(meta.get("billed"))
-    charge = meta.get("charge_amount_cny")
+    authenticated = isinstance(result, AuthenticatedPlatformCompletion)
+    billed = authenticated and bool(meta.get("billed"))
+    charge = meta.get("charge_amount_cny") if authenticated else None
     try:
         charge_f = float(charge) if charge is not None else 0.0
     except (TypeError, ValueError):
         charge_f = 0.0
+
+    usage_key = str(meta.get("request_id") or "")
+    if not authenticated and usage_key:
+        # An external provider controls its response ID. It cannot select an
+        # authenticated platform receipt or a different account's charge.
+        usage_key = "provider-usage:" + canonical_digest([source, user_id, run_id, usage_key])
 
     try:
         from app.infrastructure.billing.model_usage import (
@@ -106,10 +115,10 @@ def record_platform_billing(
             billing_status="metered" if billed or cost_units else "unmetered",
             billing_source="platform_xcagi" if billed else "estimated_token_units",
             source=source,
-            usage_key=str(meta.get("request_id") or ""),
+            usage_key=usage_key,
             metadata=metadata,
-            audit_only=True,
-            validate_existing=validate_existing,
+            audit_only=authenticated,
+            validate_existing=validate_existing if authenticated else None,
         )
     except RECOVERABLE_ERRORS as exc:
         logger.info("record_platform_billing skipped: %s", exc)

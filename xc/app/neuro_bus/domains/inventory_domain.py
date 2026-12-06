@@ -55,9 +55,11 @@ class InventoryNeuroDomain(NeuroDomain):
     def register(self):
         super().register()
         # Catalog clients may publish with the default global domain.
-        subscribe_domain_consumer(
+        subscription = subscribe_domain_consumer(
             self.bus, InventoryEvents.INVENTORY_LOW_STOCK_ALERT, _observe_low_stock
         )
+        if subscription not in self._subscriptions:
+            self._subscriptions.append(subscription)
 
     async def initialize(self):
         logger.info("InventoryNeuroDomain initialized")

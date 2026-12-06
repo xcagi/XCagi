@@ -73,6 +73,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "FinanceServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -88,6 +89,7 @@ def _publish_event(
         bus_factory=get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -106,21 +108,30 @@ def _resolve_purchase_service_cls():
 # Handler: finance.approval_requested → create_approval_request
 # ---------------------------------------------------------------------------
 async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
-    """消费 ``finance.approval_requested``：调用 ApprovalService 创建审批单。
+    """采购入库审批复用原申请和持久化工作台回执，其他业务沿用既有审批服务。
 
-    流程：
-    1. 从 event payload 构造 ``WorkflowNode``（tool_id=business_type, action="approve"）
-    2. 生成 ``plan_id``（finance-{business_id}-{uuid4}）
-    3. 调用 ``ApprovalService.create_approval_request(plan_id, node)``
-    4. 成功 → 发布 ``finance.approval_created``（带 approval_id / business_id）
-    5. 失败 → 发布 ``finance.approval_failed``（带 error / business_id）
-
-    任何异常都被捕获，绝不抛出。
+    采购身份或原件无法核实时，返回待核对状态供调用方处理。
     """
     payload = dict(event.payload or {})
     business_type = payload.get("business_type") or "general"
     business_id = payload.get("business_id")
-    amount = float(payload.get("amount") or 0)
+    purchase = (
+        business_type == "purchase_inbound" or event.metadata.source == "InventoryServiceDomain"
+    )
+    if purchase and (
+        business_type != "purchase_inbound" or event.metadata.source != "InventoryServiceDomain"
+    ):
+        return {
+            "success": False,
+            "reconciliation_required": True,
+            "stage": "purchase_approval",
+            "business_id": business_id,
+            "error": "缺少采购审批原始签发记录",
+        }
+    try:
+        amount = float(payload.get("amount") or 0)
+    except (ValueError, TypeError, OverflowError):
+        return {"success": False, "reconciliation_required": True, "error": "审批金额无法核实"}
     applicant_id = payload.get("applicant_id")
     inbound_no = payload.get("inbound_no") or ""
     supplier_id = payload.get("supplier_id")
@@ -149,38 +160,64 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
         description=f"自动审批请求: {business_type} #{business_id}",
     )
 
-    plan_id = f"finance-{business_type}-{business_id or 'x'}-{uuid.uuid4().hex[:8]}"
+    if purchase:
+        from sqlalchemy.exc import SQLAlchemyError
 
-    try:
-        approval_service_factory: Callable[..., Any] = _resolve_approval_service()
-        approval_service = approval_service_factory()
-        request = approval_service.create_approval_request(plan_id, node)
-    except RECOVERABLE_ERRORS as exc:
-        logger.exception("[FinanceServiceDomain] create_approval_request 失败: %s", exc)
-        _publish_event(
-            "finance.approval_failed",
-            {
-                "business_type": business_type,
+        from app.application.approval_workspace.purchase_receipt import persist_purchase_approval
+
+        try:
+            receipt = persist_purchase_approval(event, node, _resolve_approval_service()())
+        except (SQLAlchemyError,) + RECOVERABLE_ERRORS as exc:
+            return {
+                "success": False,
+                "audit_id": None,
+                "audit_status": "unknown",
+                "reconciliation_required": True,
+                "stage": "purchase_approval",
                 "business_id": business_id,
                 "error": str(exc),
-                "stage": "create_approval_request",
-            },
-            bus=bus,
-            priority=EventPriority.HIGH,
+            }
+        if receipt["reconciliation_required"] or receipt["replayed"]:
+            return {"success": not receipt["reconciliation_required"], **receipt}
+        approval_id, plan_id, status_value = (
+            receipt["approval_id"],
+            receipt["plan_id"],
+            receipt["status"],
         )
-        return {
-            "success": False,
-            "error": str(exc),
-            "stage": "create_approval_request",
-            "business_id": business_id,
-        }
+    else:
+        plan_id = f"finance-{business_type}-{business_id or 'x'}-{uuid.uuid4().hex[:8]}"
 
-    # request 可能是 ApprovalRequest dataclass 或 MagicMock（测试）
-    approval_id = getattr(request, "request_id", None) or str(getattr(request, "id", "") or "")
-    status_value = ""
-    status_attr = getattr(request, "status", None)
-    if status_attr is not None:
-        status_value = getattr(status_attr, "value", None) or str(status_attr) or ""
+        try:
+            approval_service_factory: Callable[..., Any] = _resolve_approval_service()
+            approval_service = approval_service_factory()
+            request = approval_service.create_approval_request(plan_id, node)
+        except RECOVERABLE_ERRORS as exc:
+            logger.exception("[FinanceServiceDomain] create_approval_request 失败: %s", exc)
+            _publish_event(
+                "finance.approval_failed",
+                {
+                    "business_type": business_type,
+                    "business_id": business_id,
+                    "error": str(exc),
+                    "stage": "create_approval_request",
+                },
+                bus=bus,
+                parent=event,
+                priority=EventPriority.HIGH,
+            )
+            return {
+                "success": False,
+                "error": str(exc),
+                "stage": "create_approval_request",
+                "business_id": business_id,
+            }
+
+        # request 可能是 ApprovalRequest dataclass 或 MagicMock（测试）
+        approval_id = getattr(request, "request_id", None) or str(getattr(request, "id", "") or "")
+        status_value = ""
+        status_attr = getattr(request, "status", None)
+        if status_attr is not None:
+            status_value = getattr(status_attr, "value", None) or str(status_attr) or ""
 
     approval_event_id = _publish_event(
         "finance.approval_created",
@@ -192,8 +229,10 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
             "applicant_id": applicant_id,
             "plan_id": plan_id,
             "status": status_value or "pending",
+            **({"audit_id": receipt["audit_id"]} if purchase else {}),
         },
         bus=bus,
+        parent=event,
     )
 
     logger.info(
@@ -209,6 +248,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
         "plan_id": plan_id,
         "business_id": business_id,
         "approval_event_id": approval_event_id,
+        **(receipt if purchase else {}),
     }
 
 
@@ -252,6 +292,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "validate_decision",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -274,6 +315,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "import",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -298,6 +340,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "update_inbound",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -323,6 +366,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "business",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -344,6 +388,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
             "status": result.get("status", decision),
         },
         bus=bus,
+        parent=event,
     )
 
     logger.info(

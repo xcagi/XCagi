@@ -6,7 +6,6 @@ decision, and execution components receive only their declared dependencies.
 
 from __future__ import annotations
 
-import json
 import logging
 import os as os
 import secrets
@@ -15,7 +14,6 @@ from typing import TYPE_CHECKING, cast
 
 from fastapi import Body, Header, Query, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.application.approval_workspace.access import (
@@ -28,9 +26,6 @@ from app.application.approval_workspace.access import (
     FINAL_STATUSES,
     normalize_statuses,
     resolve_actor,
-)
-from app.application.approval_workspace.access import (
-    allow_x_user_id_header as _allow_x_user_id_header,
 )
 from app.application.approval_workspace.access import (
     can_review_workflow as _can_review_ai_workflow_request,
@@ -94,33 +89,21 @@ _persist_ai_workflow_outcome = persist_outcome
 _safe_workflow_node_count = safe_node_count
 
 
-def _resolve_actor(
-    request: Request, x_user_id: str | None = None, fallback: int | None = None
-) -> int | None:
+def _resolve_actor(request: Request, x_user_id: str | None = None) -> int | None:
     from app.infrastructure.auth.dependencies import resolve_session_user
 
-    return resolve_actor(
-        request,
-        x_user_id,
-        fallback,
-        session_user=resolve_session_user,
-        allow_header=_allow_x_user_id_header,
-    )
+    return resolve_actor(request, session_user=resolve_session_user)
 
 
 def _audit(db: Session, *, actor: int | None, action: str, payload: JsonObject) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    from app.domain.shared_services.ai_action_audit_service import write_ai_action
+
     try:
-        db.execute(
-            text(
-                "INSERT INTO ai_action_audit (actor, action, payload) VALUES (:actor, :action, :payload)"
-            ),
-            {
-                "actor": str(actor) if actor is not None else None,
-                "action": action,
-                "payload": json.dumps(payload, ensure_ascii=False, default=str),
-            },
-        )
-    except RECOVERABLE_ERRORS as exc:
+        with db.begin_nested():
+            write_ai_action(db, str(actor) if actor is not None else None, action, payload)
+    except (DBAPIError,) + RECOVERABLE_ERRORS as exc:
         logger.warning("ai_action_audit 写入失败 action=%s type=%s", action, type(exc).__name__)
 
 

@@ -87,7 +87,7 @@ def test_esign_channel_reports_host_capability(
     from app.infrastructure.session.session_manager import SessionManager
 
     with get_host_db() as db:
-        admin = User(username="test-admin", password="unused", role="admin")
+        admin = User(username="test-admin", password="unused", role="admin", tier="admin")
         member = User(username="test-member", password="unused", role="user")
         db.add_all([admin, member])
         db.flush()
@@ -115,6 +115,60 @@ def test_esign_channel_reports_host_capability(
             "needs_fadada": provider == "fadada",
             "available": False,
         }
+
+
+def test_shared_admin_gates_recheck_original_login(isolated_login_host_db):
+    from datetime import timedelta
+
+    from starlette.requests import Request
+
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.db.session import get_host_db
+    from app.fastapi_routes.xcmax_admin_auth import (
+        require_admin_account_session,
+        require_market_admin_session,
+    )
+    from app.infrastructure.session.session_manager import SessionManager
+    from app.utils.time import utc_now_naive
+
+    with get_host_db() as db:
+        admin = User(username="audit-live", password="unused", role="admin", tier="admin")
+        db.add(admin)
+        db.flush()
+        user_id = admin.id
+        sid = SessionManager().create_session_with_db(db, user_id)["session_id"]
+    request = Request({"type": "http", "headers": [(b"x-session-id", sid.encode())]})
+    gates = (require_admin_account_session, require_market_admin_session)
+    for gate in gates:
+        assert gate(request) is None
+    with get_host_db() as db:
+        db.get(User, user_id).tier = "enterprise"
+    for gate in gates:
+        assert gate(request).status_code == 403
+    with get_host_db() as db:
+        row = db.query(UserSession).filter_by(session_id=sid).one()
+        row.market_user_id = 71
+        row.market_access_token = "test-market-binding"
+        db.get(User, user_id).market_user_id = 71
+    for gate in gates:
+        assert gate(request) is None
+    with get_host_db() as db:
+        db.get(User, user_id).market_user_id = 72
+    for gate in gates:
+        assert gate(request).status_code == 403
+    with get_host_db() as db:
+        admin = db.get(User, user_id)
+        admin.market_user_id = 71
+        admin.is_active = False
+    for gate in gates:
+        assert gate(request).status_code == 403
+    with get_host_db() as db:
+        db.get(User, user_id).is_active = True
+        row = db.query(UserSession).filter_by(session_id=sid).one()
+        row.expires_at = utc_now_naive() - timedelta(seconds=1)
+    for gate in gates:
+        assert gate(request).status_code == 403
 
 
 # ---------------------------------------------------------------------------
@@ -832,7 +886,7 @@ def test_require_admin_session_non_admin(
     )
     monkeypatch.setattr(
         "app.application.session_account_meta.load_session_account_meta",
-        lambda sid: {"account_kind": "personal"},
+        lambda sid, **_: {"account_kind": "personal"},
     )
     r = client.get("/api/contract-lifecycle/esign-channel")
     assert r.status_code == 403
@@ -847,7 +901,7 @@ def test_require_admin_session_admin_passes(
     )
     monkeypatch.setattr(
         "app.application.session_account_meta.load_session_account_meta",
-        lambda sid: {"account_kind": "admin"},
+        lambda sid, **_: {"account_kind": "admin"},
     )
     r = client.get("/api/contract-lifecycle/esign-channel")
     assert r.status_code == 200
@@ -861,7 +915,7 @@ def test_require_admin_session_meta_returns_none(
         lambda request: "sid-unknown",
     )
     monkeypatch.setattr(
-        "app.application.session_account_meta.load_session_account_meta", lambda sid: None
+        "app.application.session_account_meta.load_session_account_meta", lambda sid, **_: None
     )
     r = client.get("/api/contract-lifecycle/esign-channel")
     assert r.status_code == 403

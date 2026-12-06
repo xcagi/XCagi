@@ -47,19 +47,15 @@ from app.application.market_llm.responses import (
 )
 from app.infrastructure import modstore_transport as _transport
 from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
-from app.application.market_llm.responses import (
-    _market_sse_payload_has_content as _market_sse_payload_has_content,
-)
-from app.application.market_llm.responses import _normalize_stream_choice as _normalize_stream_choice
-from app.application.market_llm.responses import (
-    _platform_stream_payload_to_openai_chunk as _platform_stream_payload_to_openai_chunk,
-)
-from app.application.market_llm.responses import _to_openai_object as _to_openai_object
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
 from .stream_content_guard import _stream_payload_has_content
 
 logger = logging.getLogger(__name__)
+_market_sse_payload_has_content = responses._market_sse_payload_has_content
+_normalize_stream_choice = responses._normalize_stream_choice
+_platform_stream_payload_to_openai_chunk = responses._platform_stream_payload_to_openai_chunk
+_to_openai_object = responses._to_openai_object
 _httpx_sync_client = _transport.httpx_sync_client
 _iter_transport_sse_data_payloads = _transport.iter_market_sse_data_payloads
 _aiter_transport_sse_data_payloads = _transport.aiter_market_sse_data_payloads
@@ -88,6 +84,14 @@ async def _aiter_market_sse_data_payloads(response: httpx.Response) -> AsyncIter
         yield data
 
 
+def configured_platform_url() -> str:
+    return (
+        os.environ.get("XCAGI_MARKET_BASE_URL", "").strip()
+        or os.environ.get("MODSTORE_PLATFORM_URL", "").strip()
+        or "https://xiu-ci.com"
+    ).rstrip("/")
+
+
 class ModstorePlatformAdapter:
     def __init__(
         self,
@@ -98,12 +102,7 @@ class ModstorePlatformAdapter:
         default_model: str = "mimo-v2.6-flash",
         timeout: float = 150.0,
     ):
-        self.platform_url = (
-            platform_url
-            or os.environ.get("XCAGI_MARKET_BASE_URL", "").strip()
-            or os.environ.get("MODSTORE_PLATFORM_URL", "").strip()
-            or "https://xiu-ci.com"
-        ).rstrip("/")
+        self.platform_url = (platform_url or configured_platform_url()).rstrip("/")
         # None → env fallback; explicit "" means "no token" (session-bound isolation).
         self.auth_token = _strip_bearer_prefix(
             os.environ.get("MODSTORE_AUTH_TOKEN", "") if auth_token is None else auth_token
@@ -848,6 +847,11 @@ class ModstorePlatformAdapter:
         source = getattr(self, "_source", "unknown")
         token_len = len(self.auth_token or "")
         return f"<ModstorePlatformAdapter {configured} url={self.platform_url}, default={self.default_provider}/{self.default_model}, source={source}, token={'*' * min(token_len, 8)} ({token_len} chars), user={self.user_id}>"
+
+    def authenticated_billing_connection(self) -> Connection | None:
+        if self.auth_token and self.platform_url == configured_platform_url():
+            return self._connection()
+        return None
 
     def _connection(self) -> Connection:
         return Connection(

@@ -25,6 +25,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "OCRServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -37,13 +38,14 @@ def _publish_event(
         bus_factory=neuro_bus.get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
 def archive_financial_receipt(payload: dict[str, Any]) -> dict[str, Any]:
     """归档回单到财务流水（简化入口，供测试和未来兼容）。"""
-    logger.info("[OCRServiceDomain] archive_financial_receipt: %s", payload)
-    return {"success": True, "transaction_id": None}
+    logger.warning("[OCRServiceDomain] No posted financial receipt for OCR input")
+    return {"success": False, "transaction_id": None, "reconciliation_required": True}
 
 
 async def handle_ocr_completed(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
@@ -65,15 +67,21 @@ async def handle_ocr_completed(event: NeuroEvent, *, bus=None) -> dict[str, Any]
             "doc_type": doc_type,
             "text": payload.get("text"),
         }
-        _publish_event(
+        event_id = _publish_event(
             "inventory.auto_inbound_requested",
             inbound_event,
             bus=bus,
+            parent=event,
         )
-        return {"success": True, "event_type": "inventory.auto_inbound_requested"}
+        return {
+            "success": bool(event_id),
+            "event_type": "inventory.auto_inbound_requested",
+            "event_id": event_id,
+            **({} if event_id else {"reconciliation_required": True}),
+        }
 
     if doc_type == "receipt":
-        archive_financial_receipt(
+        receipt = archive_financial_receipt(
             {
                 "ocr_request_id": request_id,
                 "amount": fields.get("amount"),
@@ -83,7 +91,19 @@ async def handle_ocr_completed(event: NeuroEvent, *, bus=None) -> dict[str, Any]
                 "text": payload.get("text"),
             }
         )
-        return {"success": True, "event_type": "financial_receipt.archived"}
+        transaction_id = receipt.get("transaction_id")
+        if receipt.get("success") is not True or not transaction_id:
+            return {
+                "success": False,
+                "event_type": event.event_type,
+                "reconciliation_required": True,
+                "transaction_id": None,
+            }
+        return {
+            "success": True,
+            "event_type": "financial_receipt.archived",
+            "transaction_id": transaction_id,
+        }
 
     logger.warning("[OCRServiceDomain] 未支持的 doc_type: %s", doc_type)
     return {"success": False, "event_type": "ocr.completed", "doc_type": doc_type}

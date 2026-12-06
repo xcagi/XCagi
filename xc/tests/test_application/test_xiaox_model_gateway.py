@@ -139,6 +139,8 @@ def post(client, **body):
 @pytest.mark.parametrize("stream", [False, True])
 def test_wallet_reserved_before_io_and_actual_usage_settles_once(gateway, stream):
     client, store, calls, _, _ = gateway
+    store.binding.context["employee_id"] = "procurement"
+    store.run.metadata["task_context"] = {"task_id": "purchase-order"}
     response = post(client, stream=stream)
     assert response.status_code == 200
     assert len(calls) == 1
@@ -147,7 +149,11 @@ def test_wallet_reserved_before_io_and_actual_usage_settles_once(gateway, stream
     row = next(iter(store.binding.metadata["model_requests"].values()))
     settle_model_usage(row["usage_key"], row["usage"])
     assert ledger.get_model_wallet("71")["balance_units"] == 98
-    assert ledger.list_model_usage_entries(run_id=store.run.run_id)[0]["cost_units"] == 2
+    [entry] = ledger.list_model_usage_entries(run_id=store.run.run_id)
+    assert entry["cost_units"] == 2
+    assert entry["metadata"]["usage_scope"] == {
+        "tenant_id": "1", "employee_id": "procurement", "task_id": "purchase-order"
+    }
 
 
 def test_event_budget_caps_wire_output_and_rejects_an_oversized_followup(gateway):
@@ -947,3 +953,25 @@ def test_real_responses_namespace_and_flat_mcp_call_formats_are_allowed(gateway,
         }
     ]
     assert post(client).status_code == 200
+
+
+def test_tenant_limit_denies_before_gateway_io_and_reflects_actual_receipt(gateway):
+    from app.infrastructure.billing.tenant_budget import configure_budget, read_budget
+
+    client, store, calls, _, app = gateway
+    ceiling = ledger.estimate_llm_cost_units(
+        total_tokens=app.state.xiaox_model_route.context_window
+    )
+    configure_budget("1", "owner", ceiling - 1, 0)
+    assert post(client).status_code == 429
+    assert not calls
+    assert read_budget("1")["reserved_units"] == 0
+    assert ledger.get_model_wallet("71")["balance_units"] == 100
+    assert (
+        next(iter(store.binding.metadata["model_requests"].values()))["error_code"]
+        == "tenant_budget_exceeded"
+    )
+    configure_budget("1", "owner", ceiling, 1)
+    assert post(client).status_code == 200
+    assert read_budget("1")["settled_units"] == 2
+    assert read_budget("1")["reserved_units"] == 0

@@ -142,9 +142,13 @@ async def test_platform_usage_follows_provider_receipt(tmp_path, monkeypatch, mo
         "billed": True,
         "charge_amount_cny": 0.01,
     }
-    raw = FakeProvider(payload=payload)
+    from app.domain.shared_services.conversation.modstore_adapter import ModstorePlatformAdapter
+    from app.infrastructure.llm.providers.modstore_provider import ModstoreProvider
+
+    raw = ModstorePlatformAdapter(auth_token="test-only")
+    raw.chat_completion = AsyncMock(return_value=payload)
     try:
-        provider = ip.wrap_provider(raw)
+        provider = ip.wrap_provider(ModstoreProvider(raw))
         result = await provider.chat_completion(
             [{"role": "user", "content": "filtered-word" if mode == "input_blocked" else "hi"}],
             run_id="run-1",

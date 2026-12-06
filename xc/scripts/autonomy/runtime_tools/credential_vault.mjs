@@ -3,7 +3,8 @@
  * 审计只记 谁/何时/哪个任务/什么用途/哪个后端/结果，永远不记凭据值。
  * 后端：env、file（目录内一个凭据一个文件，权限须 0600）；vault/kms 只预留接口。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -87,20 +88,23 @@ export function defaultBackends(env = process.env) {
 }
 
 export function parseCredentialGrant(text) {
-  const line = String(text || '').split(/\r?\n/).reverse().find((l) => l.startsWith(`${GRANT_PROMPT_KEY}=`));
-  if (!line) return null;
+  const lines = String(text || '').split(/\r?\n/).filter(line => line.startsWith(`${GRANT_PROMPT_KEY}=`));
+  if (lines.length === 0) return null;
+  if (lines.length !== 1) throw new Error('ambiguous_credential_grant');
+  const [line] = lines;
+  let raw;
   try {
-    const raw = JSON.parse(line.slice(GRANT_PROMPT_KEY.length + 1));
-    if (!raw || typeof raw.grant_id !== 'string' || !Number.isFinite(raw.expires_at)) return null;
-    return {
-      grant_id: raw.grant_id,
-      task_id: String(raw.task_id || ''),
-      scopes: Array.isArray(raw.scopes) ? raw.scopes.filter((s) => NAME_RE.test(String(s))) : [],
-      expires_at: Number(raw.expires_at),
-    };
+    raw = JSON.parse(line.slice(GRANT_PROMPT_KEY.length + 1));
   } catch {
-    return null;
+    throw new Error('invalid_credential_grant');
   }
+  if (!raw || typeof raw.grant_id !== 'string' || !raw.grant_id.trim()
+      || !['string', 'number'].includes(typeof raw.task_id) || !String(raw.task_id).trim()
+      || !Number.isFinite(raw.expires_at) || !Array.isArray(raw.scopes)
+      || !raw.scopes.every(scope => typeof scope === 'string' && NAME_RE.test(scope))) {
+    throw new Error('invalid_credential_grant');
+  }
+  return { grant_id: raw.grant_id, task_id: String(raw.task_id), scopes: raw.scopes, expires_at: raw.expires_at };
 }
 
 export function envSecretValues(env = process.env) {
@@ -134,7 +138,14 @@ export function createCredentialVault({
   now = () => Date.now(),
 } = {}) {
   const known = new Set();
-  const revoked = new Map();
+  const revoked = new Set();
+  const leases = new WeakMap();
+  const attemptPath = task => {
+    const identity = JSON.stringify([String(task.task_id), String(task.subtask_id), String(task.attempt ?? 1)]);
+    return join(`${auditPath}.attempts`, createHash('sha256').update(identity).digest('hex'));
+  };
+  const revocationPath = taskId => join(`${auditPath}.revoked`,
+    createHash('sha256').update(String(taskId)).digest('hex'));
 
   function audit(event, fields = {}) {
     const record = { ts: new Date(now()).toISOString(), event, actor, pid: process.pid };
@@ -144,34 +155,97 @@ export function createCredentialVault({
     }
     try {
       mkdirSync(dirname(auditPath), { recursive: true });
-      appendFileSync(auditPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+      appendFileSync(auditPath, `${JSON.stringify(record)}\n`, { mode: 0o600, flush: true });
     } catch {
-      // 审计落盘失败不影响执行，但绝不把值写到别处。
+      throw new Error('credential_audit_unavailable');
     }
     return record;
   }
 
-  function grantStatus(grant) {
+  function claimAttempt(task, grant) {
+    if (!task?.task_id || !task?.subtask_id) {
+      if (grant) throw new Error('credential_attempt_identity_required');
+      return true;
+    }
+    const path = attemptPath(task);
+    if (statSync(path, { throwIfNoEntry: false })) return false;
+    const status = grantStatus(grant, task.task_id);
+    const fields = { task_id: task.task_id, subtask_id: task.subtask_id, attempt: task.attempt ?? 1,
+      grant_id: grant?.grant_id, grant_status: status };
+    if (status !== 'none' && status !== 'active') {
+      audit('grant_claim', { ...fields, outcome: 'denied' });
+      throw new Error(`credential_grant_${status}`);
+    }
+    if (!grant) return true;
+    // Claim before touching the workspace. Other workers, including after a
+    // crash or a redelivery stripped of its grant, must reconcile this attempt.
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(path, JSON.stringify({ state: 'claimed', grant_id: grant.grant_id }) + '\n',
+        { mode: 0o600, flag: 'wx', flush: true });
+    } catch (error) {
+      if (error.code === 'EEXIST') return false;
+      throw error;
+    }
+    audit('grant_claim', { ...fields, outcome: 'allowed' });
+    leases.set(task, { grantId: grant.grant_id, state: 'active' });
+    return true;
+  }
+
+  function finishAttempt(task) {
+    const lease = leases.get(task);
+    if (!lease) {
+      if (task?.task_id && task?.subtask_id && statSync(attemptPath(task), { throwIfNoEntry: false })) {
+        throw new Error('credential_release_unconfirmed');
+      }
+      return;
+    }
+    if (lease.state === 'released') return;
+    if (lease.state !== 'active') throw new Error('credential_release_unconfirmed');
+    // Fence reads immediately. If the receipt fails, keep the original work
+    // and its claim, and never publish a terminal result for this attempt.
+    lease.state = 'release_unconfirmed';
+    audit('grant_release', { task_id: task.task_id, subtask_id: task.subtask_id,
+      attempt: task.attempt ?? 1, grant_id: lease.grantId, reason: 'attempt_finished' });
+    lease.state = 'released';
+  }
+
+  function grantStatus(grant, taskId, task) {
+    if (taskId && (revoked.has(String(taskId))
+        || statSync(revocationPath(taskId), { throwIfNoEntry: false }))) return 'revoked';
+    if (task && task.task_id && task.subtask_id) {
+      if (String(task.task_id) !== String(taskId)) return 'task_mismatch';
+      const lease = leases.get(task);
+      if (lease?.state === 'active') {
+        if (lease.grantId !== grant?.grant_id) return 'grant_mismatch';
+      } else if (lease || statSync(attemptPath(task), { throwIfNoEntry: false })) {
+        return 'attempt_closed';
+      }
+    }
     if (!grant) return 'none';
-    if (revoked.has(grant.task_id) || revoked.has(grant.grant_id)) return 'revoked';
+    if (!taskId || grant.task_id !== String(taskId)) return 'task_mismatch';
     return now() >= grant.expires_at * 1000 ? 'expired' : 'active';
   }
 
-  function getCredential(name, { taskId, purpose, aliases = [], grant = null, fallback = null, required = false } = {}) {
+  function getCredential(name, { taskId, task, purpose, aliases = [], grant = null, fallback = null, required = false } = {}) {
     if (!NAME_RE.test(name || '')) throw new Error('凭据名须为大写下划线变量名');
     if (!String(taskId || '').trim() || !String(purpose || '').trim()) {
       throw new Error('getCredential 需要 taskId 与 purpose 用于审计');
     }
-    const base = { credential: name, task_id: taskId, purpose };
-    if (grant) {
-      const status = grantStatus(grant);
-      const reason = status !== 'active' ? status : (grant.scopes.includes(name) ? '' : 'out_of_scope');
-      if (reason) {
-        audit('access', { ...base, outcome: 'denied', reason, grant_id: grant.grant_id });
-        throw new Error(`任务授权不允许读取 ${name}：${reason}`);
-      }
+    if (!aliases.every(alias => typeof alias === 'string' && NAME_RE.test(alias))) {
+      throw new Error('invalid_credential_alias');
+    }
+    const base = { credential: name, task_id: taskId, purpose, grant_id: grant?.grant_id };
+    const status = grantStatus(grant, taskId, task);
+    let reason = '';
+    if (status !== 'none' && status !== 'active') reason = status;
+    else if (grant && !grant.scopes.includes(name)) reason = 'out_of_scope';
+    if (reason) {
+      audit('access', { ...base, outcome: 'denied', reason });
+      throw new Error(`任务授权不允许读取 ${name}：${reason}`);
     }
     for (const candidate of [name, ...aliases]) {
+      if (grant && !grant.scopes.includes(candidate)) continue;
       for (const backend of backends || defaultBackends(env)) {
         const value = backend.fetch(candidate);
         if (value) {
@@ -181,7 +255,7 @@ export function createCredentialVault({
         }
       }
     }
-    if (typeof fallback === 'function') {
+    if (!grant && typeof fallback === 'function') {
       const value = fallback();
       if (value) {
         if (String(value).length >= 6) known.add(String(value));
@@ -195,28 +269,42 @@ export function createCredentialVault({
   }
 
   /** Model auth only by default; grants narrow, never add publisher/admin credentials. */
-  function childEnv(baseEnv, grant, { taskId = '', tool = '' } = {}) {
-    const status = grantStatus(grant);
+  function childEnv(baseEnv, grant, { taskId = '', tool = '', task } = {}) {
+    const status = grantStatus(grant, taskId, task);
     const scopes = !grant ? null : (status === 'active' ? grant.scopes : []);
     const out = modelChildEnv(baseEnv, { tool, scopes });
+    let denial = '';
+    if (status !== 'active' && status !== 'none') denial = `credential_grant_${status}`;
+    else if (grant && MODEL_AUTH[tool] && !MODEL_AUTH[tool].some(name => out[name])) {
+      denial = 'model_credential_not_granted';
+    }
     audit('child_env', {
       task_id: taskId || grant?.task_id || 'unknown', purpose: `tool:${tool || 'unknown'}`,
       mode: 'model_allowlist', grant_id: grant?.grant_id, grant_status: status,
+      outcome: denial ? 'denied' : 'allowed', reason: denial || undefined,
       stripped_count: Object.keys(baseEnv).length - Object.keys(out).length,
     });
+    if (denial) throw new Error(denial);
     return out;
   }
 
   function revokeTask(taskId, reason = 'task_finished') {
     const key = String(taskId || '').trim();
     if (!key) return;
-    revoked.set(key, now());
+    revoked.add(key);
+    // The task ID in the dispatch envelope is stable across restarts. A marker
+    // blocks later use even if the original grant is omitted on redelivery.
+    const marker = revocationPath(key);
+    mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+    writeFileSync(marker, '', { mode: 0o600, flush: true });
     audit('grant_revoke', { task_id: key, reason });
   }
 
   return {
     audit,
     childEnv,
+    claimAttempt,
+    finishAttempt,
     getCredential,
     grantStatus,
     revokeTask,

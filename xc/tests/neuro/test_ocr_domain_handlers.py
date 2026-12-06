@@ -52,15 +52,17 @@ def _make_event(payload: dict | None = None) -> NeuroEvent:
 class TestPublishEvent:
     def test_returns_event_id_on_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bus = MagicMock()
-        captured: list[NeuroEvent] = []
-        bus.publish = lambda evt: captured.append(evt)
+        bus.publish.return_value = True
         monkeypatch.setattr(odh.neuro_bus, "get_neuro_bus", lambda: bus)
 
         event_id = _publish_event("ocr.test", {"k": "v"}, source="UnitTest")
 
-        assert event_id
-        assert captured[0].event_type == "ocr.test"
-        assert captured[0].payload.get("source") == "UnitTest"
+        bus.publish.assert_called_once()
+        event = bus.publish.call_args.args[0]
+        assert event_id == event.metadata.event_id
+        assert event.metadata.source == "UnitTest"
+        assert event.event_type == "ocr.test"
+        assert event.payload.get("source") == "UnitTest"
 
     def test_returns_empty_string_on_recoverable_error(
         self, monkeypatch: pytest.MonkeyPatch
@@ -79,9 +81,10 @@ class TestPublishEvent:
 
 
 class TestArchiveFinancialReceipt:
-    def test_returns_success_with_none_transaction_id(self) -> None:
+    def test_missing_transaction_requires_reconciliation(self) -> None:
         result = archive_financial_receipt({"amount": 100, "counterparty": "X"})
-        assert result["success"] is True
+        assert result["success"] is False
+        assert result["reconciliation_required"] is True
         assert result["transaction_id"] is None
 
 
@@ -326,3 +329,13 @@ class TestRegisterOCRDomainHandlers:
         register_ocr_domain_handlers(bus)
 
         assert bus.subscribe.call_count == 4
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doc_type", ["receipt", "invoice"])
+async def test_unconfirmed_ocr_followup_cannot_acknowledge_completion(doc_type):
+    bus = MagicMock()
+    bus.publish.return_value = False
+    result = await handle_ocr_completed(_make_event({"doc_type": doc_type}), bus=bus)
+    assert result["success"] is False
+    assert result["reconciliation_required"] is True
+    assert result["event_type"] != "financial_receipt.archived"

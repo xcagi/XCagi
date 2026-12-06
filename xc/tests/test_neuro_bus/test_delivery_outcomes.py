@@ -307,3 +307,93 @@ async def test_public_inventory_alert_and_legacy_delivery_share_one_consumer(
         assert "product=queued, qty=1" in caplog.text
     finally:
         await bus.stop()
+
+
+@pytest.mark.asyncio
+async def test_domain_refresh_removes_old_handlers_and_applies_filter(isolated_bus):
+    from app.neuro_bus.domains.domains_base import DomainRegistry
+    from app.neuro_bus.domains.shipment_domain import ShipmentNeuroDomain
+
+    bus = isolated_bus()
+    registry = DomainRegistry()
+    old = ShipmentNeuroDomain(bus)
+    current = ShipmentNeuroDomain(bus)
+    calls = []
+
+    async def handler(event):
+        calls.append(event.metadata.event_id)
+
+    for domain in (old, current):
+        domain.add_handler("refresh.check", handler, filter_fn=lambda e: e.payload["allowed"])
+        registry.register(domain)
+    assert not old.get_stats()["registered"]
+    registry.register(current)
+    domain_subscription = bus.subscribe_event(
+        "refresh.check", handler, domain="custom", filter_fn=lambda e: False
+    )
+    global_subscription = bus.subscribe_global(handler)
+    assert bus.has_subscription(global_subscription)
+    assert bus.unsubscribe(global_subscription)
+    assert not bus.has_subscription(global_subscription)
+    await bus.start()
+    try:
+        for allowed in (False, True):
+            event = NeuroEvent("refresh.check", {"allowed": allowed}).with_domain("custom")
+            assert await bus.deliver_stream_event(event) == ("handled" if allowed else "unhandled")
+        assert calls == [event.metadata.event_id]
+        assert bus.has_subscription(domain_subscription)
+        assert bus.unsubscribe(domain_subscription)
+        assert not bus.has_subscription(domain_subscription)
+        current.unregister()
+        assert await bus.deliver_stream_event(NeuroEvent("refresh.check", {"allowed": True})) == "unhandled"
+    finally:
+        await bus.stop()
+
+
+@pytest.mark.asyncio
+async def test_pubsub_duplicate_keeps_sender_identity_in_original_queue(isolated_bus, monkeypatch):
+    import json
+
+    from app.neuro_bus.transports.redis_pubsub import RedisPubSubBridge
+
+    monkeypatch.setenv("XCAGI_NEURO_BUS_DEDUP", "0")
+    bus = isolated_bus()
+    bridge = RedisPubSubBridge(bus)
+    calls = []
+    done = _completion(bus, monkeypatch)
+
+    async def handler(event):
+        calls.append(event.metadata.event_id)
+
+    bus.subscribe("pubsub.retry", handler)
+    event = NeuroEvent("pubsub.retry", {"task_id": "one"})
+    raw = json.dumps({"origin": "other", "event": event.to_dict()})
+    await bus.start()
+    try:
+        bridge._handle_message(raw)
+        bridge._handle_message(raw)
+        assert bus.get_stats()["queue_size"] == 1
+        await asyncio.wait_for(done.wait(), 3)
+        assert calls == [event.metadata.event_id]
+    finally:
+        await bus.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_receipt_has_no_successful_stream_ack(isolated_bus):
+    bus = isolated_bus()
+    attempts = []
+
+    async def posted(event):
+        attempts.append(event.metadata.event_id)
+        return {"success": False, "reconciliation_required": True}
+
+    bus.subscribe("stock.replay", posted)
+    await bus.start()
+    try:
+        event = NeuroEvent("stock.replay", {})
+        assert await bus.deliver_stream_event(event) == "handler_failed"
+        assert attempts == [event.metadata.event_id]
+    finally:
+        await bus.stop()

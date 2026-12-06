@@ -315,10 +315,19 @@ async def mod_employee_complete(
     if not isinstance(messages, list) or not messages:
         return {"success": False, "content": "", "error": "messages 必须为非空列表"}
 
+    from app.domain.context.current_request import owned_tenant_id
     from app.infrastructure.llm.client import has_request_llm_client
     from app.infrastructure.llm.retry_policy import is_safe_transport_retry
 
     owner_bound = has_request_llm_client()
+    if owned_tenant_id() is not None and not owner_bound:
+        return {
+            "success": False,
+            "content": "",
+            "error": "当前企业任务缺少已授权的模型通道，未发出模型请求",
+            "error_code": "employee_model_scope_unavailable",
+            "outcome": "not_started",
+        }
     override = {"use_direct": False} if owner_bound else _resolve_provider_override()
     if override.get("error"):
         return {"success": False, "content": "", "error": str(override["error"])[:500]}

@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import uuid
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.errors import ErrorCode, PaymentError
 from app.fastapi_routes.model_payment_authorization import (
@@ -392,18 +393,80 @@ def entitlements():
     )
 
 
+class TenantBudgetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    limit_units: int | None = Field(..., ge=0, lt=2**63)
+    expected_revision: int = Field(ge=0, lt=2**63 - 1)
+
+
+def _budget_owner(request):
+    from app.application.tenant_rbac_policy import owner_permission_for_user
+    from app.fastapi_routes.rbac import _require_rbac_manager
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    user = _require_rbac_manager(request)
+    if is_platform_admin(user) or not owner_permission_for_user(user):
+        raise HTTPException(403, "仅企业所有者可管理本企业预算")
+    return user
+
+
+@router.get("/usage/budget")
+def tenant_budget(request: Request):
+    """读取当前企业自启用以来的成本单位、预留和最新核准版本。"""
+    from app.infrastructure.billing.tenant_budget import read_budget
+
+    user = _budget_owner(request)
+    return {"success": True, "data": read_budget(str(user.tenant_id))}
+
+
+@router.put("/usage/budget")
+def set_tenant_budget(request: Request, body: TenantBudgetUpdate):
+    """从新的运行时准入开始累计，null 暂停上限，调整上限保留原已用和预留。"""
+    from app.infrastructure.billing.tenant_budget import BudgetRevisionConflict, configure_budget
+
+    user = _budget_owner(request)
+    try:
+        receipt = configure_budget(
+            str(user.tenant_id), str(user.id), body.limit_units, body.expected_revision
+        )
+    except BudgetRevisionConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"success": True, "data": receipt}
+
+
 @router.get("/usage")
-def usage(limit: int = 50, run_id: str = "", user_id: str = ""):
+def usage(
+    request: Request,
+    limit: int = 50,
+    run_id: str = "",
+    user_id: str = "",
+    scope: Literal["user", "tenant"] = "user",
+):
     """AI 用量账本：AgentRun/XCauto/工具/员工成本审计与钱包扣费对账入口。"""
+    from app.infrastructure.auth.dependencies import get_logged_in_user, require_admin_user
     from app.infrastructure.billing.model_usage import (
         get_model_wallet,
         list_model_usage_entries,
         model_usage_database_path,
         model_usage_wallet_backend,
+        tenant_usage_summary,
     )
 
-    items = list_model_usage_entries(limit=limit, run_id=run_id, user_id=user_id)
-    wallet = get_model_wallet(user_id) if user_id else None
+    if scope == "tenant":
+        user = require_admin_user(request)
+        tenant = str(user.tenant_id or "")
+        if not tenant:
+            raise HTTPException(403, "需要已授权的企业身份")
+        return JSONResponse({"success": True, "data": tenant_usage_summary(tenant)})
+    user = get_logged_in_user(request)
+    owner = str(user.id)
+    if user_id and user_id != owner:
+        raise HTTPException(403, "只能查询当前账号的用量")
+    items = list_model_usage_entries(
+        limit=limit, run_id=run_id, user_id=owner, tenant_id=str(user.tenant_id or "")
+    )
+    wallet = get_model_wallet(owner) if user_id else None
     return JSONResponse(
         {
             "success": True,

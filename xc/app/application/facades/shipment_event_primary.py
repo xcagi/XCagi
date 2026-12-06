@@ -22,14 +22,9 @@ logger = logging.getLogger(__name__)
 
 
 def _neuro_runtime_ready() -> bool:
-    """True only when the bus is actually serving on a reachable loop.
-
-    Fail-safe guard for the foot-gun where ``XCAGI_EVENT_PRIMARY`` is enabled in a
-    deployment that runs without the NeuroBus loop (e.g. ``XCAGI_NEURO_INTENT=0``):
-    without this, a shipment write would dispatch onto a dead bus and return
-    ``success=False`` instead of degrading to the proven direct path.
-    """
-    if get_neuro_main_loop() is None:
+    """Check that the configured loop and its consumer are accepting commands."""
+    loop = get_neuro_main_loop()
+    if loop is None or not loop.is_running():
         return False
     try:
         return bool(get_neuro_bus().is_running)
@@ -44,20 +39,10 @@ class ShipmentApplicationServiceEventPrimary:
     def __getattr__(self, name: str):
         return getattr(self._core, name)
 
-    def _use_bus(self, op: str) -> bool:
-        """Route through NeuroBus only when event-primary is on AND the bus is live.
-
-        When the flag is on but the bus is down, degrade to the core path with a loud
-        warning so the degraded state is observable rather than a silent write failure.
-        """
-        if not is_event_primary_enabled("shipment"):
-            return False
+    def _submit(self, event_type: str, payload: dict) -> dict[str, Any]:
         if not _neuro_runtime_ready():
-            logger.warning(
-                "event-primary enabled but NeuroBus not ready; %s falls back to core path", op
-            )
-            return False
-        return True
+            return {"success": False, "message": "NeuroBus 未运行或无法入队"}
+        return cast(dict[str, Any], self._run_cmd(self._dispatch_command(event_type, payload)))
 
     async def _dispatch_command(
         self, event_type: str, payload: dict, timeout: float = 120.0
@@ -66,13 +51,14 @@ class ShipmentApplicationServiceEventPrimary:
         bus = get_neuro_bus()
         evt = NeuroEvent(event_type=event_type, payload=dict(payload), priority=EventPriority.HIGH)
         rid = gw.prepare_command_event(evt)
-        if not bus.publish(evt):
-            gw.cancel_pending(rid)
-            return {"success": False, "message": "NeuroBus 未运行或无法入队"}
         try:
+            if not bus.publish(evt):
+                return {"success": False, "message": "NeuroBus 未运行或无法入队"}
             return await gw.wait_for_result(rid, timeout=timeout)
         except TimeoutError:
             return {"success": False, "message": "发货操作超时"}
+        finally:
+            gw.cancel_pending(rid)
 
     def _run_cmd(self, coro):
         try:
@@ -98,7 +84,7 @@ class ShipmentApplicationServiceEventPrimary:
         source_fingerprint: str = "",
         source_kind: str = "",
     ) -> dict[str, Any]:
-        if not self._use_bus("shipment.create"):
+        if not is_event_primary_enabled("shipment"):
             return self._core.create_shipment(
                 unit_name,
                 items_data,
@@ -121,44 +107,25 @@ class ShipmentApplicationServiceEventPrimary:
             "source_fingerprint": source_fingerprint,
             "source_kind": source_kind,
         }
-        return cast(
-            dict[str, Any], self._run_cmd(self._dispatch_command("shipment.created", payload))
-        )
+        return self._submit("shipment.created", payload)
 
     def cancel_shipment(self, shipment_id: int) -> dict[str, Any]:
-        if not self._use_bus("shipment.cancel"):
+        if not is_event_primary_enabled("shipment"):
             return self._core.cancel_shipment(shipment_id)
-        return cast(
-            dict[str, Any],
-            self._run_cmd(
-                self._dispatch_command(
-                    "shipment.cancelled",
-                    {"shipment_id": shipment_id, "reason": "user", "restore_inventory": True},
-                )
-            ),
+        return self._submit(
+            "shipment.cancelled",
+            {"shipment_id": shipment_id, "reason": "user", "restore_inventory": True},
         )
 
     def delete_shipment(self, shipment_id: int) -> dict[str, Any]:
-        if not self._use_bus("shipment.delete"):
+        if not is_event_primary_enabled("shipment"):
             return self._core.delete_shipment(shipment_id)
-        return cast(
-            dict[str, Any],
-            self._run_cmd(self._dispatch_command("shipment.deleted", {"shipment_id": shipment_id})),
-        )
+        return self._submit("shipment.deleted", {"shipment_id": shipment_id})
 
     def mark_as_printed(self, shipment_id: int, printer_name: str = "") -> dict[str, Any]:
-        if not self._use_bus("shipment.print"):
+        if not is_event_primary_enabled("shipment"):
             return self._core.mark_as_printed(shipment_id, printer_name)
-        return cast(
-            dict[str, Any],
-            self._run_cmd(
-                self._dispatch_command(
-                    "shipment.printed",
-                    {
-                        "shipment_id": shipment_id,
-                        "printer_name": printer_name,
-                        "generate_record": True,
-                    },
-                )
-            ),
+        return self._submit(
+            "shipment.printed",
+            {"shipment_id": shipment_id, "printer_name": printer_name, "generate_record": True},
         )

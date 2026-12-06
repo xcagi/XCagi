@@ -246,7 +246,10 @@ def test_approval_normalize_statuses_csv() -> None:
 
 def test_approval_allow_x_user_id_header(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
-    assert approval_ws._allow_x_user_id_header() is True
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user", lambda _request: None
+    )
+    assert approval_ws._resolve_actor(MagicMock(), x_user_id="7") is None
 
 
 @patch("app.application.approval_workspace_app_service.get_db")

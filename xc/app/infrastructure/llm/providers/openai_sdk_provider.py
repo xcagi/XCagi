@@ -142,6 +142,20 @@ class OpenAISdkProvider:
         client = get_llm_client()
         if client is None:
             return None
+        from app.domain.shared_services.conversation.billing_metadata import (
+            AuthenticatedPlatformCompletion,
+        )
+        from app.domain.shared_services.conversation.modstore_adapter import (
+            ModstoreOpenAICompatibleClient,
+            ModstorePlatformAdapter,
+        )
+
+        adapter = client.adapter if isinstance(client, ModstoreOpenAICompatibleClient) else None
+        connection = (
+            adapter.authenticated_billing_connection()
+            if isinstance(adapter, ModstorePlatformAdapter)
+            else None
+        )
         model_name = model or resolve_chat_model()
         t0 = time.perf_counter()
 
@@ -163,6 +177,8 @@ class OpenAISdkProvider:
                 result = dict(resp)
             record_ai_call(self.provider_id, "chat", "success", time.perf_counter() - t0)
             publish_reasoning(reasoning_from_message(result))
+            if connection is not None and adapter.authenticated_billing_connection() == connection:
+                return AuthenticatedPlatformCompletion(result)
             return result
         except RECOVERABLE_ERRORS:
             record_ai_call(self.provider_id, "chat", "error", time.perf_counter() - t0)

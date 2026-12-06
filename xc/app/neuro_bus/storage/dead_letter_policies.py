@@ -51,6 +51,7 @@ class ReplayLedger:
         self._ttl_seconds = ttl_seconds
         self._memory_log: dict[str, tuple[str, float]] = {}
         self._pending_entries: set[str] = set()
+        self._has_audit = False
         if conn is not None:
             self._init_sqlite_table(conn)
 
@@ -74,8 +75,8 @@ class ReplayLedger:
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'neuro_dlq_audit'"
             )
         ) as cursor:
-            has_audit = cursor.fetchone() is not None
-        if has_audit:
+            self._has_audit = cursor.fetchone() is not None
+        if self._has_audit:
             conn.execute(
                 """CREATE TRIGGER IF NOT EXISTS neuro_dlq_audit_replay_record
                    AFTER INSERT ON neuro_dlq_replay_log
@@ -83,6 +84,18 @@ class ReplayLedger:
                        INSERT INTO neuro_dlq_audit (entry_id, action, recorded_at, details)
                        VALUES (NEW.entry_id, 'replay_recorded', NEW.replayed_at, NEW.fingerprint);
                    END"""
+            ).close()
+
+            # Older writers may have recorded a replay before the audit trigger
+            # existed. Preserve surviving receipts before normal TTL cleanup.
+            conn.execute(
+                """INSERT INTO neuro_dlq_audit (entry_id, action, recorded_at, details)
+                   SELECT r.entry_id, 'replay_recorded', r.replayed_at, r.fingerprint
+                   FROM neuro_dlq_replay_log AS r
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM neuro_dlq_audit AS a WHERE a.entry_id = r.entry_id
+                         AND a.action = 'replay_recorded' AND a.details = r.fingerprint
+                   )"""
             ).close()
 
     def begin_delivery(self, entry_id: str, replay_count: int) -> bool:
@@ -124,6 +137,17 @@ class ReplayLedger:
         now_ts = self._runtime.now_seconds()
         if self._conn is not None:
             with self._lock:
+                if self._has_audit:
+                    # The queue retains this receipt with the event, even after
+                    # the short-lived fingerprint cache is pruned.
+                    with closing(
+                        self._conn.execute(
+                            """SELECT 1 FROM neuro_dlq_audit WHERE entry_id = ?
+                               AND action = 'replay_recorded' AND details = ? LIMIT 1""",
+                            (entry_id, fp),
+                        )
+                    ) as cursor:
+                        return cursor.fetchone() is not None
                 now_iso = self._runtime.clock().fromtimestamp(now_ts).isoformat()
                 with closing(
                     self._conn.execute(

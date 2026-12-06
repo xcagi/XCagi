@@ -27,6 +27,7 @@ from app.application.user_memory.protocols import MemoryAccess
 from app.domain.user_memory.records import UserMemory
 from app.infrastructure.user_memory.persistence import MemoryRepository
 from app.services import user_memory_service as module
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 MemoryFactory = Callable[[str], module.UserMemoryService]
 
@@ -414,25 +415,31 @@ def test_legacy_trace_noop_and_explicit_event_publisher_are_preserved(
 
 
 def test_actual_http_projection_changes_and_user_permissions(
-    memory_factory: MemoryFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    memory_factory: MemoryFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trusted_actor
 ) -> None:
     from app.application.dataset_rag_app_service import DatasetAccessContext
     from app.application.persy_memory_app_service import PersyMemoryApplicationService
     from app.fastapi_routes import knowledge_v1
 
-    monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", "1")
+    writer = trusted_actor(
+        user_id=21, tenant_id=2, role="memory-writer", permissions=["dataset.read", "dataset.write"]
+    )
+    reader = trusted_actor(
+        user_id=22, tenant_id=2, role="memory-reader", permissions=["dataset.read"]
+    )
+    other = trusted_actor(
+        user_id=23, tenant_id=2, role="memory-writer", permissions=["dataset.read", "dataset.write"]
+    )
     service = memory_factory("json")
     persy = PersyMemoryApplicationService(service)
     access = DatasetAccessContext(
-        actor_id="alice", tenant_id="2", permissions=frozenset({"dataset.read", "dataset.write"})
+        actor_id=str(writer.user_id),
+        tenant_id="2",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
     )
     captured = persy.capture_conversation_turn(access_context=access, user_message="我偏好下午沟通")
     memory_id = captured["candidates"][0]["memory_id"]
-    headers = {
-        "X-Dataset-Actor-ID": "alice",
-        "X-Dataset-Tenant-ID": "2",
-        "X-Dataset-Permissions": "dataset.read,dataset.write",
-    }
+    headers = writer.headers
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     monkeypatch.setattr(knowledge_v1, "_persy_memory_service", lambda: persy)
@@ -444,12 +451,10 @@ def test_actual_http_projection_changes_and_user_permissions(
         before_denial = path.read_bytes()
         forbidden = client.patch(
             url,
-            headers={**headers, "X-Dataset-Permissions": "dataset.read"},
+            headers=reader.headers,
             json={"key": "forbidden"},
         )
-        other_user = client.post(
-            url + "/confirm", headers={**headers, "X-Dataset-Actor-ID": "bob"}, json={}
-        )
+        other_user = client.post(url + "/confirm", headers=other.headers, json={})
         assert forbidden.status_code == 403
         assert forbidden.json()["required_permission"] == "dataset.write"
         assert other_user.status_code == 404

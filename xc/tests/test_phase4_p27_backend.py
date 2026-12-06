@@ -163,14 +163,11 @@ def test_im_mark_read(im_client) -> None:
 def test_resolve_ws_user_id_from_header(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.fastapi_routes import im_routes
 
-    monkeypatch.setattr(
-        "app.infrastructure.auth.dependencies._allow_x_user_id_header",
-        lambda: True,
-    )
+    monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
     ws = MagicMock()
     ws.query_params = {"user_id": "42"}
     ws.cookies = {}
-    assert im_routes._resolve_ws_user_id(ws) == 42
+    assert im_routes._resolve_ws_user_id(ws) is None
 
 
 @pytest.mark.asyncio

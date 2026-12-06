@@ -24,7 +24,7 @@
 
 短期授权：MODstore 每次派单签发授权（默认 1 小时，`MODSTORE_CREDENTIAL_GRANT_TTL_SECONDS` 可调，最长 24 小时），
 作用域取 `MODSTORE_CREDENTIAL_GRANT_SCOPES`（默认 `OPENAI_API_KEY,CODEX_API_KEY`）。派单提示词末尾只附
-`MODSTORE_CREDENTIAL_GRANT={grant_id, task_id, scopes, expires_at}`，不含值和签名。Mac 代理据此审计子进程环境；任务结束即在本机作废。
+`MODSTORE_CREDENTIAL_GRANT={grant_id, task_id, scopes, expires_at}`，不含值和签名。Mac 代理按派单中的父任务、子任务和尝试次数登记使用，执行结束后先持久化该次授权的释放回执，再上报终态。
 `MODSTORE_CREDENTIAL_TASK_GRANTS=0` 可关闭签发。
 
 ## 2. 第一版做不到、需要后续的部分
@@ -35,8 +35,14 @@
 - 可信候选发布器使用仓库既有的 [Gitleaks 8.18.4（MIT）](https://github.com/gitleaks/gitleaks/releases/tag/v8.18.4)，发布前扫描 `base..candidate` 的全部新增提交、合并解冲突内容及提交消息。规则和空忽略表来自可信发布环境，不接受候选配置、忽略文件或 `gitleaks:allow` 注释；扫描器缺失、版本错误或扫描失败一律拒绝发布。扫描只识别已知秘密形态，不能替代上述隔离，也不能保证识别任意编码后的凭据。
 - Para 云端不在本仓库，无法新增「凭授权换凭据」接口；授权目前只在 MODstore 与 Mac 代理两端校验和审计，签名供下一版兑换接口使用。
 - `MODSTORE_CREDENTIAL_GRANT_SIGNING_KEY` 未配置时，签名用进程内随机钥，只在本进程内可校验。
-- Mac 子进程「只给作用域内密钥」默认关闭（`XCMAX_CREDENTIAL_SCOPED_CHILD_ENV=1` 开启），需先在 Mac 上确认 Codex 只依赖作用域内变量或 `~/.codex` 登录态。
+- Mac 执行端按工具的模型环境白名单启动子进程。显式派单授权会进一步限定密钥范围，并核对原派单任务 ID 和有效期。代理在审计日志旁的 `.attempts` 目录登记领取记录，进程重启后重复派发同一次尝试仍会被拒绝。同父任务的其他子任务可以按自己的授权执行。显式撤销整个父任务时，代理在 `.revoked` 目录保留按父任务 ID 摘要命名的撤销标记。审计文件和两个目录需一并保留。
 - 日志脱敏覆盖：消息文本；异常堆栈原文不改写。
+
+### 客来来桌面绑定
+
+新版首次读取已有绑定时，会把配对授权码和出站令牌迁入当前系统用户的凭据库，配置文件仅保留引用。迁移需要当前操作系统用户可以写入和读回原生凭据库。凭据库锁定时，客户端提示当前绑定不可用。解锁后可重新操作，既有备份中可能仍含迁移前的值。
+
+发起调用时，客户端复核当前连接、账号和获准范围，并持久记录调用决定。断开入口先阻断后续本机调用，再删除托管凭据并回读确认。`cleanup_pending` 表示本机凭据删除尚待确认。服务端令牌的吊销状态需要从签发方核对。
 
 ## 3. 生产迁移步骤（待批准，按顺序）
 
@@ -61,7 +67,7 @@
 1. `install -d -m 0700 ~/.xcmax/credentials`，把 `DEVFLEET_DEVICE_TOKEN`、`OPENAI_API_KEY` 等写成 `0600` 文件。
 2. LaunchAgent 环境加 `XCMAX_CREDENTIAL_FILE_DIR=~/.xcmax/credentials`（绝对路径），删掉 plist 里的明文值。
 3. 用 `install_para_e2e_agent.sh` 重装代理（已包含 `credential_vault.mjs`），确认审计文件有 `para_device_ws` 命中。
-4. 观察一轮派单无误后，再设 `XCMAX_CREDENTIAL_SCOPED_CHILD_ENV=1`，确认 Codex 正常、审计里 `mode=scoped`。
+4. 核对一轮测试派单的 `child_env` 记录，确认 `task_id`、`grant_id`、`grant_status` 及 `mode=model_allowlist`。结束后核对该次释放回执，再次投递相同尝试应被拒绝。单独检查同父任务另一个有授权的子任务可以执行，以及显式撤销父任务后所有子任务都被拒绝。
 5. `~/.codex/config.toml` 不放密钥；Codex 登录态或 API Key 只走作用域内变量。17632 端口旧进程不在本次范围。
 
 ### 3.4 测试账号

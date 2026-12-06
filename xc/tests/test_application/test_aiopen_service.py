@@ -99,7 +99,7 @@ class TestVerifyApiKey:
         try:
             assert verify_api_key("rt_key_abc") is True
         finally:
-            saved.pop("rt_key_abc", None)
+            revoke_api_key("rt_key_abc")
 
     def test_runtime_key_mismatch(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -109,7 +109,7 @@ class TestVerifyApiKey:
         try:
             assert verify_api_key("nonexistent") is False
         finally:
-            saved.pop("rt_key_xyz", None)
+            revoke_api_key("rt_key_xyz")
 
 
 class TestGenerateApiKey:
@@ -122,19 +122,17 @@ class TestGenerateApiKey:
         assert "created_at" in result
         assert len(saved) == before + 1
         # cleanup
-        saved.pop(result["key"], None)
+        revoke_api_key(result["key"])
 
     def test_generates_key_with_custom_label(self):
-        saved = AIOPEN_STATE.setdefault("runtime_keys", {})
         result = generate_api_key("my-label")
         assert result["label"] == "my-label"
-        saved.pop(result["key"], None)
+        revoke_api_key(result["key"])
 
     def test_empty_label_uses_default(self):
-        saved = AIOPEN_STATE.setdefault("runtime_keys", {})
         result = generate_api_key("")
         assert result["label"] == "未命名"
-        saved.pop(result["key"], None)
+        revoke_api_key(result["key"])
 
 
 class TestRevokeApiKey:
@@ -185,10 +183,9 @@ class TestListApiKeys:
         try:
             result = list_api_keys()
             assert len(result) == 1
-            assert result[0]["key_preview"].startswith("aiopen_abcde")
-            assert result[0]["key_preview"].endswith("…")
+            assert result[0]["key_preview"].startswith("服务 · ")
         finally:
-            saved.pop("aiopen_abcdefghij123456", None)
+            revoke_api_key("aiopen_abcdefghij123456")
 
 
 # ── MCP 配置构建 ──────────────────────────────────────────────

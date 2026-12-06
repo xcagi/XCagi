@@ -32,11 +32,19 @@ class ModelReservationError(RuntimeError):
 
 
 def reserve_model_usage(
-    *, usage_key: str, run_id: str, user_id: str, provider_id: str, model: str, token_ceiling: int
+    *,
+    usage_key: str,
+    run_id: str,
+    user_id: str,
+    provider_id: str,
+    model: str,
+    token_ceiling: int,
+    usage_scope: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     reserved = ledger.estimate_llm_cost_units(total_tokens=token_ceiling)
 
     def validate_existing(entry: dict[str, Any]) -> None:
+        metadata = entry.get("metadata") or {}
         if (
             any(
                 entry.get(key) != value
@@ -50,7 +58,8 @@ def reserve_model_usage(
                     "source": "xiaox.model_gateway",
                 }.items()
             )
-            or (entry.get("metadata") or {}).get("reservation_units") != reserved
+            or metadata.get("reservation_units") != reserved
+            or ("usage_scope" in metadata and metadata["usage_scope"] != usage_scope)
         ):
             raise ModelReservationError("Existing model reservation cannot be rebound")
 
@@ -63,7 +72,11 @@ def reserve_model_usage(
         model=model,
         cost_units=reserved,
         source="xiaox.model_gateway",
-        metadata={"reservation_units": reserved, "usage_status": "reserved"},
+        metadata={
+            "reservation_units": reserved,
+            "usage_status": "reserved",
+            **({"usage_scope": usage_scope} if usage_scope is not None else {}),
+        },
         validate_existing=validate_existing,
     )
     validate_existing(entry)
@@ -158,6 +171,7 @@ def record_platform_model_usage(
     route: Any,
     usage: dict[str, int],
     receipt: Any,
+    usage_scope: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Audit an authenticated platform settlement without debiting either wallet."""
     if (
@@ -244,13 +258,21 @@ def record_platform_model_usage(
         "billing_status": "metered" if cost else "unmetered",
         "billing_source": "platform_xcagi",
         "source": "xiaox.model_gateway",
-        "metadata": {"platform_receipt": receipt, "usage_status": "settled"},
+        "metadata": {
+            "platform_receipt": receipt,
+            "usage_status": "settled",
+            **({"usage_scope": usage_scope} if usage_scope is not None else {}),
+        },
         "wallet_backend": "audit",
         "created_at": ledger._utc_iso(),
     }
 
     def validate_existing(recorded: dict[str, Any]) -> None:
-        if any(
+        metadata = dict(entry["metadata"])
+        if "usage_scope" not in recorded.get("metadata", {}):
+            # Legacy receipts keep the original attribution on replay.
+            metadata.pop("usage_scope", None)
+        if recorded.get("metadata") != metadata or any(
             recorded.get(k) != entry[k]
             for k in (
                 "run_id",
@@ -264,7 +286,6 @@ def record_platform_model_usage(
                 "completion_tokens",
                 "total_tokens",
                 "cost_units",
-                "metadata",
                 "wallet_backend",
                 "billing_source",
                 "billing_status",

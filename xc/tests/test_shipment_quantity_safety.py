@@ -134,11 +134,11 @@ def test_second_invalid_line_blocks_generator_store_repository_and_hooks():
 
 
 def test_direct_store_and_legacy_generator_reject_before_write_or_number():
-    from app.infrastructure.persistence.shipment_record_store_impl import (
-        SQLAlchemyShipmentRecordStore,
-    )
     from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
+    )
+    from app.infrastructure.persistence.shipment_record_store_impl import (
+        SQLAlchemyShipmentRecordStore,
     )
 
     products = [{"name": "first", "quantity_kg": 2}, {"name": "bad", "quantity_tins": 3}]
@@ -249,7 +249,6 @@ def test_sqlite_old_fact_read_and_status_write_never_recalculate(tmp_path, monke
 
 
 def test_event_and_customer_write_are_not_emitted_for_invalid_second_line():
-    from app.application.shipment_business_record import remember_business_shipment
     from app.domain.shared_services.tools_workflow_shipments_docs import (
         _registered_router_business_event,
     )
@@ -260,14 +259,11 @@ def test_event_and_customer_write_are_not_emitted_for_invalid_second_line():
     }
     with (
         patch("app.neuro_bus.application_neuro_bridge.publish_neuro_event") as publish,
-        patch("app.application.shipment_business_record._customer_pg_insert") as customer,
-        patch(
-            "app.application.shipment_business_record.get_shipment_application_service_core"
-        ) as service,
+        patch("app.infrastructure.persistence.compat_db.writes._customer_pg_insert") as customer,
+        patch("app.bootstrap.get_shipment_application_service_core") as service,
     ):
         result = _registered_router_business_event("shipment_create", payload, {}, "", "")
-        direct = remember_business_shipment(payload)
-    assert result["error_code"] == direct["error_code"] == "SHIPMENT_SPEC_REQUIRED"
+    assert result["error_code"] == "SHIPMENT_SPEC_REQUIRED"
     publish.assert_not_called()
     customer.assert_not_called()
     service.assert_not_called()
@@ -294,10 +290,10 @@ def test_real_kg_document_and_record_keep_null_spec(tmp_path, monkeypatch):
 
     from app.db.db_base import Base
     from app.db.models import ShipmentRecord
-    from app.infrastructure.persistence import shipment_record_store_impl as module
     from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
+    from app.infrastructure.persistence import shipment_record_store_impl as module
     from tests.test_legacy.test_legacy_shipment_template_merge import (
         _build_merged_customer_template,
     )

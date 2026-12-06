@@ -6,11 +6,29 @@ import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from app.application import kellai_binding_app_service as kellai_binding_app
+from app.domain.shared_services.kellai_credentials import KellaiCredentialError
 
-router = APIRouter(prefix="/api/kellai/binding", tags=["kellai-binding"])
+
+class KellaiBindingRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def guarded(request):
+            try:
+                return await handler(request)
+            except KellaiCredentialError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
+
+        return guarded
+
+
+router = APIRouter(
+    prefix="/api/kellai/binding", tags=["kellai-binding"], route_class=KellaiBindingRoute
+)
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -242,8 +260,10 @@ def disconnect_binding(request: Request):
         kellai_binding_app.purge_all(actor=_client_actor(request))
     except kellai_binding_app.KellaiCopilotError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    kellai_binding_app.disconnect()
-    return {"success": True}
+    result = kellai_binding_app.disconnect()
+    if result["system_credential"] != "deleted" or not result["audit_persisted"]:
+        raise HTTPException(status_code=503, detail=result)
+    return {"success": True, "data": result}
 
 
 @router.get("/data-status")

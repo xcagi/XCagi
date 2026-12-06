@@ -41,7 +41,11 @@ def owner_permission_for_user(user: User) -> bool:
     with get_host_db() as db:
         return (
             db.query(Tenant.id)
-            .filter(Tenant.id == int(user.tenant_id), Tenant.owner_user_id == owner_id)
+            .filter(
+                Tenant.id == int(user.tenant_id),
+                Tenant.owner_user_id == owner_id,
+                Tenant.is_active.is_(True),
+            )
             .first()
             is not None
         )

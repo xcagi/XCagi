@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -61,7 +61,7 @@ test('JSONL evidence rejects a malformed newline-terminated record', t => {
 /** The device transport and model are local test doubles; the actual agent, CLI subprocess,
  * workspace clone, git publication, claim file and report outbox all run unmodified. */
 async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = false, managed = false,
-  loseCancellationAck = false, control = false, cancelBeforeStart = false, env = {} }) {
+  loseCancellationAck = false, control = false, cancelBeforeStart = false, scoped = false, env = {} }) {
   const root = mkdtempSync(join(tmpdir(), 'para-codex-contract-'));
   const source = join(root, 'source'), remote = join(root, 'remote.git'), workspaceRoot = join(root, 'workspaces');
   const callsFile = join(root, 'calls.jsonl'), transport = join(root, 'transport.jsonl'), taskFile = join(root, 'task.json');
@@ -80,6 +80,10 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
     tool: 'codex', work_branch: 'devfleet/codex/' + id, base_branch: 'main', repo_url: remote,
     title: (managed ? `[xcmax:${'a'.repeat(32)}:${'b'.repeat(32)}] ` : '') + 'Native protocol fixture',
     description: reportOnly ? 'MODSTORE_REPORT_ONLY=1\nReview the code.' : 'Apply the bounded fixture edit.' };
+  const auditFile = join(home, '.xcmax', 'credential-audit.jsonl');
+  if (scoped) task.description += '\nMODSTORE_CREDENTIAL_GRANT=' + JSON.stringify({
+    task_id: id, grant_id: 'fixture-grant', scopes: ['OPENAI_API_KEY'], expires_at: Date.now() / 1000 + 120,
+  });
   writeFileSync(taskFile, JSON.stringify(task));
   writeFileSync(join(modules, 'ws', 'index.js'), `
     const fs=require('node:fs'), {EventEmitter}=require('node:events');
@@ -124,6 +128,11 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
       if(mode==='probe-selection' && model==='primary') { emit({type:'turn.failed',error:{message:'unsupported_model'}}); process.exit(1); }
       emit({type:'item.completed',item:{id:'answer',type:'agent_message',text:'OK'}}); done(); process.exit(0);
     }
+    if(mode==='release-storage-failure') {
+      const audit=${JSON.stringify(auditFile)};
+      fs.renameSync(audit, audit+'.preserved');
+      fs.mkdirSync(audit);
+    }
     if(sandbox!=='read-only') fs.writeFileSync('target.txt','changed by '+model+'\\n');
     emit({type:'item.started',item:{id:'command-1',type:'command_execution',status:'in_progress',command:'node local-check.cjs'}});
     if(mode==='shutdown' || (mode==='remote-cancel' && process.cwd().includes(${JSON.stringify(id)}))) {
@@ -165,7 +174,13 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
       response.end(JSON.stringify({ accepted: true, control: command })); return;
     }
     assert.equal(request.headers.authorization, 'Bearer fixture-device-token');
-    reports.push(JSON.parse(body));
+    const report = JSON.parse(body);
+    if (scoped && ['completed', 'failed', 'cancelled'].includes(report.status)) {
+      report.release_visible_at_receipt = rows(auditFile).some(row =>
+        row.event === 'grant_release' && String(row.task_id) === String(report.task_id)
+        && String(row.subtask_id) === String(report.subtask_id));
+    }
+    reports.push(report);
     if (loseCancellationAck && reports.at(-1).status === 'cancelled') {
       loseCancellationAck = false; request.socket.destroy(); return;
     }
@@ -176,6 +191,7 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
   const childEnv = { PATH: process.env.PATH, HOME: home, SystemRoot: process.env.SystemRoot,
     NODE_PATH: modules, FIXTURE_TASK_FILE: taskFile, FIXTURE_TRANSPORT: transport, FIXTURE_CONTROL_FILE: controlFile,
     FIXTURE_CONTROL_OBSERVED: join(root, 'control-observed'),
+    ...(scoped ? { OPENAI_API_KEY: 'fixture-model-access' } : {}),
     DEVFLEET_DEVICE_TOKEN: 'fixture-device-token', DEVFLEET_API_URL: `http://127.0.0.1:${server.address().port}`,
     DEVFLEET_WORKSPACE_ROOT: workspaceRoot, DEVFLEET_BARE_REPO: join(root, 'fallback.git'),
     DEVFLEET_CODEX_AGENT: codex, DEVFLEET_TRAE_AGENT: alternative,
@@ -217,7 +233,8 @@ async function worker(t, { mode, entry = 'para_e2e_agent.mjs', reportOnly = fals
     next.work_branch = 'devfleet/codex/' + next.task_id;
     writeFileSync(taskFile, JSON.stringify(next)); return next;
   };
-  return { root, task, base, remote, workspace, reports, receipt, terminal, stop, start, submitNext,
+  return { root, task, base, remote, workspace, reports, receipt, terminal, stop, start, submitNext, auditFile,
+    dispatch: task => writeFileSync(taskFile, JSON.stringify(task)),
     controlReports, controlCommands,
     requestControlStop: (loseAck = false) => { cancelRequested = true; loseCancelAck = loseAck; },
     calls: () => rows(callsFile), messages: () => rows(transport), diagnostics: () => output,
@@ -457,4 +474,50 @@ test('a non-Codex override cannot claim not_started or a native cancellation rec
   assert.equal(current.calls().length, 0);
   assert.equal(current.controlReports.some(row => row.cancellation), false);
   assert.equal(git(current.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/devfleet'), '');
+});
+
+for (const [mode, outcome] of [['success', 'completed'], ['nonzero', 'failed']]) {
+  test('scoped attempt releases before publishing ' + outcome, native, async t => {
+    const current = await worker(t, { mode, scoped: true, reportOnly: true });
+    const terminal = await current.terminal();
+    assert.equal(terminal.status, outcome);
+    assert.equal(terminal.release_visible_at_receipt, true);
+    await current.stop();
+    current.start();
+    await waitFor(() => current.reports.some(row =>
+      (row.content || '').includes('credential_attempt_requires_reconciliation')), current.diagnostics);
+    assert.equal(current.calls().filter(row => !row.probe).length, 1);
+  });
+}
+
+test('separate subtasks of a shared parent retain independent credential releases', native, async t => {
+  const current = await worker(t, { mode: 'success', scoped: true, reportOnly: true });
+  assert.equal((await current.terminal()).release_visible_at_receipt, true);
+  const sibling = { ...current.task, subtask_id: 'subtask-2' };
+  current.dispatch(sibling);
+  const done = await waitFor(() => current.reports.find(row => row.subtask_id === sibling.subtask_id
+    && row.status === 'completed'), current.diagnostics);
+  assert.equal(done.release_visible_at_receipt, true);
+  const releases = rows(current.auditFile).filter(row => row.event === 'grant_release');
+  assert.deepEqual(releases.map(row => [row.task_id, row.subtask_id, row.grant_id]), [
+    [current.task.task_id, current.task.subtask_id, 'fixture-grant'],
+    [current.task.task_id, sibling.subtask_id, 'fixture-grant'],
+  ]);
+  assert.equal(current.calls().filter(row => !row.probe).length, 2);
+});
+
+test('credential receipt failure preserves the original work without reporting a terminal or replaying it', native, async t => {
+  const current = await worker(t, { mode: 'release-storage-failure', scoped: true, reportOnly: true });
+  await waitFor(() => current.reports.some(row =>
+    (row.content || '').includes('credential_release_unconfirmed')), current.diagnostics);
+  assert.ok(!current.reports.some(row => ['failed', 'completed', 'cancelled'].includes(row.status)));
+  assert.ok(!current.messages().some(row => ['failed', 'completed', 'cancelled'].includes(row.status)));
+  await current.stop();
+  rmSync(current.auditFile, { recursive: true });
+  renameSync(current.auditFile + '.preserved', current.auditFile);
+  current.start();
+  await waitFor(() => current.reports.some(row =>
+    (row.content || '').includes('credential_attempt_requires_reconciliation')), current.diagnostics);
+  assert.equal(current.calls().filter(row => !row.probe).length, 1);
+  assert.equal(rows(current.auditFile).some(row => row.event === 'grant_release'), false);
 });

@@ -8,6 +8,7 @@ import logging
 import os
 from typing import Any
 
+from app.domain.aiopen.principal import ScreenPrincipal
 from app.domain.neuro.neuro_uow import NeuroUnitOfWork
 from app.neuro_bus import bus as neuro_bus
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
@@ -20,7 +21,7 @@ from app.neuro_bus.events.inventory_events import (
     InventoryTransferEvent,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.scalars import coerce_float as _coerce_float
+from app.utils.scalars import coerce_float as _coerce_float  # noqa: F401 -- legacy import surface
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "InventoryServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -44,6 +46,7 @@ def _publish_event(
         bus_factory=neuro_bus.get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -54,6 +57,23 @@ def _resolve_purchase_service_cls():
     from app.domain.shared_services.purchase_service import PurchaseService as _PurchaseService
 
     return _PurchaseService
+
+
+def _purchase_issuing_principal() -> ScreenPrincipal | None:
+    from app.domain.context.current_request import get_current_request
+    from app.infrastructure.aiopen.principal_context import current_screen_principal
+    from app.infrastructure.auth.dependencies import resolve_session_user
+
+    principal = current_screen_principal()
+    if principal is not None:
+        return principal
+    request = get_current_request()
+    if request is None:
+        return None
+    try:
+        return ScreenPrincipal.from_user(resolve_session_user(request))
+    except RECOVERABLE_ERRORS:
+        return None
 
 
 async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
@@ -74,7 +94,12 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
     try:
         service_cls = _resolve_purchase_service_cls()
         svc = service_cls()
-        result = svc.create_purchase_inbound(inbound_data)
+        result = svc.create_purchase_inbound(
+            inbound_data,
+            parent_event=event,
+            event_bus=bus,
+            issuing_principal=_purchase_issuing_principal(),
+        )
     except RECOVERABLE_ERRORS as exc:
         logger.exception("[InventoryServiceDomain] create_purchase_inbound 失败: %s", exc)
         _publish_event(
@@ -85,6 +110,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
                 "error": str(exc),
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -94,6 +120,8 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
             "stage": "create_purchase_inbound",
         }
 
+    if result.get("reconciliation_required") is True:
+        return result
     if not result.get("success"):
         message = result.get("message") or "create_purchase_inbound failed"
         _publish_event(
@@ -104,6 +132,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
                 "error": message,
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -116,43 +145,14 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
     data = result.get("data") or {}
     inbound_id = data.get("id")
     inbound_no = data.get("inbound_no")
-    total_amount = data.get("total_amount")
-    if total_amount is None:
-        total_amount = inbound_data.get("total_amount")
-
-    _publish_event(
-        "finance.approval_requested",
-        {
-            "business_type": "purchase_inbound",
-            "business_id": inbound_id,
-            "amount": _coerce_float(total_amount),
-            "applicant_id": payload.get("applicant_id"),
-            "inbound_no": inbound_no,
-            "supplier_id": payload.get("supplier_id"),
-            "invoice_no": payload.get("invoice_no"),
-            "ocr_request_id": payload.get("ocr_request_id"),
-        },
-        bus=bus,
-        priority=EventPriority.HIGH,
-    )
-    _publish_event(
-        "inventory.inbound_created",
-        {
-            "inbound_id": inbound_id,
-            "inbound_no": inbound_no,
-            "supplier_id": payload.get("supplier_id"),
-            "warehouse_id": payload.get("warehouse_id"),
-            "total_amount": _coerce_float(total_amount),
-            "items": payload.get("items", []),
-        },
-        bus=bus,
-    )
-
     return {
         "success": True,
         "inbound_id": inbound_id,
         "inbound_no": inbound_no,
         "business_id": inbound_id,
+        "approval_delivery": result.get("approval_delivery"),
+        **({"reconciliation_required": True} if isinstance(result.get("approval_delivery"), dict)
+           and result["approval_delivery"].get("status") != "queued" else {}),
     }
 
 

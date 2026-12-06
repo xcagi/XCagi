@@ -31,6 +31,12 @@ def connection_identity_sha256(connection: dict[str, Any] | None = None) -> str:
     ).hexdigest()
 
 
+class ScopedConnection(dict):
+    def __init__(self, metadata, context, scope):
+        super().__init__(metadata, authorized_scope=scope)
+        self.context = context
+
+
 def scoped_connection(*, context: dict[str, Any], scope: str) -> dict[str, Any]:
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
@@ -50,7 +56,7 @@ def scoped_connection(*, context: dict[str, Any], scope: str) -> dict[str, Any]:
         raise KellaiAuthorizationError("请由当前账号重新申请客来来模块授权")
     if scope not in connection.get("authorized_scopes", []):
         raise KellaiAuthorizationError(f"尚未授权 {scope}，请在连接与账号中申请")
-    return connection
+    return ScopedConnection(connection, context, scope)
 
 
 def binding_status() -> dict[str, Any]:
@@ -81,8 +87,8 @@ def connection_credentials() -> dict[str, Any] | None:
     return kellai_binding_store.connection_credentials()
 
 
-def disconnect() -> None:
-    kellai_binding_store.disconnect()
+def disconnect() -> dict[str, Any]:
+    return kellai_binding_store.disconnect()
 
 
 def purge_all(*, actor: int | str | None = None) -> None:

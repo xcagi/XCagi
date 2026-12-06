@@ -50,7 +50,6 @@ def test_registry_schema_and_cached_discovery_follow_database_identity(
 def test_agent_tool_lifecycle_acceptance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setenv("XCAGI_AGENT_TOOL_HEADER_AUTH", "1")
     db_path = tmp_path / "agent-tools.sqlite3"
     service.reset_for_tests(str(db_path))
     holder = {"tenant": 1}
@@ -65,8 +64,16 @@ def test_agent_tool_lifecycle_acceptance(
     app.include_router(router)
     caplog.set_level(logging.INFO)
     suite = Suite(TestClient(app), holder)
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda request: suite.sessions.get(request.headers.get("X-Session-ID")),
+    )
     try:
         _run_all(suite, caplog, db_path)
+        sid = next(sid for sid, user in suite.sessions.items() if user.tenant_id == 1)
+        holder["tenant"] = 2
+        mismatch = suite.client.get("/api/agent-tools", headers={"X-Session-ID": sid})
+        assert mismatch.status_code == 403 and mismatch.json()["error"]["code"] == "tenant_forbidden"
     finally:
         service.reset_for_tests(None)
     failed = [item["id"] for item in suite.results if item["status"] == "fail"]

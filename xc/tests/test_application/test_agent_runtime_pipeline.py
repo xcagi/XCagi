@@ -704,3 +704,19 @@ class TestEmployeeModLlmMetering:
             result = self._run_complete(self._raw_response())
         assert result["success"] is True
         assert _read_ledger(tmp_path) == []
+
+
+def test_tenant_employee_without_bound_model_cannot_use_host_wallet(monkeypatch):
+    import asyncio
+
+    from app.domain.context.current_request import owned_tenant_scope
+    from app.mod_sdk import mod_employee_llm
+
+    def unexpected_route(*args, **kwargs):
+        raise AssertionError("tenant call reached an unscoped model route")
+
+    monkeypatch.setattr(mod_employee_llm, "_resolve_provider_override", unexpected_route)
+    with owned_tenant_scope(42):
+        result = asyncio.run(mod_employee_llm.mod_employee_complete([{"role": "user", "content": "x"}]))
+    assert result["error_code"] == "employee_model_scope_unavailable"
+    assert result["outcome"] == "not_started"

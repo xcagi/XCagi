@@ -45,6 +45,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "ReportServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -60,6 +61,7 @@ def _publish_event(
         bus_factory=get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -119,6 +121,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent, *, bus=None) -> di
                 "stage": "import",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -142,6 +145,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent, *, bus=None) -> di
                 "stage": "generate",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -164,6 +168,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent, *, bus=None) -> di
                 "stage": "business",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -184,6 +189,7 @@ async def handle_monthly_summary_requested(event: NeuroEvent, *, bus=None) -> di
             "generated_at": result.get("generated_at"),
         },
         bus=bus,
+        parent=event,
     )
 
     logger.info(

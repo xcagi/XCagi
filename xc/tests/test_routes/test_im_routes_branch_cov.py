@@ -333,11 +333,8 @@ class TestResolveWsUserIdAdditional:
         mock_user.id = 9
         mock_session_svc.validate_session.return_value = mock_user
         with (
-            patch(
-                "app.infrastructure.auth.dependencies._allow_x_user_id_header",
-                return_value=False,
-            ),
-            patch("app.fastapi_routes.im_routes.Config", SESSION_COOKIE_NAME="session_id"),
+            patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}),
+            patch.dict("os.environ", {"SESSION_COOKIE_NAME": "session_id"}),
             patch(
                 "app.application.facades.session_facade.get_session_service",
                 return_value=mock_session_svc,
@@ -355,11 +352,8 @@ class TestResolveWsUserIdAdditional:
         mock_user.id = 11
         mock_session_svc.validate_session.return_value = mock_user
         with (
-            patch(
-                "app.infrastructure.auth.dependencies._allow_x_user_id_header",
-                return_value=False,
-            ),
-            patch("app.fastapi_routes.im_routes.Config", SESSION_COOKIE_NAME="custom_session"),
+            patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}),
+            patch.dict("os.environ", {"SESSION_COOKIE_NAME": "custom_session"}),
             patch(
                 "app.application.facades.session_facade.get_session_service",
                 return_value=mock_session_svc,
@@ -377,11 +371,8 @@ class TestResolveWsUserIdAdditional:
         mock_user.id = 15
         mock_session_svc.validate_session.return_value = mock_user
         with (
-            patch(
-                "app.infrastructure.auth.dependencies._allow_x_user_id_header",
-                return_value=False,
-            ),
-            patch("app.fastapi_routes.im_routes.Config", SESSION_COOKIE_NAME="session_id"),
+            patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}),
+            patch.dict("os.environ", {"SESSION_COOKIE_NAME": "session_id"}),
             patch(
                 "app.application.facades.session_facade.get_session_service",
                 return_value=mock_session_svc,
@@ -396,13 +387,10 @@ class TestResolveWsUserIdAdditional:
         ws = MagicMock()
         ws.query_params = {"user_id": "0"}
         ws.cookies = {}
-        with patch(
-            "app.infrastructure.auth.dependencies._allow_x_user_id_header",
-            return_value=True,
-        ):
+        with patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "1"}):
             result = _resolve_ws_user_id(ws)
         # "0" is truthy string and isdigit, returns int("0")=0
-        assert result == 0
+        assert result is None
 
 
 # ---------------------------------------------------------------------------

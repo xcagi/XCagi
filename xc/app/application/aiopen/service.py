@@ -89,19 +89,14 @@ def _repo_stdio_bridge_path() -> str:
 
 
 def _aiopen_storage_path(name: str) -> Path | None:
-    """AaaS 控制面数据目录（Key 与调用计量）；不可写时回退纯内存。"""
+    """AaaS 控制面数据目录；凭据存储错误必须交回调用方。"""
     import sys
 
     if "pytest" in sys.modules:
         return None
-    try:
-        from app.utils.path_io.path_utils import get_app_data_dir
+    from app.utils.path_io.path_utils import get_app_data_dir
 
-        base = Path(get_app_data_dir()) / "aiopen"
-        base.mkdir(parents=True, exist_ok=True)
-        return base / name
-    except (OSError, ImportError):
-        return None
+    return Path(get_app_data_dir()) / "aiopen" / name
 
 
 def _upstream_open(

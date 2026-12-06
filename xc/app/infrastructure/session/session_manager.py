@@ -132,8 +132,17 @@ class SessionManager:
             if not user_session:
                 return None
 
+            original_deadline = user_session.expires_at
             if session_has_expired(db, user_session):
-                db.delete(user_session)
+                # Concurrent HTTP and WebSocket checks can see the same expired
+                # row. Delete only the observed grant; a prior cleanup is benign.
+                db.expunge(user_session)
+                db.query(UserSession).filter_by(
+                    id=user_session.id,
+                    session_id=session_id,
+                    expires_at=original_deadline,
+                    verified_trial_expires_at=user_session.verified_trial_expires_at,
+                ).delete(synchronize_session=False)
                 db.commit()
                 return None
 

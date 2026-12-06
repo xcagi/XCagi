@@ -253,6 +253,10 @@ def market_gateway(gateway, monkeypatch):
 def test_account_gateway_uses_platform_settlement_once_and_preserves_task_budget(
     market_gateway, stream
 ):
+    from app.infrastructure.billing.tenant_budget import configure_budget, read_budget
+
+    configure_budget("1", "owner", 32, 0)
+
     client, store, calls, _, _, _ = market_gateway
     received = post(client, model="enterprise/local-agent", stream=stream)
     assert received.status_code == 200 and "error" not in received.text
@@ -262,7 +266,13 @@ def test_account_gateway_uses_platform_settlement_once_and_preserves_task_budget
     assert store.run.metadata["reserved_cost_units"] == 0
     entries = ledger.list_model_usage_entries(run_id=store.run.run_id)
     assert len(entries) == 1 and entries[0]["wallet_backend"] == "audit"
+    assert entries[0]["metadata"]["usage_scope"] == {
+        "tenant_id": "1", "employee_id": "", "task_id": store.run.run_id
+    }
     assert store.run.llm_calls[0].total_tokens == 2000
+
+    assert read_budget("1")["settled_units"] == 2
+    assert read_budget("1")["reserved_units"] == 0
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -762,3 +772,21 @@ def test_effective_route_change_during_backoff_cannot_move_another_requests_cont
     use_model_transport(app, reject)
     assert post(client).status_code == 409
     assert len(calls) == 1
+
+
+def test_enterprise_limit_is_reserved_before_market_io_and_preserves_wallet(market_gateway):
+    from app.infrastructure.billing.tenant_budget import configure_budget, read_budget
+
+    client, _, calls, _, app, control = market_gateway
+    ceiling = ledger.estimate_llm_cost_units(
+        total_tokens=app.state.xiaox_model_route.context_window
+    )
+    configure_budget("1", "owner", ceiling - 1, 0)
+    assert post(client, model="enterprise/local-agent").status_code == 429
+    assert not calls
+    assert ledger.get_model_wallet("71")["balance_units"] == 100
+    configure_budget("1", "owner", ceiling, 1)
+    control["receipt"] = False
+    assert post(client, model="enterprise/local-agent").status_code == 409
+    assert len(calls) == 1 and read_budget("1")["reserved_units"] == ceiling
+    assert ledger.get_model_wallet("71")["balance_units"] == 100

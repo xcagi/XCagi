@@ -7,7 +7,6 @@ import pytest
 
 from app.application.approval_workspace_app_service import (
     _FINAL_STATUSES,
-    _allow_x_user_id_header,
     _generate_request_no,
     _next_node,
     _node_query_for_user,
@@ -211,20 +210,6 @@ def test_configured_restore_approval_restores_wal_and_retains_audit(
         engine.dispose()
 
 
-class TestAllowXUserIdHeader:
-    def test_enabled(self, monkeypatch):
-        monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
-        assert _allow_x_user_id_header() is True
-
-    def test_true(self, monkeypatch):
-        monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "true")
-        assert _allow_x_user_id_header() is True
-
-    def test_disabled(self, monkeypatch):
-        monkeypatch.delenv("FHD_ALLOW_X_USER_ID_HEADER", raising=False)
-        assert _allow_x_user_id_header() is False
-
-
 class TestGenerateRequestNo:
     def test_format(self):
         no = _generate_request_no()
@@ -362,13 +347,7 @@ class TestResolveActor:
         mock_request = Mock()
         with patch("app.infrastructure.auth.dependencies.resolve_session_user", return_value=None):
             result = _resolve_actor(mock_request, x_user_id="99")
-        assert result == 99
-
-    def test_fallback(self):
-        mock_request = Mock()
-        with patch("app.infrastructure.auth.dependencies.resolve_session_user", return_value=None):
-            result = _resolve_actor(mock_request, fallback=7)
-        assert result == 7
+        assert result is None
 
     def test_no_resolution(self):
         mock_request = Mock()
