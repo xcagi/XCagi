@@ -343,3 +343,165 @@ def test_registered_review_reads_committed_movement_and_current_cross_warehouse_
     with tenant_scope(tenant), actor.factory.begin() as db:
         db.get(InventoryTransaction, transaction_id).product_id = 22
     assert review(low) == {"success": False, "error_code": "inventory_source_unavailable"}
+
+
+def test_appointed_employee_receives_one_waiting_task_and_revocation_blocks_read(
+    trusted_actor, observer, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.application import tenant_workspace_prefs as prefs
+    from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+    from app.application.enterprise_cognition.projection import consume_entity_event
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+    from app.db.models import User
+    from app.db.models.ai_employee import AiEmployeeProfile
+    from app.fastapi_routes.inventory import router
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    owner = trusted_actor(
+        user_id=17,
+        tenant_id=7,
+        permissions=["tool.inventory.query_transactions", "tool.inventory.replenishment_suggest"],
+    )
+    outsider = trusted_actor(user_id=19, tenant_id=7)
+    with owner.factory.begin() as db:
+        db.add(Tenant(id=7, code="inv-duty", owner_user_id=17, plan_id="saas-permanent-standard"))
+        db.add(
+            User(
+                id=185,
+                username="ai-employee:stock-reviewer",
+                password="!",
+                role="ai_employee",
+                is_active=True,
+            )
+        )
+        db.add(AiEmployeeProfile(employee_id="stock-reviewer", user_id=185, owner_user_id=17))
+    with tenant_scope(7), owner.factory.begin() as db:
+        db.add(Product(id=21, name="review", min_stock=7, max_stock=20, is_active=1))
+        db.add(Warehouse(id=21, name="warehouse", code="W"))
+    repository = SQLAlchemyAgentRunRepository(session_factory=owner.factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    prefs.patch_workspace_prefs("tenant:7", {prefs.ENTERPRISE_LEVEL_KEY: 4})
+    # Only the independent deployment certification result is substituted.
+    # Admission, subscriptions, source rows, identities, review and budget use real SQL.
+    certified = [None]
+    monkeypatch.setattr(prefs, "_host_verified_autonomy_level", lambda _: certified[0])
+    api = FastAPI()
+    api.include_router(router)
+    client = TestClient(api)
+    path = "/api/inventory/replenishment-review-duty"
+    grant = {"employee_id": "stock-reviewer", "review_limit": 1}
+    assert client.put(path, json=grant, headers=outsider.headers).status_code == 403
+    assert (
+        client.put(path, json={**grant, "employee_id": "other"}, headers=owner.headers).status_code
+        == 403
+    )
+
+    def deliver():
+        name, payload, domain = observer[-1]
+        assert consume_entity_event(NeuroEvent(name, payload).with_domain(domain))
+
+    with tenant_scope(7):
+        assert InventoryService().inventory_in(21, 21, 10)["success"]
+        deliver()
+    granted = client.put(path, json=grant, headers=owner.headers)
+    assert granted.status_code == 200, granted.text
+    duty = granted.json()["duty"]
+    assert duty["model_token_budget"] == duty["purchase_budget"] == 0
+    with tenant_scope(7):
+        assert InventoryService().inventory_out(21, 21, 5)["success"]
+        last = observer[-1]
+        deliver()
+        with owner.factory() as db:
+            assert db.query(AgentTaskRecord).count() == 0
+        certified[0] = 4
+        # Replay the durable source through the same runtime subscriber after the missing cert is restored.
+        name, payload, domain = last
+        from app.application.employee_runtime.inventory_review import replay_inventory_reviews
+
+        replay_inventory_reviews()
+        replay_inventory_reviews()
+        consume_entity_event(NeuroEvent(name, payload).with_domain(domain))
+    with owner.factory() as db:
+        assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
+        identifier = db.query(AgentRunRecord.run_id).scalar()
+        assert db.query(PurchaseOrder).count() == 0
+    run = repository.get(identifier)
+    assert (
+        run.status == "waiting_user"
+        and run.steps[0].status == "waiting_user"
+        and not run.tool_calls
+    )
+    context = run.metadata["runtime_context"]
+    assert context["employee_id"] == "stock-reviewer"
+    assert context["_inventory_review_duty"]["life_id"] == duty["life_id"]
+    with tenant_scope(7):
+        before_revoke = execute_registered_workflow_tool(
+            "inventory",
+            "replenishment_suggest",
+            {"source_event_log_id": payload["event_log_id"], "_runtime_context": context},
+        )
+        assert before_revoke["success"] and before_revoke["data"][0]["suggest_quantity"] == 15
+    assert (
+        client.put(path, json=grant, headers=owner.headers).json()["duty"]["generation"]
+        == duty["generation"]
+    )
+    assert client.get(path, headers=owner.headers).json()["duty"]["reviews_admitted"] == 1
+    assert (
+        client.put(
+            path,
+            headers=owner.headers,
+            json={**grant, "review_limit": 0, "previous_generation": duty["generation"]},
+        ).status_code
+        == 200
+    )
+    with tenant_scope(7):
+        after = execute_registered_workflow_tool(
+            "inventory",
+            "replenishment_suggest",
+            {"source_event_log_id": payload["event_log_id"], "_runtime_context": context},
+        )
+        assert not after["success"], after
+
+    # A fresh appointment also runs directly from the ordinary stock-out writer
+    # through the host bus's registered consumer, without an explicit user query.
+    import asyncio
+    from app.application.enterprise_cognition.projection import register_enterprise_subscriptions
+    from app.mod_sdk.neuro_bus_runtime import publish_host_neuro_event
+    from app.neuro_bus.bus import NeuroBus
+
+    revoked = client.get(path, headers=owner.headers).json()["duty"]
+    fresh = client.put(
+        path, headers=owner.headers, json={**grant, "previous_generation": revoked["generation"]}
+    )
+    assert fresh.status_code == 200, fresh.text
+
+    async def run_live():
+        bus = NeuroBus()
+        monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
+        monkeypatch.setattr(
+            "app.neuro_bus.application_neuro_bridge.publish_neuro_event", publish_host_neuro_event
+        )
+        register_enterprise_subscriptions(bus)
+        await bus.start()
+        try:
+            with tenant_scope(7):
+                assert InventoryService().inventory_out(21, 21, 1)["success"]
+            async with asyncio.timeout(8):
+                while True:
+                    with owner.factory() as db:
+                        if db.query(AgentTaskRecord).count() == 2:
+                            assert db.query(AgentRunRecord).count() == 2
+                            assert db.query(PurchaseOrder).count() == 0
+                            break
+                    await asyncio.sleep(0.03)
+        finally:
+            await bus.stop()
+
+    asyncio.run(run_live())

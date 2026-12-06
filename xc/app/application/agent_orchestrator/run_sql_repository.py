@@ -963,6 +963,10 @@ class SQLAlchemyAgentRunRepository:
                 if current is None:
                     raise ValueError("任务账本缺少执行记录")
                 return current, False
+            if "_inventory_review_duty" in (run.metadata.get("runtime_context") or {}):
+                from app.application.employee_runtime.inventory_review import claim_inventory_review
+
+                claim_inventory_review(db, run)
             self.save_in_session(db, run)
             if queue is not None:
                 queue.enqueue_in_session(db, run, requested_by=run.user_id, require_new=True)
