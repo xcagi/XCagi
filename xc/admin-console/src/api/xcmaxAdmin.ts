@@ -436,15 +436,6 @@ export const xcmaxAdminApi = {
   fetchAutonomyOverview() {
     return api.get<Record<string, unknown>>('/api/xcmax/admin/autonomy/overview');
   },
-  fetchAutonomyDeployEvents(params: { limit?: number; since_cursor?: string } = {}) {
-    return api.get<{ ok: boolean; items?: AutonomyDeployEvent[]; count?: number }>(
-      '/api/xcmax/admin/autonomy/deploy-events',
-      params,
-    );
-  },
-  fetchAutonomyOperatingMetrics() {
-    return api.get<Record<string, unknown>>('/api/xcmax/admin/autonomy/operating-metrics');
-  },
   fetchAutonomyGithubItems(limit = 30) {
     return api.get<{ ok: boolean; items?: AutonomyGithubItem[]; errors?: string[] }>(
       '/api/xcmax/admin/autonomy/github-items',

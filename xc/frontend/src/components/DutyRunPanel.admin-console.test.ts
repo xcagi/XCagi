@@ -1,0 +1,45 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { areas, management_professions } from '../../../config/duty_roster.json'
+import DutyRunPanel from '../../../admin-console/src/components/workflow/dutyRoster/DutyRunPanel.vue'
+
+describe('management task assignment', () => {
+  it('assigns each planned employee to one of twelve professional groups', () => {
+    const planned = Object.values(areas).flatMap(area => area.ids)
+    const assigned = Object.values(management_professions).flat()
+    expect(Object.keys(management_professions)).toHaveLength(12)
+    expect(assigned.length).toBe(new Set(assigned).size)
+    expect(new Set(assigned)).toEqual(new Set(planned))
+  })
+
+  it('emits the original employee ID and keeps custom employees selectable after a roster refresh', async () => {
+    const startGraphRun = vi.fn()
+    const wrapper = mount(DutyRunPanel, {
+      props: {
+        runTargetId: '', runMaxConcurrency: 1, runTaskBrief: '复核交付', runInputJson: '{}',
+        runIncludeDependencies: false, runAllowHighRisk: false, showRunPanel: true,
+        runBusy: false, runError: '', latestRun: null, startGraphRun,
+        employees: [
+          { id: 'test-qa-runner', name: '测试质量运行员' },
+          { id: 'fhd-core-maintainer', name: '核心应用维护员' },
+          { id: 'tenant-custom', name: '自定义员工' },
+        ],
+      },
+    })
+    const target = wrapper.get('select')
+    expect(target.findAll('optgroup').map(group => group.attributes('label')))
+      .toEqual(['研发', '独立测试与验收', '其他员工'])
+    expect(target.findAll('option').map(option => option.element.value))
+      .toEqual(['', 'fhd-core-maintainer', 'test-qa-runner', 'tenant-custom'])
+    await target.setValue('test-qa-runner')
+    expect(wrapper.emitted('update:runTargetId')).toEqual([['test-qa-runner']])
+    await wrapper.setProps({ runTargetId: 'test-qa-runner' })
+    await wrapper.get('button').trigger('click')
+    expect(startGraphRun).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('update:runAllowHighRisk')).toBeUndefined()
+    await wrapper.setProps({ employees: [{ id: 'tenant-custom', name: '自定义员工' }] })
+    expect(target.findAll('optgroup')).toHaveLength(1)
+    await target.setValue('tenant-custom')
+    expect(wrapper.emitted('update:runTargetId')).toEqual([['test-qa-runner'], ['tenant-custom']])
+  })
+})
