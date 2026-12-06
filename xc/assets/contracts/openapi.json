@@ -702,24 +702,6 @@
         "summary": "更正当前用户的个人数据（GDPR Art. 16）",
         "description": "更正允许修改的个人资料字段，并记录对应的审计事件。",
         "operationId": "gdpr_rectify_api_gdpr_rectify_post",
-        "parameters": [
-          {
-            "name": "X-User-ID",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-User-Id"
-            }
-          }
-        ],
         "requestBody": {
           "required": true,
           "content": {
