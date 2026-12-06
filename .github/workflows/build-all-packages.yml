@@ -126,7 +126,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-server-linux-amd64
           path: ${{ runner.temp }}/xcagi-server-package/
@@ -271,6 +270,7 @@ jobs:
           grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
           grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
           printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
+          cp "$apk" "$output/XCAGI-Android-$EXPECTED_VERSION_NAME.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -443,7 +443,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed IPA in the private repository
-        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
@@ -597,7 +596,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed HarmonyOS package in private candidate storage
-        if: github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
+        if: hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-signed-hap
@@ -715,7 +714,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-desktop-macos-arm64
           path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
@@ -793,7 +791,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-desktop-macos-x64
           path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
