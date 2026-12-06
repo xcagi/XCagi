@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.infrastructure.xiaox.launcher import WindowsRuntimeJob, launch_arguments
+from app.infrastructure.xiaox.launcher import (
+    WindowsRuntimeJob,
+    launch_arguments,
+    stop_owned_posix_group,
+)
 from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -191,13 +195,18 @@ def _close_sdk_client(client: Any, job: WindowsRuntimeJob | None = None) -> None
     try:
         if job is not None:
             job.close()
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
+        if process is not None:
+            # POSIX launchers enter a private session before exec. Stop the
+            # whole owned group before polling/reaping the leader.
+            if job is None and stop_owned_posix_group(process):
                 process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
+            elif process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
     finally:
         if process is not None:
             # A surviving pipe writer can leave a reader holding the buffered

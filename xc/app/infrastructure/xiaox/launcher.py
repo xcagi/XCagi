@@ -77,6 +77,28 @@ def launch_arguments(plan_path: Path) -> tuple[str, ...]:
     return (sys.executable, "-I", str(Path(__file__).resolve()), str(plan_path))
 
 
+def stop_owned_posix_group(process: Any) -> bool:
+    """Stop the live SDK launcher and ordinary descendants in its private session.
+
+    Never signal the host group or a numeric group from an already reaped PID.
+    A child that starts a different session is outside this containment boundary.
+    """
+    if os.name == "nt" or process.returncode is not None:
+        return False
+    import signal
+
+    pid = process.pid
+    if type(pid) is not int or pid <= 1:
+        return False
+    try:
+        if os.getsid(pid) != pid or os.getpgid(pid) != pid:
+            return False
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def _windows_kernel() -> Any:
     if sys.platform != "win32":
         raise RuntimeError("Windows process APIs are unavailable")
@@ -258,6 +280,10 @@ def main(plan_file: str | None = None) -> None:
     if sys.platform == "win32":
         _run_windows(plan, binary, env)
         return
+    # Establish a private session before the native runtime can spawn children.
+    # The SDK owns this launcher PID; exec preserves the session and PID.
+    if os.getsid(0) != os.getpid():
+        os.setsid()
     # Only the controlled workspace is visible as cwd. Instruction discovery is
     # separately disabled in config; parent-repository AGENTS.md is not loaded.
     os.chdir(plan["workspace"])
