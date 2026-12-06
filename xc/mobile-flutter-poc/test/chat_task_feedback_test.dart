@@ -77,7 +77,11 @@ void main() {
       };
       run = {
         'success': true,
-        'data': {'run_id': 'root', 'status': 'running', 'user_id': '7'},
+        'data': <String, dynamic>{
+          'run_id': 'root',
+          'status': 'running',
+          'user_id': '7'
+        },
         'feedback_target': {'session_id': room, 'turn_id': 't1'}
       };
       server.listen((req) async {
@@ -368,7 +372,8 @@ void main() {
         return newDb;
       };
       final send = repo.sendChatFeedback(target, '之前账号的要求');
-      final failed = expectLater(send, throwsA(isA<MobileApiException>()));
+      final failed =
+          expectLater(send, throwsA(isA<MobileRepositoryException>()));
       await opening.future;
       await api.clearActiveAuth();
       switched.complete();
