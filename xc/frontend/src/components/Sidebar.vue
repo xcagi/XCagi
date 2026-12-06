@@ -16,41 +16,58 @@
       :class="{ 'reorder-enabled': sidebarLayoutStore.reorderEnabled, 'is-dragging': draggingKey }"
       aria-label="主导航"
     >
-      <component
-        :is="draggingKey ? TransitionGroup : 'div'"
-        v-bind="draggingKey ? { name: 'sidebar-menu-shift', tag: 'div' } : {}"
-        class="sidebar-menu-shift-wrap"
-      >
-        <SidebarMenuItem
-          v-for="item in displayMenuItems"
-          :key="item.key"
-          v-memo="[
-            item.key,
-            item.name,
-            activeView === item.key || activeParentKeys.has(item.key),
-            item.children?.length ? (item.children.find((child) => child.key === activeView)?.key ?? '') : '',
-            expandedKeys.has(item.key),
-            pressingKey === item.key,
-            draggingKey === item.key,
-            dragOverKey,
-          ]"
-          :item="item"
-          :active-view="activeView"
-          :is-active="activeView === item.key || activeParentKeys.has(item.key)"
-          :has-active-child="activeParentKeys.has(item.key)"
-          :is-expanded="expandedKeys.has(item.key)"
-          :is-pressing="pressingKey === item.key"
-          :is-dragging="draggingKey === item.key"
-          :long-press-ms="LONG_PRESS_MS"
-          :im-unread-total="imUnreadTotal"
-          @parent-click="onParentMenuClick(item)"
-          @select-view="selectView"
-          @reorder-pointer-down="onReorderPointerDown($event, item.key)"
-          @keydown="onMenuItemKeydown($event, item.key)"
-        />
-      </component>
+      <template v-for="section in menuSections" :key="section.id">
+        <button
+          v-if="section.label"
+          type="button"
+          class="menu-item sidebar-section-toggle"
+          :aria-expanded="openSections.has(section.id)"
+          :class="{ active: section.id === activeSection }"
+          @click="toggleSection(section.id)"
+          @keydown="onMenuItemKeydown"
+        >
+          <span class="menu-item-icon" aria-hidden="true"><i class="fa" :class="section.iconClass"></i></span>
+          <span>{{ section.label }}</span>
+          <i class="fa sidebar-section-chevron" :class="openSections.has(section.id) ? 'fa-angle-up' : 'fa-angle-down'" aria-hidden="true"></i>
+        </button>
+        <component
+          :is="draggingKey ? TransitionGroup : 'div'"
+          v-bind="draggingKey ? { name: 'sidebar-menu-shift', tag: 'div' } : {}"
+          v-if="!section.label || openSections.has(section.id)"
+          :class="{ 'sidebar-section-content': section.label }"
+          class="sidebar-menu-shift-wrap"
+        >
+          <SidebarMenuItem
+            v-for="item in section.items"
+            :key="item.key"
+            v-memo="[
+              item.key,
+              item.name,
+              activeView === item.key || activeParentKeys.has(item.key),
+              item.children?.length ? (item.children.find((child) => child.key === activeView)?.key ?? '') : '',
+              expandedKeys.has(item.key),
+              pressingKey === item.key,
+              draggingKey === item.key,
+              dragOverKey,
+            ]"
+            :item="item"
+            :active-view="activeView"
+            :is-active="activeView === item.key || activeParentKeys.has(item.key)"
+            :has-active-child="activeParentKeys.has(item.key)"
+            :is-expanded="expandedKeys.has(item.key)"
+            :is-pressing="pressingKey === item.key"
+            :is-dragging="draggingKey === item.key"
+            :long-press-ms="LONG_PRESS_MS"
+            :im-unread-total="imUnreadTotal"
+            @parent-click="onParentMenuClick(item)"
+            @select-view="selectView"
+            @reorder-pointer-down="item.key !== settingsMenuItem.key && onReorderPointerDown($event, item.key)"
+            @keydown="onMenuItemKeydown"
+          />
+        </component>
+      </template>
     </nav>
-    <div class="sidebar-menu-bottom" role="navigation" aria-label="系统">
+    <div v-if="!showAdminSections" class="sidebar-menu-bottom" role="navigation" aria-label="系统">
       <button
         class="menu-item"
         type="button"
@@ -151,6 +168,8 @@ import { useIndustryStore } from '@/stores/industry'
 import { useSidebarLayoutStore } from '@/stores/sidebarLayout'
 import { useModsStore } from '@/stores/mods'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+import { ADMIN_SIDEBAR_SECTIONS } from '@/constants/adminOperatorNav'
+import { useAccountProfileStore } from '@/stores/accountProfile'
 import { SETTINGS_MENU_ITEM, sidebarLayoutSeedKeys } from '@/constants/coreMenuCatalog'
 import { useVisibleNavItems } from '@/composables/useVisibleNavItems'
 import { useImUnreadBadge } from '@/composables/useImUnreadBadge'
@@ -238,6 +257,35 @@ const settingsMenuItem = computed(() => {
   }
 })
 
+const accountProfileStore = useAccountProfileStore()
+const showAdminSections = computed(() => isAdminConsoleSpa() && accountProfileStore.isAdminAccount)
+const menuSections = computed(() => {
+  if (!showAdminSections.value) return [{ id: 'main', items: displayMenuItems.value }]
+  const sections = ADMIN_SIDEBAR_SECTIONS.map(section => ({ ...section, items: [] }))
+  const system = sections.find(section => section.id === 'system')
+  for (const item of [...displayMenuItems.value, settingsMenuItem.value]) {
+    const section = sections.find(section => section.keys.includes(item.key)) || system
+    section.items.push(item.key === 'chat' ? { ...item, name: section.label, description: '找小X办事、查看任务进度' } : item)
+  }
+  // 对话直接进入原路由，其余分区可以单独展开。
+  return sections.filter(section => section.items.length).map(section =>
+    section.id === 'chat' ? { ...section, label: '' } : section,
+  )
+})
+
+const openSections = ref(new Set())
+const activeSection = computed(() => menuSections.value.find(section =>
+  section.items.some(item => item.key === props.activeView || item.children?.some(child => child.key === props.activeView)),
+)?.id)
+watch([activeSection, () => props.activeView], ([id]) => {
+  if (id) openSections.value.add(id)
+}, { immediate: true })
+
+function toggleSection(id) {
+  if (openSections.value.has(id)) openSections.value.delete(id)
+  else openSections.value.add(id)
+}
+
 /** 模型服务异常时在徽标旁给出可执行入口，而不是只显示提示。 */
 const modelServiceAbnormal = computed(() => runtimeHealth.value.text === '模型服务异常')
 const retryLastFailedTurn = () => {
@@ -294,8 +342,8 @@ const onParentMenuClick = (item) => {
 }
 
 watch(
-  () => props.activeView,
-  (viewKey) => {
+  [() => props.activeView, menuItems],
+  ([viewKey]) => {
     if (!viewKey) return
     for (const item of menuItems.value) {
       if (item.children?.length && item.children.some((c) => c.key === viewKey)) {
@@ -310,28 +358,15 @@ watch(
   { immediate: true },
 )
 
-function focusMenuItemByKey(targetKey) {
-  const root = sidebarMenuRef.value
-  if (!root || !targetKey) return
-  const btn = root.querySelector(`button.menu-item[data-view="${targetKey}"]`)
-  if (btn instanceof HTMLElement) btn.focus()
-}
-
-function onMenuItemKeydown(event, key) {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
-    return
-  }
-  const keys = displayMenuItems.value.map((i) => i.key)
-  const idx = keys.indexOf(key)
+function onMenuItemKeydown(event) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const buttons = [...sidebarMenuRef.value.querySelectorAll('button.menu-item:not(.submenu-item)')]
+  const idx = buttons.indexOf(event.currentTarget)
   if (idx < 0) return
   event.preventDefault()
-  let nextIdx = idx
-  if (event.key === 'ArrowDown') nextIdx = Math.min(keys.length - 1, idx + 1)
-  else if (event.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1)
-  else if (event.key === 'Home') nextIdx = 0
-  else if (event.key === 'End') nextIdx = keys.length - 1
-  const nextKey = keys[nextIdx]
-  if (nextKey) focusMenuItemByKey(nextKey)
+  const last = buttons.length - 1
+  const next = { ArrowDown: Math.min(last, idx + 1), ArrowUp: Math.max(0, idx - 1), Home: 0, End: last }
+  buttons[next[event.key]].focus()
 }
 
 onMounted(async () => {
