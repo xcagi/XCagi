@@ -1,0 +1,54 @@
+name: Business original-signoff regression receipts
+on:
+  push:
+    branches: [verify/business-original-receipts-20261207]
+permissions:
+  contents: read
+jobs:
+  original:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: 4e78f35c70a39801828217a105ab43f4f106076c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run original business modules and verify all JUnit test cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/receipt.xml" \
+            tests/domain/test_audit_log.py tests/test_mod_sdk/test_audit.py tests/test_phase1_p1_domains_routes.py \
+            tests/test_routes/test_admin_audit_logs.py tests/test_routes/test_gdpr.py tests/test_utils/test_audit_logger_failure_paths.py \
+            tests/test_phase6_p1_backend.py tests/test_services/test_conversation_service_push.py \
+            tests/test_application/test_change_request_auditor_status.py tests/test_application/test_replanning_evolution.py
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/replay.xml" packages/retort_engine/tests/test_retort_durable_replay.py
+          uv run --no-sync python - <<'PY'
+          import collections, os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          for f in ("receipt.xml", "replay.xml"):
+              suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / f).iter("testsuite")
+              assert suite.attrib["name"] == os.environ["SOURCE_SHA"]
+              assert all(int(suite.attrib[k]) == 0 for k in ("failures", "errors", "skipped"))
+              counts = collections.Counter(c.attrib["classname"].split("::")[0] for c in suite.iter("testcase"))
+              print(f, int(suite.attrib["tests"]), dict(counts))
+              assert int(suite.attrib["tests"]) == sum(counts.values()) > 0
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: original-business-receipts-${{ env.SOURCE_SHA }}
+          path: |
+            ${{ runner.temp }}/receipt.xml
+            ${{ runner.temp }}/replay.xml
+          if-no-files-found: error
+          retention-days: 7
