@@ -97,6 +97,8 @@ class PerformanceMonitor:
         self._lock = Lock()
         self._function_timers: dict[str, list[float]] = {}
         self._slow_api_threshold = SLOW_API_THRESHOLD_MS
+        self._duration_totals: dict[tuple[str, bool] | None, tuple[int, float]] = {}
+        self._request_totals: dict[tuple[str, str] | None, int] = {}
 
     def record_metric(
         self, name: str, duration_ms: float, success: bool = True, **metadata
@@ -108,6 +110,11 @@ class PerformanceMonitor:
 
         with self._lock:
             self._metrics.append(metric)
+            key: tuple[str, bool] | None = (name, success)
+            if key not in self._duration_totals and len(self._duration_totals) >= self._history_size:
+                key = None
+            count, total = self._duration_totals.get(key, (0, 0.0))
+            self._duration_totals[key] = (count + 1, total + duration_ms / 1000)
 
         if not success or duration_ms > self._slow_api_threshold:
             logger.warning(f"性能异常 [{name}]: {duration_ms:.2f}ms")
@@ -133,6 +140,10 @@ class PerformanceMonitor:
 
         with self._lock:
             self._api_metrics.append(api_metric)
+            key: tuple[str, str] | None = (method, endpoint)
+            if key not in self._request_totals and len(self._request_totals) >= self._history_size:
+                key = None
+            self._request_totals[key] = self._request_totals.get(key, 0) + 1
 
         if duration_ms > self._slow_api_threshold:
             alert = PerformanceAlert(
@@ -342,29 +353,35 @@ class PerformanceMonitor:
         ]
 
     def get_prometheus_metrics(self) -> str:
-        """导出 Prometheus 格式指标"""
-        lines = []
+        """Export lifetime totals for this monitor, reset on restart or explicit clear_history."""
+        # Keep the standalone monitor usable in installations without server extras.
+        def escape(value: str) -> str:
+            return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
-        lines.append("# HELP xcagi_request_duration_seconds Request duration in seconds")
-        lines.append("# TYPE xcagi_request_duration_seconds summary")
+        with self._lock:
+            durations = self._duration_totals.copy()
+            requests = self._request_totals.copy()
 
-        for metric in list(self._metrics)[-100:]:
-            labels = f'{{name="{metric.name}",success="{str(metric.success).lower()}"}}'
-            lines.append(f"xcagi_request_duration_seconds{labels} {metric.duration_ms / 1000:.6f}")
-
-        lines.append("")
-        lines.append("# HELP xcagi_api_requests_total Total API requests")
-        lines.append("# TYPE xcagi_api_requests_total counter")
-
-        endpoint_counts: dict[str, int] = {}
-        for api in list(self._api_metrics)[-500:]:
-            key = f"{api.method}_{api.endpoint.replace('/', '_')}"
-            endpoint_counts[key] = endpoint_counts.get(key, 0) + 1
-
-        for endpoint, count in endpoint_counts.items():
-            lines.append(f'xcagi_api_requests_total{{endpoint="{endpoint}"}} {count}')
-
-        return "\n".join(lines)
+        lines = [
+            "# HELP xcagi_request_duration_seconds Request duration in seconds",
+            "# TYPE xcagi_request_duration_seconds summary",
+        ]
+        for key, (count, total) in durations.items():
+            labels = 'overflow="true"' if key is None else (
+                f'name="{escape(key[0])}",success="{str(key[1]).lower()}"'
+            )
+            lines.append(f"xcagi_request_duration_seconds_count{{{labels}}} {count}")
+            lines.append(f"xcagi_request_duration_seconds_sum{{{labels}}} {total}")
+        lines.extend([
+            "# HELP xcagi_api_requests_total Total API requests",
+            "# TYPE xcagi_api_requests_total counter",
+        ])
+        for key, count in requests.items():
+            labels = 'overflow="true"' if key is None else (
+                f'method="{escape(key[0])}",endpoint="{escape(key[1])}"'
+            )
+            lines.append(f"xcagi_api_requests_total{{{labels}}} {count}")
+        return "\n".join(lines) + "\n"
 
     def get_alerts(self, level: str | None = None, limit: int = 20) -> list[dict]:
         """获取告警列表"""
@@ -390,6 +407,8 @@ class PerformanceMonitor:
         with self._lock:
             self._metrics.clear()
             self._api_metrics.clear()
+            self._duration_totals.clear()
+            self._request_totals.clear()
             self._alerts.clear()
 
 
