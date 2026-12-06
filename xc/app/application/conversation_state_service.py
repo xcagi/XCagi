@@ -1,161 +1,211 @@
+"""Personal conversation display preferences in the existing host database."""
+
 from __future__ import annotations
 
+import hashlib
 import json
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
-from app.utils.path_io.json_records import encode_json_line as _safe_json_line
-from app.utils.path_io.path_utils import get_app_data_dir
+from sqlalchemy import select
 
-_CONVERSATION_STATE_FILENAME = "conversation_state.jsonl"
+from app.db.models import UserPreference
+from app.db.session import get_host_db
+from app.domain.shared_services.user_preference_service import (
+    CONVERSATION_DISPLAY_OWNER_PREFIX,
+    _lock_preference_write,
+)
+
+# These entries start pinned in the mobile conversation list.
+_DEFAULT_PINNED = frozenset(
+    {
+        "pinned:cs",
+        "pinned:assistant",
+        "pinned:codex",
+        "pinned:cursor",
+        "pinned:claude",
+        "pinned:trae",
+    }
+)
+State = dict[str, Any]
+
+
+def _key(conversation_id: str) -> str:
+    # Bound the host table's indexed key even for long or Unicode public IDs.
+    return hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()
+
+
+def _defaults(user_id: int, conversation_id: str) -> State:
+    return {
+        "user_id": user_id,
+        "conversation_id": conversation_id,
+        "is_pinned": conversation_id in _DEFAULT_PINNED,
+        "is_hidden": False,
+        "is_followed": True,
+        "unread_count": 0,
+    }
+
+
+def _decode(row: UserPreference, user_id: int) -> State:
+    value = json.loads(row.preference_value or "")
+    if not isinstance(value, dict):
+        raise ValueError("Invalid stored conversation display state")
+    conversation_id = value.get("conversation_id")
+    if (
+        not isinstance(conversation_id, str)
+        or _key(conversation_id) != row.preference_key
+        or type(value.get("user_id")) is not int
+        or value["user_id"] != user_id
+        or any(
+            type(value.get(flag)) is not bool for flag in ("is_pinned", "is_hidden", "is_followed")
+        )
+        or type(value.get("unread_count")) is not int
+        or value["unread_count"] < 0
+    ):
+        raise ValueError("Invalid stored conversation display state")
+    return value
 
 
 class ConversationStateService:
-    """管理单人 AI 会话的显示/置顶/隐藏/关注/未读 状态。
+    """All display operations use the scoped preference row, separate from the transcript."""
 
-    与会话的真实消息存储解耦 —— 该服务仅记录 UI 展示态，
-    每个 ``user_id`` + ``conversation_id`` 对应一条状态记录。
-    """
+    def __init__(self, *, tenant_id: str, mod_id: str) -> None:
+        self.tenant_id = tenant_id
+        self.mod_id = mod_id
 
-    def __init__(self, storage_root: str | Path | None = None) -> None:
-        root = Path(storage_root) if storage_root is not None else Path(get_app_data_dir())
-        self._state_path = root / _CONVERSATION_STATE_FILENAME
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+    def _owner(self, user_id: int) -> str:
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("An authenticated conversation owner is required")
+        scope = json.dumps([user_id, self.tenant_id, self.mod_id], separators=(",", ":"))
+        return CONVERSATION_DISPLAY_OWNER_PREFIX + scope
 
-    # ── 读写 ───────────────────────────────────────────────────────────
+    def get_state(self, *, user_id: int, conversation_id: str) -> State:
+        owner = self._owner(user_id)
+        with get_host_db() as db:
+            row = db.scalar(
+                select(UserPreference).filter_by(
+                    user_id=owner, preference_key=_key(conversation_id)
+                )
+            )
+            if row is None or row.preference_value is None:
+                return _defaults(user_id, conversation_id)
+            return _decode(row, user_id)
 
-    def _read_all(self) -> list[dict[str, Any]]:
-        if not self._state_path.exists():
-            return []
-        rows: list[dict[str, Any]] = []
-        try:
-            with self._state_path.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rows.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        continue
-        except OSError:
-            return []
-        return rows
+    def get_all_states(self, *, user_id: int) -> list[State]:
+        owner = self._owner(user_id)
+        with get_host_db() as db:
+            rows = db.scalars(
+                select(UserPreference)
+                .filter_by(user_id=owner)
+                .where(UserPreference.preference_value.is_not(None))
+                .order_by(UserPreference.id)
+            )
+            return [_decode(row, user_id) for row in rows]
 
-    def _rewrite_all(self, rows: list[dict[str, Any]]) -> None:
-        with self._state_path.open("w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(_safe_json_line(r))
+    def _mutate(
+        self, user_id: int, conversation_id: str, update: Callable[[State], State]
+    ) -> State:
+        owner = self._owner(user_id)
+        key = _key(conversation_id)
+        with get_host_db() as db:
+            _lock_preference_write(db, owner, key)
+            row = db.scalar(select(UserPreference).filter_by(user_id=owner, preference_key=key))
+            if row is None:
+                state = _defaults(user_id, conversation_id)
+                row = UserPreference(user_id=owner, preference_key=key)
+                db.add(row)
+            elif row.preference_value is None:
+                state = _defaults(user_id, conversation_id)
+            else:
+                state = _decode(row, user_id)
+            updated = update(state)
+            row.preference_value = json.dumps(updated, ensure_ascii=False, separators=(",", ":"))
+        return updated
 
-    # ── 查询 ───────────────────────────────────────────────────────────
-
-    def get_state(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        """返回指定会话的状态；若不存在则返回默认态（新建一条记录）。"""
-        rows = self._read_all()
-        for r in rows:
-            if int(r.get("user_id") or 0) == int(user_id) and str(r.get("conversation_id")) == str(
-                conversation_id
-            ):
-                return self._public(r)
-
-        new_row: dict[str, Any] = {
-            "user_id": int(user_id),
-            "conversation_id": str(conversation_id),
-            "is_pinned": False,
-            "is_hidden": False,
-            "is_followed": True,
-            "unread_count": 0,
-        }
-        rows.append(new_row)
-        self._rewrite_all(rows)
-        return self._public(new_row)
-
-    def get_all_states(self, *, user_id: int) -> list[dict[str, Any]]:
-        """返回当前用户所有会话的状态列表。"""
-        uid = int(user_id)
-        return [self._public(r) for r in self._read_all() if int(r.get("user_id") or 0) == uid]
-
-    # ── 操作 ───────────────────────────────────────────────────────────
-
-    def toggle_pinned(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        return self._update(
-            user_id, conversation_id, lambda r: dict(r, is_pinned=not bool(r.get("is_pinned")))
+    def toggle_pinned(self, *, user_id: int, conversation_id: str) -> State:
+        return self._mutate(
+            user_id, conversation_id, lambda r: dict(r, is_pinned=not r["is_pinned"])
         )
 
-    def mark_unread(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        def _up(r: dict[str, Any]) -> dict[str, Any]:
-            current = int(r.get("unread_count") or 0)
-            return dict(r, unread_count=max(1, current + 1 if current > 0 else 1))
-
-        return self._update(user_id, conversation_id, _up)
-
-    def mark_read(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        return self._update(user_id, conversation_id, lambda r: dict(r, unread_count=0))
-
-    def toggle_followed(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        return self._update(
-            user_id,
-            conversation_id,
-            lambda r: dict(r, is_followed=not bool(r.get("is_followed", True))),
+    def toggle_hidden(self, *, user_id: int, conversation_id: str) -> State:
+        return self._mutate(
+            user_id, conversation_id, lambda r: dict(r, is_hidden=not r["is_hidden"])
         )
 
-    def toggle_hidden(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        return self._update(
-            user_id, conversation_id, lambda r: dict(r, is_hidden=not bool(r.get("is_hidden")))
+    def toggle_followed(self, *, user_id: int, conversation_id: str) -> State:
+        return self._mutate(
+            user_id, conversation_id, lambda r: dict(r, is_followed=not r["is_followed"])
         )
 
-    def delete(self, *, user_id: int, conversation_id: str) -> dict[str, Any]:
-        uid = int(user_id)
-        cid = str(conversation_id)
-        rows = self._read_all()
-        remaining = [
-            r
-            for r in rows
-            if not (int(r.get("user_id") or 0) == uid and str(r.get("conversation_id")) == cid)
-        ]
-        if len(remaining) == len(rows):
-            return {"deleted": False, "conversation_id": cid}
-        self._rewrite_all(remaining)
-        return {"deleted": True, "conversation_id": cid}
+    def mark_read(self, *, user_id: int, conversation_id: str) -> State:
+        return self._mutate(user_id, conversation_id, lambda r: dict(r, unread_count=0))
 
-    # ── 工具 ───────────────────────────────────────────────────────────
+    def mark_unread(self, *, user_id: int, conversation_id: str) -> State:
+        return self._mutate(
+            user_id, conversation_id, lambda r: dict(r, unread_count=r["unread_count"] + 1)
+        )
 
-    @staticmethod
-    def _public(row: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "user_id": int(row.get("user_id") or 0),
-            "conversation_id": str(row.get("conversation_id", "")),
-            "is_pinned": bool(row.get("is_pinned")),
-            "is_hidden": bool(row.get("is_hidden")),
-            "is_followed": bool(row.get("is_followed", True)),
-            "unread_count": int(row.get("unread_count") or 0),
-        }
+    def delete(self, *, user_id: int, conversation_id: str) -> State:
+        owner = self._owner(user_id)
+        key = _key(conversation_id)
+        with get_host_db() as db:
+            _lock_preference_write(db, owner, key)
+            row = db.scalar(select(UserPreference).filter_by(user_id=owner, preference_key=key))
+            existed = row is not None and row.preference_value is not None
+            if existed:
+                _decode(row, user_id)
+            if row is None:
+                row = UserPreference(user_id=owner, preference_key=key)
+                db.add(row)
+            # A reviewed legacy import must also respect deletes that preceded it.
+            row.preference_value = None
+        return {"deleted": existed, "conversation_id": conversation_id}
 
-    def _update(
-        self,
-        user_id: int,
-        conversation_id: str,
-        updater: Any,
-    ) -> dict[str, Any]:
-        uid = int(user_id)
-        cid = str(conversation_id)
-        rows = self._read_all()
-        target: dict[str, Any] | None = None
-        for r in rows:
-            if int(r.get("user_id") or 0) == uid and str(r.get("conversation_id")) == cid:
-                target = r
-                break
-        if target is None:
-            target = {
-                "user_id": uid,
-                "conversation_id": cid,
-                "is_pinned": False,
-                "is_hidden": False,
-                "is_followed": True,
-                "unread_count": 0,
-            }
-            rows.append(target)
-        updated = updater(target)
-        rows = [updated if r is target else r for r in rows]
-        self._rewrite_all(rows)
-        return self._public(updated)
+    def import_reviewed_state(
+        self, state: State, *, source_line: str, evidence: str, apply: bool
+    ) -> str:
+        """Conditionally import one verified source line in one host transaction."""
+        owner = self._owner(state["user_id"])
+        key = _key(state["conversation_id"])
+        previous_import = CONVERSATION_DISPLAY_OWNER_PREFIX + "reviewed-import"
+        receipt = json.dumps([owner, key, evidence], ensure_ascii=False, separators=(",", ":"))
+        with get_host_db() as db:
+            if apply:
+                _lock_preference_write(db, owner, key)
+            prior = db.scalar(
+                select(UserPreference).filter_by(
+                    user_id=previous_import, preference_key=source_line
+                )
+            )
+            if prior is not None:
+                if prior.preference_value != receipt:
+                    raise ValueError("Source row already reviewed with a different mapping")
+                return "already_reviewed"
+            existing = db.scalar(
+                select(UserPreference).filter_by(user_id=owner, preference_key=key)
+            )
+            if apply:
+                # The unique source receipt also prevents two simultaneous cross-scope
+                # mappings of a source line. A rejected insert rolls back the state.
+                db.add(
+                    UserPreference(
+                        user_id=previous_import,
+                        preference_key=source_line,
+                        preference_value=receipt,
+                    )
+                )
+                if existing is None:
+                    db.add(
+                        UserPreference(
+                            user_id=owner,
+                            preference_key=key,
+                            preference_value=json.dumps(
+                                state, ensure_ascii=False, separators=(",", ":")
+                            ),
+                        )
+                    )
+            return (
+                "preserved_current"
+                if existing is not None
+                else ("imported" if apply else "eligible")
+            )

@@ -141,6 +141,24 @@ abstract class _ApiGroupsBase extends _ApiNavBase {
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
+  Future<MobileEnvelope<List<Map<String, Object?>>>>
+      conversationStates() async {
+    final session = await loadSession();
+    if (!session.hasAuth &&
+        session.sessionId.isEmpty &&
+        _config.accessToken.isEmpty &&
+        _config.marketAccessToken.isEmpty &&
+        _config.sessionId.isEmpty) {
+      // An unsigned client can still show its built-in directory and previews.
+      return const MobileEnvelope(success: true, message: '', raw: {}, data: []);
+    }
+    final json = await getJson(XcagiMobileEndpoints.conversationStates);
+    return MobileEnvelope.fromJson(json, (value) {
+      if (value is! List) throw const FormatException('会话展示状态格式无效');
+      return value.map((row) => Map<String, Object?>.from(row as Map)).toList();
+    });
+  }
+
   Future<MobileEnvelope<Map<String, Object?>>> toggleConversationPin(
     String conversationId,
   ) async {

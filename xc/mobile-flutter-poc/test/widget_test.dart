@@ -408,7 +408,7 @@ void main() {
       expect(find.text('取消置顶'), findsOneWidget);
       expect(find.text('不再关注'), findsOneWidget);
       expect(find.text('不显示该聊天'), findsOneWidget);
-      expect(find.text('删除该聊天'), findsOneWidget);
+      expect(find.text('重置会话显示设置'), findsOneWidget);
 
       await tester.tap(find.text('标为已读'));
       await tester.pumpAndSettle();

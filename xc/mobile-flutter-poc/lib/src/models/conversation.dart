@@ -97,6 +97,29 @@ class ConversationItem {
   final bool isFollowed;
   final String? badgeText;
   final int? badgeColor;
+
+  ConversationItem withDisplayState({
+    required bool isPinned,
+    required bool isHidden,
+    required bool isFollowed,
+    required int unreadCount,
+  }) =>
+      ConversationItem(
+        id: id,
+        type: type,
+        title: title,
+        subtitle: subtitle,
+        timestampText: timestampText,
+        timestampMs: timestampMs,
+        avatarUrl: avatarUrl,
+        isOnline: isOnline,
+        badgeText: badgeText,
+        badgeColor: badgeColor,
+        isPinned: isPinned,
+        isHidden: isHidden,
+        isFollowed: isFollowed,
+        unreadCount: unreadCount,
+      );
 }
 
 enum ChatRole { assistant, user, system }

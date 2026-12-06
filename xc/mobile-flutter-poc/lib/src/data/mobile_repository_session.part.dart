@@ -90,31 +90,52 @@ abstract class _RepoSessionBase extends _RepoRootBase {
     bool adminMode = true,
     bool enterpriseMode = true,
   }) async {
-    final conversationStates =
-        Map<String, _ConversationListState>.of(_emptyConversationStates)
-          ..addAll(
-            await _loadConversationListStates(
-              _client,
-              openStore: openOfflineStore,
-            ),
-          );
-    final fixed = _fixedConversationItems(
+    final scope = await _offlineScope();
+    final previews = await _loadConversationListStates(
+      _client,
+      openStore: openOfflineStore,
+    );
+    final items = _fixedConversationItems(
       adminMode: adminMode,
       showCustomerService: enterpriseMode && !adminMode,
-      states: conversationStates,
+      states: previews,
     );
-
-    if (!adminMode && !enterpriseMode) return _sortConversationItems(fixed);
-
-    final mods = await _loadModInfosOrCache(adminMode: adminMode);
-    return _sortConversationItems([
-      ...fixed,
-      ..._employeeConversationItems(
-        mods,
+    if (adminMode || enterpriseMode) {
+      items.addAll(_employeeConversationItems(
+        await _loadModInfosOrCache(adminMode: adminMode),
         badgeText: null,
         badgeColor: null,
-        states: conversationStates,
-      ),
+        states: previews,
+      ));
+    }
+
+    var rows = const <Map<String, Object?>>[];
+    try {
+      final response = await _client.conversationStates();
+      if (!response.success || response.data == null) {
+        throw MobileRepositoryException(response.message.ifEmpty('会话展示状态加载失败'));
+      }
+      rows = response.data!;
+    } on MobileApiException catch (error) {
+      // Older servers only expose the mutation endpoints.
+      if (error.statusCode != 404) rethrow;
+    }
+    if (scope.isEmpty || scope != await _offlineScope()) {
+      throw const MobileApiException(
+          statusCode: 409, message: '账号或连接已切换，请重新加载会话', body: {});
+    }
+    final byId = {for (final row in rows) row['conversation_id']: row};
+    return _sortConversationItems([
+      for (final item in items)
+        if (byId[item.id] case final row?)
+          item.withDisplayState(
+            isPinned: _boolField(row, 'is_pinned', fallback: item.isPinned),
+            isHidden: _boolField(row, 'is_hidden'),
+            isFollowed: _boolField(row, 'is_followed', fallback: true),
+            unreadCount: _intField(row, 'unread_count'),
+          )
+        else
+          item,
     ]);
   }
 

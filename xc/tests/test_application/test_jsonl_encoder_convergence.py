@@ -4,14 +4,13 @@ import json
 
 import pytest
 
-from app.application import ai_group_chat_service, conversation_state_service, super_employee_service
+from app.application import ai_group_chat_service, super_employee_service
 from app.application.group_chat import storage
 from app.infrastructure.tenant_scope import tenant_scope
 from app.utils.path_io.json_records import encode_json_line
 
 
 def test_consumers_share_one_encoder():
-    assert conversation_state_service._safe_json_line is encode_json_line
     assert storage._safe_json_line is encode_json_line
     assert ai_group_chat_service._safe_json_line is encode_json_line
     assert super_employee_service._safe_json_line is encode_json_line
@@ -32,17 +31,6 @@ def test_record_bytes_preserve_legacy_format(payload, tmp_path):
     assert path.read_bytes() == expected.encode("utf-8")
     assert len(path.read_bytes().splitlines()) == 1
     assert json.loads(path.read_bytes()) == payload
-
-
-def test_conversation_state_write_and_reopen(tmp_path):
-    service = conversation_state_service.ConversationStateService(tmp_path)
-    result = service.toggle_pinned(user_id=17, conversation_id="工作\n记录")
-    reopened = conversation_state_service.ConversationStateService(tmp_path)
-    assert reopened.get_state(user_id=17, conversation_id="工作\n记录") == result
-    assert result["is_pinned"]
-    assert reopened.get_all_states(user_id=18) == []
-    raw = (tmp_path / "conversation_state.jsonl").read_bytes()
-    assert raw == encode_json_line(result).encode("utf-8")
 
 
 def test_group_append_rewrite_and_tenant_readback(tmp_path):
