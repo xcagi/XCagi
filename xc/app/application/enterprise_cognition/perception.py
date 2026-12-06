@@ -173,16 +173,16 @@ def notify_changed_receivable(
     current = projections.get("order", entity_id, force_refresh=True, verify_only=True, **scope)
     if signal := receivable_goal(current, **scope):
         # A durable, owner-targeted review notice, with no model call or business write.
-        fingerprint = canonical_hash(
-            [signal["goal"]["goal_id"], signal["outstanding_amount"]]
-        )
+        fingerprint = canonical_hash([signal["goal"]["goal_id"], signal["outstanding_amount"]])
         ProactiveService(tenant_id=str(tenant_id), senders=[in_app_sender]).publish(
             ProactiveEvent(
                 kind="enterprise.invoice_collection_review",
                 title="已开票订单的收款记录待核对",
                 detail=f"请重新查询订单 {entity_id} 的已开票及实收记录。",
                 fingerprint=fingerprint,
-                event_id=canonical_hash(["receivable-review", tenant_id, owner, event_id, fingerprint]),
+                event_id=canonical_hash(
+                    ["receivable-review", tenant_id, owner, event_id, fingerprint]
+                ),
                 user_ids=(owner,),
             )
         )
