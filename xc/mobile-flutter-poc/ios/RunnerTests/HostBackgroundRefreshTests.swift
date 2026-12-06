@@ -40,4 +40,23 @@ final class HostBackgroundRefreshTests: XCTestCase {
     XCTAssertFalse(HostBackgroundRefresh.confirms(try receipt(5, "new", true), response: http, session: account))
     XCTAssertFalse(HostBackgroundRefresh.confirms(try receipt(5, "original", false), response: http, session: account))
   }
+
+  func testRedirectCannotForwardThePairedHostsCredential() throws {
+    let source = try XCTUnwrap(HostBackgroundRefresh.endpoint("https://paired.example/"))
+    let foreign = try XCTUnwrap(URL(string: "https://different.example/redirected"))
+    let response = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: 307,
+      httpVersion: "HTTP/1.1", headerFields: ["Location": foreign.absoluteString]))
+    var redirected = URLRequest(url: foreign)
+    redirected.setValue("Bearer example-only", forHTTPHeaderField: "Authorization")
+    let client = URLSession(configuration: .ephemeral)
+    defer { client.invalidateAndCancel() }
+    let cancelled = expectation(description: "cross-host redirect declined")
+    let worker = HostBackgroundRefresh(readSession: { nil }, decrypt: { _ in "" })
+    worker.urlSession(client, task: client.dataTask(with: source),
+      willPerformHTTPRedirection: response, newRequest: redirected) { next in
+      XCTAssertNil(next)
+      cancelled.fulfill()
+    }
+    wait(for: [cancelled], timeout: 1)
+  }
 }
