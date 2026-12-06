@@ -53,7 +53,9 @@ greeting:
     - 哈喽
     - 哈罗
     - hello
+    - hello there
     - hi
+    - hi there
     - 早上好
     - 下午好
     - 晚上好
@@ -78,6 +80,8 @@ goodbye:
 
 help:
   patterns:
+    - help
+    - help me
     - 你能做什么
     - 你会什么
     - 有什么功能

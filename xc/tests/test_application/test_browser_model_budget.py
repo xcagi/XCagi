@@ -239,12 +239,23 @@ def test_browser_model_budget_denies_before_provider_or_browser_io(browser_model
     assert [run.run_id for run in state.repository.list_recent()] == [state.parent.run_id]
 
 
+def assert_browser_execution_receipt(receipt):
+    assert receipt["status"] == "completed", receipt
+    assert receipt["contract_checked"] is True
+    assert receipt["execution_receipt_verified"] is True
+    assert receipt["verification"]["accepted"] is True
+    # This fixture returns a page snapshot without independent business-effect evidence.
+    assert receipt["business_effect_verified"] is False
+    assert receipt["verified"] is False
+    assert receipt["success"] is False
+
+
 def test_browser_single_action_receives_budget_after_actual_model_settlement(browser_model):
     state = browser_model
     assert state.post().status_code == 200
     receipt = state.observe()
     assert len(state.browser_requests) == 1, receipt
-    assert receipt["verified"] is True, receipt
+    assert_browser_execution_receipt(receipt)
     call = state.store.get(state.parent.run_id).metadata["calls"]["read-original-browser-page"]
     assert call["budget_units"] == 98 - state.inventory_cost_units
     child = state.repository.get(call["child_run_id"])
@@ -293,13 +304,14 @@ def test_inflight_model_request_blocks_new_browser_action_until_usage_settles(br
     state.on_model = try_while_reserved
     assert state.post().status_code == 200
     receipt = state.observe()
-    assert receipt["verified"] is True and len(state.browser_requests) == 1, receipt
+    assert_browser_execution_receipt(receipt)
+    assert len(state.browser_requests) == 1
 
 
 def test_unknown_model_usage_still_allows_original_browser_receipt_without_replay(browser_model):
     state = browser_model
     original = state.observe()
-    assert original["verified"] is True, original
+    assert_browser_execution_receipt(original)
     state.response.pop("usage")
     before = ledger.get_model_wallet(state.parent.user_id)["balance_units"]
     assert state.post().status_code == 502
@@ -307,7 +319,8 @@ def test_unknown_model_usage_still_allows_original_browser_receipt_without_repla
     repeated = state.observe()
     assert repeated["run_id"] == original["run_id"]
     assert repeated["tool_calls"] == original["tool_calls"]
-    assert repeated["verified"] is True and len(state.browser_requests) == 1
+    assert_browser_execution_receipt(repeated)
+    assert len(state.browser_requests) == 1
     with pytest.raises(XiaoxBindingError) as error:
         state.observe("new-browser-action")
     assert error.value.code == "reconciliation_required"
@@ -385,7 +398,9 @@ def test_model_callback_rechecks_original_api_key_before_reservation(browser_mod
         assert ledger.get_model_wallet(state.parent.user_id)["balance_units"] == 98
         original = state.observe()
         repeated = state.observe()
-        assert original["verified"] is True and repeated["run_id"] == original["run_id"]
+        assert_browser_execution_receipt(original)
+        assert_browser_execution_receipt(repeated)
+        assert repeated["run_id"] == original["run_id"]
         assert len(state.browser_requests) == 1
     else:
         assert response.status_code == 403, response.text

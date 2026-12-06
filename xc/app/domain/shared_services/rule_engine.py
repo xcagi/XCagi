@@ -149,6 +149,19 @@ class RuleEngine:
 
         return hints
 
+    def is_standalone_social_phrase(self, message: str, intent: dict[str, Any]) -> bool:
+        """A greeting within a business request cannot select reply-only admission."""
+        if intent.get("all_matched_tools") or intent.get("is_confirmation"):
+            return False
+        phrase = self._normalize(message).casefold().rstrip(" \t.!?,。！？，~～…")
+        forms = {phrase, phrase.rstrip("呀啊啦")}
+        return any(
+            isinstance(pattern, str) and pattern.casefold() in forms
+            for kind in ("greeting", "goodbye", "help")
+            if intent.get(f"is_{kind}")
+            for pattern in self._config.get(kind, {}).get("patterns", [])
+        )
+
     def check_special_intent(self, message: str) -> dict[str, bool]:
         """检查特殊意图（问候、告别、帮助、否定等）"""
         msg = self._normalize(message)

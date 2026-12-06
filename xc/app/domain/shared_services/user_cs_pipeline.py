@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import stat
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -241,6 +242,10 @@ def load_pipeline(market_user_id: int, username: str = "") -> dict[str, Any]:
             doc = _read_pipeline_file(path, strict=True)
             if doc is None:
                 return _write_pipeline_file(path, _default_pipeline(uid, username=username))
+    return _prepare_pipeline(doc, uid, username)
+
+
+def _prepare_pipeline(doc: dict[str, Any], uid: int, username: str) -> dict[str, Any]:
     doc.setdefault("market_user_id", uid)
     if username and not doc.get("username"):
         doc["username"] = str(username).strip()
@@ -262,6 +267,29 @@ def save_pipeline(doc: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         return _write_pipeline_file(path, doc)
 
 
+def mutate_pipeline(
+    market_user_id: int,
+    change: Callable[[dict[str, Any]], bool],
+    *,
+    username: str = "",
+) -> tuple[dict[str, Any], bool]:
+    """Read, apply a local change, and publish under the same customer lock."""
+    uid = int(market_user_id)
+    if uid <= 0:
+        raise ValueError("pipeline 缺少 market_user_id")
+    path = _pipeline_file(uid)
+    with FileLock(str(path) + ".lock"):
+        existing = _read_pipeline_file(path, strict=True)
+        if existing is None:
+            doc = _default_pipeline(uid, username=username)
+        else:
+            doc = _prepare_pipeline(existing, uid, username)
+        changed = change(doc)
+        if changed or existing is None:
+            doc = _write_pipeline_file(path, doc)
+        return doc, changed
+
+
 def _append_timeline(doc: dict[str, Any], stage: str, source: str, note: str = "") -> None:
     entry = {"stage": stage, "at": _now_iso(), "source": source}
     if note.strip():
@@ -269,6 +297,14 @@ def _append_timeline(doc: dict[str, Any], stage: str, source: str, note: str = "
     tl = list(doc.get("timeline") or [])
     tl.append(entry)
     doc["timeline"] = tl[-30:]
+
+
+def _apply_stage(doc: dict[str, Any], stage: str, source: str, note: str) -> bool:
+    if doc.get("stage") == stage:
+        return False
+    doc["stage"] = stage
+    _append_timeline(doc, stage, source, note=note)
+    return True
 
 
 def set_pipeline_stage(
@@ -282,22 +318,14 @@ def set_pipeline_stage(
     st = str(stage or "").strip()
     if st not in _STAGE_ORDER:
         raise ValueError(f"未知阶段: {st}")
-    doc = load_pipeline(market_user_id, username=username)
-    before = str(doc.get("stage") or "idle")
-    if before != st:
-        doc["stage"] = st
-        _append_timeline(doc, st, source, note=note)
-        logger.info(
-            "pipeline 阶段推进 uid=%s %s -> %s (source=%s, note=%s)",
-            int(market_user_id),
-            before,
-            st,
-            source,
-            note,
-        )
-    else:
-        logger.info("pipeline 已是目标阶段 uid=%s stage=%s（跳过推进）", int(market_user_id), st)
-    return save_pipeline(doc)
+
+    def change(doc: dict[str, Any]) -> bool:
+        _apply_stage(doc, st, source, note)
+        return True
+
+    saved, _ = mutate_pipeline(market_user_id, change, username=username)
+    logger.info("pipeline 阶段已保存 uid=%s stage=%s source=%s", market_user_id, st, source)
+    return saved
 
 
 def _display_name_from_doc(doc: dict[str, Any], username: str = "") -> str:
@@ -395,44 +423,18 @@ def auto_advance_pipeline_if_ready(
     *,
     username: str = "",
 ) -> tuple[dict[str, Any], bool]:
-    doc = load_pipeline(market_user_id, username=username)
-    before = str(doc.get("stage") or "idle")
-    advanced = False
+    def advance(doc: dict[str, Any]) -> bool:
+        rank = _stage_rank(doc.get("stage"))
+        for field, stage, note in (
+            ("intake_submitted_at", "intake_done", "表单已提交"),
+            ("intake_sent", "intake", "已发送采集话术"),
+            ("connected_welcome_sent", "connected", "建联欢迎语已发送"),
+        ):
+            if doc.get(field) and rank < _stage_rank(stage):
+                return _apply_stage(doc, stage, "auto", note)
+        return False
 
-    if doc.get("intake_submitted_at") and _stage_rank(doc.get("stage")) < _stage_rank(
-        "intake_done"
-    ):
-        doc = set_pipeline_stage(
-            market_user_id,
-            "intake_done",
-            username=username,
-            source="auto",
-            note="表单已提交",
-        )
-        advanced = True
-    elif doc.get("intake_sent") and _stage_rank(doc.get("stage")) < _stage_rank("intake"):
-        doc = set_pipeline_stage(
-            market_user_id,
-            "intake",
-            username=username,
-            source="auto",
-            note="已发送采集话术",
-        )
-        advanced = True
-    elif doc.get("connected_welcome_sent") and _stage_rank(doc.get("stage")) < _stage_rank(
-        "connected"
-    ):
-        doc = set_pipeline_stage(
-            market_user_id,
-            "connected",
-            username=username,
-            source="auto",
-            note="建联欢迎语已发送",
-        )
-        advanced = True
-
-    after = str(doc.get("stage") or "idle")
-    return doc, advanced or before != after
+    return mutate_pipeline(market_user_id, advance, username=username)
 
 
 def analyze_customer_pipeline(
@@ -443,25 +445,30 @@ def analyze_customer_pipeline(
     has_binding: bool = False,
     intake_sent: bool = False,
 ) -> dict[str, Any]:
-    doc = load_pipeline(market_user_id, username=username)
     texts = [str(t or "").strip() for t in (message_texts or []) if str(t or "").strip()]
-    if texts:
-        doc["last_message_preview"] = texts[0][:500]
-    if intake_sent:
-        doc["intake_sent"] = True
-    if has_binding and _stage_rank(doc.get("stage")) <= _stage_rank("idle"):
-        doc["stage"] = "connected"
-        _append_timeline(doc, "connected", "analyze", note="检测到群绑定")
-    elif intake_sent and _stage_rank(doc.get("stage")) < _stage_rank("intake"):
-        doc["stage"] = "intake"
-        _append_timeline(doc, "intake", "analyze", note="已标记采集")
-    return save_pipeline(doc)
+
+    def change(doc: dict[str, Any]) -> bool:
+        if texts:
+            doc["last_message_preview"] = texts[0][:500]
+        if intake_sent:
+            doc["intake_sent"] = True
+        if has_binding and _stage_rank(doc.get("stage")) <= _stage_rank("idle"):
+            _apply_stage(doc, "connected", "analyze", "检测到群绑定")
+        elif intake_sent and _stage_rank(doc.get("stage")) < _stage_rank("intake"):
+            _apply_stage(doc, "intake", "analyze", "已标记采集")
+        return True
+
+    saved, _ = mutate_pipeline(market_user_id, change, username=username)
+    return saved
 
 
 def repair_pipeline_crm(market_user_id: int, *, username: str = "") -> dict[str, Any]:
-    doc = load_pipeline(market_user_id, username=username)
-    doc["crm_db_synced_at"] = _now_iso()
-    return save_pipeline(doc)
+    def mark_synced(doc: dict[str, Any]) -> bool:
+        doc["crm_db_synced_at"] = _now_iso()
+        return True
+
+    saved, _ = mutate_pipeline(market_user_id, mark_synced, username=username)
+    return saved
 
 
 def repair_all_pipelines() -> dict[str, Any]:
@@ -491,26 +498,21 @@ def record_reconciliation(
     uid = int(market_user_id)
     amount = str(amount_yuan or "").strip()
     ref = str(order_ref or "").strip()
-    doc = load_pipeline(uid, username=username)
-    if _stage_rank(doc.get("stage")) < _stage_rank("delivered"):
-        logger.info(
-            "回款核销触发阶段补齐 uid=%s stage=%s -> delivered (source=%s)",
-            uid,
-            doc.get("stage"),
-            source,
-        )
-        doc = set_pipeline_stage(
-            uid, "delivered", username=username, source=source, note="交付完成待核销"
-        )
-    doc = set_pipeline_stage(uid, "reconciled", username=username, source=source, note="回款核销")
-    doc["reconciliation"] = {
-        "status": "reconciled",
-        "amount_yuan": amount,
-        "order_ref": ref,
-        "reconciled_at": _now_iso(),
-        "source": str(source or "manual").strip(),
-    }
-    saved = save_pipeline(doc)
+
+    def reconcile(doc: dict[str, Any]) -> bool:
+        if _stage_rank(doc.get("stage")) < _stage_rank("delivered"):
+            _apply_stage(doc, "delivered", source, "交付完成待核销")
+        _apply_stage(doc, "reconciled", source, "回款核销")
+        doc["reconciliation"] = {
+            "status": "reconciled",
+            "amount_yuan": amount,
+            "order_ref": ref,
+            "reconciled_at": _now_iso(),
+            "source": str(source or "manual").strip(),
+        }
+        return True
+
+    saved, _ = mutate_pipeline(uid, reconcile, username=username)
     logger.info(
         "回款核销完成 uid=%s amount=%s order_ref=%s source=%s",
         uid,
@@ -529,13 +531,14 @@ def build_closed_loop_status(market_user_id: int, *, username: str = "") -> dict
     delivery = delivery if isinstance(delivery, dict) else {}
     rec = doc.get("reconciliation")
     rec = rec if isinstance(rec, dict) else {}
-    closed = stage == "reconciled"
+    reconciled = rec.get("status") == "reconciled"
+    closed = stage == "reconciled" and reconciled
     logger.info(
         "闭环状态查询 uid=%s stage=%s delivered=%s reconciled=%s closed=%s",
         int(market_user_id),
         stage,
         stage in ("delivered", "reconciled"),
-        rec.get("status") == "reconciled",
+        reconciled,
         closed,
     )
     return {
@@ -547,7 +550,7 @@ def build_closed_loop_status(market_user_id: int, *, username: str = "") -> dict
             "signoff_id": delivery.get("signoff_id"),
             "confirmed_at": delivery.get("signoff_confirmed_at"),
         },
-        "reconciled": rec.get("status") == "reconciled",
+        "reconciled": reconciled,
         "reconciliation": rec,
         "closed": closed,
     }
@@ -564,6 +567,7 @@ __all__ = [
     "build_pipeline_funnel_summary",
     "list_pipeline_client_summaries",
     "load_pipeline",
+    "mutate_pipeline",
     "record_reconciliation",
     "repair_all_pipelines",
     "repair_pipeline_crm",

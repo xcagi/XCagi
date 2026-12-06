@@ -537,9 +537,12 @@ class TestReplayAll:
     def test_replay_all_replays_entry_719_723(self) -> None:
         """Branch [719→723 NOT taken]: replayed=True → increment count."""
         dlq = make_dlq()
+        seen: list[NeuroEvent] = []
+        dlq.on_replay(seen.append)
         _enqueue(dlq, "ev.rep")
         count = dlq.replay_all()
         assert count == 1
+        assert len(seen) == 1
 
     def test_replay_all_batch_sleep_723_724(self) -> None:
         """Branch [723→724 taken]: batch_size=1 with 2 entries triggers sleep."""
@@ -593,8 +596,11 @@ class TestReplayWithProgress:
         """Branch [782→783]: replay succeeds → replayed counter incremented."""
         dlq = make_dlq()
         _enqueue(dlq)
+        seen: list[NeuroEvent] = []
+        dlq.on_replay(seen.append)
         results = list(dlq.replay_with_progress())
         assert results[0][0] == 1  # replayed=1
+        assert len(seen) == 1
 
     def test_batch_sleep_in_progress_788_789(self) -> None:
         """Branch [788→789]: batch boundary → sleep called."""
