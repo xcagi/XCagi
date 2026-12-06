@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +55,36 @@ void main() {
     expect(scheduled?['cloudRoute'], api.sessionBaseUrl(session.copyWith(serverMode: 'cloud')));
     expect(scheduled?.values, isNot(contains(session.accessToken)));
     expect(scheduled?.values, isNot(contains(session.relayBaseUrl)));
+  });
+
+  test('iOS sends the agreed session scope and distinguishes scheduling from a host receipt', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('test/ios_host_refresh');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'cancel') return null;
+      return {'available': true, 'mode': 'scheduled', 'lastRun': {'outcome': 'never_run'}};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final api = MobileApiClient();
+    addTearDown(api.dispose);
+    const account = MobileSessionData(
+        userId: 8, sessionId: 'sample-session', accessToken: 'sample-token',
+        legalAcceptedVersion: 'legal-2', serverMode: 'lan',
+        localBaseUrl: 'https://paired.local/enterprise/proxy/');
+    const scheduler = PlatformBackgroundWorkScheduler(channel: channel);
+    final receipt = await scheduler.reconcileWithStatus(account, api);
+    expect(calls.single.arguments['iosActiveRoute'], account.localBaseUrl);
+    expect(calls.single.arguments['iosRefreshScope']['user_id'], 8);
+    expect(calls.single.arguments['iosRefreshScope']['legal_accepted_version'], 'legal-2');
+    expect(calls.single.arguments.toString(), isNot(contains(account.accessToken)));
+    expect(receipt['mode'], 'scheduled');
+    expect(receipt['lastRun'], {'outcome': 'never_run'});
+    await scheduler.cancelIosRefresh();
+    expect(calls.last.method, 'cancel');
   });
 
   test('missing remote legal config cannot skip first-run consent', () {

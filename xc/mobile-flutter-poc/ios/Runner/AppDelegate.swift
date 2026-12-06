@@ -11,21 +11,20 @@ import UIKit
   private var pendingDeepLinkRoute: String?
   private var deepLinkReady = false
 
-  private static let backgroundSyncTaskId = "com.xcagi.mobile.sync"
+  private lazy var hostRefresh = HostBackgroundRefresh(
+    readSession: { [weak self] in
+      guard let path = self?.sessionFilePath(),
+            let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+      return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    },
+    decrypt: { (try? AppDelegate.decryptCredential($0)) ?? "" }
+  )
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    BGTaskScheduler.shared.register(
-      forTaskWithIdentifier: Self.backgroundSyncTaskId,
-      using: nil
-    ) { task in
-      // An earlier app version may already have submitted this identifier.
-      // It has no account-scoped delivery or host receipt to complete.
-      task.setTaskCompleted(success: false)
-    }
-    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundSyncTaskId)
+    hostRefresh.register()
     if let url = launchOptions?[.url] as? URL {
       pendingDeepLinkRoute = Self.deepLinkRoute(for: url)
     }
@@ -101,11 +100,19 @@ import UIKit
       case "encrypt":
         let args = call.arguments as? [String: Any]
         let plain = args?["plain"] as? String ?? ""
-        result(Self.encryptCredential(plain))
+        do {
+          result(try Self.encryptCredential(plain))
+        } catch {
+          result(FlutterError(code: "credential_unavailable", message: "无法安全保存凭据", details: nil))
+        }
       case "decrypt":
         let args = call.arguments as? [String: Any]
         let stored = args?["stored"] as? String ?? ""
-        result(Self.decryptCredential(stored))
+        do {
+          result(try Self.decryptCredential(stored))
+        } catch {
+          result(FlutterError(code: "credential_unavailable", message: "无法读取设备密钥", details: nil))
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -130,12 +137,13 @@ import UIKit
     FlutterMethodChannel(
       name: "xcagi/background_work",
       binaryMessenger: messenger
-    ).setMethodCallHandler { call, result in
-      guard call.method == "reconcile" else {
-        result(FlutterMethodNotImplemented)
-        return
+    ).setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(nil); return }
+      switch call.method {
+      case "reconcile": self.hostRefresh.reconcile(call.arguments as? [String: Any] ?? [:]) { result($0) }
+      case "cancel": self.hostRefresh.cancel(); result(nil)
+      default: result(FlutterMethodNotImplemented)
       }
-      result(["platform": "ios", "available": false, "mode": "foreground_only"])
     }
 
     FlutterMethodChannel(
@@ -229,63 +237,76 @@ import UIKit
   private static let cipherKeychainService = "com.xcagi.credential"
   private static let cipherKeychainAccount = "xcagi-aes-key"
 
-  private static func encryptCredential(_ plain: String) -> String {
-    guard !plain.isEmpty else { return "" }
-    do {
-      let key = try cipherKey()
-      let sealed = try AES.GCM.seal(Data(plain.utf8), using: key)
-      guard let combined = sealed.combined else { return plain }
-      return combined.base64EncodedString()
-    } catch {
-      return plain
-    }
+  private static let cipherPrefix = "enc:v1:"
+
+  static func encryptCredential(_ plain: String) throws -> String {
+    return try encryptCredential(plain, key: cipherKeyForEncryption)
   }
 
-  private static func decryptCredential(_ stored: String) -> String {
-    guard !stored.isEmpty else { return "" }
+  static func decryptCredential(_ stored: String) throws -> String {
+    return try decryptCredential(stored, key: readCipherKey)
+  }
+
+  static func encryptCredential(_ plain: String, key: () throws -> SymmetricKey) throws -> String {
+    guard !plain.isEmpty else { return "" }
+    let sealed = try AES.GCM.seal(Data(plain.utf8), using: key())
+    guard let combined = sealed.combined else { throw CryptoKitError.incorrectParameterSize }
+    return cipherPrefix + combined.base64EncodedString()
+  }
+
+  static func decryptCredential(_ stored: String, key: () throws -> SymmetricKey) throws -> String {
+    guard stored.hasPrefix(cipherPrefix),
+          let data = Data(base64Encoded: String(stored.dropFirst(cipherPrefix.count))),
+          let box = try? AES.GCM.SealedBox(combined: data) else { return "" }
+    let existingKey: SymmetricKey
     do {
-      let key = try cipherKey()
-      guard let combined = Data(base64Encoded: stored) else { return "" }
-      let sealed = try AES.GCM.SealedBox(combined: combined)
-      let decrypted = try AES.GCM.open(sealed, using: key)
-      return String(data: decrypted, encoding: .utf8) ?? ""
-    } catch {
+      existingKey = try key()
+    } catch let error as NSError where error.domain == NSOSStatusErrorDomain &&
+      error.code == Int(errSecItemNotFound) {
       return ""
     }
+    guard let plain = try? AES.GCM.open(box, using: existingKey) else { return "" }
+    return String(data: plain, encoding: .utf8) ?? ""
   }
 
-  private static func cipherKey() throws -> SymmetricKey {
-    if let data = loadCipherKeyData() {
-      return SymmetricKey(data: data)
-    }
-    let newKey = SymmetricKey(size: .bits256)
-    let keyData = newKey.withUnsafeBytes { Data($0) }
-    saveCipherKeyData(keyData)
-    return newKey
-  }
-
-  private static func loadCipherKeyData() -> Data? {
-    let query: [String: Any] = [
+  private static var cipherKeyQuery: [String: Any] {
+    return [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: cipherKeychainService,
       kSecAttrAccount as String: cipherKeychainAccount,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
     ]
+  }
+
+  private static func readCipherKey() throws -> SymmetricKey {
+    var query = cipherKeyQuery
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess else { return nil }
-    return item as? Data
+    guard status == errSecSuccess else {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+    }
+    guard let data = item as? Data, data.count == 32 else {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode))
+    }
+    return SymmetricKey(data: data)
   }
 
-  private static func saveCipherKeyData(_ data: Data) {
-    let attrs: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: cipherKeychainService,
-      kSecAttrAccount as String: cipherKeychainAccount,
-      kSecValueData as String: data,
-      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-    ]
-    SecItemAdd(attrs as CFDictionary, nil)
+  private static func cipherKeyForEncryption() throws -> SymmetricKey {
+    do {
+      return try readCipherKey()
+    } catch let error as NSError where error.domain == NSOSStatusErrorDomain &&
+      error.code == Int(errSecItemNotFound) {
+      let newKey = SymmetricKey(size: .bits256)
+      var attrs = cipherKeyQuery
+      attrs[kSecValueData as String] = newKey.withUnsafeBytes { Data($0) }
+      attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      let status = SecItemAdd(attrs as CFDictionary, nil)
+      if status == errSecDuplicateItem { return try readCipherKey() }
+      guard status == errSecSuccess else {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+      }
+      return newKey
+    }
   }
 }

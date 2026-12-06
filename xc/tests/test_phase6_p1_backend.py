@@ -768,7 +768,7 @@ class TestConversationDeleteSession:
             session = db.query(AIConversationSession).filter_by(session_id="s1").one()
             assert session.user_id == 123
             assert session.deleted_at is not None and session.revision == 1
-            assert session.title == session.summary == ""
+            assert session.title is None and session.summary is None
             assert session.message_count == 0
         with pytest.raises(ConversationRevisionError, match="deleted"):
             svc.save_message("s1", "123", "assistant", "late reply", expected_revision=0)

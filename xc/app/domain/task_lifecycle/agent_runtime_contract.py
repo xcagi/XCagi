@@ -602,11 +602,15 @@ def validate_goal_review(
                 covered.add(span_id)
         if expected.keys() - covered:
             errors.append("原始来源段未完整覆盖：" + ",".join(sorted(expected.keys() - covered)))
-    if file_evidence is not None:
-        if review.feedback_disposition is None:
-            errors.append("附件核验缺少反馈结论")
-        elif require_completion and review.feedback_disposition == "blocking":
-            errors.append(review.feedback or "附件事实未通过核验")
+    if file_evidence is not None and review.feedback_disposition is None:
+        errors.append("附件核验缺少反馈结论")
+    # A reviewer veto is a completion fence for every goal, not only attachments.
+    # Retain valid provenance for compensation and batch-checkpoint recovery.
+    if require_completion and review.feedback_disposition == "blocking":
+        errors.append(
+            review.feedback
+            or ("附件事实未通过核验" if file_evidence is not None else "独立核验未通过")
+        )
     seen: set[str] = set()
     used_writes: set[str] = set()
     assigned: dict[str, list[str]] = {}

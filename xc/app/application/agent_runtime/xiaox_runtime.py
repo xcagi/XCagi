@@ -356,19 +356,15 @@ def _apply_user_feedback(
         raise XiaoxBindingError("run_inactive", "原任务仍有独立审批或授权等待")
     if question:
         metadata.pop("waiting_input")
-    event = run.add_event(
-        "runtime.input_answered",
-        "已收到原任务补充信息" if question else "已收到原任务调整意见",
-        {
-            "question": question.get("question") if question else None,
-            "answer": task,
-            "input_data": copy.deepcopy(input_data),
-            **({"request_key": request_key} if isinstance(request_key, str) else {}),
-        },
-    )
-    from app.application.agent_orchestrator.observation_contract import record_user_feedback
+    from app.application.agent_orchestrator.observation_contract import append_runtime_user_answer
 
-    record_user_feedback(run, event)
+    append_runtime_user_answer(
+        run,
+        question=question,
+        answer=task,
+        input_data=input_data,
+        request_key=request_key,
+    )
 
 
 async def run_xiaox_agent(

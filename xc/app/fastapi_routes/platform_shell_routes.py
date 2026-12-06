@@ -152,12 +152,11 @@ class WorkspaceReadFilesBody(BaseModel):
 
 class OfficeConfirmBody(BaseModel):
     intent: str = Field(
-        ..., description="attendance | erp_products | knowledge_only | elt_parse | elt_save"
+        ..., description="attendance | erp_products | elt_parse | elt_save"
     )
     file_path: str = ""
     workspace_root: str = ""
     source_name: str = ""
-    knowledge_text: str = ""
     field_mapping: dict[str, str] = Field(default_factory=dict)
     template_index: int = -1
     expected_sheet: str | None = None
@@ -234,9 +233,13 @@ async def platform_shell_workspace_read_files(body: WorkspaceReadFilesBody):
     return {"success": True, "data": {"files": files}}
 
 
-@router.post("/office/confirm", response_model=dict[str, object])
+@router.post(
+    "/office/confirm",
+    response_model=dict[str, object],
+    responses={410: {"description": "知识文档写入已迁至正式知识接口"}},
+)
 async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Request):
-    """Office confirm ingest: knowledge / business intent."""
+    """Confirm an office business import or submit it for approval."""
     from fastapi import HTTPException
 
     intent = str(body.intent or "").strip().lower()
@@ -277,14 +280,6 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
             if intent == "elt_parse":
                 result = await asyncio.to_thread(parse_office_file_elt, body.file_path)
             else:
-                parsed = None
-                if intent == "attendance":
-                    parsed = await asyncio.to_thread(parse_office_file_elt, body.file_path)
-                    if parsed.get("target_type") != "attendance" or parsed.get("template_candidate"):
-                        raise HTTPException(
-                            status_code=409,
-                            detail="文件未识别为考勤表，请通过数据对接重新解析并确认目标",
-                        )
                 result = await asyncio.to_thread(
                     save_office_file_elt,
                     body.file_path,
@@ -292,7 +287,7 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
                     owner_user_id=int(user.id),
                     template_index=int(body.template_index),
                     expected_sheet=body.expected_sheet,
-                    **({"parsed": parsed} if parsed is not None else {}),
+                    attendance_only=intent == "attendance",
                 )
         except EltError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
@@ -300,17 +295,10 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
             reset_elt_llm_owner(llm_owner_token)
         return {"success": True, "data": result}
     if intent == "knowledge_only":
-        text = str(body.knowledge_text or "").strip()
-        if not text:
-            raise HTTPException(status_code=400, detail="knowledge_text must not be empty")
-        from app.application.dataset_rag_app_service import get_dataset_rag_app_service
-
-        doc = get_dataset_rag_app_service().ingest_document(
-            dataset_id="office-docking",
-            source=body.source_name or "office-upload",
-            text=text,
+        raise HTTPException(
+            status_code=410,
+            detail="请通过 POST /api/knowledge/v1/datasets/office-docking/documents 提交 source 和 text",
         )
-        return {"success": True, "data": {"intent": intent, "document": doc}}
     if intent == "erp_products":
         return {
             "success": True,
