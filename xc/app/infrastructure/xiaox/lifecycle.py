@@ -98,6 +98,8 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "status": native_status,
         "receipt_digest": canonical_digest(native),
     }
+    if event.get("observation_source") == "native_snapshot":
+        fact["observation_source"] = "native_snapshot"
     if kind == "mcpToolCall":
         fact.update(
             tool_id=str(native.get("server") or "")[:128],
@@ -114,8 +116,13 @@ def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
     terminal = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
         prior.get("turn_id")
     ) or {}
-    return terminal.get("state") not in _TERMINAL or any(
-        terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt")
+    return (
+        terminal.get("state") not in _TERMINAL
+        or any(terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt"))
+        or (
+            terminal.get("state") == "completed"
+            and any(item.get("state") not in _TERMINAL for item in terminal.get("items", {}).values())
+        )
     )
 
 
