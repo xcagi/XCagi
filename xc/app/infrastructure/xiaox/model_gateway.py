@@ -1499,51 +1499,87 @@ async def forward_responses(request: Request):
                     "Gateway returned a missing or unqualified model identity",
                 )
 
+        admission_retries_left = 2  # Shared by all physical attempts in this request group.
         for attempt in range(1, 4):
             attempt_started = time.monotonic()
             request_id = "model_" + uuid.uuid4().hex
             usage_key = f"xiaox:{binding.run_id}:{request_id}"
-            observe("attempt", request_id, attempt)
             claimed = reserved = network_started = finished = False
             platform_receipt = None
             slot_failure = None
-            binding = await anyio.to_thread.run_sync(
-                lambda: store.authenticate(token, audience="model")
-            )
-            _remaining(binding)
-            admission_started = time.perf_counter()
-            try:
-                with model_rate_limit_scope(binding.context):
-                    stack.enter_context(
-                        model_call_slot(
-                            SimpleNamespace(
-                                provider_id=route.provider_id,
-                                model=route.model,
-                                route_identity=route.identity,
-                            ),
-                            profile="xiaox",
+            while True:
+                # A local admission refusal precedes any model I/O or reservation.
+                # Reuse the request's deadline, scope and backoff; do not consume
+                # a physical model-call allowance or hold a slot while waiting.
+                request_phase = "admission"
+                request_remaining(deadline)
+                try:
+                    binding = await anyio.to_thread.run_sync(
+                        lambda: store.authenticate(token, audience="model")
+                    )
+                    _remaining(binding)
+                    admission_started = time.perf_counter()
+                    try:
+                        with model_rate_limit_scope(binding.context):
+                            stack.enter_context(
+                                model_call_slot(
+                                    SimpleNamespace(
+                                        provider_id=route.provider_id,
+                                        model=route.model,
+                                        route_identity=route.identity,
+                                    ),
+                                    profile="xiaox",
+                                )
+                            )
+                    finally:
+                        observe(
+                            "add_duration", "admission", (time.perf_counter() - admission_started) * 1000
+                        )
+                    await anyio.to_thread.run_sync(
+                        lambda: _claim(
+                            store,
+                            token,
+                            route,
+                            request_id,
+                            request_group=request_group,
+                            attempt=attempt,
+                            expected_route_identity=expected_active_route,
+                            observation=observe("snapshot"),
+                            verification_job=verification_job,
+                            request_digest=request_digest,
+                            inventory_job=inventory_job,
+                            prepared_body=body,
                         )
                     )
-            finally:
-                observe(
-                    "add_duration", "admission", (time.perf_counter() - admission_started) * 1000
-                )
-            await anyio.to_thread.run_sync(
-                lambda: _claim(
-                    store,
-                    token,
-                    route,
-                    request_id,
-                    request_group=request_group,
-                    attempt=attempt,
-                    expected_route_identity=expected_active_route,
-                    observation=observe("snapshot"),
-                    verification_job=verification_job,
-                    request_digest=request_digest,
-                    inventory_job=inventory_job,
-                    prepared_body=body,
-                )
-            )
+                except (ModelCircuitOpenError, ModelConcurrencyLimitError, ModelRateLimitError) as exc:
+                    close_slot(exc)
+                    delay = retry_delay(3 - admission_retries_left, str(exc.retry_after))
+                    will_retry = admission_retries_left > 0 and request_remaining(deadline) > delay
+
+                    def record_admission(run: Any, metadata: dict[str, Any]) -> None:
+                        run.add_event(
+                            "runtime.model.admission_deferred" if will_retry else "runtime.model.admission_denied",
+                            "模型暂时无法准入，正在等待重试" if will_retry else "模型准入重试未获放行",
+                            {
+                                "request_group": request_group,
+                                "route_identity": route.identity,
+                                "failure_kind": exc.code,
+                                "retry_after_seconds": delay,
+                                "retryable": will_retry,
+                                "outcome": "not_started",
+                            },
+                        )
+
+                    await anyio.to_thread.run_sync(lambda: store.update(binding.run_id, record_admission))
+                    if not will_retry:
+                        raise
+                    admission_retries_left -= 1
+                    request_phase = "backoff"
+                    if not await _wait_for_model_retry(request, delay):
+                        return Response(status_code=499)
+                    continue
+                break
+            observe("attempt", request_id, attempt)
             claimed = True
             observed_requests.add(request_id)
             expected_active_route = route.identity
