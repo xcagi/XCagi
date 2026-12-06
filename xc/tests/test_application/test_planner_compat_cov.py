@@ -27,14 +27,13 @@ def test_http_chat_formats_plain_replies_and_preserves_terminal_failure(monkeypa
 
     monkeypatch.setenv("XCAGI_DIALOGUE_MEMORY_DIR", str(tmp_path / "memory"))
     service = MagicMock()
-    tool_receipt = {"tool_id": "lookup", "output": {"success": True}}
     service.process_chat.side_effect = [
         "plain reply",
         {
             "success": False,
             "response": "planner stopped",
             "error": "planner_failed",
-            "data": {"legacy_tool_records": [tool_receipt]},
+            "data": {"retryable": False},
         },
     ]
     monkeypatch.setattr("app.application.get_ai_chat_app_service", lambda: service)
@@ -51,7 +50,7 @@ def test_http_chat_formats_plain_replies_and_preserves_terminal_failure(monkeypa
     assert result["success"] is False
     assert result["response"] == "planner stopped"
     assert result["error"] == "planner_failed"
-    assert result["data"]["legacy_tool_records"] == [tool_receipt]
+    assert result["data"]["retryable"] is False
     assert service.process_chat.call_count == 2
 
 
