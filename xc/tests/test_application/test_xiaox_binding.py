@@ -604,15 +604,16 @@ def test_delegated_key_revocation_invalidates_both_runtime_audiences(
     elif change == "expire":
         now[0] = 200.0
     else:
-        entries = json.loads(path.read_text(encoding="utf-8"))
-        assert issued["key"] not in entries
+        serialized = path.read_text(encoding="utf-8")
+        assert issued["key"] not in serialized
+        document = json.loads(serialized)
+        assert document["schema_version"] == 2
         credential_id = context["_credential_authorization"]["credential_id"]
-        (delegated_entry,) = (
-            row for row in entries.values() if row.get("credential_id") == credential_id
-        )
+        delegated_entry = document["keys"]["service-sha256:" + credential_id]
+        assert delegated_entry["credential_id"] == credential_id
         assert delegated_entry["scopes"] == ["capability.customers.list"]
         delegated_entry["scopes"] = ["capability.customers.create"]
-        path.write_text(json.dumps(entries), encoding="utf-8")
+        path.write_text(json.dumps(document), encoding="utf-8")
 
     assert not verifier.execution_context_current(context)
     for token, audience in ((grant.mcp_token, "mcp"), (grant.model_token, "model")):
