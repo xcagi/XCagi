@@ -10,11 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      SOURCE_SHA: 5308368f7aa7d5f1fb70ccf760f9f9c9c94d841a
+      SOURCE_SHA: 27ab6a0ab48b7009c2f303ec4e38d9ac082cb27f
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 5308368f7aa7d5f1fb70ccf760f9f9c9c94d841a
+          ref: 27ab6a0ab48b7009c2f303ec4e38d9ac082cb27f
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: 831-candidate-5308368f7aa7d5f1fb70ccf760f9f9c9c94d841a
+          name: 831-candidate-27ab6a0ab48b7009c2f303ec4e38d9ac082cb27f
           path: ${{ runner.temp }}/831-results.xml
           if-no-files-found: error
           retention-days: 7
