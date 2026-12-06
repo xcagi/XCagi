@@ -803,6 +803,21 @@ async def run_xiaox_agent(
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
+            from app.infrastructure.xiaox.lifecycle import native_attempt_unsettled
+
+            native_end_missing = native_attempt_unsettled(binding.metadata)
+            if native_end_missing and runtime_status in {"running", "failed", "interrupted"} and (
+                not result.get("error_code")
+                or result.get("error_code") in {
+                    "xiaox_connection_lost", "xiaox_timeout", "xiaox_request_failed",
+                    "xiaox_native_stream_incomplete",
+                }
+            ):
+                result.update(
+                    native_failure_code=result.get("error_code") or "xiaox_native_stream_incomplete",
+                    error_code="runtime_event_reconciliation_required",
+                    error="原生轮次结束回执缺失，已保留原任务及业务回执；不得重复执行未知效果。",
+                )
             if result.get("error_code") == "runtime_event_reconciliation_required":
                 # A settled model HTTP request cannot prove that the original
                 # native turn terminated. Its dispatch intent and all receipts
@@ -1077,9 +1092,10 @@ async def run_xiaox_agent(
                     run.metadata["recovery"] = {"state": "manual_reconciliation_required"}
                 run.add_event(
                     "runtime.xiaox.finished",
-                    "Xiaox 轮次与业务回执已核对",
+                    "宿主运行已退出；原生终态待核对" if native_end_missing else "Xiaox 轮次与业务回执已核对",
                     {
                         "runtime_status": runtime_status,
+                        "native_terminal_observed": not native_end_missing,
                         "business_completed": result["business_completed"],
                         "receipt_count": len(rows),
                     },
@@ -1697,7 +1713,11 @@ async def run_xiaox_agent(
                                 try:
                                     event = pending.result()
                                 except StopAsyncIteration:
-                                    break
+                                    raise XiaoxTransportError(
+                                        "xiaox_native_stream_incomplete",
+                                        "原生事件流结束但未收到轮次终态",
+                                        outcome_unknown=True,
+                                    ) from None
                                 if event.get("thread_id") != thread_id:
                                     raise XiaoxBindingError(
                                         "binding_conflict", "运行事件不属于当前会话"

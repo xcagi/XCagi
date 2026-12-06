@@ -7,6 +7,7 @@ import json
 import anyio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.requests import ClientDisconnect
 
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions, schema_violation
@@ -94,8 +95,13 @@ class _McpResponse(Response):
         # Each request owns its SDK session. No connection-local identity or
         # tool-result cache can survive into another account's HTTP request.
         manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
-        async with manager.run():
-            await manager.handle_request(scope, receive, send)
+        try:
+            async with manager.run():
+                await manager.handle_request(scope, receive, send)
+        except* ClientDisconnect:
+            # The HTTP caller is gone. Do not send a second response, revoke the
+            # parent run, or replay a call whose SQL receipt may already exist.
+            pass
 
 
 @router.api_route(MCP_PATH, methods=["GET", "POST", "DELETE"])
