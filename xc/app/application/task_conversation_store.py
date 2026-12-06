@@ -24,6 +24,7 @@ from app.domain.shared_services.conversation_service import (
     lock_conversation_session,
     public_session_metadata,
     queued_chat_binding,
+    tombstone_locked_conversation,
 )
 
 
@@ -777,13 +778,7 @@ class TaskConversationStore:
                 .all()
             )
             for session in sessions:
-                db.query(AIConversation).filter(
-                    AIConversation.session_id == session.session_id,
-                ).delete(synchronize_session=False)
-                session.revision += 1
-                session.deleted_at = datetime.now()
-                session.message_count = 0
-                session.title = session.summary = None
+                tombstone_locked_conversation(db, session)
             db.commit()
             return len(sessions)
 
