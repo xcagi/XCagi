@@ -17,15 +17,11 @@ Future<void> showVoiceInputSheet(
   BuildContext context, {
   required ValueChanged<String> onResult,
 }) async {
-  var unavailable = unsupportedSpeechRecognitionMessage;
-  if (unavailable == null &&
-      !await const AndroidRecordAudioPermission().ensureGranted()) {
-    unavailable = '需要麦克风权限才能使用语音输入';
-  }
+  final granted = await const AndroidRecordAudioPermission().ensureGranted();
   if (!context.mounted) return;
-  if (unavailable != null) {
+  if (!granted) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(unavailable), behavior: SnackBarBehavior.floating),
+      const SnackBar(content: Text('需要麦克风权限才能使用语音输入'), behavior: SnackBarBehavior.floating),
     );
     return;
   }
@@ -150,7 +146,7 @@ class _VoiceInputSheetState extends State<VoiceInputSheet> {
   }
 
   Future<void> _startListening() async {
-    if (!mounted || unsupportedSpeechRecognitionMessage != null) return;
+    if (!mounted) return;
     setState(() {
       _state = _SpeechUiState.listening;
       _partial = '';
@@ -265,26 +261,6 @@ class _VoiceInputSheetState extends State<VoiceInputSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final unavailable = unsupportedSpeechRecognitionMessage;
-    if (unavailable != null) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(unavailable, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _cancel,
-                icon: const Icon(Icons.keyboard),
-                label: const Text('返回文字输入'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
     final colors = AppTheme.colors(context);
     final palette = _VoicePalette.of(context, _state);
     return SafeArea(

@@ -73,7 +73,6 @@ void main() {
   });
   tearDown(() {
     channels.dispose();
-    debugSpeechOperatingSystemOverride = null;
   });
 
   Future<void> openCall(WidgetTester tester) async {
@@ -127,74 +126,17 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  testWidgets('HarmonyOS call option is disabled with a text-chat explanation',
-      (tester) async {
-    debugSpeechOperatingSystemOverride = 'ohos';
+  testWidgets('voice option starts a call on demand', (tester) async {
     var started = false;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Builder(builder: (context) {
-        return TextButton(
-          onPressed: () =>
-              showCallOptionsSheet(context, onVoice: () => started = true),
-          child: const Text('通话'),
-        );
-      })),
-    ));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) {
+      return TextButton(onPressed: () => showCallOptionsSheet(context, onVoice: () => started = true),
+          child: const Text('通话'));
+    }))));
     await tester.tap(find.text('通话'));
     await tester.pumpAndSettle();
-    final option = find.byKey(const ValueKey('call_option_voice'));
-    expect(tester.widget<ListTile>(option).enabled, isFalse);
-    expect(find.text(unsupportedSpeechRecognitionMessage!), findsOneWidget);
-    await tester.tap(option);
-    expect(started, isFalse);
+    await tester.tap(find.byKey(const ValueKey('call_option_voice')));
+    expect(started, isTrue);
     expect(channels.speechCalls, isEmpty);
-  });
-
-  testWidgets('HarmonyOS shared dictation entry keeps text input available',
-      (tester) async {
-    debugSpeechOperatingSystemOverride = 'ohos';
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Builder(builder: (context) {
-        return TextButton(
-          onPressed: () => showVoiceInputSheet(context, onResult: (_) {
-            fail('Unsupported recognition must not return fabricated text');
-          }),
-          child: const Text('语音输入'),
-        );
-      })),
-    ));
-    await tester.tap(find.text('语音输入'));
-    await tester.pumpAndSettle();
-    expect(find.byType(VoiceInputSheet), findsNothing);
-    expect(find.text(unsupportedSpeechRecognitionMessage!), findsOneWidget);
-    expect(channels.speechCalls, isEmpty);
-  });
-
-  testWidgets('direct HarmonyOS call performs no native audio operations',
-      (tester) async {
-    debugSpeechOperatingSystemOverride = 'ohos';
-    await openCall(tester);
-    expect(find.text(unsupportedSpeechRecognitionMessage!), findsOneWidget);
-    await tester.tap(find.text('返回文字聊天'));
-    await tester.pumpAndSettle();
-    expect(find.byType(VoiceCallScreen), findsNothing);
-    expect(find.text('文字聊天'), findsOneWidget);
-    expect(channels.speechCalls, isEmpty);
-    expect(channels.ttsCalls, isEmpty);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('direct HarmonyOS dictation performs no recognition operations',
-      (tester) async {
-    debugSpeechOperatingSystemOverride = 'ohos';
-    await openInput(tester, onResult: (_) => fail('No recognition adapter'));
-    expect(find.text(unsupportedSpeechRecognitionMessage!), findsOneWidget);
-    expect(find.text('重试'), findsNothing);
-    await tester.tap(find.text('返回文字输入'));
-    await tester.pumpAndSettle();
-    expect(find.byType(VoiceInputSheet), findsNothing);
-    expect(channels.speechCalls, isEmpty);
-    expect(tester.takeException(), isNull);
   });
 
   for (final failure in ['initialize', 'unavailable', 'listen']) {
@@ -214,41 +156,37 @@ void main() {
     });
   }
 
-  for (final operatingSystem in ['android', 'ios']) {
-    testWidgets('$operatingSystem retains native call recognition',
-        (tester) async {
-      debugSpeechOperatingSystemOverride = operatingSystem;
-      await openCall(tester);
-      expect(
-          channels.speechCalls, containsAllInOrder(['initialize', 'listen']));
-      expect(find.text('正在聆听…'), findsOneWidget);
-      expect(find.text('返回文字聊天'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('call_hangup_button')));
-      await tester.pumpAndSettle();
-      expect(find.byType(VoiceCallScreen), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+  testWidgets('native call uses the registered recognizer',
+      (tester) async {
+    await openCall(tester);
+    expect(
+        channels.speechCalls, containsAllInOrder(['initialize', 'listen']));
+    expect(find.text('正在聆听…'), findsOneWidget);
+    expect(find.text('返回文字聊天'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('call_hangup_button')));
+    await tester.pumpAndSettle();
+    expect(find.byType(VoiceCallScreen), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
-    testWidgets('$operatingSystem dictation inserts actual recognized text',
-        (tester) async {
-      debugSpeechOperatingSystemOverride = operatingSystem;
-      var result = '';
-      await openInput(tester, onResult: (text) => result = text);
-      expect(
-          channels.speechCalls, containsAllInOrder(['initialize', 'listen']));
-      final words = SpeechRecognitionResult.init(
-        [const SpeechRecognitionWords('请查看今日订单', null, 1.0)],
-        ResultType.finalResult,
-      );
-      await channels.emit('textRecognition', jsonEncode(words.toJson()));
-      await tester.pump();
-      await tester.tap(find.text('插入'));
-      await tester.pumpAndSettle();
-      expect(result, '请查看今日订单');
-      expect(find.byType(VoiceInputSheet), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
-  }
+  testWidgets('dictation inserts the registered recognizer result',
+      (tester) async {
+    var result = '';
+    await openInput(tester, onResult: (text) => result = text);
+    expect(
+        channels.speechCalls, containsAllInOrder(['initialize', 'listen']));
+    final words = SpeechRecognitionResult.init(
+      [const SpeechRecognitionWords('请查看今日订单', null, 1.0)],
+      ResultType.finalResult,
+    );
+    await channels.emit('textRecognition', jsonEncode(words.toJson()));
+    await tester.pump();
+    await tester.tap(find.text('插入'));
+    await tester.pumpAndSettle();
+    expect(result, '请查看今日订单');
+    expect(find.byType(VoiceInputSheet), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('recognition completing after hangup never starts listening',
       (tester) async {

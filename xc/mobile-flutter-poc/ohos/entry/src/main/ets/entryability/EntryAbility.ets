@@ -9,6 +9,7 @@ import { FlutterAbility, FlutterEngine, MethodCall, MethodCallHandler, MethodCha
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import XcagiPlatformPlugin from '../plugins/XcagiPlatformPlugin';
 import XcagiScanPlugin from '../plugins/XcagiScanPlugin';
+import XcagiSpeech from '../plugins/XcagiSpeech';
 
 class DeviceAuthentication implements MethodCallHandler {
   private context: common.UIAbilityContext;
@@ -146,6 +147,7 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   private deviceAuth?: DeviceAuthentication;
   private pendingRoute?: string;
   private routesReady = false;
+  private speech?: XcagiSpeech;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.pendingRoute = this.routeFromWant(want);
@@ -163,12 +165,23 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     }
   }
 
+  onForeground(): void {
+    super.onForeground();
+    this.speech?.setForeground(true);
+  }
+
+  onBackground(): void {
+    this.speech?.setForeground(false);
+    super.onBackground();
+  }
+
   configureFlutterEngine(flutterEngine: FlutterEngine): void {
     super.configureFlutterEngine(flutterEngine)
     GeneratedPluginRegistrant.registerWith(flutterEngine)
     flutterEngine.getPlugins()?.add(new XcagiPlatformPlugin())
     flutterEngine.getPlugins()?.add(new XcagiScanPlugin(this.context))
     const messenger = flutterEngine.getDartExecutor().getBinaryMessenger();
+    this.speech = new XcagiSpeech(this.context, new MethodChannel(messenger, 'plugin.csdcorp.com/speech_to_text'));
     this.deviceAuth = new DeviceAuthentication(this.context);
     this.biometricChannel = new MethodChannel(messenger, 'xcagi/biometric');
     this.biometricChannel.setMethodCallHandler(this.deviceAuth);
@@ -179,6 +192,8 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   cleanUpFlutterEngine(flutterEngine: FlutterEngine): void {
+    this.speech?.close();
+    this.speech = undefined;
     this.deviceAuth?.close();
     this.deviceAuth = undefined;
     this.biometricChannel?.setMethodCallHandler(null);
