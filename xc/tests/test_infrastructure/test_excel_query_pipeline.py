@@ -343,6 +343,37 @@ def test_query_date_conversion_uses_the_first_explicit_end_year() -> None:
     ]
 
 
+def test_query_date_conversion_preserves_time_of_day_for_text_and_native_cells() -> None:
+    frame = pd.DataFrame(
+        {
+            "下单时间": [
+                "2026-09-30 08:00:00",
+                "2026-09-30T12:00:00.125000",
+                "2026-09-30 14:15:00",
+                pd.Timestamp("2026-09-30 14:30:15"),
+                "2026-09-30",
+                "9月30-2026年10月02",
+            ],
+            "订单": ["上午", "午间", "下午", "原生时间", "日期", "账期"],
+        }
+    )
+    result = _execute(
+        json.dumps(
+            {
+                "conversions": [{"column": "下单时间", "kind": "date"}],
+                "query_expression": 'c0 >= "2026-09-30 12:00:00"',
+            }
+        ),
+        frame,
+    )
+    assert result["订单"].tolist() == ["午间", "下午", "原生时间"]
+    assert result["下单时间"].tolist() == [
+        pd.Timestamp("2026-09-30 12:00:00.125000"),
+        pd.Timestamp("2026-09-30 14:15:00"),
+        pd.Timestamp("2026-09-30 14:30:15"),
+    ]
+
+
 @pytest.mark.parametrize("outlier", [0, 20260930, float("inf")])
 def test_normalize_excel_dates_masks_out_of_range_serials(outlier) -> None:
     frame = pd.DataFrame({"日期": [20000, 80000] + [46292.5] * 97 + [outlier, None]})
@@ -422,6 +453,42 @@ def test_mixed_cell_types_use_the_existing_query_plan_repair(operation, repair_s
         )
     assert frame["value"].tolist() == ["heading", 8, 4, None]
     assert json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("group_by", [[], ["地区"]], ids=["whole-sheet", "by-region"])
+def test_text_currency_sum_requires_numeric_conversion(tmp_path, monkeypatch, group_by):
+    from openpyxl import Workbook
+
+    from app.application.tools.workflow import handle_excel_analysis
+    from app.infrastructure.excel.pandas_translator import LLMPandasTranslator
+
+    path = tmp_path / "sales.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    for row in [("地区", "金额"), ("西", "￥10.00"), ("西", None), ("西", "￥20.00")]:
+        sheet.append(row)
+    workbook.save(path)
+    args = {"file_path": str(path), "header_row": 1}
+    metric = {"column": "金额", "op": "sum"}
+    plan = {"metrics": [metric], "group_by": group_by}
+    direct = handle_excel_analysis({**args, "action": "aggregate", **plan}, str(tmp_path))
+    assert direct["success"] is False and direct["error"] == "sum_requires_numeric_conversion"
+
+    feedback = []
+
+    def translate(_self, _question, _frame, *, error_feedback=None):
+        feedback.append(error_feedback)
+        if error_feedback:
+            return json.dumps({**plan, "conversions": [{"column": "金额", "kind": "number"}]})
+        return json.dumps(plan)
+
+    monkeypatch.setattr(LLMPandasTranslator, "translate", translate)
+    result = handle_excel_analysis(
+        {**args, "action": "query", "question": "销售金额合计"}, str(tmp_path)
+    )
+    assert result["success"] is True
+    assert result["records"] == [{**({"地区": "西"} if group_by else {}), "金额_sum": 30}]
+    assert len(feedback) == 2 and "conversion" in feedback[1]
 
 
 def _execute(code: str, df: pd.DataFrame) -> pd.DataFrame:

@@ -1,0 +1,86 @@
+"""Financial reports must reconcile timestamped shipments and calendar-date purchases."""
+
+from datetime import date, datetime
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.db.models import PurchaseOrder, ShipmentRecord, Supplier
+from app.fastapi_routes.finance import router
+
+
+@pytest.fixture
+def finance_client(tmp_sqlite_db, monkeypatch):
+    _, factory = tmp_sqlite_db
+    with factory.begin() as db:
+        supplier = Supplier(tenant_id=1, code="S1", name="Test supplier")
+        db.add(supplier)
+        db.flush()
+        for day, amount in (
+            (date(2024, 2, 1), 20),
+            (date(2024, 2, 29), 30),
+            (date(2024, 3, 1), 7),
+        ):
+            db.add(
+                PurchaseOrder(
+                    tenant_id=1,
+                    supplier_id=supplier.id,
+                    order_no=day.isoformat(),
+                    order_date=day,
+                    total_amount=amount + 1,
+                    paid_amount=amount,
+                )
+            )
+        for when, amount in (
+            (datetime(2024, 2, 1, 11, 59), 5),
+            (datetime(2024, 2, 1, 12, 10), 15),
+            (datetime(2024, 2, 29, 23, 59, 59, 1), 60),
+            (datetime(2024, 2, 29, 23, 59, 59, 999999), 100),
+            (datetime(2024, 3, 1), 9),
+            (datetime.max, 11),
+        ):
+            db.add(
+                ShipmentRecord(
+                    tenant_id=1,
+                    purchase_unit="U",
+                    product_name="P",
+                    quantity_kg=1,
+                    quantity_tins=1,
+                    created_at=when,
+                    amount=amount,
+                )
+            )
+    monkeypatch.setattr("app.db.session.SessionLocal", factory)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_months_reconcile_to_source_rows(finance_client):
+    months = finance_client.get("/api/finance/trend", params={"year": 2024}).json()["data"]
+    assert months[1] == {"month": "2024-02", "revenue": 180, "cost": 50, "profit": 130}
+    assert months[2] == {"month": "2024-03", "revenue": 9, "cost": 7, "profit": 2}
+    assert sum(row["revenue"] for row in months) == 189
+    assert sum(row["cost"] for row in months) == 57
+
+
+def test_last_supported_year_includes_last_microsecond(finance_client):
+    months = finance_client.get("/api/finance/trend", params={"year": 9999}).json()["data"]
+    assert months[-1] == {"month": "9999-12", "revenue": 11, "cost": 0, "profit": 11}
+
+
+def test_dashboard_keeps_shipment_time_and_purchase_date(finance_client):
+    period = {"start_date": "2024-02-01T12:00:00", "end_date": "2024-02-01T14:00:00"}
+    data = finance_client.get("/api/finance/dashboard", params=period).json()["data"]
+    assert data["total_revenue"] == 15
+    assert data["total_cost"] == 20
+    assert data["gross_profit"] == -5
+
+
+def test_payables_includes_order_on_first_day(finance_client):
+    period = {"start_date": "2024-02-01", "end_date": "2024-02-01"}
+    result = finance_client.get("/api/finance/payables", params=period).json()
+    assert result["total"] == 1
+    assert [(row["order_no"], row["outstanding"]) for row in result["data"]] == [("2024-02-01", 1)]
