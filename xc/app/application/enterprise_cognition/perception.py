@@ -156,6 +156,7 @@ def notify_changed_receivable(
         enforce_autonomy_for_actor,
         get_workspace_prefs,
         workspace_intelligence_level,
+        workspace_life_identity,
     )
     from app.db.models.tenant import Tenant
 
@@ -168,10 +169,23 @@ def notify_changed_receivable(
         )
     if not owner:
         return
-    enforce_autonomy_for_actor(owner, required_level=5)
+    identity = workspace_life_identity(owner)
+    if (
+        not identity
+        or identity.get("tenant_id") != tenant_id
+        or identity.get("owner_user_id") != owner
+        or not identity.get("life_id")
+    ):
+        return
+    expected_scope = (str(tenant_id), identity["life_id"])
+    enforce_autonomy_for_actor(owner, required_level=5, expected_scope=expected_scope)
     scope = {"tenant_id": str(tenant_id), "actor_id": str(owner), "mod_id": ""}
     current = projections.get("order", entity_id, force_refresh=True, verify_only=True, **scope)
     if signal := receivable_goal(current, **scope):
+        # Recheck the original identity and live independent receipt after the authority read.
+        if workspace_life_identity(owner) != identity:
+            return
+        enforce_autonomy_for_actor(owner, required_level=5, expected_scope=expected_scope)
         # A durable, owner-targeted review notice, with no model call or business write.
         fingerprint = canonical_hash([signal["goal"]["goal_id"], signal["outstanding_amount"]])
         ProactiveService(tenant_id=str(tenant_id), senders=[in_app_sender]).publish(
