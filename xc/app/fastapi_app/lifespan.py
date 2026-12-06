@@ -579,10 +579,6 @@ async def _init_employee_runtime_async(app: FastAPI):
         from app.application.employee_runtime.triggers import refresh_employee_triggers
 
         trigger_status = await asyncio.to_thread(refresh_employee_triggers)
-        if not management_plane:
-            from app.application.employee_runtime.inventory_review import replay_inventory_reviews
-
-            await asyncio.to_thread(replay_inventory_reviews)
         scheduler_status = (
             await asyncio.to_thread(start_employee_scheduler)
             if management_plane

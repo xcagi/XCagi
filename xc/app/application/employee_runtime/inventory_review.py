@@ -312,12 +312,15 @@ def consider_inventory_source(tenant, mod_id, receipt_id, transaction_id):
         )
 
 
-def replay_inventory_reviews():
-    """Replay a finite snapshot of committed source rows when the active host restarts."""
+_DUTIES_PER_SCAN = 4
+_SOURCES_PER_DUTY = 16
+
+
+def _review_source_page(duty, *, after, high, stopped):
     from sqlalchemy import String, cast, func
 
     from app.application.tenant_workspace_prefs import enforce_autonomy_for_actor
-    from app.db.models import InventoryTransaction, NeuroEventLog
+    from app.db.models import AgentTaskRecord, InventoryTransaction, NeuroEventLog
     from app.db.models.user import Session as LoginSession
     from app.db.session import get_db
     from app.infrastructure.auth.agent_mod_scope import (
@@ -325,42 +328,34 @@ def replay_inventory_reviews():
         bind_agent_mod_scope,
     )
     from app.infrastructure.tenant_scope import owned_tenant_scope
-    from app.utils.operational_errors import RECOVERABLE_ERRORS
+    from app.utils.operational_errors import BOUNDARY_ERRORS
 
-    if not _enabled_host():
-        return
-    with get_host_db() as db:
-        registrations = db.scalars(
-            select(UserPreference.preference_value).where(
-                UserPreference.user_id.startswith("identity:inventory-review:"),
-                UserPreference.preference_key == _KEY,
+    tenant, mod = duty["tenant_id"], duty["mod_id"]
+    enforce_autonomy_for_actor(duty["owner_id"], expected_scope=(str(tenant), duty["life_id"]))
+    binding = None
+    if mod:
+        with get_host_db() as db:
+            session = db.get(LoginSession, duty["session_row_id"])
+            if session is None:
+                return 0, 0
+            binding = bind_agent_mod_scope(
+                session_id=session.session_id, user_id=str(duty["owner_id"]), mod_id=mod
             )
-        ).all()
-    for value in registrations:
-        try:
-            duty = json.loads(value)
-            if duty.get("enabled") is not True or duty["reviews_admitted"] >= duty["review_limit"]:
-                continue
-            tenant, mod = duty["tenant_id"], duty["mod_id"]
-            enforce_autonomy_for_actor(
-                duty["owner_id"], expected_scope=(str(tenant), duty["life_id"])
-            )
-            binding = None
-            if mod:
-                with get_host_db() as db:
-                    session = db.get(LoginSession, duty["session_row_id"])
-                    if session is None:
-                        continue
-                    binding = bind_agent_mod_scope(
-                        session_id=session.session_id, user_id=str(duty["owner_id"]), mod_id=mod
-                    )
-            with owned_tenant_scope(tenant), agent_mod_execution_scope(binding):
-                filters = (
+    with owned_tenant_scope(tenant), agent_mod_execution_scope(binding):
+        with get_db() as db:
+            # A busy ledger cannot postpone retrying a failed old source forever.
+            if high == 0:
+                high = db.scalar(select(func.max(NeuroEventLog.id))) or 0
+            page = db.execute(
+                select(NeuroEventLog.id, NeuroEventLog.correlation_id)
+                .where(
                     NeuroEventLog.event_type == "enterprise.entity_changed",
                     NeuroEventLog.domain == "enterprise",
                     NeuroEventLog.source == "inventory_transactions",
                     NeuroEventLog.side_effect == "source_transaction_recorded",
                     NeuroEventLog.created_at >= datetime.fromisoformat(duty["granted_at"]),
+                    NeuroEventLog.id > after,
+                    NeuroEventLog.id <= high,
                     select(InventoryTransaction.id)
                     .where(
                         InventoryTransaction.tenant_id == tenant,
@@ -368,29 +363,80 @@ def replay_inventory_reviews():
                     )
                     .exists(),
                 )
-                with get_db() as db:
-                    high = db.scalar(select(func.max(NeuroEventLog.id)).where(*filters)) or 0
-                last = 0
-                while last < high:
-                    with get_db() as db:
-                        page = db.execute(
-                            select(NeuroEventLog.id, NeuroEventLog.correlation_id)
-                            .where(*filters, NeuroEventLog.id > last, NeuroEventLog.id <= high)
-                            .order_by(NeuroEventLog.id)
-                            .limit(100)
-                        ).all()
-                    if not page:
-                        break
-                    for receipt_id, transaction_id in page:
-                        consider_inventory_source(tenant, mod, receipt_id, transaction_id)
-                    last = page[-1].id
-                    with get_host_db() as db:
-                        row = _record(db, _storage_owner(tenant, mod))
-                        current = json.loads(row.preference_value) if row else {}
-                    if (
-                        current.get("generation") != duty["generation"]
-                        or current.get("reviews_admitted", 0) >= duty["review_limit"]
-                    ):
-                        break
-        except RECOVERABLE_ERRORS:
-            logger.warning("Inventory review replay unavailable for an appointment", exc_info=True)
+                .order_by(NeuroEventLog.id)
+                .limit(_SOURCES_PER_DUTY)
+            ).all()
+        if not page:
+            return 0, 0
+        tasks = {receipt: _task_id(tenant, mod, receipt) for receipt, _ in page}
+        with get_host_db() as db:
+            existing = set(
+                db.scalars(
+                    select(AgentTaskRecord.task_id).where(
+                        AgentTaskRecord.tenant_id == str(tenant),
+                        AgentTaskRecord.user_id == str(duty["owner_id"]),
+                        AgentTaskRecord.task_id.in_(tasks.values()),
+                    )
+                )
+            )
+        for receipt, transaction in page:
+            if stopped and stopped():
+                return after, high
+            if tasks[receipt] not in existing:
+                try:
+                    consider_inventory_source(tenant, mod, receipt, transaction)
+                except BOUNDARY_ERRORS:
+                    # Isolate this committed source. A later scan retries it against live authority.
+                    logger.warning(
+                        "Inventory review unavailable for source %s", receipt, exc_info=True
+                    )
+            after = receipt
+        return (after, high) if len(page) == _SOURCES_PER_DUTY and after < high else (0, 0)
+
+
+def replay_inventory_reviews(*, repository=None, cursor=None, stopped=None):
+    """Bound one dispatcher's scan. Durable authority remains in the source and task ledgers."""
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.utils.operational_errors import BOUNDARY_ERRORS
+
+    if (
+        not _enabled_host()
+        or repository is not None
+        and not isinstance(repository, SQLAlchemyAgentRunRepository)
+    ):
+        return
+    cursor = {} if cursor is None else cursor
+    with get_host_db() as db:
+        registrations = db.execute(
+            select(UserPreference.id, UserPreference.preference_value)
+            .where(
+                UserPreference.user_id.startswith("identity:inventory-review:"),
+                UserPreference.preference_key == _KEY,
+                UserPreference.id > int(cursor.get("appointment", 0)),
+            )
+            .order_by(UserPreference.id)
+            .limit(_DUTIES_PER_SCAN)
+        ).all()
+    for row_id, value in registrations:
+        if stopped and stopped():
+            return
+        key = str(row_id)
+        try:
+            duty = json.loads(value)
+            if duty.get("enabled") is True and duty["reviews_admitted"] < duty["review_limit"]:
+                generation, _, position = cursor.get(key, "").partition(":")
+                after, high = (
+                    map(int, position.split(":")) if generation == duty["generation"] else (0, 0)
+                )
+                after, high = _review_source_page(duty, after=after, high=high, stopped=stopped)
+                if after:
+                    cursor[key] = f"{duty['generation']}:{after}:{high}"
+                else:
+                    cursor.pop(key, None)
+            else:
+                cursor.pop(key, None)
+        except BOUNDARY_ERRORS:
+            logger.warning("Inventory review unavailable for appointment %s", row_id, exc_info=True)
+        cursor["appointment"] = str(row_id)
+    if len(registrations) < _DUTIES_PER_SCAN:
+        cursor.pop("appointment", None)
