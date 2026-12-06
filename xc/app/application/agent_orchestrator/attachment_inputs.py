@@ -14,12 +14,12 @@ from zlib import error as ZlibError
 from app.application.shipment_excel_elt_security import open_elt_input_file
 from app.db.models.elt import EltUpload
 from app.db.session import get_db
+from app.domain.task_lifecycle.attachment_coverage import MAX_PAGED_TEXT
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 from app.infrastructure.tenant_scope import tenant_scope
 
 MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 MAX_TEXT = 24_000
-MAX_PAGED_TEXT = 2_000_000
 MAX_PAGED_PDF_PAGES = 2_000
 _CONTEXT_FILE_BYTES = 256 * 1024
 _CONTEXT_PACKAGE_BYTES = 2 * 1024 * 1024
@@ -422,7 +422,7 @@ def resolve_attachment_inputs(
                 text, coverage = _decode(raw, row.suffix, budget=budget, offset=offset)
             except (OSError, ValueError, RuntimeError, ImportError) as exc:
                 raise AttachmentInputError("附件解析失败，请重新上传可读取的文件") from exc
-            if not text.strip():
+            if not text or (offset is None and not text.strip()):
                 raise AttachmentInputError("附件没有可读取的文字，请重新上传清晰文件")
             # Preserve complete parser output independently of the display preview.
             goal_source = (
