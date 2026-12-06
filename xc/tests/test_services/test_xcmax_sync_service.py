@@ -340,6 +340,7 @@ class TestPushOutbox:
 class TestPullFromRemote:
     def test_pull_writes_changes_to_inbox(self):
         mock_db = MagicMock()
+        mock_db.store_pulled_changes.return_value = 1
         mock_db.get_status.return_value = {"remote_cursor": 0}
 
         mock_resp = MagicMock()
@@ -369,8 +370,9 @@ class TestPullFromRemote:
             result = pull_from_remote(remote_host="127.0.0.1", remote_port=8080)
 
         assert result["pulled"] == 1
-        mock_db.enqueue_inbox.assert_called_once()
-        mock_db.update_remote_cursor.assert_called_once()
+        mock_db.store_pulled_changes.assert_called_once_with(
+            json.loads(mock_resp.read.return_value)["data"]
+        )
 
     def test_pull_sends_shared_sync_secret(self, monkeypatch):
         monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "node-secret")

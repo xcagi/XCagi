@@ -257,7 +257,12 @@ def submit(
     result.setdefault("dispatch", {"request_id": request_id, "accepted": False, "status": state})
     if state == "completed" and result["dispatch"].get("status") != "completed":
         result["execution_receipt"] = copy.deepcopy(output)
-        result["dispatch"] = {**result["dispatch"], "status": "completed"}
+        from app.application.super_employee.para_recovery import completed_projection
+
+        result["dispatch"] = completed_projection(run) or {
+            **result["dispatch"],
+            "status": "completed",
+        }
         result["assistant_message"] = {
             "body": "原外部工具执行回执已核验完成。",
             "status": "completed",
@@ -679,6 +684,9 @@ def verify_receipt(*, run, step, call, output, context) -> dict[str, Any]:
         # File storage adds its location to the public projection, not the receipt.
         receipt.pop("outbox_path", None)
         bound = (original or {}).get("raw_context") or {}
+        from app.application.super_employee import para_recovery
+
+        lost_ack = para_recovery.pending_original(step, call)
         if (
             not original
             or original.get("user_id") != int(run.user_id)
@@ -693,16 +701,25 @@ def verify_receipt(*, run, step, call, output, context) -> dict[str, Any]:
                 for key in (
                     "request_id",
                     "dispatcher",
-                    "task_id",
+                    *(("task_id", "devices") if not lost_ack else ()),
                     "relay_id",
                     "api_url",
                     "plan",
                     "plan_sha256",
-                    "devices",
                 )
             )
         ):
             return report("inconclusive", "external_receipt_unavailable")
+        if lost_ack:
+            return para_recovery.observe(
+                service,
+                run=run,
+                step=step,
+                call=call,
+                original=original,
+                receipt=receipt,
+                stored=stored,
+            )
         remote = observe_remote(
             service, run=run, step=step, call=call, original=original, receipt=stored
         )

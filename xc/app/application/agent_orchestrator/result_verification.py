@@ -329,6 +329,10 @@ def verify_step_result(
     )
 
     try:
+        from app.application.super_employee.para_recovery import observation_signature
+
+        if ack_proof := observation_signature(call, report):
+            report["para_original_ack_proof"] = ack_proof
         observation_proof = _catalog_observation_proof(call, report)
         if observation_proof is not None:
             report["catalog_observation_proof"] = observation_proof
@@ -361,6 +365,8 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
                 "code": "verification_credential_denied",
                 "checks": [],
             }
+    from app.application.super_employee.para_recovery import pending_original
+
     delivery_observation = can_observe_kellai_delivery(run, step, call)
     child_admission = verified_employee_admission(step, call.output, context) or (
         (step.tool_id, step.action) == ("enterprise_cognition", "plan")
@@ -384,6 +390,7 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
     )
     if (
         not delivery_observation
+        and not pending_original(step, call)
         and not pending
         and not catalog_terminal
         and (
@@ -692,6 +699,8 @@ def verified_enterprise_admission(run: AgentRun, step: AgentStep) -> bool:
 def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
     """Project current evidence without rewriting the original execution receipt."""
     call = latest_step_call(run, step)
+    from app.application.super_employee.para_recovery import verified_original
+
     if step_verification_blocked(run, step):
         output = copy.deepcopy(step.output)
         output.update(
@@ -772,7 +781,7 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
             }
     if (
         call is not None
-        and pending_execution_receipt(call.output)
+        and (pending_execution_receipt(call.output) or verified_original(run, step, call))
         and (call.metadata.get("verification") or {}).get("status") == "verified"
         and not step_verification_blocked(run, step)
     ):

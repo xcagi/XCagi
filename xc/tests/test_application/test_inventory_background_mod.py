@@ -1,4 +1,4 @@
-"""Actual registered inventory writes across host and two isolated Mod databases."""
+"""Registered inventory writes use one enterprise ledger and preserve archived Mod stores."""
 
 import multiprocessing
 import time
@@ -121,12 +121,17 @@ def _child_claim_and_exit(run_id):
 
 
 def _inventory_scope(tmp_path, monkeypatch):
-    urls = {name: f"sqlite:///{tmp_path / (name + '.db')}" for name in ("host", "a", "b")}
+    archive = tmp_path / "archived"
+    archive.mkdir()
+    urls = {
+        "host": f"sqlite:///{tmp_path / 'enterprise.db'}",
+        "archived_a": f"sqlite:///{archive / 'a.db'}",
+        "archived_b": f"sqlite:///{archive / 'b.db'}",
+    }
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("DATABASE_URL", urls["host"])
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
     monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "stock-claims.sqlite"))
-    monkeypatch.setenv("XCAGI_MOD_DATABASE_URL_PRIVATE_A", urls["a"])
-    monkeypatch.setenv("XCAGI_MOD_DATABASE_URL_PRIVATE_B", urls["b"])
     monkeypatch.setattr(db_mod, "_get_test_db_manager", lambda: None)
     monkeypatch.setattr("app.http.request_context.get_current_http_request", lambda: None)
     engines = {name: db_mod._get_engine_for_url(url) for name, url in urls.items()}
@@ -187,6 +192,41 @@ def _inventory_scope(tmp_path, monkeypatch):
         ),
     }
     return engines, factories, context
+
+
+def test_unreconciled_mod_database_preserves_enterprise_and_legacy_stock(tmp_path, monkeypatch):
+    from app.infrastructure.db.mod_database_url import UnreconciledModDatabase
+
+    engines, factories, context = _inventory_scope(tmp_path, monkeypatch)
+    try:
+        with tenant_scope(1), factories["archived_a"].begin() as db:
+            db.add(
+                InventoryLedger(
+                    tenant_id=1,
+                    product_id=1,
+                    warehouse_id=1,
+                    quantity=37,
+                    available_quantity=37,
+                    reserved_quantity=0,
+                )
+            )
+        context["idempotency_key"] = "inventory-background:unreconciled-stock-in"
+        monkeypatch.setenv("XCAGI_MOD_DATABASE_URL_PRIVATE_A", str(engines["archived_a"].url))
+        with pytest.raises(UnreconciledModDatabase):
+            db_mod.database_url_for_active_extension(str(engines["host"].url))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(UnreconciledModDatabase):
+                pool.submit(_stock_in, context).result(timeout=20)
+        for name, factory in factories.items():
+            with tenant_scope(1), factory() as db:
+                assert db.query(InventoryTransaction).count() == 0
+                levels = [
+                    (row.quantity, row.available_quantity) for row in db.query(InventoryLedger)
+                ]
+                assert levels == ([(37, 37)] if name == "archived_a" else [])
+    finally:
+        for engine in engines.values():
+            engine.dispose()
 
 
 @pytest.mark.parametrize("worker_kind", ["thread", "process", "dispatcher", "dispatcher_recovery"])
@@ -307,8 +347,9 @@ def test_real_inventory_writes_only_authorized_mod_and_rechecks_revocation(
             with tenant_scope(1), factory() as db:
                 movements = db.query(InventoryTransaction).all()
                 ledgers = db.query(InventoryLedger).all()
-                assert len(movements) == len(ledgers) == (1 if name == "a" else 0)
-                if name == "a":
+                assert len(movements) == len(ledgers) == (1 if name == "host" else 0)
+                if name == "host":
+                    assert movements[0].tenant_id == ledgers[0].tenant_id == 1
                     assert float(movements[0].quantity) == float(ledgers[0].quantity) == 50
     finally:
         for engine in engines.values():
@@ -328,7 +369,7 @@ def verified_inventory(tmp_path, monkeypatch, request):
 
     engines, factories, context = _inventory_scope(tmp_path, monkeypatch)
     if request.param == "stock_out":
-        with tenant_scope(1), factories["a"].begin() as db:
+        with tenant_scope(1), factories["host"].begin() as db:
             db.add(
                 InventoryLedger(
                     product_id=1,
@@ -428,7 +469,7 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
                     p for p in role.permissions if p.code != "tool.inventory.query_transactions"
                 ]
     elif change is not None:
-        with tenant_scope(1), factories["a"].begin() as db:
+        with tenant_scope(1), factories["host"].begin() as db:
             ledger = db.query(InventoryLedger).one()
             if change == "tenant":
                 ledger.tenant_id = 2
@@ -466,8 +507,10 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
             if change is None:
                 assert report["checks"][0]["evidence"]["scope"] == "current_inventory_state"
         assert writes == [] and call.output == original and len(run.tool_calls) == 1
-        with tenant_scope(1), factories["b"]() as db:
-            assert db.query(InventoryLedger).count() == db.query(InventoryTransaction).count() == 0
+        for archive in ("archived_a", "archived_b"):
+            with tenant_scope(1), factories[archive]() as db:
+                assert db.query(InventoryLedger).count() == 0
+                assert db.query(InventoryTransaction).count() == 0
     finally:
         for engine in engines.values():
             event.remove(engine, "before_cursor_execute", observe)

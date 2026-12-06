@@ -274,13 +274,10 @@ class SyncDb:
             conn.commit()
         return int(change_id or 0)
 
-    def enqueue_inbox(
-        self,
-        items: list[dict[str, Any]],
-        remote_cursor: int | None = None,
+    @staticmethod
+    def _insert_inbox_rows(
+        conn: sqlite3.Connection, items: list[dict[str, Any]], remote_cursor: int | None, now: str
     ) -> int:
-        """将远端变更写入 inbox，返回写入行数。"""
-        now = datetime.now().isoformat(timespec="seconds")
         rows = []
         for item in items:
             rows.append(
@@ -294,19 +291,55 @@ class SyncDb:
                     now,
                 )
             )
-        if not rows:
-            return 0
-        with _lock, _get_conn() as conn:
-            conn.executemany(
-                """
-                INSERT INTO sync_inbox
-                    (remote_cursor, entity_type, entity_id, operation, payload_json, origin_node, received_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-            conn.commit()
+        conn.executemany(
+            """
+            INSERT INTO sync_inbox
+                (remote_cursor, entity_type, entity_id, operation, payload_json, origin_node, received_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
         return len(rows)
+
+    def enqueue_inbox(
+        self, items: list[dict[str, Any]], remote_cursor: int | None = None
+    ) -> int:
+        """Enqueue pushed changes without advancing the pull checkpoint."""
+        if not items:
+            return 0
+        now = datetime.now().isoformat(timespec="seconds")
+        with _lock, _get_conn() as conn:
+            count = self._insert_inbox_rows(conn, items, remote_cursor, now)
+            conn.commit()
+            return count
+
+    def store_pulled_changes(self, items: list[dict[str, Any]]) -> int:
+        """Commit an ordered peer page together with its durable resume cursor."""
+        if not items:
+            return 0
+        ids: list[int] = []
+        for item in items:
+            value = item.get("id") if isinstance(item, dict) else None
+            if isinstance(value, bool) or not isinstance(value, (int, str)):
+                raise ValueError("sync changes require an integer cursor")
+            cursor = int(value)
+            if cursor <= 0 or (ids and cursor <= ids[-1]):
+                raise ValueError("sync change cursors must be positive and increasing")
+            ids.append(cursor)
+
+        now = datetime.now().isoformat(timespec="seconds")
+        with _lock, _get_conn() as conn:
+            # Other processes must see the committed cursor before staging this page.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM sync_meta WHERE key='remote_cursor'").fetchone()
+            previous = int(row[0]) if row else 0
+            new_items = [item for cursor, item in zip(ids, items) if cursor > previous]
+            if not new_items:
+                return 0
+            count = self._insert_inbox_rows(conn, new_items, ids[-1], now)
+            self._write_remote_cursor(conn, ids[-1], now)
+            conn.commit()
+            return count
 
     # ------------------------------------------------------------------
     # 状态查询
@@ -483,17 +516,16 @@ class SyncDb:
             )
             conn.commit()
 
+    @staticmethod
+    def _write_remote_cursor(conn: sqlite3.Connection, cursor: int, now: str) -> None:
+        conn.executemany(
+            "INSERT OR REPLACE INTO sync_meta (key, value) VALUES (?, ?)",
+            [("remote_cursor", str(cursor)), ("last_sync_at", now)],
+        )
+
     def update_remote_cursor(self, cursor: int) -> None:
         with _lock, _get_conn() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('remote_cursor', ?)",
-                (str(cursor),),
-            )
-            now = datetime.now().isoformat(timespec="seconds")
-            conn.execute(
-                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_sync_at', ?)",
-                (now,),
-            )
+            self._write_remote_cursor(conn, cursor, datetime.now().isoformat(timespec="seconds"))
             conn.commit()
 
     @staticmethod
