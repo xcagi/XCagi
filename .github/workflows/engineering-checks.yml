@@ -57,6 +57,14 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
+      - name: Materialize the four pinned employee backend packages
+        working-directory: sibling-xcmax
+        run: >-
+          git sparse-checkout add --
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-label-print
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-real-phone
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-receipt-confirm
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-shipment-mgmt
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
@@ -77,6 +85,7 @@ jobs:
         run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
       - name: Verify signed Mod lifecycle and store receipts
         env:
+          XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/FHD/mods
           XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
@@ -89,6 +98,7 @@ jobs:
           tests/test_deep_mods/test_mod_http_uninstall.py
           tests/test_deep_mods/test_mod_rollback.py
           tests/test_deep_mods/test_mod_uninstall_authorization.py
+          tests/test_workflow_employee_blueprint_log_redaction.py
           tests/test_application/test_mod_update_discovery.py
           tests/test_application/test_mod_delivery_receipt_outbox.py
           tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
