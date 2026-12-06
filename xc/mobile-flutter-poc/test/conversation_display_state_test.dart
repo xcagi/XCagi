@@ -50,6 +50,11 @@ class _CacheApi extends MobileApiClient {
   _CacheApi() : super(sessionStore: MemoryMobileSessionStore(_session));
 
   bool oldServer = false;
+  int hideCalls = 0;
+  String baseUrl = 'https://first.example';
+
+  @override
+  Future<String> resolveSessionBaseUrl() async => baseUrl;
   List<Map<String, Object?>> rows = [_hiddenAssistant];
   Completer<void>? getStarted;
   Completer<void>? releaseGet;
@@ -74,6 +79,7 @@ class _CacheApi extends MobileApiClient {
 
   @override
   Future<MobileEnvelope<Map<String, Object?>>> toggleConversationHidden(String id) async {
+    hideCalls++;
     rows = [_hiddenAssistant];
     return const MobileEnvelope(success: true, message: '', raw: {}, data: _hiddenAssistant);
   }
@@ -223,6 +229,22 @@ void main() {
       expect(after.unreadCount, 0);
     });
 
+    test('switching host drops a late response and selects a separate cache', () async {
+      await repo.liveItem();
+      cacheApi.getStarted = Completer<void>();
+      cacheApi.releaseGet = Completer<void>();
+      final old = repo.liveItem();
+      final rejected = expectLater(old, throwsA(isA<MobileApiException>().having(
+          (error) => error.statusCode, 'status', 409)));
+      await cacheApi.getStarted!.future;
+      cacheApi.baseUrl = 'https://second.example';
+      cacheApi.releaseGet!.complete();
+      await rejected;
+      expect((await repo.cachedItem()).isHidden, isFalse);
+      cacheApi.baseUrl = 'https://first.example';
+      expect((await repo.cachedItem()).isHidden, isTrue);
+    });
+
     test('a second account gets its own cache and a failed cache never retries a host write', () async {
       await repo.liveItem();
       await cacheApi.persistLoginSession({
@@ -234,6 +256,7 @@ void main() {
       repo.cacheUnavailable = true;
       await repo.toggleConversationHidden(PinnedIds.assistant);
       expect(cacheApi.rows.single['is_hidden'], isTrue);
+      expect(cacheApi.hideCalls, 1);
     });
   });
 }
