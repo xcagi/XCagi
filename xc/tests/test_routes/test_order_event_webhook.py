@@ -8,6 +8,7 @@ import json
 import secrets
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -184,7 +185,8 @@ def _deliver_in_worker(root, envelope, ready, start, results):
     asyncio.run(run())
 
 
-def test_concurrent_order_redeliveries_survive_process_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("workers", [2, 5])
+def test_concurrent_order_redeliveries_survive_process_restart(tmp_path, monkeypatch, workers):
     import multiprocessing
 
     from app.domain.shared_services.order_event_bridge import ingest_paid_event
@@ -195,7 +197,7 @@ def test_concurrent_order_redeliveries_survive_process_restart(tmp_path, monkeyp
     envelope = _envelope()
     processes = [
         ctx.Process(target=_deliver_in_worker, args=(tmp_path, envelope, ready, start, results))
-        for _ in range(2)
+        for _ in range(workers)
     ]
     try:
         for proc in processes:

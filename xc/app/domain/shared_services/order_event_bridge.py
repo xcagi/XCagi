@@ -194,6 +194,7 @@ def ingest_paid_event(
     from app.neuro_bus.bus import get_neuro_bus
     from app.neuro_bus.event_store import EventStore, EventStoreMode, InvalidEventError
     from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
+    from app.utils.process_lock import exclusive_file_lock
 
     key = event_dedup_key(envelope) or str(data.get("out_trade_no") or "").strip()
     if not key:
@@ -208,9 +209,13 @@ def ingest_paid_event(
     result = {"accepted": True, "out_trade_no": data["out_trade_no"], "emitted": True}
     directory = get_desktop_data_dir() / "data"
     directory.mkdir(parents=True, exist_ok=True)
-    with closing(
-        EventStore(EventStoreMode.SQLITE, str(directory / "order_event_receipts.sqlite"))
-    ) as store:
+    # First-open WAL negotiation competes before SQLite's transaction lock is active.
+    # Release the bootstrap lock before claiming an order or publishing anything.
+    with exclusive_file_lock(
+        directory / "order_event_receipts.init.lock", blocking=True, timeout=5, reject_symlink=True
+    ):
+        store = EventStore(EventStoreMode.SQLITE, str(directory / "order_event_receipts.sqlite"))
+    with closing(store):
         previous = store.get_admitted_event(identity)
         if previous is not None:
             if previous.payload != receipt_data:
