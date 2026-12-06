@@ -168,6 +168,27 @@ describe('Mac settings runtime boundaries', () => {
       .toEqual(['public', 'online', 'performance', 'remote_postgresql'])
   })
 
+  it.each([
+    ['offline', { aiMode: 'online' }],
+    ['online', { aiMode: 'offline' }],
+    ['offline', { aiModel: 'cloud' }],
+  ] as const)('preserves the authoritative desktop AI mode %s over account preferences', async (mode, preference) => {
+    localStorage.setItem('xcagi_enterprise_session_hint_v1', String(Date.now()))
+    const ui = await open()
+    boundary.get.mockResolvedValue({ success: true, currentMode: 'safe',
+      effective: { networkScope: 'lan', aiMode: mode, performanceProfile: 'balanced' },
+      database: { storageMode: 'local_sqlite' } })
+    await ui.loadDesktopDatabaseStatus()
+    boundary.get.mockResolvedValue({ success: true, preferences: { ...preference, assistantName: '原助手' } })
+    await ui.loadPreferences()
+    expect(ui.aiMode.value).toBe(mode)
+    expect(ui.assistantName.value).toBe('原助手')
+    expect(boundary.post).not.toHaveBeenCalled()
+    boundary.put.mockResolvedValue({ success: true })
+    await ui.saveDeploymentSettings()
+    expect(boundary.put).toHaveBeenCalledWith('/api/desktop/deployment', expect.objectContaining({ aiMode: mode, networkScope: 'lan' }))
+  })
+
   it('explains the migration gate and does not submit model preferences after rejection', async () => {
     const ui = await open()
     ui.desktopDatabaseVisible.value = true

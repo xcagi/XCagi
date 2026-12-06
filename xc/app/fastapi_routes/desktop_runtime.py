@@ -336,9 +336,11 @@ def update_desktop_deployment_settings(
     mode = mode_by_id(catalog, mode_id)
     if not mode:
         raise HTTPException(status_code=400, detail="未知部署预设")
-    # Mode is a compatibility preset for these axes only. It never selects a store.
+    # Only a different preset selects new defaults. Replaying the current
+    # preset or patching one axis must preserve the other persisted axes.
+    preset_changed = mode_id != previous["mode"]
     axes = {
-        key: getattr(request, key) or (mode[key] if request.mode else previous[key])
+        key: getattr(request, key) or (mode[key] if preset_changed else previous[key])
         for key in DEPLOYMENT_AXES
     }
     _, db_profile = load_or_create_profile(dirs["root"])

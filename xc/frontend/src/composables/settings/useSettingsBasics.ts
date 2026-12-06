@@ -72,6 +72,7 @@ export function useSettingsBasics() {
   const currentDbPath = ref('')
   const databaseStorageLabel = ref('')
   const desktopDatabaseVisible = ref(false)
+  let desktopAiModeLoaded = false
 
   function isDeploymentModeId(value: unknown): value is DeploymentModeId {
     return DEPLOYMENT_MODES.some((mode) => mode.id === value)
@@ -136,6 +137,7 @@ export function useSettingsBasics() {
   }
 
   async function loadDesktopDatabaseStatus() {
+    desktopAiModeLoaded = false
     try {
       const deploymentRes = await api.get<DesktopDeploymentResponse>('/api/desktop/deployment')
       const deployment = (deploymentRes?.data ?? deploymentRes) as DesktopDeploymentResponse
@@ -147,7 +149,10 @@ export function useSettingsBasics() {
         deploymentMode.value = normalizeDeploymentModeId(deployment.currentMode)
         onDeploymentModeChange()
         const effective = deployment.effective
-        if (effective?.aiMode) aiMode.value = effective.aiMode
+        if (effective?.aiMode === 'online' || effective?.aiMode === 'offline') {
+          aiMode.value = effective.aiMode
+          desktopAiModeLoaded = true
+        }
         if (effective?.networkScope) networkScope.value = effective.networkScope
         if (effective?.performanceProfile) performanceProfile.value = effective.performanceProfile
         const db = deployment.database || {}
@@ -251,6 +256,9 @@ export function useSettingsBasics() {
       }
       window.localStorage.setItem(ASSISTANT_NAME_KEY, normalizedAssistantName.value)
 
+      // The persisted desktop profile is authoritative. Account preferences
+      // remain a fallback for Web/legacy backends, not a desktop override.
+      if (desktopAiModeLoaded) return
       const preferredMode = prefs.aiMode
       if (preferredMode === 'online' || preferredMode === 'offline') {
         aiMode.value = preferredMode
