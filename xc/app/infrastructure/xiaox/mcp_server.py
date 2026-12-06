@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import secrets
+from contextlib import asynccontextmanager
+from typing import Any
 
 import anyio
 from fastapi import APIRouter, Request
@@ -13,95 +16,124 @@ from app.infrastructure.xiaox.binding import XiaoxBindingError
 from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions, schema_violation
 
 MCP_PATH = "/api/agent-runtime/xiaox/mcp"
-router = APIRouter(tags=["xiaox-runtime"])
+@asynccontextmanager
+async def mcp_session_lifespan(server: Any):
+    """The SDK owns one stateful manager for the private ASGI application."""
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+    manager = StreamableHTTPSessionManager(server, stateless=False, json_response=True)
+    async with manager.run():
+        yield manager
 
 
-class _McpResponse(Response):
-    def __init__(self, *, token: str, bridge: XiaoxToolBridge) -> None:
+class McpSessionResponse(Response):
+    def __init__(self, manager: Any) -> None:
         super().__init__(content=None)
-        self.token, self.bridge = token, bridge
+        self.manager = manager
 
     async def __call__(self, scope, receive, send) -> None:
-        from jsonschema import Draft202012Validator
-        from mcp.server import ServerRequestContext
-        from mcp.server.lowlevel import Server
-        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-        from mcp.types import (
-            CallToolRequestParams,
-            CallToolResult,
-            ListToolsResult,
-            PaginatedRequestParams,
-            TextContent,
-        )
+        try:
+            await self.manager.handle_request(scope, receive, send)
+        except* ClientDisconnect:
+            # One HTTP connection ended. The application-owned session manager
+            # and original SQL receipts remain alive for the scoped client.
+            pass
 
-        # The per-request catalog improves selection. Calls still resolve the exact
-        # pair against live authority rather than a snapshot sent to the model.
-        definitions = mcp_tool_definitions()
-        input_validators = {
-            tool.name: Draft202012Validator(tool.input_schema) for tool in definitions
-        }
 
-        async def list_tools(
-            _ctx: ServerRequestContext, _params: PaginatedRequestParams | None
-        ) -> ListToolsResult:
-            tools = await anyio.to_thread.run_sync(self.bridge.list_tool_definitions, self.token)
-            return ListToolsResult(tools=tools)
+def _production_server(app: Any):
+    bridge: XiaoxToolBridge = app.state.xiaox_tool_bridge
 
-        async def call_tool(
-            _ctx: ServerRequestContext, params: CallToolRequestParams
-        ) -> CallToolResult:
-            try:
-                arguments = params.arguments or {}
-                validator = input_validators.get(params.name)
-                if (
-                    validator
-                    and (error := next(validator.iter_errors(arguments), None)) is not None
-                ):
-                    result = {
-                        "success": False,
-                        "verified": False,
-                        "status": "not_started",
-                        "error_code": "invalid_arguments",
-                        "message": "工具参数不满足已发布的能力契约",
-                        "schema_violation": schema_violation(error),
-                    }
-                else:
-                    result = await anyio.to_thread.run_sync(
-                        self.bridge.invoke, self.token, params.name, arguments
-                    )
-            except XiaoxBindingError as exc:
+    def token() -> str:
+        value = app.state.xiaox_mcp_token
+        if not value:
+            raise XiaoxBindingError("token_required", "MCP 会话尚未授权")
+        return value
+
+    from jsonschema import Draft202012Validator
+    from mcp.server import ServerRequestContext
+    from mcp.server.lowlevel import Server
+    from mcp.types import (
+        CallToolRequestParams,
+        CallToolResult,
+        ListToolsResult,
+        PaginatedRequestParams,
+        TextContent,
+    )
+
+    # Static protocol schemas are built once; calls still resolve the exact
+    # pair against live authority rather than a snapshot sent to the model.
+    definitions = mcp_tool_definitions()
+    input_validators = {
+        tool.name: Draft202012Validator(tool.input_schema) for tool in definitions
+    }
+
+    async def list_tools(
+        _ctx: ServerRequestContext, _params: PaginatedRequestParams | None
+    ) -> ListToolsResult:
+        tools = await anyio.to_thread.run_sync(bridge.list_tool_definitions, token())
+        return ListToolsResult(tools=tools)
+
+    async def call_tool(
+        _ctx: ServerRequestContext, params: CallToolRequestParams
+    ) -> CallToolResult:
+        try:
+            arguments = params.arguments or {}
+            validator = input_validators.get(params.name)
+            if (
+                validator
+                and (error := next(validator.iter_errors(arguments), None)) is not None
+            ):
                 result = {
                     "success": False,
                     "verified": False,
-                    "error_code": exc.code,
-                    "message": str(exc),
+                    "status": "not_started",
+                    "error_code": "invalid_arguments",
+                    "message": "工具参数不满足已发布的能力契约",
+                    "schema_violation": schema_violation(error),
                 }
-                if params.name == "capability_describe" and exc.code == "permission_denied":
-                    result["next_call"] = {"name": "capability_search", "arguments": {}}
-            return CallToolResult(
-                content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
-                structured_content=result,
-                is_error=result.get("success") is False,
-            )
-
-        # MCP SDK 2.x registers lowlevel handlers at construction, not via decorators.
-        server = Server(
-            "xcmax-controlled-business-tools",
-            version="1",
-            on_list_tools=list_tools,
-            on_call_tool=call_tool,
+            else:
+                result = await anyio.to_thread.run_sync(
+                    bridge.invoke, token(), params.name, arguments
+                )
+        except XiaoxBindingError as exc:
+            result = {
+                "success": False,
+                "verified": False,
+                "error_code": exc.code,
+                "message": str(exc),
+            }
+            if params.name == "capability_describe" and exc.code == "permission_denied":
+                result["next_call"] = {"name": "capability_search", "arguments": {}}
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
+            structured_content=result,
+            is_error=result.get("success") is False,
         )
 
-        # Each request owns its SDK session. No connection-local identity or
-        # tool-result cache can survive into another account's HTTP request.
-        manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
-        try:
-            async with manager.run():
-                await manager.handle_request(scope, receive, send)
-        except* ClientDisconnect:
-            # The HTTP caller is gone. Do not send a second response, revoke the
-            # parent run, or replay a call whose SQL receipt may already exist.
-            pass
+    # MCP SDK 2.x registers lowlevel handlers at construction, not via decorators.
+    server = Server(
+        "xcmax-controlled-business-tools",
+        version="1",
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+    )
+
+    return server
+
+
+@asynccontextmanager
+async def _lifespan(app: Any):
+    app.state.xiaox_mcp_token = None
+    try:
+        async with mcp_session_lifespan(_production_server(app)) as manager:
+            app.state.xiaox_mcp_manager = manager
+            yield
+    finally:
+        app.state.xiaox_mcp_manager = None
+        app.state.xiaox_mcp_token = None
+
+
+router = APIRouter(tags=["xiaox-runtime"], lifespan=_lifespan)
 
 
 @router.api_route(MCP_PATH, methods=["GET", "POST", "DELETE"])
@@ -129,4 +161,14 @@ async def xiaox_mcp(request: Request):
             raise XiaoxBindingError("scope_conflict", "运行凭据不属于此工具入口")
     except XiaoxBindingError as exc:
         return JSONResponse({"success": False, "error_code": exc.code}, status_code=403)
-    return _McpResponse(token=token, bridge=bridge)
+    manager = getattr(request.app.state, "xiaox_mcp_manager", None)
+    if manager is None:
+        return JSONResponse({"success": False, "error_code": "mcp_session_unavailable"}, status_code=503)
+    # This loopback app belongs to one original runtime invocation. Do not let
+    # another grant reuse the existing protocol session, even for the same run.
+    bound_token = request.app.state.xiaox_mcp_token
+    if bound_token is None:
+        request.app.state.xiaox_mcp_token = token
+    elif not secrets.compare_digest(bound_token, token):
+        return JSONResponse({"success": False, "error_code": "scope_conflict"}, status_code=403)
+    return McpSessionResponse(manager)
