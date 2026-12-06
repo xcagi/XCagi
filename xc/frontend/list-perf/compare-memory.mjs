@@ -22,6 +22,53 @@ function read(side) {
   if (data.evidence_type !== 'measured' || !Array.isArray(data.points) || !data.points.length) {
     throw new Error(side + ': invalid/empty measured curve')
   }
+  const required = new Map([
+    ['empty', 0], ['loaded-1000', 1000], ['cleared-1000', 0],
+    ['loaded-10000', 10000], ['cleared-10000', 0],
+  ])
+  const optional = new Map([['page-2-1000', 1000], ['page-2-10000', 10000]])
+  for (let cycle = 1; cycle <= 30; cycle++) {
+    required.set('soak-loaded-' + cycle, 10000)
+    required.set('soak-cleared-' + cycle, 0)
+  }
+  if (data.completed !== true || data.baseline_or_candidate !== side ||
+      typeof data.source_sha !== 'string' || !/^[0-9a-f]{40}$/.test(data.source_sha) ||
+      data.point_count !== data.points.length || !Array.isArray(data.page_errors) || data.page_errors.length) {
+    throw new Error(side + ': incomplete run, invalid measurement identity, or page errors')
+  }
+  const labels = new Set()
+  const numeric = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+  const integer = value => Number.isSafeInteger(value) && value >= 0
+  let previousTime = -1
+  let requiredIndex = 0
+  const sequence = [...required.keys()]
+  for (const point of data.points) {
+    if (!point || typeof point.label !== 'string' || labels.has(point.label)) {
+      throw new Error(side + ': invalid or duplicate measurement label')
+    }
+    const count = required.get(point.label) ?? optional.get(point.label)
+    const mounted = point.mounted_business_rows
+    if (count === undefined || point.loaded_records !== count ||
+        !integer(point.at_ms) || point.at_ms < previousTime ||
+        !integer(mounted) || !integer(point.total_nodes) || point.total_nodes < mounted ||
+        !integer(point.chromium_heap_used_bytes) || point.chromium_heap_used_bytes === 0 ||
+        (count === 0 ? mounted !== 0 : mounted === 0 || mounted > count) ||
+        (side === 'candidate' && mounted > 100) ||
+        (point.label.includes('loaded-') ? !numeric(point.mount_ms) : point.mount_ms !== null)) {
+      throw new Error(side + ': invalid measurement point ' + point.label)
+    }
+    if (required.has(point.label) && point.label !== sequence[requiredIndex++]) {
+      throw new Error(side + ': out-of-order required measurement ' + point.label)
+    }
+    if (optional.has(point.label) && sequence[requiredIndex - 1] !== 'loaded-' + count) {
+      throw new Error(side + ': out-of-order page measurement ' + point.label)
+    }
+    previousTime = point.at_ms
+    labels.add(point.label)
+  }
+  if (requiredIndex !== sequence.length) {
+    throw new Error(side + ': incomplete 10k/30-cycle measurement sequence')
+  }
   return data
 }
 const data = { baseline: read('baseline'), candidate: read('candidate') }
@@ -47,7 +94,7 @@ const compare = (name, label) => {
       ? Number(((after / before - 1) * 100).toFixed(2)) : null,
   }
 }
-const rows = labels.filter(l => ['loaded-1000', 'loaded-10000', 'cleared-10000', 'soak-cleared-30'].includes(l))
+const rows = labels.filter(l => ['loaded-1000', 'loaded-10000', 'cleared-10000', 'soak-loaded-30', 'soak-cleared-30'].includes(l))
   .flatMap(label => metrics.map(metric => compare(metric, label)))
 const output = {
   scope: 'synthetic real Vue DataTable in Chromium on the same GitHub Actions runner; not an Electron/Flutter/production service endurance test',
