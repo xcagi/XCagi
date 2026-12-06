@@ -449,7 +449,7 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
     assert not job.get("if") and not job.get("continue-on-error")
     steps = job["steps"]
     named = {step.get("name"): index for index, step in enumerate(steps) if step.get("name")}
-    checkout = named["Check out the pinned store and employee contracts"]
+    checkout = named["Check out the pinned store contracts"]
     host = named["Verify host Mod lifecycle without external contracts"]
     dashboard = named["Verify the published dashboard HTML and script"]
     install = named["Install the locked employee frontend compiler"]
@@ -499,13 +499,33 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
         and host < index < checkout and step.get("if") == "always()"
         for index, step in enumerate(steps)
     )
-    for name in (
-        "Verify the four split employee blueprint contracts",
-        "Verify signed Mod lifecycle and store receipts",
-    ):
-        index = named[name]
-        assert checkout < index, name
-        assert not steps[index].get("if") and not steps[index].get("continue-on-error")
+    assert checkout < external
+    assert not steps[external].get("if") and not steps[external].get("continue-on-error")
+    employee_job = root["jobs"]["workflow-employee-contracts"]
+    assert not employee_job.get("if") and not employee_job.get("continue-on-error")
+    assert not employee_job.get("needs")
+    employee_steps = employee_job["steps"]
+    employee_checkouts = [
+        step for step in employee_steps if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert len(employee_checkouts) == 1
+    assert not employee_checkouts[0].get("with", {}).get("repository")
+    assert not employee_checkouts[0].get("with", {}).get("ref")
+    target = "tests/test_workflow_employee_blueprint_log_redaction.py"
+    matches = [step for step in employee_steps if target in step.get("run", "").split()]
+    assert len(matches) == 1
+    verify = matches[0]
+    assert not verify.get("if") and not verify.get("continue-on-error")
+    assert verify["env"]["XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT"] == (
+        "${{ github.workspace }}/xc/mods/employees"
+    )
+    assert all(target not in step.get("run", "").split() for step in steps)
+    assert any(
+        step.get("with", {}).get("name") == "workflow-employee-blueprints-junit"
+        and step.get("with", {}).get("if-no-files-found") == "error"
+        and step.get("if") == "always()"
+        for step in employee_steps
+    )
     runtime = root["jobs"]["runtime-contracts"]["steps"]
     for target in (
         "tests/test_ci/test_security_daily_evidence.py",
