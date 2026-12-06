@@ -7,20 +7,20 @@
 #   bash xc/scripts/observability/launch_k6_round2_staging.sh --start       # stop round-1 job + start round-2
 #
 # Env:
-#   XCMAX_REMOTE_HOST=119.27.178.147
+#   XCMAX_REMOTE_HOST (required)
 #   K6_NAMESPACE=xcagi-staging
-#   E2E_USER / E2E_PASSWORD (default admin / admin123)
+#   E2E_USER (default admin) / E2E_PASSWORD (required)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-REMOTE="${XCMAX_REMOTE_HOST:-119.27.178.147}"
+REMOTE="${XCMAX_REMOTE_HOST:-}"
 NS="${K6_NAMESPACE:-xcagi-staging}"
 SSH="ssh -o ConnectTimeout=10 -o BatchMode=yes root@${REMOTE}"
 SCP="scp -o ConnectTimeout=10 -o BatchMode=yes"
 REMOTE_KUB="/usr/local/bin/k3s kubectl"
 REMOTE_DIR="/opt/xcagi-k8s-round2"
 E2E_USER="${E2E_USER:-admin}"
-E2E_PASSWORD="${E2E_PASSWORD:-admin123}"
+E2E_PASSWORD="${E2E_PASSWORD:-}"
 
 MODE=""
 while [[ $# -gt 0 ]]; do
@@ -40,6 +40,11 @@ if [[ -z "$MODE" ]]; then
   echo "Specify --preflight | --prepare | --start" >&2
   exit 1
 fi
+
+: "${REMOTE:?Set XCMAX_REMOTE_HOST explicitly}"
+: "${E2E_PASSWORD:?Set E2E_PASSWORD explicitly}"
+printf -v E2E_USER_SHELL '%q' "$E2E_USER"
+printf -v E2E_PASSWORD_SHELL '%q' "$E2E_PASSWORD"
 
 log() { printf '[k6-round2] %s\n' "$*"; }
 
@@ -63,8 +68,8 @@ set -euo pipefail
 NS=${NS}
 KUB='${REMOTE_KUB}'
 BASE="http://127.0.0.1:30080"
-E2E_USER="${E2E_USER}"
-E2E_PASSWORD="${E2E_PASSWORD}"
+E2E_USER=${E2E_USER_SHELL}
+E2E_PASSWORD=${E2E_PASSWORD_SHELL}
 
 echo "=== cluster pods ==="
 \$KUB -n \$NS get pods
@@ -123,8 +128,8 @@ echo "=== apply SSOT ConfigMap (does not restart running Job) ==="
 
 echo "=== ensure e2e secret (optional override) ==="
 \$KUB -n \$NS create secret generic xcagi-e2e-creds \\
-  --from-literal=username='${E2E_USER}' \\
-  --from-literal=password='${E2E_PASSWORD}' \\
+  --from-literal=username=${E2E_USER_SHELL} \\
+  --from-literal=password=${E2E_PASSWORD_SHELL} \\
   --dry-run=client -o yaml | \$KUB apply -f -
 
 echo "=== legacy placeholder ConfigMap (k6-script) — keep for reference, round-2 uses k6-7day-contract ==="

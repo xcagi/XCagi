@@ -3,11 +3,15 @@
 set -euo pipefail
 
 LOCAL="${MODSTORE_LOCAL_BASE_URL:-http://127.0.0.1:8788}"
-REMOTE="${MODSTORE_REMOTE_BASE_URL:-http://119.27.178.147:9999}"
+REMOTE="${MODSTORE_REMOTE_BASE_URL:?Set MODSTORE_REMOTE_BASE_URL explicitly}"
 USER="${MODSTORE_DIGEST_ADMIN_USER:-admin}"
-PASS="${MODSTORE_DIGEST_ADMIN_PASSWORD:-admin123}"
-TEST_TO="${MODSTORE_EMAIL_TEST_TO:-970882904@qq.com}"
+PASS="${MODSTORE_DIGEST_ADMIN_PASSWORD:?Set MODSTORE_DIGEST_ADMIN_PASSWORD explicitly}"
+TEST_TO="${MODSTORE_EMAIL_TEST_TO:-}"
 SEND_TEST="${1:-}"
+if [[ "$SEND_TEST" == "--send-test" && -z "$TEST_TO" ]]; then
+  echo "Set MODSTORE_EMAIL_TEST_TO explicitly when sending a test message" >&2
+  exit 1
+fi
 
 log() { printf '[verify-email] %s\n' "$*"; }
 

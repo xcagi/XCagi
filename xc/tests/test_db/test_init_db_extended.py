@@ -199,8 +199,13 @@ class TestResolveAuthBootstrapEngine:
 # _seed_default_admin_user
 # ---------------------------------------------------------------------------
 class TestSeedDefaultAdminUser:
-    def test_seeds_admin_when_no_users(self, sqlite_engine):
+    def test_seeds_admin_when_no_users(self, sqlite_engine, monkeypatch):
+        from uuid import uuid4
+
         from app.db.init_db import _seed_default_admin_user
+
+        monkeypatch.setenv("ADMIN_USERNAME", "admin")
+        monkeypatch.setenv("ADMIN_PASSWORD", uuid4().hex)
 
         # Create users table
         with sqlite_engine.begin() as conn:
@@ -266,13 +271,15 @@ class TestSeedDefaultAdminUser:
             count = conn.execute(text("SELECT COUNT(*) FROM users")).scalar()
         assert count == 1  # Still only the original user
 
-    def test_skips_if_empty_credentials(self, sqlite_engine, monkeypatch):
+    @pytest.mark.parametrize("configured_password", [None, ""])
+    def test_skips_if_empty_credentials(self, sqlite_engine, monkeypatch, configured_password):
         from app.db.init_db import _seed_default_admin_user
 
-        # The function falls back to "admin"/"admin123" when env vars are empty,
-        # so it will still seed. Test that it seeds with default credentials.
-        monkeypatch.setenv("ADMIN_USERNAME", "")
-        monkeypatch.setenv("ADMIN_PASSWORD", "")
+        monkeypatch.setenv("ADMIN_USERNAME", "admin")
+        if configured_password is None:
+            monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+        else:
+            monkeypatch.setenv("ADMIN_PASSWORD", configured_password)
 
         with sqlite_engine.begin() as conn:
             conn.execute(
@@ -299,8 +306,7 @@ class TestSeedDefaultAdminUser:
 
         with sqlite_engine.connect() as conn:
             count = conn.execute(text("SELECT COUNT(*) FROM users")).scalar()
-        # Empty string is falsy, so defaults "admin"/"admin123" are used
-        assert count == 1
+        assert count == 0
 
 
 # ---------------------------------------------------------------------------

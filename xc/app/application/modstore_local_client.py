@@ -78,12 +78,13 @@ def prefer_local_modstore() -> bool:
 
 
 async def local_modstore_admin_login(client: httpx.AsyncClient, base: str) -> tuple[str, str]:
+    username = os.environ.get("MODSTORE_DIGEST_ADMIN_USER", "admin").strip()
+    password = os.environ.get("MODSTORE_DIGEST_ADMIN_PASSWORD", "")
+    if not username or not password.strip():
+        raise RuntimeError("MODstore administrator credentials are not configured")
     login = await client.post(
         f"{base}/api/auth/login",
-        json={
-            "username": os.environ.get("MODSTORE_DIGEST_ADMIN_USER", "admin"),
-            "password": os.environ.get("MODSTORE_DIGEST_ADMIN_PASSWORD", "admin123"),
-        },
+        json={"username": username, "password": password},
     )
     login.raise_for_status()
     body = login.json()

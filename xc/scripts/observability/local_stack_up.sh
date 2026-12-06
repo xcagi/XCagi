@@ -5,6 +5,7 @@
 #   bash xc/scripts/observability/local_stack_up.sh
 #   XCAGI_METRICS_TARGET=host.docker.internal:5000 bash xc/scripts/observability/local_stack_up.sh
 set -euo pipefail
+export GF_SECURITY_ADMIN_PASSWORD="${GRAFANA_PASS:?Set GRAFANA_PASS explicitly}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROM_CFG="${REPO_ROOT}/k8s/monitoring/prometheus/prometheus.local.yml"
@@ -40,11 +41,11 @@ docker run -d --name "${PROM_CONTAINER}" --network "${NETWORK}" \
   --config.file=/etc/prometheus/prometheus.yml \
   --web.enable-lifecycle
 
-log "Starting Grafana on http://127.0.0.1:3000 (admin/admin123)"
+log "Starting Grafana on http://127.0.0.1:3000"
 docker run -d --name "${GRAF_CONTAINER}" --network "${NETWORK}" \
   -p 127.0.0.1:3000:3000 \
   -e GF_SECURITY_ADMIN_USER=admin \
-  -e GF_SECURITY_ADMIN_PASSWORD=admin123 \
+  -e GF_SECURITY_ADMIN_PASSWORD \
   -e GF_USERS_ALLOW_SIGN_UP=false \
   grafana/grafana:11.1.0
 

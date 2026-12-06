@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # P-App 移动/WebView 全页面截图巡检（SA 节点）
 set -euo pipefail
+export SURFACE_AUDIT_PASSWORD="${SURFACE_AUDIT_PASSWORD:?Set SURFACE_AUDIT_PASSWORD explicitly}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -33,7 +34,6 @@ fi
 export SURFACE_AUDIT_ANDROID_FHD_HOST="${SURFACE_AUDIT_ANDROID_FHD_HOST:-10.0.2.2:${API_PORT}}"
 export SURFACE_AUDIT_API_URL="${SURFACE_AUDIT_API_URL:-http://127.0.0.1:${API_PORT}}"
 export SURFACE_AUDIT_USER="${SURFACE_AUDIT_USER:-admin}"
-export SURFACE_AUDIT_PASSWORD="${SURFACE_AUDIT_PASSWORD:-admin123}"
 export SURFACE_AUDIT_ACCOUNT_KIND="${SURFACE_AUDIT_ACCOUNT_KIND:-admin}"
 
 wait_http() {
