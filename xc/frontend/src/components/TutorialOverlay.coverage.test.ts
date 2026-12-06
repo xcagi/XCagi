@@ -1112,10 +1112,10 @@ describe('TutorialOverlay.vue TTS 路径测试', () => {
   })
 
   it('启用 TTS 时 isActive 触发 prefetchTutorialSpeech', async () => {
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
     const { wrapper } = await mountComponent()
     await activateTutorial(wrapper)
-    // isActive watcher 触发 prefetchTutorialSpeech → enqueueTtsPrefetch → drainTtsPrefetchQueue → fetchTtsAudioBase64 → fetch
-    expect(globalThis.fetch).toHaveBeenCalled()
+    expect(globalThis.fetch).toHaveBeenCalledWith('/fhd-api/api/tts', expect.objectContaining({ credentials: 'include' }))
   })
 
   it('启用 TTS 时 currentStep 变化触发 speakTutorialStep', async () => {

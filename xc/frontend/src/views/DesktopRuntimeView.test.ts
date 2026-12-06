@@ -15,23 +15,32 @@ describe('DesktopRuntimeView', () => {
 
   function mockFetch(statusPayload: unknown, modelsPayload: { models: unknown[] }) {
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/api/desktop/status') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => statusPayload,
-        } as Response)
-      }
-      if (url === '/api/desktop/models') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => modelsPayload,
-        } as Response)
-      }
-      return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
+      if (url.endsWith('/api/desktop/status')) return Promise.resolve(Response.json(statusPayload))
+      if (url.endsWith('/api/desktop/models')) return Promise.resolve(Response.json(modelsPayload))
+      return Promise.resolve(Response.json({}))
     })
     vi.stubGlobal('fetch', fetchMock)
     return fetchMock
   }
+
+  it('uses the configured host for both reads and preserves public status when model access is refused', async () => {
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
+    const fetchMock = vi.fn(async (url: string) => url.endsWith('/status')
+      ? Response.json({ desktopMode: true, dataDir: '/host-data' })
+      : Response.json({ detail: '无权读取模型' }, { status: 403 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const wrapper = mount(DesktopRuntimeView)
+      await flushPromises()
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/fhd-api/api/desktop/status', '/fhd-api/api/desktop/models'])
+      expect(wrapper.text()).toContain('/host-data')
+      expect(wrapper.get('[role="alert"]').text()).toContain('本地模型列表读取失败')
+      expect(wrapper.text()).not.toContain('暂无已安装模型')
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('renders the page heading', () => {
     mockFetch({ desktopMode: false, dataDir: '', database: '', modsDir: '', modelsDir: '' }, { models: [] })

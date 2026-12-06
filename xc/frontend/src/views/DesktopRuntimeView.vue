@@ -4,7 +4,7 @@
       <h1>桌面运行时</h1>
       <p>该页面在 web 版与桌面版共用，用于查看本地数据目录、模型目录和更新入口。</p>
 
-      <button type="button" @click="refresh">刷新状态</button>
+      <button type="button" :disabled="loading" @click="refresh">刷新状态</button>
       <button v-if="isDesktopShell" type="button" @click="checkUpdates">检查桌面更新</button>
     </section>
 
@@ -26,6 +26,7 @@
         <dt>模型目录</dt>
         <dd>{{ status.modelsDir }}</dd>
       </dl>
+      <p v-else-if="statusError" role="alert">{{ statusError }}</p>
       <p v-else>正在加载...</p>
     </section>
 
@@ -37,6 +38,8 @@
           <span>{{ model.path }}</span>
         </li>
       </ul>
+      <p v-else-if="modelsError" role="alert">{{ modelsError }}</p>
+      <p v-else-if="loading">正在读取模型…</p>
       <p v-else>暂无已安装模型。桌面版会在首次使用对应能力时按需下载。</p>
     </section>
 
@@ -48,6 +51,7 @@
 </template>
 
 <script setup lang="ts">
+import api from '@/api/core'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 interface DesktopStatus {
@@ -69,6 +73,9 @@ interface ModelInfo {
 
 const status = ref<DesktopStatus | null>(null)
 const models = ref<ModelInfo[]>([])
+const loading = ref(false)
+const statusError = ref('')
+const modelsError = ref('')
 const updateEvents = ref<string[]>([])
 const isDesktopShell = computed(() => Boolean(window.xcagiDesktop))
 
@@ -82,10 +89,18 @@ const storageModeLabel = computed(() => {
 let unsubscribe: (() => void) | undefined
 
 async function refresh() {
-  const [statusResponse, modelsResponse] = await Promise.all([fetch('/api/desktop/status'), fetch('/api/desktop/models')])
-  status.value = await statusResponse.json()
-  const payload = await modelsResponse.json()
-  models.value = payload.models || []
+  if (loading.value) return
+  loading.value = true
+  const [statusRead, modelsRead] = await Promise.allSettled([
+    api.get<DesktopStatus>('/api/desktop/status'),
+    api.get<{ models: ModelInfo[] }>('/api/desktop/models'),
+  ])
+  loading.value = false
+  status.value = statusRead.status === 'fulfilled' ? statusRead.value : null
+  statusError.value = statusRead.status === 'rejected' ? '桌面运行状态读取失败' : ''
+  const modelList = modelsRead.status === 'fulfilled' ? modelsRead.value?.models : null
+  models.value = Array.isArray(modelList) ? modelList : []
+  modelsError.value = Array.isArray(modelList) ? '' : '本地模型列表读取失败'
 }
 
 async function checkUpdates() {

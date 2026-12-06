@@ -1,3 +1,4 @@
+import { apiFetch } from './apiBase'
 import { hasKnownEnterpriseSession } from '@/utils/authSessionCache'
 
 const DEVICE_ID_STORAGE_KEY = 'xcagi.desktop.device_id'
@@ -32,10 +33,9 @@ async function sendHeartbeat(): Promise<void> {
   const deviceId = readDeviceId()
   if (!deviceId || deviceId === 'desktop-unknown') return
   try {
-    const response = await fetch('/api/mobile/v1/devices/desktop/heartbeat', {
+    const response = await apiFetch('/api/mobile/v1/devices/desktop/heartbeat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({
         device_id: deviceId,
         label: navigator.userAgent.includes('Electron') ? 'XCAGI 桌面端' : 'XCAGI Web',

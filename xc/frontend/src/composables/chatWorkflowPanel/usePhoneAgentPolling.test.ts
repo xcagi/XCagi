@@ -29,6 +29,26 @@ describe('phone agent polling and recovery', () => {
     expect(await poll.fetchPhoneAgentStatusPayload('enabled')).toEqual({ lastPolledAt: 1000, running: false, fetchError: '当前为原版模式或未加载 Mod，无电话扩展接口' })
     expect(fetchMock).not.toHaveBeenCalled()
   })
+  it('routes host Mod requests through the configured prefix and does not forward host headers to external services', async () => {
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
+    document.cookie = 'csrf_token=phone-test; path=/'
+    try {
+      const { deps, poll } = setup()
+      reply({ success: true })
+      await poll.requestPhoneAgentStart('enabled')
+      expect(fetchMock).toHaveBeenLastCalledWith('/fhd-api/api/mod/phone/start?channel=adb', expect.objectContaining({
+        headers: expect.objectContaining({ 'X-CSRF-Token': 'phone-test' }),
+      }))
+      deps.getPhoneAgentApiBase.mockReturnValue('https://phone.example.test')
+      reply({ success: true })
+      await poll.requestPhoneAgentStart('enabled')
+      expect(fetchMock).toHaveBeenLastCalledWith('https://phone.example.test/start?channel=adb', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"channel":"adb"}',
+      })
+    } finally {
+      document.cookie = 'csrf_token=; Max-Age=0; path=/'
+    }
+  })
   it.each([
     [{ success: true }, 200, null], [{ message: ' denied ' }, 400, 'denied'], [{ error: ' blocked ' }, 400, 'blocked'],
     [{}, 200, '未知错误'], [{}, 503, 'HTTP 503'], ['bad gateway', 502, 'HTTP 502 | body: bad gateway'], ['', 500, 'HTTP 500'],
@@ -36,9 +56,9 @@ describe('phone agent polling and recovery', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     reply(body, status)
     await setup().poll.requestPhoneAgentStart('enabled')
-    expect(fetchMock).toHaveBeenCalledWith('/api/mod/phone/start?channel=adb', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"channel":"adb"}',
-    })
+    expect(fetchMock).toHaveBeenCalledWith('/api/mod/phone/start?channel=adb', expect.objectContaining({
+      method: 'POST', credentials: 'include', headers: expect.objectContaining({ 'Content-Type': 'application/json' }), body: '{"channel":"adb"}',
+    }))
     if (warning) expect(warn).toHaveBeenCalledWith('[奇士美 PRO] phone-agent/start:', warning)
     else expect(warn).not.toHaveBeenCalled()
   })
@@ -50,7 +70,7 @@ describe('phone agent polling and recovery', () => {
   ])('normalizes status response %j', async (body, status, expected) => {
     reply(body, status)
     expect(await setup().poll.fetchPhoneAgentStatusPayload('enabled')).toEqual({ ...expected, lastPolledAt: 1000 })
-    expect(fetchMock).toHaveBeenCalledWith('/api/mod/phone/status?channel=adb')
+    expect(fetchMock).toHaveBeenCalledWith('/api/mod/phone/status?channel=adb', expect.objectContaining({ credentials: 'include' }))
   })
   it.each([new Error('network'), 'network'])('contains network failures %s', async (error) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

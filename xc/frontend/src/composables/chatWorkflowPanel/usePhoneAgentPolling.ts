@@ -2,9 +2,15 @@
  * useChatWorkflowPanel 拆分：电话员工（phone-agent）状态拉取与轮询。
  */
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated } from 'vue'
+import { apiFetch } from '@/utils/apiBase'
 import { listPhoneAgentEmployeeIds } from '@/utils/modWorkflowEmployees'
 import type { useModsStore } from '@/stores/mods'
 import type { PhoneAgentStatusPayload } from './phoneAgentStatus'
+
+// Only host API paths receive session and CSRF headers. A manifest can also name an external service.
+function fetchPhoneEndpoint(url: string, init?: RequestInit) {
+  return url.startsWith('/api/') ? apiFetch(url, init) : fetch(url, init)
+}
 
 const phonePollHiders = new Set<() => void>()
 
@@ -41,7 +47,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     if (!base) return
     const ch = resolvePhoneChannelByEmployee(empId)
     try {
-      const resp = await fetch(`${base}/start?channel=${ch}`, {
+      const resp = await fetchPhoneEndpoint(`${base}/start?channel=${ch}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channel: ch }),
@@ -78,7 +84,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     }
     const ch = resolvePhoneChannelByEmployee(empId)
     try {
-      const r = await fetch(`${base}/status?channel=${ch}`)
+      const r = await fetchPhoneEndpoint(`${base}/status?channel=${ch}`)
       const j = await r.json().catch(() => ({}))
       if (j?.success && j?.data && typeof j.data === 'object') {
         return { ...j.data, lastPolledAt } as PhoneAgentStatusPayload

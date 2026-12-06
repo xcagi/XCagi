@@ -40,6 +40,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { apiFetch } from '@/utils/apiBase'
 import { useRouter } from 'vue-router'
 import { getTutorialTtsWarmupTexts, useTutorialStore } from '@/stores/tutorial'
 
@@ -228,7 +229,7 @@ const fetchTtsAudioBase64 = async (text) => {
   if (ttsInflight.has(content)) {
     return ttsInflight.get(content)
   }
-  const req = fetch('/api/tts', {
+  const req = apiFetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
