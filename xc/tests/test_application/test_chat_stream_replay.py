@@ -739,11 +739,19 @@ async def test_chat_stream_rechecks_real_session_before_each_event(
 async def test_closing_live_subscription_does_not_cancel_background_producer(
     trusted_actor, monkeypatch
 ):
+    from app.application.agent_task_context import observed_chat_run, publish_admitted_chat_run
+
     actor = trusted_actor()
+    starts = []
     complete, closed = asyncio.Event(), asyncio.Event()
 
     async def upstream(*args, **kwargs):
         try:
+            receipt = observed_chat_run.get()
+            assert receipt == {"turn_id": "detached-stream"}
+            publish_admitted_chat_run("original-run", "detached-stream")
+            assert receipt["run_id"] == "original-run"
+            starts.append(receipt["run_id"])
             yield b'data: {"type": "token", "text": "before disconnect"}\n\n'
             await complete.wait()
             yield b'data: {"type": "done", "result": {"response": "persisted after disconnect"}}\n\n'
@@ -760,10 +768,20 @@ async def test_closing_live_subscription_does_not_cancel_background_producer(
             context={"turn_id": "detached-stream", "conversation_id": "detach-session"},
         ),
     )
-    assert b"before disconnect" in await asyncio.wait_for(anext(response.body_iterator), timeout=2)
+    first = await asyncio.wait_for(anext(response.body_iterator), timeout=2)
+    assert b"before disconnect" in first
+    cursor = first.splitlines()[0].removeprefix(b"id: ").decode()
     await response.body_iterator.aclose()
     assert not closed.is_set()
+    assert chat_routes._replay_producers
+    resumed = await chat_routes.ai_chat_stream_resume(
+        actor.request, turn_id="detached-stream", after=cursor
+    )
     complete.set()
+    remaining = b"".join([chunk async for chunk in resumed.body_iterator])
+    assert b"persisted after disconnect" in remaining
+    assert b"before disconnect" not in remaining
+    assert starts == ["original-run"]
     await asyncio.wait_for(closed.wait(), timeout=2)
     scope = {"owner": str(actor.user_id), "tenant": str(actor.tenant_id)}
     assert replay.finish_status("detached-stream", **scope) == "done"

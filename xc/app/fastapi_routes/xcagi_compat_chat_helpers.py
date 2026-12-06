@@ -328,12 +328,27 @@ async def _xcagi_planner_stream_bytes_async(
 ):
     """Async generator wrapper around _xcagi_planner_stream_bytes.
 
-    Runs the sync generator in a bounded, request-owned background bridge.
+    Runs the sync generator in a bounded background bridge.
+    For an authenticated detached producer, a durably admitted Agent run owns
+    execution deadlines; a chat observation timeout must not cancel that run.
     Cancellation closes only owned model reads; executed tools are not undone.  This avoids the
     Starlette BaseHTTPMiddleware / anyio thread-pool deadlock that occurs when
     a sync StreamingResponse generator is iterated via iterate_in_threadpool
     while the middleware task-group is still open.
     """
+    from app.application.agent_task_context import observed_chat_run
+
+    receipt = observed_chat_run.get()
+    turn_id = str((body.context or {}).get("turn_id") or "")
+
+    def admitted_run() -> bool:
+        return bool(
+            turn_id
+            and receipt
+            and receipt.get("turn_id") == turn_id
+            and receipt.get("run_id")
+        )
+
     lifetime = StreamLifetime()
     token = current_lifetime.set(lifetime)
     try:
@@ -346,14 +361,25 @@ async def _xcagi_planner_stream_bytes_async(
     receive_deadline = min(deadline, started_at + _xcagi_stream_first_token_timeout_seconds())
     try:
         while True:
-            item = await asyncio.wait_for(
-                worker.receive(), timeout=max(0.0, receive_deadline - time.monotonic())
-            )
-            # A running tool is still producing work. Restart the chat budget
-            # from this progress, up to the same ceiling as XCAGI_CHAT_TIMEOUT_SEC.
-            # The first-event cap stays in force until that progress arrives.
+            try:
+                item = await asyncio.wait_for(
+                    worker.receive(), timeout=max(0.0, receive_deadline - time.monotonic())
+                )
+            except TimeoutError as error:
+                # Only an observer wait timeout is non-terminal. In particular,
+                # StreamReceiptPersistenceError is a TimeoutError subclass and
+                # must still fail closed. Real runtime limits remain authoritative.
+                if type(error) is not TimeoutError or not admitted_run() or lifetime.stopped.is_set():
+                    raise
+                deadline = receive_deadline = time.monotonic() + _xcagi_chat_timeout_seconds()
+                continue
+            # Before durable admission the existing chat ceiling still applies.
+            # Afterwards observation may continue beyond it; the runtime enforces
+            # the original task's own execution, model, tool and budget limits.
             if _sse_chunk_reports_running_tool(item):
-                deadline = min(absolute_cap, time.monotonic() + _xcagi_chat_timeout_seconds())
+                deadline = time.monotonic() + _xcagi_chat_timeout_seconds()
+                if not admitted_run():
+                    deadline = min(absolute_cap, deadline)
             receive_deadline = deadline
             if item is worker.END:
                 break

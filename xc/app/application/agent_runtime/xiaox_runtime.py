@@ -327,6 +327,52 @@ def _compensation_feedback(binding: Any, rows: list[dict[str, Any]]) -> str | No
     )
 
 
+def _apply_user_feedback(
+    run: AgentRun, metadata: dict[str, Any], task: str, input_data: Any
+) -> None:
+    """Keep an explicit continuation's correction in the original goal evidence.
+
+    Called only inside the current authenticated coordinator's SQL mutation.
+    Automatic receipt continuations never request this input path.
+    """
+    question = metadata.get("waiting_input")
+    request_key = run.metadata.get("runtime_current_request_key")
+    if isinstance(request_key, str) and any(
+        event.event_type == "runtime.input_answered"
+        and event.data.get("request_key") == request_key
+        for event in run.events
+    ):
+        return
+    if not question:
+        if task == run.message:
+            return  # An unchanged resume is not a new user constraint.
+        if not isinstance(request_key, str) or request_key not in (
+            run.metadata.get("runtime_requests") or {}
+        ):
+            raise XiaoxBindingError("request_conflict", "原任务反馈缺少已受理的请求标识")
+        if canonicalize("agent", run.status) not in {"queued", "running"}:
+            raise XiaoxBindingError("run_inactive", "原任务尚未到达安全续跑状态")
+    elif run.status in {"waiting_user", "waiting_input"}:
+        run.status = "queued"
+    elif canonicalize("agent", run.status) not in {"queued", "running"}:
+        raise XiaoxBindingError("run_inactive", "原任务仍有独立审批或授权等待")
+    if question:
+        metadata.pop("waiting_input")
+    event = run.add_event(
+        "runtime.input_answered",
+        "已收到原任务补充信息" if question else "已收到原任务调整意见",
+        {
+            "question": question.get("question") if question else None,
+            "answer": task,
+            "input_data": copy.deepcopy(input_data),
+            **({"request_key": request_key} if isinstance(request_key, str) else {}),
+        },
+    )
+    from app.application.agent_orchestrator.observation_contract import record_user_feedback
+
+    record_user_feedback(run, event)
+
+
 async def run_xiaox_agent(
     *,
     run_id: str,
@@ -1080,6 +1126,15 @@ async def run_xiaox_agent(
                 raise XiaoxBindingError("binding_conflict", "该任务已有活动的 Xiaox 执行者")
             rows = store.receipt_snapshot(run_id)
             verification_only = resumable_verification(previous.run, rows, respect_backoff=False)
+            if (
+                verification_only
+                and answer_to_waiting_input
+                and task != previous.run.message
+            ):
+                raise XiaoxBindingError(
+                    "goal_verification_not_resumable",
+                    "原任务核验检查点尚未结算，不能修改其冻结输入",
+                )
             if error := _resume_error(store, previous, rows):
                 raise XiaoxBindingError("reconciliation_required", error)
             checkpoint = previous.run.metadata.get(JOB_KEY) or {}
@@ -1143,27 +1198,7 @@ async def run_xiaox_agent(
 
             def answer(run: AgentRun, metadata: dict[str, Any]) -> None:
                 store._validate_current(run, metadata, generation)
-                if question := metadata.get("waiting_input"):
-                    if run.status in {"waiting_user", "waiting_input"}:
-                        # Consume this input wait before the original runtime starts again.
-                        run.status = "queued"
-                    elif canonicalize("agent", run.status) not in {"queued", "running"}:
-                        raise XiaoxBindingError("run_inactive", "原任务仍有独立审批或授权等待")
-                    metadata.pop("waiting_input")
-                    run.add_event(
-                        "runtime.input_answered",
-                        "已收到原任务补充信息",
-                        {
-                            "question": question.get("question"),
-                            "answer": task,
-                            "input_data": copy.deepcopy(input_data),
-                        },
-                    )
-                    from app.application.agent_orchestrator.observation_contract import (
-                        record_user_feedback,
-                    )
-
-                    record_user_feedback(run, run.events[-1])
+                _apply_user_feedback(run, metadata, task, input_data)
 
             mutate(answer)
 
@@ -1640,32 +1675,31 @@ async def run_xiaox_agent(
                                     # Commit native identity and monotonic lifecycle facts
                                     # before projecting text or progress to any consumer.
                                     # Host feedback attempts are not SDK turn identities.
-                                    if not store.record_runtime_event(
+                                    committed = store.record_runtime_event(
                                         run_id,
                                         event,
                                         generation=generation,
                                         host_attempt=attempt + 1,
-                                    ):
+                                    )
+                                    if committed is None:
                                         pending = asyncio.ensure_future(anext(iterator))
                                         continue
+                                    fact = committed.data
+                                    # All public projections share the persisted identity and
+                                    # reducer status. Never reinterpret the raw SDK payload.
                                     data = {
-                                        "thread_id": thread_id,
-                                        "turn_id": turn_id,
-                                        "item_id": event.get("item_id") or item.get("id"),
-                                        "item_type": item.get("type"),
-                                        "status": (payload.get("turn") or {}).get("status")
-                                        or item.get("status")
-                                        or (
-                                            "completed"
-                                            if method.endswith("/completed")
-                                            else "inProgress"
-                                        ),
+                                        "event_id": committed.event_id,
+                                        "sequence": committed.sequence,
+                                        "lifecycle_sequence": fact["sequence"],
+                                        "run_id": committed.run_id,
+                                        "task_id": fact["task_id"],
+                                        **{
+                                            key: fact[key]
+                                            for key in ("thread_id", "turn_id", "item_id", "item_type", "status")
+                                        },
                                     }
-                                    if item.get("type") == "mcpToolCall":
-                                        # Names are safe progress metadata; arguments and draft
-                                        # output stay private until a verified receipt exists.
-                                        data["tool_id"] = str(item.get("server") or "")[:128]
-                                        data["action"] = str(item.get("tool") or "")[:128]
+                                    if fact["item_type"] == "mcpToolCall":
+                                        data.update(tool_id=fact["tool_id"], action=fact["action"])
 
                                     result["trajectory"].append(
                                         {
@@ -1732,22 +1766,31 @@ async def run_xiaox_agent(
                                     emitted = on_event(
                                         {
                                             "method": method,
-                                            "thread_id": thread_id,
-                                            "turn_id": turn_id,
-                                            "item_id": event.get("item_id") or item.get("id"),
+                                            **{
+                                                key: data[key]
+                                                for key in (
+                                                    "event_id",
+                                                    "sequence",
+                                                    "lifecycle_sequence",
+                                                    "run_id",
+                                                    "task_id",
+                                                    "thread_id",
+                                                    "turn_id",
+                                                    "item_id",
+                                                )
+                                            },
                                             "payload": (
                                                 {
                                                     "item": {
-                                                        "type": item.get("type"),
-                                                        "id": event.get("item_id")
-                                                        or item.get("id"),
+                                                        "type": data["item_type"],
+                                                        "id": data["item_id"],
                                                         "status": data["status"],
                                                         **(
                                                             {
                                                                 "server": data["tool_id"],
                                                                 "tool": data["action"],
                                                             }
-                                                            if item.get("type") == "mcpToolCall"
+                                                            if data["item_type"] == "mcpToolCall"
                                                             else {}
                                                         ),
                                                     }
@@ -1760,9 +1803,7 @@ async def run_xiaox_agent(
                                     if inspect.isawaitable(emitted):
                                         await emitted
                                 if method == "turn/completed":
-                                    runtime_status = str(
-                                        (payload.get("turn") or {}).get("status") or "failed"
-                                    )
+                                    runtime_status = data["status"]
                                     from app.infrastructure.xiaox.lifecycle import (
                                         native_item_completion_missing,
                                         require_settled_runtime_attempt,

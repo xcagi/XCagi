@@ -81,6 +81,14 @@ def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
     assert [e.data["sequence"] for e in _events(run)] == [1, 2, 3]
     assert all(e.data["run_id"] == run.run_id for e in _events(run))
     assert "private answer" not in repr([e.to_dict() for e in _events(run)])
+    summaries = [
+        e for e in _events(run) if e.data.get("stage_summary")
+    ]
+    assert len(summaries) == 1
+    assert summaries[0].event_type == "runtime.xiaox.turn.completed"
+    assert "阶段性总结" in summaries[0].data["stage_summary"]
+    assert "不代表业务成功" in summaries[0].data["stage_summary"]
+    assert summaries[0].event_id == _events(run)[-1].event_id
 
 
 @pytest.mark.parametrize(
@@ -552,3 +560,16 @@ def test_repeated_agent_message_start_does_not_conflict_with_draft_evolution(lif
     assert _record(lifecycle, _notice("item/completed", text="final"))
     with pytest.raises(XiaoxBindingError):
         _record(lifecycle, _notice("item/completed", text="different final"))
+
+
+def test_runtime_feedback_returns_the_original_committed_event_after_reopen(lifecycle):
+    state = lifecycle
+    committed = _record(state, _notice("turn/started", "inProgress"))
+    assert committed is not None
+    reopened = _reopen(state)
+    original = _events(reopened.get(state.run.run_id).run)[0]
+    assert committed.to_dict() == original.to_dict()
+    assert committed.run_id == state.run.run_id
+    assert committed.data["sequence"] == 1
+    assert _record(state, _notice("turn/started", "inProgress"), store=reopened) is None
+    assert len(_events(reopened.get(state.run.run_id).run)) == 1
