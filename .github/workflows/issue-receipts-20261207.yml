@@ -25,9 +25,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: nightly-release-828-current-main
-            source: b9e0acd81ce66d059a79fc829ab5d680135fb5fd
-            targets: tests/release_gate/test_para_nightly_release.py
+          - suite: attendance-cold-import-312-main
+            source: 24b6563e6f7858d2e51bc193bdc53d0e5620a32e
+            targets: tests/test_mod_sdk/test_attendance_sdk_loader.py tests/test_dev/test_signed_mod_build.py tests/test_deep_mods/test_sunbird_conversion.py tests/test_deep_mods/test_sunbird_components.py
+          - suite: office-authorized-drafts-831-final
+            source: a0206dcec67a21b0469b1c05ad0316d8d06dae3f
+            targets: tests/test_application/test_xiaox_office_drafts.py tests/test_application/test_xiaox_artifact_version_feedback.py tests/test_application/test_xiaox_employee_workbook_tools.py tests/test_application/test_xiaox_workbook_receipt_recovery.py tests/test_application/test_xiaox_workbook_write.py tests/test_application/test_xiaox_plan_revision_workbook.py
+          - suite: financial-ledger-833-final
+            source: 5c2caafa6314ac2dcb91e97011d5023a348f4077
+            targets: tests/test_services/test_finance_unified_archive.py tests/test_phase6_p20_backend.py tests/test_routes/test_finance_ledger_summary.py
     steps:
       - uses: actions/checkout@v4
         with:
