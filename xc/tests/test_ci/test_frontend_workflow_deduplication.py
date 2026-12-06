@@ -18,7 +18,9 @@ def pipeline():
     return yaml.safe_load(SOURCE.read_text())["jobs"]
 
 
-@pytest.mark.parametrize("failing_script", ["", "test:product-entries", "tokens:check", "build:strict"])
+@pytest.mark.parametrize(
+    "failing_script", ["", "test", "test:product-entries", "tokens:check", "build:strict"]
+)
 def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, failing_script):
     workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
     job = workflow["jobs"]["web-builds"]
@@ -26,12 +28,17 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
     steps = [step for step in job["steps"] if "run" in step]
     expected = [
         ("xc/frontend", "ci"),
+        ("xc/frontend", "test"),
         ("xc/frontend", "test:product-entries"),
         ("xc/admin-console", "build"),
         ("xc/frontend", "tokens:check"),
         ("xc/frontend", "build:strict"),
         ("xc/sunbird-console", "build"),
     ]
+    assert steps[1]["run"] == (
+        "npm test -- src/components/chat/EnterpriseIntelligencePicker.test.ts "
+        "src/views/ChatTaskNavigation.mod.test.ts"
+    )
     setup = next(
         step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-node@")
     )
