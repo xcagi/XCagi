@@ -327,3 +327,62 @@ async def test_unconfirmed_reconciliation_survives_reopen_without_republishing(r
     retry = ingest_paid_event(_ENVELOPE)
     assert retry["reason"] == "delivery_unknown" and retry["reconciliation_required"]
     assert not destination.exists() and seen == ["MOD123"]
+
+
+
+async def test_paid_delivery_and_durable_receipts_share_original_event_chain(running_order_bus):
+    import asyncio
+    from contextlib import closing
+
+    from app.desktop_runtime.desktop_runtime_paths import get_desktop_data_dir
+    from app.neuro_bus.event_store import EventStore, EventStoreMode
+
+    delivered = asyncio.Event()
+    events = []
+
+    async def receive(event):
+        events.append(event)
+        if len(events) == 2:
+            delivered.set()
+
+    running_order_bus.subscribe("order.paid", receive)
+    other = {
+        **_ENVELOPE,
+        "id": "payment.paid:MOD456",
+        "aggregate_id": "MOD456",
+        "data": {**_ENVELOPE["data"], "out_trade_no": "MOD456"},
+    }
+    for envelope in (_ENVELOPE, other):
+        result = ingest_paid_event(envelope)
+        assert result["accepted"] and not result["deduped"]
+    await asyncio.wait_for(delivered.wait(), 5)
+
+    path = get_desktop_data_dir() / "data" / "order_event_receipts.sqlite"
+    by_order = {event.payload["out_trade_no"]: event for event in events}
+    snapshots = {}
+    with closing(EventStore(EventStoreMode.SQLITE, str(path))) as store:
+        for envelope in (_ENVELOPE, other):
+            correlation = hashlib.sha256(event_dedup_key(envelope).encode()).hexdigest()
+            identity = "modstore.payment.paid:" + correlation
+            started = store.get_admitted_event(identity)
+            completed = store.get_admitted_event(identity + ":complete")
+            published = by_order[envelope["data"]["out_trade_no"]]
+            assert started is not None and completed is not None
+            assert started.metadata.correlation_id == correlation
+            assert started.metadata.causation_id is None
+            for child in (published, completed):
+                assert child.metadata.correlation_id == correlation
+                assert child.metadata.causation_id == started.metadata.event_id
+                assert child.metadata.parent_span_id == started.metadata.span_id
+            assert len({event.metadata.event_id for event in (started, published, completed)}) == 3
+            snapshots[identity] = started.to_dict()
+            snapshots[identity + ":complete"] = completed.to_dict()
+    assert len({event.metadata.correlation_id for event in events}) == 2
+
+    # A delivery replay must not rewrite the original markers or repeat side effects.
+    assert ingest_paid_event(_ENVELOPE)["deduped"] is True
+    with closing(EventStore(EventStoreMode.SQLITE, str(path))) as store:
+        for identity, snapshot in snapshots.items():
+            original = store.get_admitted_event(identity)
+            assert original is not None and original.to_dict() == snapshot
+    assert len(events) == 2
