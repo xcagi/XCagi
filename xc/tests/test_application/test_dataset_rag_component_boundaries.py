@@ -16,6 +16,44 @@ from app.infrastructure.rag import SemanticChunker
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
+def test_agent_rebuild_consumes_the_configured_foreground_store(tmp_path, monkeypatch):
+    import time
+
+    from app.application import dataset_rag_app_service as service_module
+    from app.domain.app_pure.dataset_rag_queue import ensure_host_worker, stop_host_workers
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATASET_RAG_STORE_PATH", f"  {tmp_path / 'knowledge.json'}  ")
+    monkeypatch.setattr(service_module, "get_default_embedder", lambda: lambda text: [1.0])
+    service = DatasetRagApplicationService(rebuild_workers_enabled=False)
+    access = service_module.DatasetAccessContext(
+        tenant_id="reader", permissions=frozenset({"dataset.read", "dataset.write"})
+    )
+    assert service.ingest_document(
+        dataset_id="stock", text="Inventory policy", access_context=access
+    )["success"]
+    job = service.start_rebuild_index(dataset_id="stock", background=True, access_context=access)
+    job_id = job["job"]["job_id"]
+    assert job["job"]["status"] == "queued"
+
+    try:
+        ensure_host_worker()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            job = service.get_rebuild_job("stock", job_id, access_context=access)["job"]
+            if job["status"] == "completed":
+                break
+            time.sleep(0.02)
+        assert job["status"] == "completed"
+    finally:
+        assert stop_host_workers()
+
+    reopened = DatasetRagApplicationService(rebuild_workers_enabled=False)
+    receipt = reopened.get_rebuild_job("stock", job_id, access_context=access)["job"]
+    assert receipt["status"] == "completed"
+    assert receipt["attempt_count"] == 1
+
+
 @pytest.fixture
 def verified_inline_ingest(tmp_path, monkeypatch, trusted_actor, local_tools):
     from app.application import dataset_rag_app_service as service_module

@@ -109,7 +109,15 @@ class DatasetStateLock:
         self.thread_lock.release()
 
 
-_hosts: dict[str | None, tuple[threading.Event, threading.Thread, list[Any]]] = {}
+def configured_store_path() -> str:
+    return (
+        os.environ.get("DATASET_RAG_STORE_PATH")
+        or os.environ.get("XCAGI_DATASET_RAG_STORE_PATH")
+        or ""
+    ).strip()
+
+
+_hosts: dict[str, tuple[threading.Event, threading.Thread, list[Any]]] = {}
 _hosts_lock = threading.Lock()
 
 
@@ -117,9 +125,7 @@ def ensure_host_worker() -> None:
     """No read/resolve/initialization on the caller's tool-deadline path."""
     if multiprocessing.parent_process() is not None:
         return
-    path = os.environ.get("DATASET_RAG_STORE_PATH") or os.environ.get(
-        "XCAGI_DATASET_RAG_STORE_PATH"
-    )
+    path = configured_store_path()
     with _hosts_lock:
         if path in _hosts and _hosts[path][1].is_alive():
             return
@@ -127,10 +133,15 @@ def ensure_host_worker() -> None:
         holder: list[Any] = []
 
         def consume():
-            from app.application.dataset_rag_app_service import DatasetRagApplicationService
+            from app.application.dataset_rag_app_service import (
+                DatasetRagApplicationService,
+                _default_storage_path,
+            )
 
             service = DatasetRagApplicationService(
-                storage_path=path, rebuild_workers_enabled=False, rebuild_queue_only=True
+                storage_path=_default_storage_path(path),
+                rebuild_workers_enabled=False,
+                rebuild_queue_only=True,
             )
             holder.append(service)
             service._rebuild_workers_enabled = True
