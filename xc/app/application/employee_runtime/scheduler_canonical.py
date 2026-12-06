@@ -254,6 +254,7 @@ def _candidate(
         persist=False,
     )
     run.metadata["cron_occurrence"] = occurrence
+    run.metadata["cron_weekdays"] = list(job.weekdays)
     run.metadata["task_request_fingerprint"] = canonical_hash(params)
     return run
 
@@ -273,7 +274,13 @@ def submit_occurrence(
     """Atomically fence the preceding occurrence before publishing its successor."""
     from sqlalchemy.exc import OperationalError
 
+    from zoneinfo import ZoneInfo
+
     _assert_context(context)
+    if scheduled_for.tzinfo is None or (
+        scheduled_for.astimezone(ZoneInfo(job.timezone or "UTC")).isoweekday() not in job.weekdays
+    ):
+        raise UnifiedTaskConflictError("定时轮次不符合已配置的星期范围")
     assert_shared_task_storage(repository, queue)
     candidate = _candidate(
         job,
@@ -346,7 +353,9 @@ def _publish_occurrence(
                 )
             registration = _registration_record(db, job, context, lock=True)
             if registration is not None:
-                _assert_registration_matches(registration, context, scheduled_for, registration_generation)
+                _assert_registration_matches(
+                    registration, context, scheduled_for, registration_generation, job=job,
+                )
         query = db.query(AgentTaskRecord).filter_by(
             tenant_id=descriptor.tenant_id,
             user_id=descriptor.user_id,
@@ -354,8 +363,10 @@ def _publish_occurrence(
         )
         observed = query.one_or_none()
         original_id = str(observed.active_run_id or "") if observed is not None else ""
-        if automatic and registration is None and (registration_generation or not original_id):
-            raise UnifiedTaskConflictError("首次自动执行需要账号明确登记")
+        if automatic and registration is None and (
+            registration_generation or not original_id or job.weekdays != (1, 2, 3, 4, 5, 6, 7)
+        ):
+            raise UnifiedTaskConflictError("首次或受限星期自动执行需要账号明确登记")
         # Existing approval and worker transactions use different lock orders.
         # On PostgreSQL these bounded admission locks never wait on that graph;
         # contention rolls the whole attempt back, preserving the original run.
@@ -383,6 +394,10 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
+            if automatic and registration is None and not _weekdays_match(
+                original.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job,
+            ):
+                raise UnifiedTaskConflictError("星期范围已变更，需要账号重新登记")
             if automatic and (
                 original.metadata["cron_occurrence"]["scheduled_for"]
                 == candidate.metadata["cron_occurrence"]["scheduled_for"]
@@ -522,14 +537,28 @@ def _registration_generation(record: dict[str, Any]) -> str:
     ]))
 
 
+def _weekdays_match(value: Any, job: EmployeeCronJob) -> bool:
+    """Old registrations are daily; malformed persisted scopes fail closed."""
+    return (
+        isinstance(value, list)
+        and all(type(day) is int for day in value)
+        and value == list(job.weekdays)
+    )
+
+
+def _registered_weekdays_match(record: dict[str, Any], job: EmployeeCronJob) -> bool:
+    return _weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), job)
+
+
 def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: datetime,
-                                 generation: str) -> None:
+                                 generation: str, *, job: EmployeeCronJob) -> None:
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
 
     record = _registration_payload(row)
     try:
         valid = (
             record.get("enabled") is True
+            and _registered_weekdays_match(record, job)
             and bool(generation)
             and _registration_generation(record) == generation
             and record.get("scope_hash") == authorization_scope_hash(context)
@@ -546,7 +575,10 @@ def registration_enabled(job: EmployeeCronJob, context: dict[str, Any],
     _assert_context(context)
     with repository.transaction(read_only=True) as db:
         row = _registration_record(db, job, context)
-        return None if row is None else _registration_payload(row).get("enabled") is True
+        if row is None:
+            return None
+        record = _registration_payload(row)
+        return record.get("enabled") is True and _registered_weekdays_match(record, job)
 
 
 def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
@@ -584,6 +616,7 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
         unchanged = (
             enabled and old.get("enabled") is True
             and old.get("scope_hash") == scope_hash
+            and _registered_weekdays_match(old, job)
             and isinstance(old.get("registered_at"), str)
         )
         registered_at = old["registered_at"] if unchanged else datetime.now(UTC).isoformat()
@@ -591,6 +624,7 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
         value = json.dumps({
             "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
             "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
+            "weekdays": list(job.weekdays),
             "context": safe if enabled else {},
         }, allow_nan=False)
         if row is None:
@@ -617,7 +651,10 @@ def registered_contexts(
             registrations[row.user_id] = item
             if item.get("job_id") != job.job_id or item.get("employee_id") != job.employee_id:
                 continue
-            if item.get("enabled") is True and job.next_run_at is not None:
+            if (
+                item.get("enabled") is True and job.next_run_at is not None
+                and _registered_weekdays_match(item, job)
+            ):
                 context = item.get("context")
                 try:
                     matches = (
@@ -647,6 +684,10 @@ def registered_contexts(
                 and occurrence.get("employee_id") == job.employee_id
             ):
                 context = run.metadata["runtime_context"]
-                if _REGISTRATION_PREFIX + task_id(job, context) not in registrations:
+                if (
+                    job.weekdays == (1, 2, 3, 4, 5, 6, 7)
+                    and _weekdays_match(run.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job)
+                    and _REGISTRATION_PREFIX + task_id(job, context) not in registrations
+                ):
                     contexts.append(copy.deepcopy(context))
         return contexts
