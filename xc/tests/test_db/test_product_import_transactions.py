@@ -3,6 +3,8 @@
 import json
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
@@ -10,7 +12,8 @@ from app.db import session
 from app.db.bootstrap.ingestion_tables import init_extract_logs_tables
 from app.db.models import Product
 from app.domain.context.current_request import tenant_scope
-from app.fastapi_routes.domains.excel.excel_extract import import_products
+from app.fastapi_routes.domains.excel.excel_extract import import_products, router
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 TAG = "__from_attendance_detail__"
 
@@ -111,3 +114,33 @@ def test_explicit_false_text_does_not_request_replacement(catalog):
     status, body, names, log = post_and_read(catalog, [{"product_name": "New"}], "false")
     assert (status, body["imported"], log) == (200, 1, "completed")
     assert names == ["Catalog", "New", "Old", "Other"]
+
+
+def test_authorized_product_http_import_returns_original_failure_receipt(
+    trusted_actor, monkeypatch
+):
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    admin = trusted_actor(tenant_id=None, role="admin", tier="admin", permissions=["product.edit"])
+    engine = admin.factory.kw["bind"]
+    init_extract_logs_tables(engine)
+    with admin.factory.begin() as db:
+        db.add(Product(tenant_id=7, name="Old", description=TAG))
+    api = FastAPI()
+    api.include_router(router)
+    with TestClient(api, headers=admin.headers) as client:
+        response = client.post(
+            "/api/excel/data/import/products",
+            json={
+                "data": [{"unit_price": -1}],
+                "options": {"replace_attendance_detail_tagged": True},
+            },
+        )
+    assert response.status_code == 422
+    receipt = response.json()
+    assert receipt["success"] is False and receipt["imported"] == 0
+    with engine.connect() as db:
+        assert db.execute(text("SELECT name FROM products")).scalars().all() == ["Old"]
+        assert db.execute(
+            text("SELECT status, imported_rows, failed_rows FROM extract_logs WHERE id=:id"),
+            {"id": receipt["log_id"]},
+        ).one() == ("failed", 0, 1)
