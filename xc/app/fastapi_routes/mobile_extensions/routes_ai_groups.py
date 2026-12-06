@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -65,10 +66,13 @@ class GroupRoutesPorts:
 
 class GroupRoutes:
     def _service(
-        self, request: Request, verified_meta: dict[str, Any], **options: Any
+        self, request: Request, verified_meta: object, **options: Any
     ) -> AiGroupChatService:
         mode = self.ports.mobile_group_mode(request)
-        if str(verified_meta.get("account_kind") or "").strip().lower() == "admin_portal":
+        if (
+            isinstance(verified_meta, Mapping)
+            and str(verified_meta.get("account_kind") or "").strip().lower() == "admin_portal"
+        ):
             # A verified portal session uses the internal name with its existing group permissions.
             options["assistant_side"] = "admin"
         return self.ports.ai_group_service(mode=mode, **options)

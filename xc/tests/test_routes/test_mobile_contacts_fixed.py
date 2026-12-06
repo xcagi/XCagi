@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -75,8 +76,16 @@ async def test_fixed_contacts_use_current_platform_session(
 
 
 @pytest.mark.asyncio
-async def test_portal_group_display_keeps_existing_group_mode(monkeypatch):
-    from types import SimpleNamespace
+@pytest.mark.parametrize(
+    ("gate_result", "display_options"),
+    [
+        ({"account_kind": "admin_portal"}, {"assistant_side": "admin"}),
+        ({"account_kind": "enterprise"}, {}),
+        (SimpleNamespace(account_kind="admin_portal"), {}),
+    ],
+    ids=["verified-portal", "enterprise", "principal-only"],
+)
+async def test_group_display_keeps_existing_group_mode(monkeypatch, gate_result, display_options):
     from unittest.mock import Mock
 
     ext = _ext()
@@ -87,7 +96,7 @@ async def test_portal_group_display_keeps_existing_group_mode(monkeypatch):
     monkeypatch.setattr(
         ext,
         "_require_mobile_admin_or_enterprise",
-        lambda request, user: ({"account_kind": "admin_portal"}, None),
+        lambda request, user: (gate_result, None),
     )
     await ext.mobile_ai_groups_list(request=Request({"type": "http", "headers": []}), user=_user())
-    service.assert_called_once_with(mode="enterprise", assistant_side="admin")
+    service.assert_called_once_with(mode="enterprise", **display_options)
