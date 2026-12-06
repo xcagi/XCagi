@@ -13,11 +13,11 @@ jobs:
       matrix:
         include:
           - ticket: '371'
-            source: f8c914f2a7302347d10ef57b3cfdb39b1b225a01
+            source: c3e85234910256e9646cc46565be142d5e9401ba
             module: tests/test_security/test_session_revocation_boundaries.py
             count: 17
           - ticket: '377'
-            source: ac775e1b0528b1bc84542db1b2e35bd88da397f9
+            source: c3e85234910256e9646cc46565be142d5e9401ba
             module: tests/test_ci/test_ai_self_heal.py
             count: 59
     steps:
