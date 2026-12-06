@@ -435,7 +435,6 @@ def test_non_request_original_source_requires_exact_complete_inventory_mapping(c
         assert exc.value.code == "hierarchy_requirement_invalid"
 
 
-
 @pytest.mark.parametrize("external", [False, True])
 @pytest.mark.parametrize("mode", ["partial", "renamed", "whole_request"])
 def test_frozen_obligations_cannot_fall_back_to_partial_request_fragments(external, mode):
