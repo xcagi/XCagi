@@ -26,7 +26,7 @@ export const ADMIN_SIDEBAR_PINNED_TOP_KEYS = ['chat', ...ADMIN_OPERATOR_MENU_ITE
 export const ADMIN_OPERATOR_AUX_MENU_ITEMS: CoreMenuCatalogItem[] = [
   { key: 'im', name: '信息', iconClass: 'fa-envelope-o' },
   { key: 'persy-knowledge', name: '知识库', iconClass: 'fa-book' },
-  { key: 'data-sources', name: '数据来源', iconClass: 'fa-database' },
+  { key: 'data-sources', name: '客来来', iconClass: 'fa-comments' },
   { key: 'tools', name: '工具表', iconClass: 'fa-wrench' },
 ]
 

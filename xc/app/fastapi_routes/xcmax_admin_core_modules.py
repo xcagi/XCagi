@@ -122,8 +122,8 @@ CORE_MODULES = [
     },
     {
         "module_id": "data-sources",
-        "display_name": "数据来源",
-        "route": "/data-sources",
+        "display_name": "客来来",
+        "route": "/kellai",
         "source": "core",
         "sync_scope": "none",
         "active": True,

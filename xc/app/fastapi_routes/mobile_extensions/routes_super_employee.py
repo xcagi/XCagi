@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import hashlib
 import json
 import logging
@@ -396,7 +397,8 @@ class SuperEmployeeRoutes:
             context = request_runtime_context(request, context)
             context.setdefault("source", "mobile_im")
             context.setdefault("client_surface", "mobile")
-            context.setdefault("target_devices", ["all"])
+            if "PARA_MESHCENTRAL_URL" not in os.environ:
+                context.setdefault("target_devices", ["all"])
             if (
                 str((ports.mobile_session_meta(request) or {}).get("account_kind") or "")
                 .strip()
@@ -694,9 +696,10 @@ class SuperEmployeeRoutes:
         context = request_runtime_context(request, context)
         context.setdefault("source", "mobile_im")
         context.setdefault("client_surface", "mobile")
-        context.setdefault("target_devices", ["all"])
-        if tool == "trae":
-            context.setdefault("device_scope", "all_devices")
+        if "PARA_MESHCENTRAL_URL" not in os.environ:
+            context.setdefault("target_devices", ["all"])
+            if tool == "trae":
+                context.setdefault("device_scope", "all_devices")
         # Cursor keeps its existing enterprise execution context. The other tools
         # receive factory scope only from the already-validated admin session.
         if (
