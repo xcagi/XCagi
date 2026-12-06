@@ -1657,3 +1657,47 @@ def test_dispatcher_retries_pool_timeout_without_duplicate_claim(
     finally:
         release.set()
         dispatcher.stop(timeout=5)
+
+
+def test_fast_backlog_yields_to_coordinator_between_bounded_admission_sweeps(monkeypatch):
+    repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
+    runs = [repository.save(AgentRun("u", f"fast-{index}")) for index in range(5)]
+    for index, run in enumerate(runs):
+        queue.enqueue(run, priority=index)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=repository, execution_repository=queue, max_workers=2
+    )
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    delivered = []
+
+    def immediate_execute(execution, owner):
+        delivered.append(execution.run_id)
+        assert queue.finish(
+            execution.run_id, owner, "succeeded", execution_count=execution.execution_count
+        ) is not None
+        with dispatcher._active_lock:
+            dispatcher._active.pop(execution.run_id)
+        dispatcher.notify()
+
+    monkeypatch.setattr(dispatcher, "_execute_claim", immediate_execute)
+    # Deterministically model a task finishing before the next claim, without
+    # sleeping or depending on OS thread scheduling.
+    original_start = threading.Thread.start
+
+    def inline_start(thread):
+        if thread.name.startswith("agent-task-"):
+            thread.run()
+        else:
+            original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", inline_start)
+    dispatcher._dispatch_available()
+    assert delivered == [run.run_id for run in runs[:2]]
+    assert dispatcher._wake.is_set()
+    assert dispatcher.snapshot()["active_count"] == 0
+    dispatcher._dispatch_available()
+    assert delivered == [run.run_id for run in runs[:4]]
+    dispatcher._dispatch_available()
+    assert delivered == [run.run_id for run in runs]
+    assert all(queue.get(run.run_id).execution_count == 1 for run in runs)
