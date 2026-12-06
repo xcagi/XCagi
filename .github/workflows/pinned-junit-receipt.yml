@@ -1,0 +1,41 @@
+name: Read back immutable JUnit archive
+on:
+  push:
+    branches: [verification/check-archive-47591549580]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify GitHub archive bytes and count every named test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15962599114/zip" > "$RUNNER_TEMP/receipt.zip"
+          python - <<'PY'
+          import hashlib, json, os, zipfile
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          path = Path(os.environ['RUNNER_TEMP'], 'receipt.zip')
+          digest = hashlib.sha256(path.read_bytes()).hexdigest()
+          assert digest == '19ae671132f83a208d0c6dd0922d32f2ec07a1d02401a93b081328cb93bc288d'
+          result = {}
+          with zipfile.ZipFile(path) as z:
+              revision = next(n for n in z.namelist() if n.endswith('tested-commit.txt'))
+              assert z.read(revision).decode().strip() == 'ee3683e2d16421fc28dc631a497b91d72e27376e'
+              for n in z.namelist():
+                  if n.endswith('.xml'):
+                      cases = list(ET.fromstring(z.read(n)).iter('testcase'))
+                      def count(kind):
+                          return sum(c.find(kind) is not None for c in cases)
+                      result[Path(n).name] = [len(cases), count('failure'), count('error'), count('skipped')]
+                      for c in cases:
+                          problem = next((c.find(tag) for tag in ('failure','error') if c.find(tag) is not None), None)
+                          if problem is not None:
+                              print('unmet case', c.get('name'), (problem.get('message') or '')[:240])
+          print('verified-junit', json.dumps(result,sort_keys=True), 'sha256', digest)
+          assert result == {"test_conversation_recovery_frozen_scope.xml":[9,0,0,0],"test_conversation_lifecycle.xml":[12,0,0,0],"test_task_conversation_store.xml":[32,0,0,0],"test_conversation_turn_boundaries.xml":[29,0,0,0],"test_conversation_turn_receipts.xml":[28,0,0,0]}
+          PY
