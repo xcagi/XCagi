@@ -5,7 +5,7 @@ import pytest
 
 from app.neuro_bus.domains.ai_service_domain import AIServiceNeuroDomain
 from app.neuro_bus.domains.product_domain_handlers import ProductDomainHandlers
-from app.neuro_bus.event_store import EventStore
+from app.neuro_bus.event_store import EventStore, EventStoreMode
 from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
 from app.neuro_bus.events.product_events import ProductUpdatedEvent
 
@@ -90,3 +90,31 @@ def test_audit_and_export_separate_business_and_trace():
         assert row["trace_id"] == "trace"
         assert row["causation_id"] == root.metadata.event_id
         assert row["parent_span_id"] == root.metadata.span_id
+
+
+def test_sqlite_reopen_and_replay_preserve_correlation(tmp_path):
+    path = str(tmp_path / "correlation.sqlite")
+    root = NeuroEvent("root", {}).with_trace("trace")
+    child = NeuroEvent("child", {}, metadata=root.metadata.child())
+    store = EventStore(EventStoreMode.SQLITE, path)
+    try:
+        store.append(root, stream_id="test-chain")
+        store.append(child, stream_id="test-chain")
+        receipt = store.admit(child)
+        assert receipt.newly_admitted
+    finally:
+        store.close()
+    reopened = EventStore(EventStoreMode.SQLITE, path)
+    try:
+        readback = reopened.get_admitted_event(receipt.event_id)
+        assert readback is not None
+        assert readback.to_dict() == child.to_dict()
+        replayed = []
+        result = reopened.replay_stream("test-chain", callback=replayed.append)
+        assert result["applied_events"] == 2
+        assert [event.to_dict() for event in replayed] == [root.to_dict(), child.to_dict()]
+        duplicate = reopened.admit(readback)
+        assert not duplicate.newly_admitted
+        assert duplicate.event_sha256 == receipt.event_sha256
+    finally:
+        reopened.close()

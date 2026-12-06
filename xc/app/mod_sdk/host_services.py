@@ -311,6 +311,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.infrastructure.auth.agent_mod_scope",
         "AgentModAuthorizationError",
     ),
+    "publish_host_neuro_event": (
+        "app.mod_sdk.neuro_bus_runtime",
+        "publish_host_neuro_event",
+    ),
     "publish_neuro_event": (
         "app.neuro_bus.application_neuro_bridge",
         "publish_neuro_event",

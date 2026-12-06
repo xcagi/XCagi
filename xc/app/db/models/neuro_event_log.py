@@ -27,6 +27,12 @@ class NeuroEventLog(Base):
     domain: Mapped[str] = mapped_column(String(64), default="", index=True)
     source: Mapped[str] = mapped_column(String(120), default="")
     correlation_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    # Historical and non-bus business receipts may have no event envelope.
+    event_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    causation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    span_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_span_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload: Mapped[str] = mapped_column(Text, default="")
     # 消费者执行的额外副作用标识（如 product_cache_invalidated），便于审计/对账。
     side_effect: Mapped[str] = mapped_column(String(120), default="")

@@ -75,7 +75,8 @@ async def run_lifespan_teardown() -> None:
     await bundle["teardown"]()
 
 
-def _host_publish(event_type: str, payload: dict[str, Any], domain: str) -> bool:
+def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: str) -> bool:
+    """The single host/bridge publishing implementation; never resolve a Mod here."""
     from app.neuro_bus.bus import get_neuro_bus
     from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 
@@ -95,7 +96,7 @@ def publish_neuro_event_runtime(
     event_type: str, payload: dict[str, Any], domain: str = "global"
 ) -> bool:
     if not is_neuro_bus_runtime_via_mod_enabled():
-        return _host_publish(event_type, payload, domain)
+        return publish_host_neuro_event(event_type, payload, domain)
     bundle = _get_bundle()
     return bool(bundle["publish"](event_type, payload, domain))
 

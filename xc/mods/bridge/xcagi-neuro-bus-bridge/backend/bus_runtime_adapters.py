@@ -44,18 +44,9 @@ class ModNeuroBusRuntimeAdapter:
             await teardown_neuro_bus()
 
     def publish(self, event_type: str, payload: dict[str, Any], domain: str = "global") -> bool:
-        from app.mod_sdk.host_services import EventPriority, NeuroEvent, get_neuro_bus
+        from app.mod_sdk.host_services import publish_host_neuro_event
 
-        bus = get_neuro_bus()
-        if not bus.is_running:
-            return False
-        ev = NeuroEvent(
-            event_type=event_type,
-            payload=payload,
-            priority=EventPriority.NORMAL,
-        )
-        ev.with_domain(domain)
-        return bool(bus.publish(ev))
+        return publish_host_neuro_event(event_type, payload, domain)
 
     def health(self) -> dict[str, Any]:
         from app.mod_sdk.host_services import (
