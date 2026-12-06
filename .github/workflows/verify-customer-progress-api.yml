@@ -1,0 +1,166 @@
+name: Pinned customer-progress-api regression
+on:
+  push:
+    branches: [verification/customer-progress-api-517fca2d]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 517fca2da9e1b2bcb62b6e1c77103cada8f9b260
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 517fca2da9e1b2bcb62b6e1c77103cada8f9b260
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_transactions.py tests/test_mod_sdk/test_customer_service_components.py tests/test_services/test_user_cs_pipeline.py tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_intake_notice.py tests/test_services/test_order_event_bridge.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/receipt/registered-http.py" <<'PY'
+          """Use independent processes, a real TCP request and a disposable order receipt."""
+          from concurrent.futures import ThreadPoolExecutor
+          import importlib.util
+          import json
+          import multiprocessing
+          import os
+          from pathlib import Path
+          import socket
+          import tempfile
+          import threading
+          import time
+          import urllib.request
+          
+          from fastapi import FastAPI
+          import uvicorn
+          from app.domain.shared_services import user_cs_pipeline as pipelines
+          
+          
+          def serve(root, ready, entered, release, stop):
+              os.environ["XCAGI_DATA_DIR"] = root
+              original_read = pipelines._read_pipeline_file
+          
+              def read(*args, **kwargs):
+                  doc = original_read(*args, **kwargs)
+                  if not entered.is_set():
+                      entered.set()
+                      if not release.wait(20):
+                          raise TimeoutError("request was not released")
+                  return doc
+          
+              pipelines._read_pipeline_file = read
+              mod = "xcagi-customer-service-bridge"
+              spec = importlib.util.spec_from_file_location("isolated_customer_bridge", Path("mods/bridge") / mod / "backend/blueprints.py")
+              module = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(module)
+              app = FastAPI()
+              module.register_fastapi_routes(app, mod)
+              with socket.socket() as sock:
+                  sock.bind(("127.0.0.1", 0))
+                  server = uvicorn.Server(uvicorn.Config(app, log_level="critical", access_log=False))
+                  thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+                  thread.start()
+                  try:
+                      for _ in range(300):
+                          if server.started:
+                              break
+                          time.sleep(.02)
+                      assert server.started
+                      ready.put(sock.getsockname()[1])
+                      if not stop.wait(30):
+                          raise TimeoutError("test did not stop server")
+                  finally:
+                      server.should_exit = True
+                      thread.join(12)
+                      assert not thread.is_alive()
+          
+          
+          def settle(root, starting, committed):
+              os.environ["XCAGI_DATA_DIR"] = root
+              starting.set()
+              receipt = pipelines.record_reconciliation(733, amount_yuan="0.00", order_ref="DISPOSABLE-733")
+              assert receipt["reconciliation"]["order_ref"] == "DISPOSABLE-733"
+              committed.set()
+          
+          
+          def request(method, port):
+              base = f"http://127.0.0.1:{port}/api/mod/xcagi-customer-service-bridge/user-cs/pipeline"
+              url = base + ("/stage" if method == "POST" else "")
+              data = json.dumps({"market_user_id": 733, "intake_sent": True}).encode()
+              req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return response.status, json.load(response)
+          
+          
+          if __name__ == "__main__":
+              ctx = multiprocessing.get_context("spawn")
+              results = {}
+              for method in ("PUT", "POST"):
+                  with tempfile.TemporaryDirectory() as root:
+                      os.environ["XCAGI_DATA_DIR"] = root
+                      pipelines.load_pipeline(733)
+                      ready = ctx.Queue()
+                      seen, release, stop, start, committed = (ctx.Event() for _ in range(5))
+                      api = ctx.Process(target=serve, args=(root, ready, seen, release, stop))
+                      payment = ctx.Process(target=settle, args=(root, start, committed))
+                      api.start()
+                      try:
+                          port = ready.get(timeout=20)
+                          with ThreadPoolExecutor(1) as pool:
+                              response = pool.submit(request, method, port)
+                              try:
+                                  assert seen.wait(10)
+                                  payment.start()
+                                  assert start.wait(12)
+                                  committed.wait(1)
+                              finally:
+                                  release.set()
+                              status, body = response.result(timeout=15)
+                          payment.join(12)
+                          assert payment.exitcode == 0 and status == 200 and body["success"]
+                          disk = json.loads(pipelines._pipeline_file(733).read_bytes())
+                          results[method] = dict(status=status, accepted=body["success"], intake_sent=disk["intake_sent"],
+                                                 stage=disk["stage"], order_ref=(disk.get("reconciliation") or {}).get("order_ref"))
+                      finally:
+                          release.set()
+                          stop.set()
+                          for child in (api, payment):
+                              if child.pid:
+                                  child.join(12)
+                                  if child.is_alive():
+                                      child.terminate()
+                                      child.join(5)
+                          ready.close()
+                          assert api.exitcode == 0
+              print(json.dumps(results, sort_keys=True))
+          PY
+          PYTHONPATH="$PWD" uv run --no-sync python "$RUNNER_TEMP/receipt/registered-http.py" | tee "$RUNNER_TEMP/receipt/registered-http.json"
+          uv run --no-sync python - "$RUNNER_TEMP/receipt/registered-http.json" <<'PY'
+          import json,sys
+          out=json.load(open(sys.argv[1]))
+          assert set(out)=={"POST","PUT"}
+          assert all(x["accepted"] and x["intake_sent"] and x["stage"]=="reconciled" and x["order_ref"]=="DISPOSABLE-733" for x in out.values())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: customer-progress-api-517fca2d-${{ runner.os }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
