@@ -868,7 +868,7 @@
           "platform-shell"
         ],
         "summary": "Platform Shell Office Confirm",
-        "description": "Office confirm ingest: knowledge / business intent.",
+        "description": "Confirm an office business import or submit it for approval.",
         "operationId": "platform_shell_office_confirm_api_platform_shell_office_confirm_post",
         "requestBody": {
           "content": {
@@ -892,6 +892,9 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "知识文档写入已迁至正式知识接口"
           },
           "422": {
             "description": "Validation Error",
@@ -29346,7 +29349,7 @@
           "intent": {
             "type": "string",
             "title": "Intent",
-            "description": "attendance | erp_products | knowledge_only"
+            "description": "attendance | erp_products | elt_parse | elt_save"
           },
           "file_path": {
             "type": "string",
@@ -29363,17 +29366,28 @@
             "title": "Source Name",
             "default": ""
           },
-          "knowledge_text": {
-            "type": "string",
-            "title": "Knowledge Text",
-            "default": ""
-          },
           "field_mapping": {
             "additionalProperties": {
               "type": "string"
             },
             "type": "object",
             "title": "Field Mapping"
+          },
+          "template_index": {
+            "type": "integer",
+            "title": "Template Index",
+            "default": -1
+          },
+          "expected_sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Sheet"
           }
         },
         "type": "object",
