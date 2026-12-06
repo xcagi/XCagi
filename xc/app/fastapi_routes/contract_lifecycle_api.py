@@ -9,9 +9,7 @@ from app.schemas.contract_lifecycle_schemas import (
     ContractTransitionBody,
     EsignSignCompleteBody,
     EsignStartBody,
-    EsignWebhookBody,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 router = APIRouter(prefix="/api/contract-lifecycle", tags=["contract-lifecycle"])
 
@@ -177,51 +175,63 @@ def esign_sign_complete_public(task_id: str, body: EsignSignCompleteBody):
         )
     if not body.agree:
         return JSONResponse({"success": False, "error": "请先勾选同意条款"}, status_code=400)
-    if not verify_sign_token(task_id, body.token):
+    if verify_sign_token(task_id, body.token) is not True:
         return JSONResponse({"success": False, "error": "链接无效或已过期"}, status_code=403)
     task = get_task(task_id)
     if not task:
         return JSONResponse({"success": False, "error": "签署任务不存在"}, status_code=404)
     if task_ttl_exceeded(task):
         return JSONResponse({"success": False, "error": "签署链接已过期"}, status_code=410)
-    if str(task.get("status") or "") == "signed":
-        return JSONResponse({"success": True, "data": {"already_signed": True}})
-
+    if str(task.get("task_id") or "") != task_id or task.get("status") not in ("pending", "signed"):
+        return JSONResponse({"success": False, "error": "原签署任务不匹配"}, status_code=409)
+    owner = task.get("market_user_id")
+    already_signed = task.get("status") == "signed"
     signer = (body.signer_name or task.get("party_b") or "").strip()
-    if not signer:
+    if not already_signed and not signer:
         return JSONResponse({"success": False, "error": "请填写签署人姓名"}, status_code=400)
 
-    complete_task(task_id, signer_name=signer)
+    def confirm_local_task() -> None:
+        current = get_task(task_id)
+        if (
+            not current
+            or current.get("task_id") != task_id
+            or current.get("market_user_id") != owner
+            or current.get("status") not in ("pending", "signed")
+            or task_ttl_exceeded(current)
+            or verify_sign_token(task_id, body.token) is not True
+        ):
+            raise ValueError("原签署任务已失效")
+        if current["status"] != "signed":
+            complete_task(task_id, signer_name=signer)
+            stored = get_task(task_id)
+            if (
+                not stored
+                or stored.get("status") != "signed"
+                or stored.get("task_id") != task_id
+                or stored.get("market_user_id") != owner
+            ):
+                raise ValueError("签署任务未确认完成")
+
     result = handle_esign_webhook(
-        {
-            "signed": True,
-            "market_user_id": task.get("market_user_id"),
-            "task_id": task_id,
-        }
+        {"signed": True, "market_user_id": owner, "task_id": task_id},
+        provider="stub",
+        complete_local_task=confirm_local_task,
     )
     if not result.get("success"):
         return JSONResponse(result, status_code=400)
+    if already_signed:
+        return JSONResponse({"success": True, "data": {"already_signed": True}})
     return JSONResponse({"success": True, "data": {"signed": True, "signer_name": signer}})
 
 
 @router.post("/esign/webhook")
 async def esign_webhook(request: Request):
-    """Stub：JSON body；法大大：application/x-www-form-urlencoded + X-FASC-* 头。"""
-    from app.application.contract_lifecycle_app_service import handle_esign_webhook
-
+    """处理可通过已配置提供方核验的签署通知。"""
     fasc_app_id = (request.headers.get("X-FASC-App-Id") or "").strip()
     content_type = (request.headers.get("content-type") or "").lower()
     if fasc_app_id or "application/x-www-form-urlencoded" in content_type:
         return await _fadada_esign_webhook(request)
-
-    try:
-        raw = await request.json()
-    except RECOVERABLE_ERRORS:
-        raw = {}
-    if not isinstance(raw, dict):
-        raw = {}
-    body = EsignWebhookBody.model_validate(raw)
-    return JSONResponse(handle_esign_webhook(body.model_dump()))
+    return JSONResponse({"success": False, "error": "无法核验签署通知"}, status_code=403)
 
 
 async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONResponse:
@@ -235,8 +245,12 @@ async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONRes
     form = await request.form()
     biz_content = str(form.get("bizContent") or "")
     headers = {k: v for k, v in request.headers.items()}
-    if not verify_fadada_callback_signature(headers, biz_content):
-        return PlainTextResponse('{"msg":"success"}', media_type="application/json")
+    try:
+        verified = verify_fadada_callback_signature(headers, biz_content)
+    except NotImplementedError:
+        return JSONResponse({"success": False, "error": "签署通知核验服务不可用"}, status_code=503)
+    if verified is not True:
+        return JSONResponse({"success": False, "error": "无法核验签署通知"}, status_code=403)
 
     biz = parse_fadada_callback_biz(biz_content)
     event = (headers.get("X-FASC-Event") or headers.get("x-fasc-event") or "").strip()
@@ -248,7 +262,7 @@ async def _fadada_esign_webhook(request: Request) -> PlainTextResponse | JSONRes
             "biz": biz,
         }
     )
-    result = handle_esign_webhook(parsed)
+    result = handle_esign_webhook(parsed, provider="fadada")
     if not result.get("success"):
         return JSONResponse(result, status_code=400)
     return PlainTextResponse('{"msg":"success"}', media_type="application/json")
