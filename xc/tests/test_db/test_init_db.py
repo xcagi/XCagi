@@ -31,7 +31,7 @@ class TestInitializeDatabases:
         with (
             patch("app.db.init_db.get_app_data_dir", return_value=str(tmp_path)),
             patch("app.db.init_db._iter_seed_dirs", return_value=[str(seed_dir)]),
-            patch("app.db.init_db.sqlite_conn") as mock_conn,
+            patch("app.db.init_db._bootstrap_sqlite_conn") as mock_conn,
         ):
             mock_cm = MagicMock()
             mock_cursor = MagicMock()

@@ -262,7 +262,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
     final tasks = (_tasks ?? const <MobileTaskSummary>[]).where((task) => task.employeeIds.contains(employee.employeeId)).toList();
     final active = tasks.where((task) => !const {'completed', 'cancelled', 'skipped'}.contains(task.employeeStatus(employee.employeeId))).toList();
     final visible = active.isNotEmpty ? active : tasks;
-    const labels = {'running': '执行中', 'planning': '分析中', 'queued': '待执行', 'pending': '待处理', 'waiting_user': '等待处理', 'waiting_input': '等待补充信息', 'waiting_auth': '等待授权', 'waiting_approval': '待审批', 'awaiting_approval': '待审批', 'completed': '已完成', 'blocked': '阻塞', 'failed': '失败', 'paused': '已暂停', 'unknown': '结果待核对', 'cancelled': '已取消', 'skipped': '已跳过'};
+    const labels = {'running': '执行中', 'planning': '分析中', 'queued': '待执行', 'pending': '待处理', 'waiting_user': '等待处理', 'waiting_input': '等待补充信息', 'waiting_auth': '等待授权', 'waiting_approval': '待审批', 'awaiting_approval': '待审批', 'verifying': '核验中', 'waiting_verification': '等待核验', 'verification_failed': '核验未通过', 'waiting_delivery': '等待交付', 'delivery_failed': '交付失败', 'completed': '已完成', 'succeeded': '已完成', 'blocked': '阻塞', 'failed': '失败', 'paused': '已暂停', 'unknown': '结果待核对', 'cancelled': '已取消', 'skipped': '已跳过'};
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

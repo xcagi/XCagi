@@ -1,4 +1,4 @@
-"""送货单 ETL 幂等指纹库：优先主库唯一约束，失败回退本地 SQLite。"""
+"""送货单 ETL 幂等指纹库：主库唯一约束；历史侧库只作兼容读取/清理。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from sqlalchemy import Table
 
 from app.utils.excel.elt_env import elt_getenv
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.path_io.external_sqlite import sqlite_conn
 
 logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
@@ -100,15 +101,17 @@ def record_fingerprint(
     fp = str(fingerprint or "").strip()
     if not fp:
         return
-    if _use_orm_backend() and _orm_record(
-        tenant_key,
-        fp,
-        shipment_id=shipment_id,
-        unit_name=unit_name,
-        order_number=order_number,
-        file_name=file_name,
-        source_kind=source_kind,
-    ):
+    if _use_orm_backend():
+        if not _orm_record(
+            tenant_key,
+            fp,
+            shipment_id=shipment_id,
+            unit_name=unit_name,
+            order_number=order_number,
+            file_name=file_name,
+            source_kind=source_kind,
+        ):
+            raise OSError("authoritative shipment fingerprint write unavailable")
         return
     _legacy_record(
         tenant_key,
@@ -146,7 +149,8 @@ def _orm_has(tenant_key: str, fingerprint: str) -> bool:
             )
             return row is not None
     except RECOVERABLE_ERRORS:
-        return False
+        logger.debug("authoritative fingerprint lookup failed", exc_info=True)
+        raise
 
 
 def _orm_record(
@@ -206,7 +210,7 @@ def _orm_record(
                 # 并发下另一事务已插入：视为已记录
             return True
     except RECOVERABLE_ERRORS:
-        logger.debug("orm fingerprint record failed; fallback legacy", exc_info=True)
+        logger.debug("authoritative fingerprint record failed", exc_info=True)
         return False
 
 
@@ -222,20 +226,21 @@ def _orm_delete(tenant_key: str, fingerprint: str) -> None:
             ).delete(synchronize_session=False)
             db.commit()
     except RECOVERABLE_ERRORS:
-        logger.debug("orm fingerprint delete failed", exc_info=True)
+        logger.debug("authoritative fingerprint delete failed", exc_info=True)
+        raise
 
 
 def _legacy_has(tenant_key: str, fingerprint: str) -> bool:
     with _LOCK:
-        conn = _legacy_connect()
-        try:
+        path = _legacy_db_path()
+        if not path.is_file():
+            return False
+        with sqlite_conn(str(path)) as conn:
             row = conn.execute(
                 "SELECT 1 FROM shipment_elt_fingerprints WHERE tenant_key=? AND fingerprint=?",
                 (str(tenant_key), fingerprint),
             ).fetchone()
             return row is not None
-        finally:
-            conn.close()
 
 
 def _legacy_record(
@@ -279,7 +284,10 @@ def _legacy_record(
 
 def _legacy_delete(tenant_key: str, fingerprint: str) -> None:
     with _LOCK:
-        conn = _legacy_connect()
+        path = _legacy_db_path()
+        if not path.is_file():
+            return
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=30)
         try:
             conn.execute(
                 "DELETE FROM shipment_elt_fingerprints WHERE tenant_key=? AND fingerprint=?",

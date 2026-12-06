@@ -50,7 +50,8 @@ def update_template_fields(db: Any, template_id: int, fields: dict[str, Any]) ->
     statement = text(
         "UPDATE templates SET " + assignments + " WHERE id = :id AND (" + tenant_sql + ") RETURNING id"
     ).bindparams(bindparam("updated_at", type_=DateTime()))
-    return db.execute(statement, {"id": template_id, **fields, **tenant_bind}).fetchone() is not None
+    result = db.execute(statement, {"id": template_id, **fields, **tenant_bind})
+    return result.fetchone() is not None
 
 
 def append_template_update_log(db: Any, template_id: int) -> None:

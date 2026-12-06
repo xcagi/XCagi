@@ -442,7 +442,6 @@ def _update_template_with_payload_inner(payload: dict):
                     new_business_rules["selected_sheet_name"] = selected_sheet_name
             params["business_rules"] = json.dumps(new_business_rules, ensure_ascii=False)
 
-
             if not update_template_fields(db, db_id, params):
                 return _j({"success": False, "message": "模板不存在"}, 404)
             record_template_mutation(db, db_id, "update")

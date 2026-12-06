@@ -46,10 +46,7 @@ def templates_db(monkeypatch):
             )
         )
         conn.execute(
-            text(
-                "CREATE TABLE template_usage_log "
-                "(template_id INTEGER, action TEXT, result TEXT)"
-            )
+            text("CREATE TABLE template_usage_log (template_id INTEGER, action TEXT, result TEXT)")
         )
         conn.execute(
             text(
@@ -251,9 +248,10 @@ def test_http_and_archive_updates_share_dal(templates_db, monkeypatch):
             conn.execute(text("SELECT template_name FROM templates WHERE id = 2")).scalar_one()
             == "tenant2-tpl"
         )
-        assert conn.execute(
-            text("SELECT template_id, action FROM template_usage_log")
-        ).all() == [(1, "update"), (1, "update")]
+        assert conn.execute(text("SELECT template_id, action FROM template_usage_log")).all() == [
+            (1, "update"),
+            (1, "update"),
+        ]
 
 
 def test_http_update_rolls_back_if_usage_log_unavailable(templates_db):

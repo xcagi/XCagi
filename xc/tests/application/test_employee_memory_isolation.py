@@ -69,7 +69,7 @@ def test_explicit_enterprise_sharing_is_confined_to_one_tenant(vectors):
 def test_legacy_employee_index_is_not_adopted_by_any_user_or_tenant(vectors):
     from app.application.user_memory_vector_app_service import UserMemoryVectorChunk
 
-    vectors.ingest_chunks(
+    vectors._ingest_chunks(
         "emp:same-worker",
         [UserMemoryVectorChunk("legacy", "invoice legacy secret", {"employee_id": "same-worker"})],
     )
@@ -99,7 +99,7 @@ def test_scope_and_provenance_are_rechecked_for_each_vector_hit(vectors):
         {**metadata, "memory_scope": "tenant"},
         {},
     ]
-    vectors.ingest_chunks(
+    vectors._ingest_chunks(
         manager.scope.long_term_index(41),
         [
             UserMemoryVectorChunk(str(i), "invoice contaminated", meta)
@@ -167,7 +167,7 @@ def test_employee_legacy_v2_vector_with_valid_scope_but_no_authority_is_quaranti
         **manager._metadata(41),
         "execution_status": "completed",
     }
-    vectors.ingest_chunks(
+    vectors._ingest_chunks(
         manager.scope.long_term_index(41),
         [UserMemoryVectorChunk("old-v2", "invoice orphan experience", metadata)],
     )
@@ -235,7 +235,7 @@ def test_employee_recall_ranks_authoritative_hits_after_legacy_and_stale_rows(ve
         )
         for i in range(8)
     ]
-    vectors.ingest_chunks(owner, [*legacy, *stale])
+    vectors._ingest_chunks(owner, [*legacy, *stale])
     [hit] = manager.recall(query, user_id=41, top_k=1).hits
     assert hit["metadata"]["run_id"] == "fixture-execution"
     assert "current observation" in hit["content"]
@@ -265,7 +265,7 @@ def test_unlinked_execution_cannot_write_or_recall_long_term_experience(vectors,
     assert _manager().recall("invoice unlinked", user_id=41).hits == []
     # Old v2 rows and a forged linked_run flag both fail without a run source.
     metadata = {**manager._metadata(41), "execution_status": "completed"}
-    vectors.ingest_chunks(
+    vectors._ingest_chunks(
         manager.scope.long_term_index(41),
         [
             UserMemoryVectorChunk("unlinked", "invoice old unlinked", metadata),

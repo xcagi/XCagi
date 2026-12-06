@@ -93,21 +93,13 @@ jobs:
         run: |
           python ../scripts/ci/fetch_dashboard_contract.py "$XCAGI_DASHBOARD_ASSETS_ROOT"
           npm test -- tests/adminStatusEvidence.test.ts tests/xcmaxDashboardStatusEvidence.test.ts
-      - name: Check out the pinned store contracts
-        uses: actions/checkout@v4
-        with:
-          repository: xcagi/XCMAX
-          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
-          path: sibling-xcmax
-          persist-credentials: false
-          sparse-checkout: |
-            成都修茈科技有限公司/MODstore_deploy/modstore_server
-            成都修茈科技有限公司/MODstore_deploy/modman
+      - name: Verify the pinned local store contract
+        run: python scripts/dev/modstore_contract.py --verify-repo "$GITHUB_WORKSPACE"
       - name: Use the current host packager at the store build path
-        run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
+        run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/FHD"
       - name: Verify signed Mod lifecycle and store receipts
         env:
-          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
+          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/成都修茈科技有限公司/MODstore_deploy
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
           tests/test_application/test_mod_store_sibling_contract.py
@@ -312,7 +304,8 @@ jobs:
           uv run --no-sync pytest -q \
             tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
-            tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
+            tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim \
+            tests/test_application/test_recovery_replay_policy.py
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
             tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
@@ -624,6 +617,7 @@ jobs:
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
           tests/test_application/test_xiaox_knowledge_authority.py
+          tests/test_application/test_enterprise_cs_knowledge.py
           tests/test_application/test_partial_empty_withdraw.py
       - name: Verify intent, model selection and planning contracts
         run: >-

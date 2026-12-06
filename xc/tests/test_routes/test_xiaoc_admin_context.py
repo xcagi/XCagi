@@ -56,8 +56,14 @@ def setup_bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_module, "JSON_MEMORY_PATH", str(tmp_path / "memories.json"))
     memory_module.reset_user_memory_service()
     monkeypatch.setattr(projections, "_write_current_projection", lambda *args: {})
-    index = Mock(enabled=False)
-    monkeypatch.setattr(bridge, "get_long_term_memory", lambda: index)
+    from app.application import user_memory_vector_app_service as vector_memory
+
+    index = Mock()
+    index.query.return_value = []
+    rag = vector_memory.UserMemoryRagApplicationService(
+        vector_store=index, embedder=vector_memory.HashEmbedder()
+    )
+    monkeypatch.setattr(vector_memory, "get_user_memory_rag_app_service", lambda: rag)
     style = Mock(return_value="偏好短句")
     monkeypatch.setattr(persona_style_inject, "persona_style_for_user", style)
     app = FastAPI()
@@ -87,11 +93,11 @@ def test_management_memory_uses_authoritative_records_and_local_owner(setup_brid
     assert record["source"] == "settings_ui"
     assert _call(client, "list", market=43).json()["memories"] == []
     assert _call(client, "delete", market=43, memory_id=record["memory_id"]).status_code == 404
-    index.enabled = True
     _, owner = bridge._owner(42)
-    index.recall.return_value = [
+    index.query.return_value = [
         {
             "content": "索引文本不是证据",
+            "score": 1.0,
             "metadata": {
                 "source_memory_id": record["memory_id"],
                 "source_revision": record["revision"],
@@ -101,6 +107,8 @@ def test_management_memory_uses_authoritative_records_and_local_owner(setup_brid
     ]
     recalled = _call(client, "recall", query="交付").json()
     assert recalled == {"style": "偏好短句", "statements": [record["statement"]]}
+    index.query.assert_called_once()
+    assert index.query.call_args.kwargs["index_id"] == owner
     style.assert_called_once_with(7)
     corrected = _call(
         client,
@@ -109,6 +117,8 @@ def test_management_memory_uses_authoritative_records_and_local_owner(setup_brid
         memory={"key": "交付", "statement": "交付验收前先确认测试报告"},
     ).json()["memory"]
     assert corrected["revision"] > record["revision"]
+    assert _call(client, "recall", query="交付").json()["statements"] == [corrected["statement"]]
+    index.query.side_effect = OSError("projection offline")
     assert _call(client, "recall", query="交付").json()["statements"] == [corrected["statement"]]
     assert _call(client, "delete", memory_id=record["memory_id"]).json() == {"success": True}
     assert _call(client, "recall", query="交付").json()["statements"] == []

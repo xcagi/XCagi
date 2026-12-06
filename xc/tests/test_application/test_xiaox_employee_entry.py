@@ -340,13 +340,46 @@ def test_real_employee_call_chain_preserves_trusted_context_and_workspace_gate(
     assert payload["workspace_root"] == "/outside"
 
 
-def test_mixed_handlers_are_rejected_before_native_cognition(employee, runtime_boundary):
+@pytest.mark.parametrize(
+    "handlers",
+    [["agent", "direct_python"], ["agent", "agent"], ["direct_python", " direct_python "]],
+)
+def test_conflicting_handlers_are_rejected_before_dispatch(
+    employee, runtime_boundary, monkeypatch, handlers
+):
     actor, config = employee
-    config["actions"]["handlers"] = ["agent", "direct_python"]
+    config["actions"]["handlers"] = handlers
+    upstream = Mock(side_effect=AssertionError("Invalid configuration must not dispatch upstream"))
+    monkeypatch.setattr(actor, "_run_upstream_collaboration", upstream)
     result = actor.run("execute")
     assert result["success"] is False
     assert result["error_code"] == "employee_runtime_handlers_unsupported"
     assert runtime_boundary == []
+    upstream.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "handlers",
+    [["agent", "direct_python"], ["agent", "agent"], ["direct_python", " direct_python "]],
+)
+def test_executor_refuses_conflicting_handlers_without_any_execution(
+    monkeypatch, tmp_path, handlers
+):
+    agent_call = Mock(side_effect=AssertionError("Unexpected native Agent dispatch"))
+    python_call = Mock(side_effect=AssertionError("Unexpected professional dispatch"))
+    monkeypatch.setattr(executor, "run_agent_handler", agent_call)
+    monkeypatch.setattr(executor, "_action_direct_python_module", python_call)
+    monkeypatch.setattr(executor, "pack_has_direct_python_runtime", lambda _: True)
+    monkeypatch.setattr(executor, "direct_python_pack_trust_error", lambda *a, **k: None)
+    result = executor._actions_fhd(
+        {"actions": {"handlers": handlers}}, {}, "execute", "clerk", tmp_path, str(tmp_path)
+    )
+    receipt = result["outputs"][0]
+    assert receipt["error_code"] == "employee_runtime_handlers_unsupported"
+    assert receipt["execution"] == {"outcome": "not_executed", "committed": False}
+    assert not executor._handlers_execution_ok(result)
+    agent_call.assert_not_called()
+    python_call.assert_not_called()
 
 
 @pytest.mark.parametrize("handlers", [["agent"], ["direct_python"], ["llm_md"]])
