@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,31 @@ HYGIENE = ROOT / "xc/scripts/ci/check_repo_hygiene.sh"
 @pytest.fixture
 def pipeline():
     return yaml.safe_load(SOURCE.read_text())["jobs"]
+
+
+def test_product_entry_gate_runs_the_registered_suites_once():
+    frontend = ROOT / "xc/frontend"
+    scripts = json.loads((frontend / "package.json").read_text())["scripts"]
+    admin_check, vitest = scripts["test:product-entries"].split(" && ")
+    assert shlex.split(admin_check) == [
+        "node",
+        "--test",
+        "../admin-console/tests/vite-config.test.mjs",
+    ]
+    command = shlex.split(vitest)
+    assert command[:3] == ["npm", "test", "--"]
+    suites = command[3:]
+    assert len(suites) == len(set(suites))
+    assert all((frontend / suite).is_file() for suite in suites)
+    assert {
+        "tests/productEntrypoints.test.ts",
+        "tests/siteMarketNavigation.test.ts",
+        "tests/downloadPage.test.ts",
+        "src/components/Sidebar.test.ts",
+        "src/components/DutyRunPanel.admin-console.test.ts",
+        "src/components/chat/EnterpriseIntelligencePicker.test.ts",
+        "src/views/ChatTaskNavigation.mod.test.ts",
+    } <= set(suites)
 
 
 @pytest.mark.parametrize("failing_script", ["", "test:product-entries", "tokens:check", "build:strict"])

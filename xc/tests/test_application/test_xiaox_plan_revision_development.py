@@ -728,7 +728,7 @@ def test_development_test_target_can_also_be_a_verified_write(development_runtim
     report_path = "report.xml"
     node = f"{_TEST}::test_total_identity"
     (root / report_path).write_text(
-        "<testsuites><testsuite><properties>"
+        "<testsuites><testsuite tests='1' failures='0' errors='0' skipped='0'><properties>"
         f"<property name='xcagi_development_cases' value='[\"{node}\"]'/>"
         "</properties><testcase><properties>"
         f"<property name='xcagi_development_nodeid' value='{node}'/>"

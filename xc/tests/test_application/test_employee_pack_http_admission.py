@@ -201,17 +201,42 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
         assert audit["status"] == ("approved" if fresh else "needs_review"), (age, audit)
         assert [issue["code"] for issue in audit["issues"]] == ([] if fresh else ["backup_stale"])
         assert audit["read_only"] and audit["side_effects"] == []
-    echo_name = "deploy-release-officer"
+    echo_name = "task-router-officer"
     echo_root = root.parent / echo_name
-    echo_module = import_mod_backend_py(str(echo_root), echo_name, "blueprints")
-    echo_module.register_fastapi_routes(app, echo_name)
+    import_mod_backend_py(str(echo_root), echo_name, "blueprints").register_fastapi_routes(app, echo_name)
     echo_payload = {"handler": "echo", "release": "review-only"}
     response = client.post(
         f"/api/mod/{echo_name}/employees/{echo_name}/run", headers=actor.headers, json=echo_payload
     )
     echo = response.json()
     assert echo["success"] and echo["data"]["meta"]["handler"] == "echo", echo
-    assert echo["data"]["items"][0]["echo"] == echo_payload
+    assert echo["data"]["items"] == [{"echo": echo_payload}]
+
+    from app.application.employee_runtime import executor
+
+    def reject_execution(*args, **kwargs):
+        pytest.fail("unapproved release pack reached the employee action executor")
+
+    monkeypatch.setattr(executor, "_actions_fhd", reject_execution)
+    release = "deploy-release-officer"
+    import_mod_backend_py(str(root.parent / release), release, "blueprints").register_fastapi_routes(
+        app, release
+    )
+    for handler in ("echo", "not-declared", "shell_exec", "ssh_exec"):
+        response = client.post(
+            f"/api/mod/{release}/employees/{release}/run",
+            headers=actor.headers,
+            json={"handler": handler, "release": "review-only"},
+        )
+        receipt = response.json()
+        assert receipt["success"] is False and receipt["data"]["ok"] is False
+        saved = repository.get(receipt["run_id"]).final_output["admin_employee_receipt"]
+        assert saved["blocked_by_risk_gate"] is True
+        result = saved["result"]
+        assert result["outputs"] == []
+        gate = result["risk_gate"]
+        assert gate["risk_level"] == "high" and gate["decision"] == "require_human"
+        assert gate["pending_approval"] is True
 
 
 def test_code_validator_locates_only_requested_python_definitions(
