@@ -161,15 +161,31 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
           (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/candidate-gradle.txt"
-          output="$RUNNER_TEMP/android-candidate"
-          mkdir "$output"
           python3 scripts/verify_android_candidate_signer.py \
             "$RUNNER_TEMP/candidate-gradle.txt" "$RUNNER_TEMP/candidate-signer.txt" "${certificate_args[@]}" \
-            > "$output/signing.json"
-          cp "$apk" "$output/app-release.apk"
-          cd "$output"
-          sha256sum app-release.apk > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            > "$RUNNER_TEMP/android-candidate-signing.json"
+      - name: Stage verified Android candidate for archival
+        working-directory: xc/mobile-flutter-poc
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          source_apk=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$source_apk"
+          output="$RUNNER_TEMP/android-candidate"
+          mkdir "$output"
+          cp "$RUNNER_TEMP/android-candidate-signing.json" "$output/signing.json"
+          signing="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["signing"])' "$output/signing.json")"
+          case "$signing" in
+            debug-signed) cp "$source_apk" "$output/app-release.apk" ;;
+            release-signed)
+              if [[ "$PRIVATE_REPOSITORY" == true ]]; then cp "$source_apk" "$output/app-release.apk"; fi ;;
+            *) echo "::error::Unknown verified Android signing type"; exit 1 ;;
+          esac
+          (cd "$(dirname "$source_apk")" && sha256sum app-release.apk) > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -588,13 +604,36 @@ jobs:
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-arm64.dmg"
+          test -s "$dmg"
           bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: arm64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
+          name: xcagi-desktop-macos-arm64-receipt
+          path: ${{ runner.temp }}/macos-arm64-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
           name: xcagi-desktop-macos-arm64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7
 
   desktop-macos-x64:
@@ -642,11 +681,34 @@ jobs:
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-x64.dmg"
+          test -s "$dmg"
           bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: x64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
+          name: xcagi-desktop-macos-x64-receipt
+          path: ${{ runner.temp }}/macos-x64-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
           name: xcagi-desktop-macos-x64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7
