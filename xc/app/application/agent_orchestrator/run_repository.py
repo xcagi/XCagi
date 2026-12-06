@@ -112,6 +112,7 @@ class AgentRunRepository(Protocol):
         task_id: str,
         archived_at: str,
         tenant_id: str | None = None,
+        expected_task: AgentTask | None = None,
     ) -> AgentTask | None: ...
 
     def request_task_control(
@@ -581,10 +582,23 @@ class InMemoryAgentRunRepository:
         task_id: str,
         archived_at: str,
         tenant_id: str | None = None,
+        expected_task: AgentTask | None = None,
     ) -> AgentTask | None:
         with self._lock:
             task = self.get_task(user_id=user_id, task_id=task_id, tenant_id=tenant_id)
             if task is None:
+                return None
+            if expected_task is not None and (
+                task.active_run_id,
+                task.attempt,
+                task.status,
+                task.updated_at,
+            ) != (
+                expected_task.active_run_id,
+                expected_task.attempt,
+                expected_task.status,
+                expected_task.updated_at,
+            ):
                 return None
             task.archived_at = archived_at
             task.touch()
