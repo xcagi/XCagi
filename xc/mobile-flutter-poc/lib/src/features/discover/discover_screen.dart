@@ -54,7 +54,7 @@ const _discoverNativeRouteMap = <String, String>{
   'photo-files': 'assistant_attachments',
   'pair-desktop': 'scan',
 };
-const _discoverHiddenKeys = {'chat', 'im', 'settings', 'admin-entitlements'};
+const _discoverHiddenKeys = {'chat', 'im', 'admin-entitlements'};
 const _groups = {
   'community': 'AI交流',
   'tasks': '待办与任务',

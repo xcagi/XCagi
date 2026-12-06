@@ -20,10 +20,10 @@ void main() {
       expect(nativeMaterialsModForPath(path), isNull, reason: path);
     }
   });
-  test('workbench keeps community and native actions outside account settings',
+  test('workbench accepts authorized host settings alongside native actions',
       () {
     expect(flutterDiscoverHiddenKeysForTest(),
-        {'chat', 'im', 'settings', 'admin-entitlements'});
+        {'chat', 'im', 'admin-entitlements'});
     expect(flutterDiscoverNativeRouteMapForTest(), {
       'ai-circle': 'circle',
       'employee-workflow': 'employee_workspace',
