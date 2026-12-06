@@ -1,16 +1,19 @@
 """Read committed product replacements and their import receipts from a fresh connection."""
 
 import json
+import os
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.db import session
 from app.db.bootstrap.ingestion_tables import init_extract_logs_tables
-from app.db.models import Product
+from app.db.models.product import Product, UomCategory, UomUnit
 from app.domain.context.current_request import tenant_scope
 from app.fastapi_routes.domains.excel.excel_extract import import_products, router
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -18,21 +21,49 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 TAG = "__from_attendance_detail__"
 
 
-@pytest.fixture
-def catalog(tmp_path, monkeypatch):
-    engine = create_engine(f"sqlite:///{tmp_path / 'products.sqlite'}")
-    Product.metadata.create_all(engine)
-    init_extract_logs_tables(engine)
-    monkeypatch.setattr(session, "SessionLocal", sessionmaker(bind=engine))
-    try:
-        with tenant_scope(7), session.get_db() as db:
-            db.add_all([Product(name="Old", description=TAG), Product(name="Catalog")])
-        with tenant_scope(8), session.get_db() as db:
-            db.add(Product(name="Other", description=TAG))
-        with tenant_scope(7):
+@pytest.fixture(params=("sqlite", "postgresql"))
+def catalog_engine(tmp_path, request):
+    if request.param == "sqlite":
+        engine = create_engine(f"sqlite:///{tmp_path / 'products.sqlite'}")
+        try:
             yield engine
+        finally:
+            engine.dispose()
+        return
+
+    url = os.environ.get("XCAGI_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("requires the dedicated PostgreSQL test database")
+    target = make_url(url)
+    if target.get_backend_name() != "postgresql" or not (target.database or "").endswith("_test"):
+        pytest.fail("product import tests require a dedicated PostgreSQL _test database")
+    schema = "product_import_" + uuid4().hex
+    server = create_engine(url)
+    with server.begin() as db:
+        db.exec_driver_sql(f"CREATE SCHEMA {schema}")
+    engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
+    try:
+        yield engine
     finally:
         engine.dispose()
+        with server.begin() as db:
+            db.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+        server.dispose()
+
+
+@pytest.fixture
+def catalog(catalog_engine, monkeypatch):
+    engine = catalog_engine
+    for model in (UomCategory, UomUnit, Product):
+        model.__table__.create(engine)
+    init_extract_logs_tables(engine)
+    monkeypatch.setattr(session, "SessionLocal", sessionmaker(bind=engine))
+    with tenant_scope(7), session.get_db() as db:
+        db.add_all([Product(name="Old", description=TAG), Product(name="Catalog")])
+    with tenant_scope(8), session.get_db() as db:
+        db.add(Product(name="Other", description=TAG))
+    with tenant_scope(7):
+        yield engine
 
 
 def post_and_read(engine, rows, replace=True):
