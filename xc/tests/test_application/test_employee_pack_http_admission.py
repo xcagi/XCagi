@@ -182,6 +182,25 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
         client.post(url, headers=actor.headers, json=config["burn_in_fixture"]).json()["run_id"]
         == result["run_id"]
     )
+    dbops = "dbops-engineer"
+    dbops_root = root.parent / dbops
+    import_mod_backend_py(str(dbops_root), dbops, "blueprints").register_fastapi_routes(app, dbops)
+    dbops_url = f"/api/mod/{dbops}/employees/{dbops}/run"
+    healthy = {"connection_ok": True, "read_only": True}
+    for age, fresh in (
+        (0, True), (1, True), (24, True), (24.5, False), (25, False),
+        (-0.5, False), (-1, False), (None, False), ("", False), ("24", True),
+    ):
+        snapshot = {**healthy, "backup_age_hours": age}
+        response = client.post(
+            dbops_url, headers=actor.headers, json={"database_snapshot": snapshot}
+        )
+        receipt = response.json()
+        assert receipt["success"], receipt
+        audit = receipt["data"]
+        assert audit["status"] == ("approved" if fresh else "needs_review"), (age, audit)
+        assert [issue["code"] for issue in audit["issues"]] == ([] if fresh else ["backup_stale"])
+        assert audit["read_only"] and audit["side_effects"] == []
     echo_name = "deploy-release-officer"
     echo_root = root.parent / echo_name
     echo_module = import_mod_backend_py(str(echo_root), echo_name, "blueprints")
