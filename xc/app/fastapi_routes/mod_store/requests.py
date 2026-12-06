@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from fastapi import Request
 
+from app.application.mod_store.projection import safe_text
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-from .projection import safe_text
 
 
 async def body_value(request: Request, key: str, default: str = "") -> str:

@@ -10,12 +10,12 @@ from fastapi import HTTPException
 from openai import APIConnectionError, APIError, AuthenticationError, RateLimitError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
+from app.application.ai_chat.compat.reply_payload import (
+    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
+)
 from app.application.workflow.multimodal_user_content import (
     EmptyMultimodalResponseError,
     UnsupportedMultimodalModelError,
-)
-from app.fastapi_routes.domains.conversation.reply_helpers import (
-    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
 )
 from app.infrastructure.modstore_transport import MarketModelError
 

@@ -543,7 +543,7 @@ async def test_membership_evidence_cannot_be_replaced_by_tier_or_unbound_dates(i
     import logging
     from unittest.mock import AsyncMock
 
-    from app.fastapi_routes.market_bridge.membership import Membership
+    from app.application.market_bridge.membership import Membership
 
     contract = {
         "subscription_level": 6,

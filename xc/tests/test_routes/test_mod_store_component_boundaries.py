@@ -200,13 +200,13 @@ async def test_injected_upload_limit_cleans_input_without_reading_facade_state(
 
 
 def test_normalizer_removes_its_unreturned_archive_when_reading_fails(
-    monkeypatch: pytest.MonkeyPatch, package_adapters: tuple[Mock, Mock], tmp_path: Path
+    package_adapters: tuple[Mock, Mock], tmp_path: Path
 ) -> None:
     source = tmp_path / "source.zip"
-    original = _wrapped_zip()
+    # Damage the second stored member after its CRC has been written.
+    original = _wrapped_zip().replace(b"test package", b"damaged data", 1)
     source.write_bytes(original)
-    monkeypatch.setattr(zipfile.ZipFile, "read", Mock(side_effect=zipfile.BadZipFile("bad CRC")))
-    with pytest.raises(zipfile.BadZipFile, match="bad CRC"):
+    with pytest.raises(zipfile.BadZipFile, match="Bad CRC-32"):
         normalize_package_zip_path(str(source))
     assert list(tmp_path.iterdir()) == [source]
     assert source.read_bytes() == original
