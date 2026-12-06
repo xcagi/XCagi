@@ -1,0 +1,85 @@
+name: Scoped planning SQL readback diagnostic
+on:
+  push:
+    branches: [codex/verify-replanning-readback-175]
+    paths: ['.github/workflows/verify-replanning-readback-175.yml']
+permissions:
+  contents: read
+jobs:
+  readback:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ['d1b0e6eb966c351f257c10a93c09f15db2d81386', 'b9e0acd81ce66d059a79fc829ab5d680135fb5fd']
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Collect original broad suite and run its prefix through SQL withdrawal
+        env:
+          VERIFIED_SHA: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+          cat > "$RUNNER_TEMP/planning_status_probe.py" <<'PY'
+          import json
+          import time
+          from functools import wraps
+
+          import pytest
+
+
+          def pytest_runtest_setup(item):
+              if 'test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected' not in item.name:
+                  return
+              from app.infrastructure.xiaox import hierarchy_tools
+              original = hierarchy_tools._hierarchy_strategy_history
+              if getattr(original, '_measurement', False):
+                  return
+
+              @wraps(original)
+              def observe(*args, **kwargs):
+                  start = time.monotonic()
+                  result = original(*args, **kwargs)
+                  status = result[1]
+                  print('READBACK', json.dumps({**{k: status[k] for k in ('status', 'count', 'reason') if k in status}, 'elapsed_ms': round((time.monotonic()-start)*1000)}), flush=True)
+                  return result
+
+              observe._measurement = True
+              hierarchy_tools._hierarchy_strategy_history = observe
+
+
+          def pytest_exception_interact(node, call, report):
+              for entry in call.excinfo.traceback:
+                  if entry.frame.code.name == 'script':
+                      plan = entry.frame.f_locals.get('plan_read')
+                      if isinstance(plan, dict):
+                          status = plan.get('strategy_history_recall', {})
+                          print('FAILED_READBACK', json.dumps({k: status[k] for k in ('status', 'count', 'reason') if k in status}), flush=True)
+          PY
+          cat > "$RUNNER_TEMP/original_readback_suite.py" <<'PY'
+          import os, shlex, subprocess
+          from pathlib import Path
+          import yaml
+
+          spec = yaml.safe_load(Path('../.github/workflows/engineering-checks.yml').read_text())
+          step = next(s for s in spec['jobs']['runtime-contracts']['steps'] if s.get('name') == 'Verify execution, diagnostics and task persistence')
+          original = shlex.split(step['run'])
+          assert original[:5] == ['uv','run','--no-sync','pytest','-q']
+          selection = 'test_task_cost_budget or test_replanning_evolution or test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected'
+          env = dict(os.environ)
+          env['PYTHONPATH'] = os.pathsep.join([env['RUNNER_TEMP'], str(Path().resolve()), env.get('PYTHONPATH','')])
+          raise SystemExit(subprocess.run(original + ['-p', 'planning_status_probe', '-k', selection, '-s', '--maxfail=1'], env=env).returncode)
+          PY
+          uv run --no-sync python "$RUNNER_TEMP/original_readback_suite.py"
