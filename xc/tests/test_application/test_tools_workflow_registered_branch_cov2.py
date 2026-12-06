@@ -1270,9 +1270,9 @@ class TestBusinessEventRouter:
             assert result["success"] is True
 
     def test_shipment_create_success(self) -> None:
-        with patch(
-            "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-            return_value=True,
+        with (
+            patch("app.infrastructure.persistence.shipment_creation_receipt.admit_shipment_creation"),
+            patch("app.neuro_bus.application_neuro_bridge.publish_neuro_event", return_value=True),
         ):
             result = _registered_router_business_event(
                 "shipment_create",
@@ -1284,9 +1284,9 @@ class TestBusinessEventRouter:
             assert result["success"] is True
 
     def test_shipment_create_publish_failed(self) -> None:
-        with patch(
-            "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-            return_value=False,
+        with (
+            patch("app.infrastructure.persistence.shipment_creation_receipt.admit_shipment_creation"),
+            patch("app.neuro_bus.application_neuro_bridge.publish_neuro_event", return_value=False),
         ):
             result = _registered_router_business_event(
                 "shipment_create",
@@ -1295,7 +1295,8 @@ class TestBusinessEventRouter:
                 "normal",
                 "",
             )
-            assert result["published"] is False and result["success"] is True
+            assert result["published"] is False and result["success"] is False
+            assert result["delivery_status"] == "rejected" and result["event_id"]
 
     def test_unknown_action(self) -> None:
         result = _registered_router_business_event("unknown", {}, _ctx(), "normal", "")

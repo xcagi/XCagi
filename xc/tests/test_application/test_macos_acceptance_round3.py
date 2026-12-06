@@ -109,6 +109,12 @@ def test_shipment_create_submits_the_unit_without_claiming_a_record_id(monkeypat
         _registered_router_business_event,
     )
 
+    # This adapter test inspects the submitted message; the SQL issuance and
+    # concurrent workbench readback are exercised by test_shipment_creation_receipt.
+    monkeypatch.setattr(
+        "app.infrastructure.persistence.shipment_creation_receipt.admit_shipment_creation",
+        lambda *args: None,
+    )
     publish = Mock(return_value=True)
     monkeypatch.setattr("app.neuro_bus.application_neuro_bridge.publish_neuro_event", publish)
     result = _registered_router_business_event(

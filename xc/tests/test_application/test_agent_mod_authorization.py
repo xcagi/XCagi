@@ -526,3 +526,26 @@ def test_desktop_actor_binding_key_survives_independent_processes(tmp_path):
     assert key_file.is_file()
     if os.name != "nt":
         assert key_file.stat().st_mode & 0o077 == 0
+
+
+def test_im_uses_the_original_live_mobile_identity_and_observes_its_revocation(
+    mod_session, monkeypatch
+):
+    from app.fastapi_routes.im_routes import _uid_for_request
+    from app.infrastructure.auth.dependencies import CurrentUser
+    from app.security.mobile_jwt import issue_mobile_tokens
+
+    monkeypatch.setenv("SECRET_KEY", "isolated-mobile-im-test-secret-" * 2)
+    token = issue_mobile_tokens(user_id=1, session_id="secret-session", username="owner")[
+        "access_token"
+    ]
+    request = Request(
+        {"type": "http", "headers": [(b"authorization", ("Bearer " + token).encode())]}
+    )
+    desktop = CurrentUser(user_id=9)
+    assert _uid_for_request(request, desktop) == 1
+    with mod_session.begin() as db:
+        db.delete(db.query(UserSession).filter_by(session_id="secret-session").one())
+    with pytest.raises(HTTPException) as rejected:
+        _uid_for_request(request, desktop)
+    assert rejected.value.status_code == 401

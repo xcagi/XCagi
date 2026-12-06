@@ -53,8 +53,9 @@ def test_application_event_consumers_subscribed() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accept", [False, True])
+@pytest.mark.parametrize("bridge", [False, True])
 async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
-    tmp_path, monkeypatch, accept
+    tmp_path, monkeypatch, accept, bridge
 ):
     import asyncio
     from contextlib import contextmanager
@@ -70,6 +71,7 @@ async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
     from app.db.db_base import Base
     from app.db.models.purchase_unit import PurchaseUnit
     from app.db.models.shipment import ShipmentRecord
+    from app.db.models.tenant import Tenant
     from app.domain.shared_services.tools_workflow_shipments_docs import (
         _registered_router_business_event,
     )
@@ -85,8 +87,11 @@ async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
     def database():
         with Session(engine) as db:
             yield db
+            db.commit()
 
+    monkeypatch.setattr("app.db.session.get_db", database)
     with database() as db:
+        db.add(Tenant(id=1, code="shipment-owner"))
         db.add(PurchaseUnit(unit_name="原有客户", tenant_id=1))
         db.commit()
     monkeypatch.setattr("app.infrastructure.repositories.shipment_repository_impl.get_db", database)
@@ -102,7 +107,15 @@ async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
     monkeypatch.setattr("app.infrastructure.mods.hooks.trigger", lambda *args, **kwargs: None)
     bus = NeuroBus(enable_metrics=False)
     register_shipment_domain_handlers(bus)
-    monkeypatch.setenv("XCAGI_DISABLE_NEURO_BUS_MOD", "1")
+    monkeypatch.setenv("XCAGI_DISABLE_NEURO_BUS_MOD", "0" if bridge else "1")
+    from app.mod_sdk import neuro_bus_runtime
+
+    monkeypatch.setattr(neuro_bus_runtime, "is_neuro_bus_runtime_via_mod_enabled", lambda: bridge)
+    from app.infrastructure.persistence.shipment_creation_receipt import (
+        read_shipment_creation_receipt,
+    )
+
+    event_ids = []
     monkeypatch.setenv("XCAGI_NEURO_INTENT", "1")
     monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
     if accept:
@@ -116,6 +129,9 @@ async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
                 "",
                 "",
             )
+            event_ids.append(result["event_id"])
+            issued = read_shipment_creation_receipt(result["event_id"])
+            assert issued is not None and issued["status"] in {"issued","recorded"}
             assert result["published"] is result["success"] is accept
             assert result["delivery_status"] == ("queued" if accept else "rejected")
             assert result["record_id"] is None
@@ -130,6 +146,10 @@ async def test_business_shipment_has_one_writer_and_never_creates_a_customer(
                             break
                     await asyncio.sleep(0.01)
         with database() as db:
+            assert all(
+                read_shipment_creation_receipt(e)["status"] == ("recorded" if accept else "issued")
+                for e in event_ids
+            )
             names = sorted(row.purchase_unit for row in db.query(ShipmentRecord))
             assert names == (sorted(["原有客户", "单据上的新单位"]) if accept else [])
             assert [unit.unit_name for unit in db.query(PurchaseUnit)] == ["原有客户"]

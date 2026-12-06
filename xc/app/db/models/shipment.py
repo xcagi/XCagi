@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 class ShipmentRecord(IntegerPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
     __tablename__ = "shipment_records"
+
+    creation_event_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     purchase_unit: Mapped[str] = mapped_column(String, nullable=False)
     unit_id: Mapped[Optional[int]] = mapped_column(Integer)
     product_name: Mapped[str] = mapped_column(String, nullable=False)
@@ -74,3 +76,16 @@ class ShipmentRecord(IntegerPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, 
             "raw_text": self.raw_text,
             "parsed_data": self.parsed_data,
         }
+
+
+class ShipmentCreationReceipt(Base):
+    """The producer's admitted create command survives deletion of the business row."""
+
+    __tablename__ = "shipment_creation_receipts"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    input_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    inputs: Mapped[str] = mapped_column(Text, nullable=False)
+    shipment_id: Mapped[Optional[int]] = mapped_column(Integer)
+    result: Mapped[Optional[str]] = mapped_column(Text)
