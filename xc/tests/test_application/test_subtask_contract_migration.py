@@ -340,12 +340,14 @@ def test_queue_migration_preflight_respects_original_tenant_filter(admission_env
     assert env.repository.get(original.run_id).to_dict() == original.to_dict()
     assert env.queue.get(original.run_id).execution_count == 0
 
+
 def test_queue_migration_preflight_reads_eight_ready_roots_in_one_select(admission_env):
     """Count SQL work, not a machine-dependent wall-clock threshold."""
     from sqlalchemy import event
 
     env = admission_env
     runs = [_start(env, f"batch-root-{index}", queue=env.queue) for index in range(8)]
+    before = {run.run_id: env.repository.get(run.run_id).to_dict() for run in runs}
     with env.actor.factory() as db:
         bind = db.get_bind()
     reads = []
@@ -365,5 +367,5 @@ def test_queue_migration_preflight_reads_eight_ready_roots_in_one_select(admissi
     for run in runs:
         queued = env.queue.get(run.run_id)
         assert queued.state == "queued" and queued.execution_count == 0
-        assert env.repository.get(run.run_id).to_dict() == run.to_dict()
+        assert env.repository.get(run.run_id).to_dict() == before[run.run_id]
     assert not env.invocations
