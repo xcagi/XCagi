@@ -179,6 +179,37 @@ def test_tool_step_uses_real_action_contract_without_running_it(
     assert not plan.requests
 
 
+@pytest.mark.parametrize("forward", [False, True])
+def test_ordered_tool_plan_requires_dependencies_before_consumers(
+    plan, trusted_actor, monkeypatch, forward
+):
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    actor = trusted_actor(permissions=["customer.view"])
+    plan.run.user_id = str(actor.user_id)
+    plan.run.metadata["runtime_context"] = actor.context
+    plan.run.metadata["runtime_goal_contract"] = build_goal_contract(plan.run)
+    first = {
+        "kind": "tool",
+        "node_id": "lookup",
+        "tool_id": "customers",
+        "action": "query",
+        "params": {},
+        "depends_on": [],
+        "approval_required": False,
+    }
+    second = {**first, "node_id": "verify", "depends_on": ["lookup"]}
+    steps = [second, first] if forward else [first, second]
+    raw = json.dumps({"plan": {"kind": "steps", "steps": steps}})
+    delivery = render_action_plan(XiaoxBinding(plan.run), raw)
+    if forward:
+        assert delivery.error and not delivery.proof and not delivery.output
+    else:
+        assert delivery.proof, delivery.error
+        assert "依赖第 1 步" in delivery.output
+        assert '"node_id": "lookup"' in delivery.output
+    assert not plan.requests
+
+
 @pytest.mark.parametrize(
     "step, reported_kind, accepted",
     [

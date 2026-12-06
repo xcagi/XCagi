@@ -26,12 +26,28 @@ export function requestedToolName(task = {}, agentConfig = null) {
   return SUPPORTED_TOOLS.has(raw) ? raw : '';
 }
 
+// The existing mac-control correlation marker selects the controlled protocol.
+// It is not an authorization token; the caller must still verify the original grant.
+export function controlExecutorDecision(task = {}, env = process.env) {
+  if (!/^\[xcmax:[0-9a-f]{32}:[0-9a-f]{32}\]/.test(String(task?.title || ''))) return null;
+  const fields = [task?.tool, task?.tool_name].filter(value => value != null && value !== '');
+  const tool = fields[0];
+  if (!SUPPORTED_TOOLS.has(tool) || fields.some(value => value !== tool)) {
+    return { tool: '', reason: 'control_executor_assignment_invalid' };
+  }
+  const forced = forcedToolName(env);
+  if (forced && forced !== tool) return { tool, reason: 'control_executor_host_policy_conflict' };
+  return { tool, reason: '' };
+}
+
 export function effectiveToolName({
   task = {},
   agentConfig = null,
   env = process.env,
   fallback = '',
 } = {}) {
+  const control = controlExecutorDecision(task, env);
+  if (control) return control.reason ? '' : control.tool;
   const forced = forcedToolName(env);
   if (forced) return forced;
   const requested = requestedToolName(task, agentConfig);
@@ -81,6 +97,10 @@ export function toolAttemptPlan({
   env = process.env,
   isAvailable = () => true,
 } = {}) {
+  const control = controlExecutorDecision(task, env);
+  // A controlled request may execute only the assigned tool, or report refusal.
+  // An empty array must not enter the legacy automatic failover path.
+  if (control) return !control.reason && isAvailable(control.tool) ? [control.tool] : [];
   const order = toolFallbackOrder(env);
   if (!order.length || forcedToolName(env)) return null;
   const requested = requestedToolName(task, agentConfig);

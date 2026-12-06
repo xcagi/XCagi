@@ -334,6 +334,23 @@ test('permission denial, revoked access and unsupported languages never start re
   assert.equal(f.ops.some(op => op[0] === 'start'), false);
 });
 
+test('recognizer setup and capture can retry after system failures', async t => {
+  const f = speechFixture();
+  const r = await runner(t, undefined, {}, f.sdk);
+  r.ability.onCreate({}, {});
+  const setListener = f.engine.setListener;
+  f.engine.setListener = () => { throw new Error('listener unavailable'); };
+  assert.equal(await r.call(speechChannel, 'initialize'), false);
+  assert.deepEqual(f.ops.at(-1), ['shutdown']);
+  f.engine.setListener = setListener;
+  assert.equal(await r.call(speechChannel, 'initialize'), true);
+  const startListening = f.engine.startListening;
+  f.engine.startListening = () => { throw new Error('microphone busy'); };
+  await assert.rejects(r.call(speechChannel, 'listen'), { code: 'speech_unavailable' });
+  f.engine.startListening = startListening;
+  assert.equal(await r.call(speechChannel, 'listen'), true);
+});
+
 test('a detached engine is released even if initialization finishes late', async t => {
   const f = speechFixture();
   let resolveEngine;

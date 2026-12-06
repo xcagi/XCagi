@@ -119,6 +119,41 @@ class TestApplyStateSchema:
         context = apply_state_schema(context, schema, writes={"meta": {"b": 2}})
         assert context["meta"] == {"a": 1, "b": 2}
 
+    def test_branch_merges_leave_original_state_unchanged(self):
+        schema = (
+            StateSchema()
+            .declare("history", type=list, merge="append")
+            .declare("meta", type=dict, merge="merge_dict")
+        )
+        original = {"history": ["base"], "meta": {"base": 1}}
+        left = apply_state_schema(
+            original, schema, writes={"history": "left", "meta": {"left": 2}}
+        )
+        right = apply_state_schema(
+            original, schema, writes={"history": "right", "meta": {"right": 3}}
+        )
+        assert original == {"history": ["base"], "meta": {"base": 1}}
+        assert left == {"history": ["base", "left"], "meta": {"base": 1, "left": 2}}
+        assert right == {"history": ["base", "right"], "meta": {"base": 1, "right": 3}}
+
+    def test_rejected_state_update_does_not_mutate_original(self):
+        schema = (
+            StateSchema()
+            .declare("history", type=list, merge="append")
+            .declare("meta", type=dict, merge="merge_dict")
+            .declare("count", type=int)
+        )
+        original = {"history": ["base"], "meta": {"base": 1}, "count": 1}
+        with pytest.raises(ValueError):
+            apply_state_schema(
+                original,
+                schema,
+                writes={"history": "rejected", "meta": {"rejected": 2}, "count": "bad"},
+            )
+        assert original == {"history": ["base"], "meta": {"base": 1}, "count": 1}
+        retried = apply_state_schema(original, schema, writes={"history": "rejected"})
+        assert retried["history"] == ["base", "rejected"]
+
     def test_merge_dict_with_non_dict_value_raises(self):
         schema = StateSchema().declare("meta", type=dict, merge="merge_dict")
         with pytest.raises(ValueError) as exc_info:

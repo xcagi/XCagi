@@ -619,3 +619,25 @@ def test_delivery_accepts_a_confirmed_original_control_step(nested_delivery):
     )
     assert decided.status_code == 200, decided.text
     assert state.effect_count() == 2
+
+
+@pytest.mark.parametrize("nested_delivery", ["file"], indirect=True)
+def test_delivery_snapshot_does_not_promote_unverified_artifact(nested_delivery):
+    from app.application.agent_orchestrator.artifact_files import (
+        store_run_file,
+        verified_delivery_artifacts,
+    )
+    from app.application.agent_orchestrator.run_models import artifact_from_dict
+
+    state = nested_delivery
+    leaf = state.repository.get(state.descendant_ids[-1])
+    extra = store_run_file(
+        leaf.run_id,
+        b"unverified,value\nnot-verified,1\n",
+        name="unverified.csv",
+        owner_user_id=int(state.actor.user_id),
+        tenant_id=str(state.actor.tenant_id),
+    )
+    leaf.artifacts.append(artifact_from_dict(extra))
+    artifacts = verified_delivery_artifacts([], {leaf.run_id: leaf})
+    assert {item["artifact_id"] for item in artifacts} == {state.leaf_artifact["artifact_id"]}

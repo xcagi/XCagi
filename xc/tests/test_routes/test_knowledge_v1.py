@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.application.dataset_rag import repository
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
-from app.fastapi_routes import knowledge_v1
+from app.fastapi_routes import knowledge_v1, platform_shell_routes
 from app.fastapi_routes.knowledge_v1 import (
     QueryRequest,
     health,
@@ -62,8 +62,25 @@ def knowledge_api(tmp_path, monkeypatch, trusted_actor, local_tools):
     monkeypatch.setattr("app.application.dataset_rag_app_service._dataset_rag_app_service", service)
     app = FastAPI()
     app.include_router(knowledge_v1.router)
+    app.include_router(platform_shell_routes.router)
     with TestClient(app, headers=actor.headers) as client:
         yield ApprovedCapabilityClient(client, repo, actor), service, actor
+
+
+def test_office_knowledge_write_moves_to_governed_documents(knowledge_api):
+    client, _, _ = knowledge_api
+    base = "/api/knowledge/v1/datasets/office-docking"
+    retired = client.post(
+        "/api/platform-shell/office/confirm",
+        json={"intent": "knowledge_only", "source_name": "handbook", "knowledge_text": "policy"},
+    )
+    assert retired.status_code == 410
+    assert base + "/documents" in retired.json()["detail"]
+    assert client.get(base + "/status").json()["document_count"] == 0
+
+    saved = client.post(base + "/documents", json={"source": "handbook", "text": "policy"})
+    assert saved.status_code == 200 and saved.json()["success"], saved.text
+    assert client.get(base + "/status").json()["document_count"] == 1
 
 
 def _sources(client):

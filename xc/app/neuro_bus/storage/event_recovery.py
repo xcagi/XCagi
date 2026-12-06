@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any, Protocol
@@ -89,9 +90,28 @@ class EventRecovery:
             raise last_error
         raise RuntimeError("event append retries exhausted without a captured error")
 
+    def _verified_snapshot(self, stream_id: str) -> Snapshot | None:
+        try:
+            snapshot = self.snapshot(stream_id)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self.runtime.log().warning("[EventStore] 快照无法解码，从原事件流恢复: %s", stream_id)
+            return None
+        if snapshot is None:
+            return None
+        if isinstance(snapshot.metadata, dict) and isinstance(snapshot.state, dict):
+            digest = snapshot.metadata.get("state_hash")
+            if isinstance(digest, str) and digest == self.compute_hash(snapshot.state):
+                return snapshot
+        self.runtime.log().warning(
+            "[EventStore] 快照未通过状态校验，从原事件流恢复: stream=%s snap_id=%s",
+            stream_id,
+            snapshot.snapshot_id,
+        )
+        return None
+
     def get_events_after_snapshot(self, stream_id: str) -> list[StoredEvent]:
-        """获取快照后的事件（用于恢复聚合根）"""
-        snapshot = self.snapshot(stream_id)
+        """获取已核验快照后的事件，否则读取该流保留的全部事件。"""
+        snapshot = self._verified_snapshot(stream_id)
         if not snapshot:
             return self.read_stream(stream_id)
         return self.read_stream(stream_id, from_sequence=snapshot.sequence_number + 1)
@@ -132,26 +152,8 @@ class EventRecovery:
         callback: Callable[[NeuroEvent], None] | None = None,
     ) -> dict[str, Any]:
         """重播事件流（用于恢复聚合根）。"""
-        snapshot = None
-        start_sequence = 0
-        snapshot_hash_verified = True
-        if use_snapshot:
-            snapshot = self.snapshot(stream_id)
-            if snapshot:
-                stored_hash = snapshot.metadata.get("state_hash")
-                if stored_hash is not None:
-                    actual_hash = self.compute_hash(snapshot.state)
-                    if stored_hash != actual_hash:
-                        self.runtime.log().warning(
-                            "[EventStore] 快照 state_hash 校验失败，丢弃快照全量重放: stream=%s snap_id=%s expected=%s actual=%s",
-                            stream_id,
-                            snapshot.snapshot_id,
-                            stored_hash[:8],
-                            actual_hash[:8],
-                        )
-                        snapshot = None
-                        snapshot_hash_verified = False
-                start_sequence = snapshot.sequence_number + 1 if snapshot else 0
+        snapshot = self._verified_snapshot(stream_id) if use_snapshot else None
+        start_sequence = snapshot.sequence_number + 1 if snapshot else 0
         events = self.read_stream(stream_id, from_sequence=start_sequence)
         applied_count = 0
         for stored in events:
@@ -162,7 +164,7 @@ class EventRecovery:
             "stream_id": stream_id,
             "applied_events": applied_count,
             "snapshot_used": snapshot is not None,
-            "snapshot_hash_verified": snapshot_hash_verified,
+            "snapshot_hash_verified": snapshot is not None,
         }
         if snapshot:
             result["snapshot_sequence"] = snapshot.sequence_number

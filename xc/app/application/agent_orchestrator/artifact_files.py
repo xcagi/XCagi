@@ -408,11 +408,29 @@ def verified_delivery_artifacts(rows: list[dict], snapshots: dict) -> list[dict]
                 if key in files and files[key] != item:
                     raise XiaoxBindingError("delivery_changed", "交付文件版本发生冲突")
                 files[key] = item
-    # child_results descendants are walked into snapshots for independent
-    # reread, but they are not themselves parent call receipts. Include their
-    # already-verified file artifacts so deep proven files stay in the manifest.
+    # Snapshot membership and a matching file digest alone are not proof of
+    # delivery. Deep descendants must bind each file to an accepted original
+    # tool verification, just like the direct receipt projection.
+    from app.application.agent_orchestrator.result_verification import summarize_verification
+
     for observed in snapshots.values():
-        for artifact in getattr(observed, "artifacts", None) or []:
+        artifacts = getattr(observed, "artifacts", None) or []
+        if not artifacts:
+            continue
+        summary = summarize_verification(observed)
+        if not summary["accepted"]:
+            continue
+        checked = {
+            (proof.get("artifact_id"), proof.get("sha256"))
+            for report in summary["steps"]
+            if report.get("status") == "verified" and report.get("accepted") is True
+            for check in report.get("checks", [])
+            if check.get("source") == "run_artifact"
+            and check.get("status") == "passed"
+            and isinstance(proof := check.get("evidence"), dict)
+            and proof.get("run_id") == observed.run_id
+        }
+        for artifact in artifacts:
             item = artifact.to_dict() if hasattr(artifact, "to_dict") else artifact
             if not isinstance(item, dict):
                 continue
@@ -428,6 +446,8 @@ def verified_delivery_artifacts(rows: list[dict], snapshots: dict) -> list[dict]
             if key in files:
                 continue
             if item.get("artifact_type") not in {"file", "office_document"}:
+                continue
+            if (item.get("artifact_id"), metadata.get("sha256")) not in checked:
                 continue
             try:
                 read_verified_run_file(observed.run_id, item)

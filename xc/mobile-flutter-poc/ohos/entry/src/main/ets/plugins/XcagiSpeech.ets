@@ -87,9 +87,9 @@ export default class XcagiSpeech implements MethodCallHandler {
           this.reportError();
         },
       });
-    } catch (error) {
+    } catch (_) {
       engine.shutdown();
-      throw error;
+      return false;
     }
     this.engine = engine;
     return true;
@@ -138,9 +138,10 @@ export default class XcagiSpeech implements MethodCallHandler {
               audioInfo: { audioType: 'pcm', sampleRate: 16000, sampleBit: 16, soundChannel: 1 },
               extraParams: { recognitionMode: 0, recognizerOption: options },
             });
-          } catch (error) {
+          } catch (_) {
             this.session = '';
-            throw error;
+            reply.error('speech_unavailable', '系统语音识别暂不可用', null);
+            return;
           }
           reply.success(true);
           return;

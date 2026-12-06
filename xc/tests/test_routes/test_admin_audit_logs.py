@@ -98,6 +98,74 @@ def test_audit_source_reports_corrupt_or_unavailable(tmp_path, monkeypatch):
         export_audit_log_csv()
 
 
+def test_audit_readback_refuses_whitespace_only_partial_tail(tmp_path, monkeypatch):
+    from app.domain.app_pure.audit_log_reader import (
+        AuditSourceUnavailable,
+        export_audit_log_csv,
+        list_audit_log_entries,
+        read_audit_receipt,
+    )
+
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    path.write_bytes(b'{"audit_id":17}\r\n \t\r\n')
+    assert read_audit_receipt(17) == {"audit_id": 17}
+    with path.open("ab") as stream:
+        stream.write(b" \t")
+    data = list_audit_log_entries()
+    assert data["items"] == [{"audit_id": 17}]
+    assert data["source_status"] == "partial"
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        read_audit_receipt(17)
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        export_audit_log_csv()
+
+
+def test_admin_audit_csv_honors_export_and_list_limits(tmp_path, monkeypatch):
+    import csv
+    import io
+
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+
+    path = tmp_path / "audit.jsonl"
+    path.write_text("".join(json.dumps({"audit_id": i}) + "\n" for i in range(501)))
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_logged_in_user] = lambda: SimpleNamespace(
+        role="admin", tier="admin", tenant_id=None
+    )
+    with TestClient(app) as client:
+        endpoint = "/api/admin/audit-logs"
+        for query, count in [
+            ("format=csv&limit=500", 500),
+            ("format=csv", 500),
+            ("format=csv&limit=1", 1),
+        ]:
+            response = client.get(endpoint + "?" + query)
+            assert response.status_code == 200
+            rows = list(csv.DictReader(io.StringIO(response.text)))
+            assert len(rows) == count
+            assert rows[0]["audit_id"] == "500"
+        assert client.get(endpoint + "?limit=201").status_code == 422
+        assert client.get(endpoint + "?format=csv&limit=2001").status_code == 422
+
+
+def test_admin_audit_routes_match_published_openapi():
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    spec = Path(__file__).resolve().parents[2] / "assets/contracts/openapi.json"
+    published = json.loads(spec.read_text(encoding="utf-8"))
+    for path, operations in app.openapi()["paths"].items():
+        assert published["paths"][path] == operations
+
+
 
 def test_admin_audit_csv_refuses_incomplete_source(client, tmp_path, monkeypatch):
     path = tmp_path / "audit.jsonl"

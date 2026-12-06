@@ -2,6 +2,62 @@
   "schema": 1,
   "groups": [
     {
+      "name": "admin-duty-panel-consolidation",
+      "reason": "Verify administrator access, host staffing receipts and job access when the duty tab uses the existing operations panel. Cover both sides of the archived component move.",
+      "paths": [
+        "modules/admin-duty-tab/XCmaxAdminDutyTab.vue.txt",
+        "xc/admin-console/src/components/admin/XCmaxAdminDutyTab.vue",
+        "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue",
+        "xc/admin-console/src/views/XCmaxAdminView.vue"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts",
+        "xc/frontend/src/components/DutyGap.admin-console.test.ts",
+        "xc/frontend/src/utils/roleMenuProfile.test.ts"
+      ],
+      "backend": [
+        "xc/tests/routes/test_xcmax_admin.py",
+        "xc/tests/test_routes/test_xcmax_admin_branch_cov.py"
+      ]
+    },
+    {
+      "name": "service-container",
+      "reason": "The shared service container supplies database and workflow services, replaceable dependencies, and the original contract expiry delivery repository.",
+      "paths": [
+        "xc/app/di/registry.py"
+      ],
+      "backend": [
+        "xc/tests/test_di_registry_contract.py",
+        "xc/tests/test_di/test_registry_and_deps.py",
+        "xc/tests/test_di/test_registry_mutation_kill.py",
+        "xc/tests/test_di/test_workflow_composition.py",
+        "xc/tests/test_services/test_contract_expiry_notify.py"
+      ]
+    },
+    {
+      "name": "contract-lifecycle",
+      "reason": "Contract signing, status lookup and expiry notifications share the existing lifecycle service and its registered HTTP routes.",
+      "paths": [
+        "xc/app/domain/shared_services/contract_lifecycle.py",
+        "xc/app/fastapi_routes/contract_lifecycle_api.py"
+      ],
+      "backend": [
+        "xc/tests/test_routes/test_contract_lifecycle_api.py",
+        "xc/tests/test_services/test_contract_expiry_notify.py"
+      ]
+    },
+    {
+      "name": "proactive-in-app-delivery",
+      "reason": "Committed order and journal reviews use the tenant outbox for recipient-specific delivery, replay and recovery in the socket host.",
+      "paths": [
+        "xc/app/application/proactive/service.py"
+      ],
+      "backend": [
+        "xc/tests/test_application/test_proactive_service.py",
+        "xc/tests/test_application/test_enterprise_cognition_api.py"
+      ]
+    },
+    {
       "name": "management-native-acceptance",
       "reason": "Exercise the existing native Mac sandbox, original management approval and handoff, and original work-order closeout when their macOS workflow changes.",
       "paths": [
