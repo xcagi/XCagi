@@ -262,7 +262,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
     final tasks = (_tasks ?? const <MobileTaskSummary>[]).where((task) => task.employeeIds.contains(employee.employeeId)).toList();
     final active = tasks.where((task) => !const {'completed', 'cancelled', 'skipped'}.contains(task.employeeStatus(employee.employeeId))).toList();
     final visible = active.isNotEmpty ? active : tasks;
-    const labels = {'running': '执行中', 'planning': '分析中', 'queued': '待执行', 'pending': '待处理', 'waiting_user': '待确认', 'waiting_approval': '待审批', 'awaiting_approval': '待审批', 'completed': '已完成', 'blocked': '阻塞', 'failed': '失败', 'paused': '已暂停', 'unknown': '结果待核对', 'cancelled': '已取消', 'skipped': '已跳过'};
+    const labels = {'running': '执行中', 'planning': '分析中', 'queued': '待执行', 'pending': '待处理', 'waiting_user': '等待处理', 'waiting_input': '等待补充信息', 'waiting_auth': '等待授权', 'waiting_approval': '待审批', 'awaiting_approval': '待审批', 'completed': '已完成', 'blocked': '阻塞', 'failed': '失败', 'paused': '已暂停', 'unknown': '结果待核对', 'cancelled': '已取消', 'skipped': '已跳过'};
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -270,7 +270,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
         for (final task in visible.take(3)) ...[
           const SizedBox(height: 6),
           Text('${_taskError != null ? '上次记录' : labels[task.employeeStatus(employee.employeeId)] ?? '状态待核对'} · ${task.title}', maxLines: 2, overflow: TextOverflow.ellipsis),
-          if (!task.outcomeUncertain && _taskError == null && task.employeeIds.length == 1 && task.progressPercent > 0)
+          if (!task.resultNeedsReconciliation && _taskError == null && task.employeeIds.length == 1 && task.progressPercent > 0)
             Text('任务进度 ${task.progressPercent}%', style: TextStyle(color: colors.textSecondary)),
         ],
         if (visible.length > 3) Text('另有 ${visible.length - 3} 项 · 在任务列表查看', style: TextStyle(color: colors.textSecondary)),
@@ -296,8 +296,8 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
             .where((employee) => _enabled![employee.employeeId] == true)
             .length;
     final activeTasks = _taskError != null ? null : _tasks
-        ?.where((task) => !task.outcomeUncertain && const {'queued', 'planning', 'running', 'retrying', 'in_progress', 'processing'}.contains(task.status)).length;
-    final pending = _taskError != null ? null : _tasks?.where((task) => task.approvalRequired || task.attentionState == 'approval_required' || task.status == 'waiting_user').length;
+        ?.where((task) => !task.resultNeedsReconciliation && const {'queued', 'planning', 'running', 'retrying', 'in_progress', 'processing'}.contains(task.status)).length;
+    final pending = _taskError != null ? null : _tasks?.where((task) => task.needsApproval).length;
     return Scaffold(
       backgroundColor: colors.page,
       body: SafeArea(
@@ -340,7 +340,7 @@ class _EmployeeWorkspaceScreenState extends State<EmployeeWorkspaceScreen> with 
                                   ('员工', _employees?.length),
                                   ('已托管', enabledCount),
                                   ('进行中任务', activeTasks),
-                                  ('待确认', pending)
+                                  ('待审批', pending)
                                 ])
                                   SizedBox(
                                       width: (constraints.maxWidth - 10) / 2,

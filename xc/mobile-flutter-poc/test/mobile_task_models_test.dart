@@ -29,6 +29,30 @@ void main() {
     expect(data.items.single.progressPercent, 42);
   });
 
+  test('native task presentation requires host evidence for an approval', () {
+    MobileTaskSummary parse(Map<String, Object?> facts) =>
+        MobileTaskSummary.fromJson({'status': 'waiting_user', ...facts});
+    expect(parse({}).presentationStatus, 'waiting_user');
+    expect(parse({'attention_state': 'input_required'}).presentationStatus, 'waiting_input');
+    expect(parse({'approval_required': 'false'}).needsApproval, isFalse);
+    for (final evidence in <Map<String, Object?>>[
+      {'approval_required': true},
+      {'attention_state': 'approval_required'},
+      {'approval_status': 'pending'},
+      {'metadata': {'state_dimensions': {'approval_status': 'pending'}}},
+    ]) {
+      expect(parse(evidence).needsApproval, isTrue);
+      expect(parse(evidence).presentationStatus, 'waiting_approval');
+      final uncertain = parse({...evidence, 'outcome_uncertain': true});
+      expect(uncertain.needsApproval, isFalse);
+      expect(uncertain.presentationStatus, 'unknown');
+    }
+    expect(parse({'status': 'unknown', 'approval_required': true}).needsApproval, isFalse);
+    expect(parse({'approval_status': 'approved', 'metadata': {
+      'state_dimensions': {'approval_status': 'pending'}
+    }}).needsApproval, isFalse);
+  });
+
   test('mobile task list tolerates missing fields', () {
     final data = MobileTaskListData.fromJson(const {
       'items': [

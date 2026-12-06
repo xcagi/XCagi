@@ -168,20 +168,20 @@ function openEventSource(): void {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined' || eventSource) return
   const cursor = readStoredCursor()
   const url = `/api/xcmax/sync/stream?since_cursor=${cursor}`
-  eventSource = new EventSource(url)
+  const source = new EventSource(url)
+  eventSource = source
   streamCreatedAt = Date.now()
-  eventSource.onmessage = (e) => handleSseData(String(e.data ?? ''))
-  eventSource.onerror = () => {
-    const es = eventSource
+  source.onmessage = (e) => {
+    if (eventSource === source) handleSseData(String(e.data ?? ''))
+  }
+  source.onerror = () => {
+    if (eventSource !== source) return
     eventSource = null
-    if (es) {
-      try {
-        es.close()
-      } catch {
-        /* ignore */
-      }
+    try {
+      source.close()
+    } catch {
+      /* ignore */
     }
-    if (!streamActive) return
     scheduleReconnect()
   }
 }

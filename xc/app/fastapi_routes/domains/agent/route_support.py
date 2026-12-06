@@ -206,6 +206,11 @@ def redact_internal_errors(value: Any) -> Any:
 
 
 def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -> dict[str, Any]:
+    from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
+    from app.application.agent_orchestrator.task_models import (
+        attention_for_status,
+        run_outcome_uncertain,
+    )
     from app.application.agent_orchestrator.trace_payloads import project_call_receipts
 
     # to_dict shares metadata with the stored run: redact only the recursive copy.
@@ -216,6 +221,12 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
         phase = settled_import_status(run)
         if phase is not None:
             data.update(execution_status=phase, approval_status="approved")
+    data["attention_state"] = attention_for_status(
+        run.status,
+        approval_status=data.get("approval_status", ""),
+        input_required=run_requires_input(run),
+    )
+    data["outcome_uncertain"] = run_outcome_uncertain(run)
     data["call_receipts"] = project_call_receipts(run)
     metadata = data.get("metadata") or {}
     if (
