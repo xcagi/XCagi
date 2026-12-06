@@ -39,10 +39,9 @@ def contracted_child_identity(
     parent_task = task_context_of(parent)
     child_task = task_context_of(child)
     context = child.metadata.get("runtime_context") or {}
-    scope = _result_scope(parent)
+    scope = _child_result_scope(parent, child)
     if (
         scope is None
-        or scope != _result_scope(child)
         or (contract.owner_id, contract.tenant_id, contract.mod_id) != scope
         or contract.task_id != child_task.get("task_id")
         or (context.get("task_id") and context["task_id"] != contract.task_id)
@@ -82,13 +81,25 @@ def _result_scope(run: Any, *, require_tenant: bool = True) -> tuple[str, str, s
     return (owner, tenant, mod) if owner and (tenant or not require_tenant) else None
 
 
+def _child_result_scope(parent: Any, child: Any) -> tuple[str, str, str] | None:
+    from app.application.agent_orchestrator.subtask_contracts import platform_engineering_child
+
+    scope = _result_scope(parent, require_tenant=False)
+    if scope is None or scope != _result_scope(child, require_tenant=False):
+        return None
+    if not scope[1] and not (
+        child.metadata.get("subtask_contract") and platform_engineering_child(child, parent)
+    ):
+        return None
+    return scope
+
+
 def attach_child_result(parent: Any, child: Any) -> bool:
     """Attach a snapshot only for the same authenticated owner, tenant and Mod."""
-    scope = _result_scope(parent)
+    scope = _child_result_scope(parent, child)
     child_context = child.metadata.get("runtime_context") or {}
     if (
         scope is None
-        or scope != _result_scope(child)
         or child.run_id == parent.run_id
         or child_context.get("parent_run_id") != parent.run_id
     ):
@@ -165,7 +176,6 @@ def project_child_results(
 ) -> dict[str, Any]:
     """Refresh only already bound children; missing or out-of-scope receipts stay unknown."""
     children = parent.metadata.get("child_results") or {}
-    parent_scope = _result_scope(parent)
     projected: dict[str, Any] = {}
     for run_id in children if isinstance(children, dict) else ():
         unknown = {
@@ -182,14 +192,12 @@ def project_child_results(
         try:
             child = read_run(str(run_id))
             context = child.metadata.get("runtime_context") or {} if child is not None else {}
-            child_scope = _result_scope(child) if child is not None else None
+            child_scope = _child_result_scope(parent, child) if child is not None else None
             contracted = child is not None and "subtask_contract" in child.metadata
             if (
                 child is None
                 or child.run_id != run_id
-                or parent_scope is None
                 or child_scope is None
-                or parent_scope != child_scope
                 or context.get("parent_run_id") != parent.run_id
                 or (
                     require_verified_completion

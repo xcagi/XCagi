@@ -591,6 +591,8 @@ jobs:
           tests/test_mod_sdk/test_customer_service_finalize_delivery.py
           tests/test_application/test_approval_transaction.py
           tests/test_application/test_xiaox_plan_revision_development.py
+          tests/test_application/test_xiaox_admin_engineering.py
+          tests/test_application/test_engineering_worktree.py
           tests/test_application/test_approval_session_renewal.py
           tests/test_application/test_verification_recovery.py
           tests/test_application/test_cross_module_recovery_faults.py

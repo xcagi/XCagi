@@ -83,6 +83,31 @@ def _scope(run: Any) -> tuple[str, str, str]:
     return str(run.user_id), tenant_id_of_run(run), mod_id_of_run(run)
 
 
+def platform_engineering_child(run: Any, parent: Any) -> bool:
+    """Match one tenantless management action to the original Xiaox call already reserved in SQL."""
+    from app.application.super_employee.engineering_action import engineering_denial
+
+    context = run.metadata.get("runtime_context") or {}
+    if (
+        context.get("source") != "xiaox_runtime"
+        or parent.metadata.get("runtime_type") != "xiaox"
+        or len(run.steps) != 1
+        or (run.steps[0].tool_id, run.steps[0].action) != ("super_employee", "develop")
+    ):
+        return False
+    calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
+    return any(
+        row.get("child_task_id") == context.get("task_id")
+        and row.get("child_run_id") in (None, "", run.run_id)
+        and (row.get("tool_id"), row.get("action"), row.get("params"))
+        == ("super_employee", "develop", run.steps[0].params)
+        for row in calls.values()
+    ) and all(
+        engineering_denial(candidate) is None
+        for candidate in (context, parent.metadata.get("runtime_context") or {})
+    )
+
+
 def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
     context = run.metadata.get("runtime_context") or {}
     parent = read_run(str(context.get("parent_run_id") or ""))
@@ -90,7 +115,8 @@ def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
         parent is None
         or parent.run_id == run.run_id
         or _scope(parent) != _scope(run)
-        or not all(_scope(run)[:2])
+        or not run.user_id
+        or (not tenant_id_of_run(run) and not platform_engineering_child(run, parent))
     ):
         raise SubtaskContractError("subtask_parent_unavailable", "子任务缺少同一授权范围的原父任务")
     return parent
