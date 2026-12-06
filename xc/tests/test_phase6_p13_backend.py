@@ -330,26 +330,34 @@ class TestExecuteWorkflowTool:
 
 
 @pytest.mark.parametrize(
-    "message",
+    "message,expected_mode",
     [
-        "你好",
-        "查询产品",
-        "",
-        None,
-        "hello there",
-        "hi",
-        "x" * 200,
-        "导入",
-        "导入Excel",
-        "导入到数据库",
-        "写入数据库",
-        "帮我导入数据",
-        "说明表格",
-        "普通消息",
+        ("你好", "reply"),
+        ("查询产品", "auto"),
+        ("", None),
+        (None, None),
+        ("hello there", "reply"),
+        ("hi", "reply"),
+        ("x" * 200, "auto"),
+        ("导入", "auto"),
+        ("导入Excel", "auto"),
+        ("导入到数据库", "auto"),
+        ("写入数据库", "auto"),
+        ("帮我导入数据", "auto"),
+        ("说明表格", "auto"),
+        ("普通消息", "auto"),
+        ("你好，出库", "auto"),
+        ("你好，帮我查账", "auto"),
+        ("你好，删除这条记录", "auto"),
+        ("this invoice", "auto"),
+        ("help me", "reply"),
+        ("help me edit", "auto"),
+        ("你好呀！", "reply"),
     ],
 )
 def test_unified_public_chat_never_turns_model_failure_or_import_words_into_success(
     message,
+    expected_mode,
 ):
     from tests.test_application.ai_chat_test_helpers import _make_svc
 
@@ -383,7 +391,7 @@ def test_unified_public_chat_never_turns_model_failure_or_import_words_into_succ
     if message:
         runtime.assert_called_once()
         assert runtime.call_args.kwargs["task"] == message
-        assert runtime.call_args.kwargs["completion_mode"] == "auto"
+        assert runtime.call_args.kwargs["completion_mode"] == expected_mode
         assert result["execution_state"] == "failed"
         assert result["business_completed"] is False
         assert result["data"]["error_code"] == "planning_unavailable"
