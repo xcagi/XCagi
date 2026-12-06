@@ -32,7 +32,7 @@ jobs:
           app="${apps[0]}"
           codesign --verify --deep --strict "$app"
           /usr/bin/security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/embedded.plist"
-          /usr/bin/codesign --display --entitlements - -- "$app" > "$RUNNER_TEMP/entitlements.plist" 2>/dev/null
+          /usr/bin/codesign --display --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist" 2>/dev/null
           python3 - "$app/Info.plist" "$RUNNER_TEMP/embedded.plist" "$RUNNER_TEMP/entitlements.plist" <<'PY'
           import plistlib, sys
           from pathlib import Path
@@ -68,7 +68,12 @@ jobs:
           from pathlib import Path
           receipt = json.loads(Path('signing.json').read_text())
           assert receipt['signing'] == 'release-signed'
-          matches = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9A-Fa-f]{64})$', Path(sys.argv[1]).read_text(), re.MULTILINE)
-          assert [d.lower() for d in matches] == [receipt['signer_sha256']]
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          assert [s.strip() for s in lines if s.lower().startswith('number of signers:')] == ['Number of signers: 1']
+          rows = [s for s in lines if 'signer' in s.lower() and 'certificate sha-256 digest:' in s.lower()]
+          assert rows
+          for row in rows:
+              parsed = re.fullmatch(r'(?:Signer #1|V[1-4](?:\.\d+)? Signer(?: #1)?:) certificate SHA-256 digest:\s*([0-9a-f]{64})\s*',row, re.I)
+              assert parsed and parsed.group(1).lower() == receipt['signer_sha256']
           print('Verified frozen APK integrity, single signer fingerprint, and original release signing receipt for 81e5ba81.')
           PY
