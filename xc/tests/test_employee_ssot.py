@@ -1,7 +1,7 @@
 """员工 & 部门 SSOT 派生 + 自动派生守卫（合并后：唯一生成器 = sync_duty_roster.py）。
 
 源：config/duty_roster.json（departments/areas 六线 + enterprise_layers/enterprise_employees 企业端）。
-派生：app/mod_sdk/employee_ssot.py（运行时）+ scripts/dev/sync_duty_roster.py（5 目标 CI 生成，--check 守卫）。
+派生：app/mod_sdk/employee_ssot.py（运行时）+ scripts/dev/sync_duty_roster.py（产品投影 CI 生成，--check 守卫）。
 """
 
 from __future__ import annotations
@@ -74,11 +74,11 @@ def test_admin_on_duty_is_planned_intersect_installed():
     assert set(admin["on_duty_employee_ids"]) == planned & sample
 
 
-# ── 单一生成器守卫：sync_duty_roster.py 5 目标无漂移 ──────────────────────
+# ── 单一生成器守卫：sync_duty_roster.py 产品投影无漂移 ──────────────────────
 def test_sync_duty_roster_targets_in_sync():
-    """合并后唯一生成器：5 目标（含企业端）与 SSOT 一致；漂移则失败提示重生成。"""
+    """通过产品生成器核对桌面端、目录、企业端和移动端投影。"""
     result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "dev" / "sync_duty_roster.py"), "--check"],
+        [sys.executable, str(FHD / "scripts" / "dev" / "sync_duty_roster.py"), "--check"],
         capture_output=True,
         text=True,
     )
