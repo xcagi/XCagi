@@ -17,6 +17,9 @@ on:
       - "xc/frontend/src/constants/adminOperatorNav.ts"
       - "xc/frontend/src/components/Sidebar.*"
       - "xc/admin-console/src/components/workflow/dutyRoster/DutyRunPanel.vue"
+      - "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue"
+      - "xc/admin-console/src/views/XCmaxAdminView.vue"
+      - "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts"
       - "xc/config/duty_roster.json"
       - "xc/frontend/src/domain/yuangonDutyRoster*.ts"
       - "xc/frontend/src/components/Duty*.admin-console.test.ts"
@@ -66,3 +69,4 @@ jobs:
           src/components/Sidebar.test.ts
           src/domain/yuangonDutyRoster.test.ts
           src/components/Duty*.admin-console.test.ts
+          src/components/XCmaxAdminOpsTab.admin-console.test.ts

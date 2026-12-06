@@ -583,3 +583,33 @@ def test_pinned_local_store_contract_rejects_missing_drift_and_extra_files(tmp_p
     (directory / "untracked.py").write_text("unexpected = True\n", encoding="utf-8")
     with pytest.raises(ValueError, match="working tree is not pristine"):
         contract.verify_pinned_repo_contract(tmp_path)
+
+
+def test_management_native_workflow_runs_ops_panel_regression():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/xiaox-engineering-macos.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    required = {
+        "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue",
+        "xc/admin-console/src/views/XCmaxAdminView.vue",
+        "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts",
+    }
+    for event in ("pull_request", "push"):
+        assert required <= set(workflow["on"][event]["paths"])
+    assert workflow["on"]["push"]["branches"] == ["main"]
+    job = workflow["jobs"]["native-worktree"]
+    assert job["runs-on"] == "macos-latest"
+    assert "if" not in job and "continue-on-error" not in job
+    step = next(
+        step for step in job["steps"]
+        if step.get("name") == "Exercise the management sidebar and duty roster components"
+    )
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["working-directory"] == "xc/frontend"
+    targets = shlex.split(step["run"])
+    assert targets[:3] == ["npm", "test", "--"]
+    assert targets.count("src/components/XCmaxAdminOpsTab.admin-console.test.ts") == 1
+    assert "src/components/Duty*.admin-console.test.ts" in targets
+    assert "src/components/Sidebar.test.ts" in targets
+    assert "src/domain/yuangonDutyRoster.test.ts" in targets
