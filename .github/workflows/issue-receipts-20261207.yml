@@ -1,165 +1,60 @@
-name: Pinned issue regression receipts
+name: Verify the pinned Android archive identity
 on:
   push:
     branches: [verify/open-issue-receipts-20261207]
 permissions:
+  actions: read
   contents: read
 jobs:
-  targeted:
-    name: ${{ matrix.suite }}
+  frozen-apk-emulator:
     runs-on: ubuntu-latest
-    timeout-minutes: 28
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: main-nightly-and-harmony-809
-            source: 5019e84b848aceb705359f9c25be86f2e9e62fd8
-            targets: tests/release_gate/test_nightly_prepare_isolation.py tests/release_gate/test_para_nightly_release.py tests/test_dev/test_nightly_push_preflight.py tests/test_dev/test_ios_nightly_dispatch.py tests/test_dev/test_ios_candidate_signing.py tests/test_dev/test_harmony_hap_candidate.py tests/test_dev/test_build_all_candidate_version.py
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.source }}
+          ref: 0a125d61f8d3ed49a30f92389f7a3400f92c5267
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-      - name: Install repository-locked test dependencies
-        working-directory: xc
-        run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Run original tests from the selected commit
-        working-directory: xc
-        shell: bash
+          name: xcagi-android-apk
+          run-id: '47689027402'
+          github-token: ${{ github.token }}
+          path: frozen
+      - name: Check original sha, Android signature, and release identity
+        working-directory: frozen
+        run: |
+          set -euo pipefail
+          test "$(cat source-commit.txt)" = 81e5ba8198fa45d2b715eb31c9891fc106c52313
+          echo 'c580d3e0f4ff39c1bf5e017e1af82ff6cbcf7b122fd997f56783be2185a67a5a  app-release.apk' | sha256sum -c
+          jq -e '.signing == "release-signed" and (.signer_sha256 | length == 64)' signing.json >/dev/null
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --verbose app-release.apk
+      - name: Compare old and fixed archive against the independent installed version
         env:
-          SOURCE_SHA: ${{ matrix.source }}
-          TEST_FILES: ${{ matrix.targets }}
+          EXPECTED_VERSION_NAME: 1.0.0.8
+          EXPECTED_VERSION_CODE: "1796583944"
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          read -r -a tests <<< "$TEST_FILES"
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
-            --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: ${{ matrix.suite }}-${{ matrix.source }}
-          path: ${{ runner.temp }}/pinned-results.xml
-          if-no-files-found: error
-          retention-days: 7
-  mobile-ohos:
-    name: Build the frozen unsigned HarmonyOS 1.0.0.9 candidate
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: xc
-    env:
-      CPF_FLUTTER_TAG: 3.44.9+ohos-1.0.0-beta
-      CPF_FLUTTER_COMMIT: 744cbb4f08e577787774c04033cc19a9d318d0d2
-      FLUTTER_OHOS_STORAGE_BASE_URL: https://flutter-ohos.obs.cn-south-1.myhuaweicloud.com
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 5019e84b848aceb705359f9c25be86f2e9e62fd8
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Install SQLite build prerequisites
-        run: |
-          if ! command -v tclsh >/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y tcl
-          fi
-          command -v make
-      - name: Fetch and verify DevEco Command Line Tools 26.0.0.851
-        run: |
-          scratch="$(mktemp -d "$RUNNER_TEMP/xcagi-deveco.XXXXXX")"
-          cd "$scratch"
-          base=https://github.com/zhongdaiqi/command-line-tools-for-hmos/releases/download/clt-26.0.0.851/commandline-tools-linux-x64-26.0.0.851
-          for part in aa ab; do
-            curl --fail --location --retry 4 --proto '=https' --silent --show-error \
-              "$base.part_$part" --output "deveco.part_$part"
-          done
-          sha256sum --check <<'SHA256'
-          58cf09ea8882785fba6f7156a6be426b27390ad113cc1506c86bd25616fdb805  deveco.part_aa
-          c454ffa7ebb318dbf70dff8b7a1281de565cec3751c5b498f40f7f9500872fe6  deveco.part_ab
-          SHA256
-          cat deveco.part_aa deveco.part_ab > deveco.zip
-          printf '%s\n' 'ab604bd92721d5cbcafd154e6461d46b9f1b105e7b89eab04a9d046681198082  deveco.zip' | sha256sum --check
-          rm -- deveco.part_aa deveco.part_ab
-          unzip -q deveco.zip
-          rm -- deveco.zip
-          deveco="$scratch/command-line-tools"
-          test -x "$deveco/bin/hvigorw"
-          test -x "$deveco/bin/ohpm"
-          test -d "$deveco/sdk/default/openharmony/native"
-          {
-            echo "DEVECO_SDK_HOME=$deveco/sdk"
-            echo "HOS_SDK_HOME=$deveco/sdk"
-            echo "OHOS_SDK_HOME=$deveco/sdk"
-            echo "NODE_HOME=$deveco/tool/node"
-            echo "DEVECO_NODE_HOME=$deveco/tool/node"
-          } >> "$GITHUB_ENV"
-          {
-            echo "$deveco/bin"
-            echo "$deveco/tool/node/bin"
-            echo "$deveco/sdk/default/openharmony/toolchains"
-          } >> "$GITHUB_PATH"
-      - name: Fetch pinned CPF Flutter OHOS SDK
-        run: |
-          sdk="$RUNNER_TEMP/xcagi-cpf-flutter"
-          git clone --depth 1 --branch "$CPF_FLUTTER_TAG" \
-            https://github.com/zhongdaiqi/flutter_flutter.git "$sdk"
-          actual="$(git -C "$sdk" rev-parse HEAD)"
-          if [[ "$actual" != "$CPF_FLUTTER_COMMIT" ]]; then
-            echo "::error::CPF Flutter OHOS commit mismatch, expected $CPF_FLUTTER_COMMIT, received $actual"
-            exit 1
-          fi
-          echo "FLUTTER_ROOT=$sdk" >> "$GITHUB_ENV"
-      - name: Verify Flutter OHOS tooling
-        run: |
-          node --version
-          "$FLUTTER_ROOT/bin/flutter" --version
-          "$FLUTTER_ROOT/bin/flutter" build hap --help | grep -F -- '--[no-]codesign'
-      - name: Build unsigned HAP
-        run: |
-          mkdir -p dist
-          python3 mobile-flutter-poc/scripts/build_harmony_hap.py \
-            --flutter "$FLUTTER_ROOT/bin/flutter" \
-            --native-sdk "$DEVECO_SDK_HOME/default/openharmony/native" \
-            --output "$PWD/dist/XCAGI-harmony-unsigned.hap"
-      - name: Verify the original HAP, source, runner identity and receipt
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 5019e84b848aceb705359f9c25be86f2e9e62fd8
-          cd dist
-          sha256sum -c XCAGI-harmony-unsigned.hap.sha256
-          python3 - <<'PY'
-          import json, hashlib, os, zipfile
-          from pathlib import Path
-          p=Path('XCAGI-harmony-unsigned.hap')
-          info=json.loads(Path('XCAGI-harmony-unsigned.hap.build-info.json').read_text())
-          assert p.stat().st_size > 0
-          assert info['sha256'] == hashlib.file_digest(p.open('rb'),'sha256').hexdigest()
-          assert info['version_name'] == '1.0.0.9' and info['version_code'] == 100011 and info['bundle_id']=='com.xiuci.xcagi.mobile.enterprise'
-          assert info['source_dirty'] is False and info['source_commit']=='5019e84b848aceb705359f9c25be86f2e9e62fd8'
-          assert info['build_run_id']==os.environ['GITHUB_RUN_ID']
-          assert (info['state'],info['signature'],info['acceptance'],info['target'])==('candidate','unsigned','pending','ohos-arm64')
-          with zipfile.ZipFile(p) as package:
-              assert package.testzip() is None
-              manifest=json.loads(package.read('module.json'))['app']
-              assert (manifest['versionName'],manifest['versionCode'])==('1.0.0.9',100011)
-          print(info['sha256'],p.stat().st_size,'bytes')
+          test "$(git rev-parse HEAD)" = 0a125d61f8d3ed49a30f92389f7a3400f92c5267
+          python -m pip install --disable-pip-version-check PyYAML==6.0.3
+          git show 47681d4018e45441c931d97fca795792d2781a34:.github/workflows/build-all-packages.yml > "$RUNNER_TEMP/old.yml"
+          python - <<'PY'
+          import os, pathlib, yaml
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          for yaml_path, name, script in [(tmp/"old.yml","Stage verified Android candidate for archival","old-stage"),(".github/workflows/build-all-packages.yml","Verify the archived APK package and version","verify")]:
+              steps=yaml.safe_load(pathlib.Path(yaml_path).read_text())["jobs"]["mobile-android"]["steps"]
+              (tmp/script).write_text(next(s for s in steps if s.get("name")==name)["run"])
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frozen-hap-1.0.0.9-build-100011-unsigned
-          path: |
-            xc/dist/XCAGI-harmony-unsigned.hap
-            xc/dist/XCAGI-harmony-unsigned.hap.sha256
-            xc/dist/XCAGI-harmony-unsigned.hap.build-info.json
-          if-no-files-found: error
-          retention-days: 7
+          install -d "$RUNNER_TEMP/readback/build/app/outputs/flutter-apk"
+          cp frozen/app-release.apk "$RUNNER_TEMP/readback/build/app/outputs/flutter-apk/app-release.apk"
+          cp frozen/signing.json "$RUNNER_TEMP/android-candidate-signing.json"
+          cd "$RUNNER_TEMP/readback"
+          PRODUCT_VERSION=1.0.0.9 PRIVATE_REPOSITORY=false bash "$RUNNER_TEMP/old-stage"
+          grep -Fx "version=1.0.0.9" "$RUNNER_TEMP/android-candidate/build-info.txt"
+          if EXPECTED_VERSION_NAME=1.0.0.9 bash "$RUNNER_TEMP/verify"; then exit 1; fi
+          if EXPECTED_VERSION_CODE=1796583945 bash "$RUNNER_TEMP/verify"; then exit 1; fi
+          bash "$RUNNER_TEMP/verify"
+          grep -Fx "version_code=1796583944" "$RUNNER_TEMP/android-candidate/build-info.txt"
+          grep -Fx "application_id=com.xiuci.xcagi.mobile.enterprise" "$RUNNER_TEMP/android-candidate/build-info.txt"
+          echo "Verified real release package, independent installed build code, and two rejected mismatches" >> "$GITHUB_STEP_SUMMARY"
