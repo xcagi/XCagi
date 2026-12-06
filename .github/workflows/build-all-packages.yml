@@ -152,13 +152,21 @@ jobs:
         run: npm ci --prefix frontend
       - name: Build admin console
         run: npm run build --prefix admin-console
-      - name: Require the production admin entry
-        run: test -s templates/admin-vue-dist/index.html
+      - name: Stamp the built admin console with its original release identity
+        run: |
+          set -euo pipefail
+          root=templates/admin-vue-dist
+          test -s "$root/index.html"
+          python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --stamp-git-sha "$GITHUB_SHA"
+          # Only the reviewed release identity needs to be included as a hidden file.
+          test -z "$(find "$root" -name '.*' ! -path "$root/.release-identity.json" -print -quit)"
+          test -z "$(find "$root" -type l -print -quit)"
       - id: archive
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-admin-console
           path: xc/templates/admin-vue-dist
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
