@@ -128,16 +128,13 @@ class PipelineHandlers:
         }
 
     def _apply_pipeline_body(self, body: PipelineBody) -> Payload:
-        load_pipeline = self.records.load_pipeline
-        save_pipeline = self.records.save_pipeline
-        set_pipeline_stage = self.services.set_pipeline_stage
         uid = int(body.market_user_id)
-        doc = load_pipeline(uid, username=body.username)
-        if body.stage:
+        if body.stage or body.intake_sent:
             try:
-                doc = set_pipeline_stage(
+                doc = self.services.update_pipeline_progress(
                     uid,
-                    body.stage,
+                    stage=body.stage or None,
+                    intake_sent=body.intake_sent,
                     username=body.username,
                     source="manual" if body.manual else "api",
                     note=body.note,
@@ -157,9 +154,8 @@ class PipelineHandlers:
                         "details": getattr(exc, "details", ""),
                     }
                 raise
-        if body.intake_sent:
-            doc["intake_sent"] = True
-            doc = save_pipeline(doc)
+        else:
+            doc = self.records.load_pipeline(uid, username=body.username)
         return {"success": True, "data": {"pipeline": _public_pipeline(doc)}}
 
     async def user_cs_put_pipeline(self, body: PipelineBody) -> Payload:

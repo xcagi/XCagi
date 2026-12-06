@@ -260,6 +260,30 @@ def _apply_stage(doc: dict[str, Any], stage: str, source: str, note: str) -> boo
     return True
 
 
+def update_pipeline_progress(
+    market_user_id: int,
+    *,
+    stage: str | None = None,
+    intake_sent: bool = False,
+    username: str = "",
+    source: str = "manual",
+    note: str = "",
+) -> dict[str, Any]:
+    normalized = stage.strip() if stage is not None else None
+    if normalized is not None and normalized not in _STAGE_ORDER:
+        raise ValueError(f"未知阶段: {normalized}")
+
+    def change(doc: dict[str, Any]) -> bool:
+        if normalized is not None:
+            _apply_stage(doc, normalized, source, note)
+        if intake_sent:
+            doc["intake_sent"] = True
+        return normalized is not None or intake_sent
+
+    saved, _ = mutate_pipeline(market_user_id, change, username=username)
+    return saved
+
+
 def set_pipeline_stage(
     market_user_id: int,
     stage: str,
@@ -268,16 +292,10 @@ def set_pipeline_stage(
     source: str = "manual",
     note: str = "",
 ) -> dict[str, Any]:
-    st = str(stage or "").strip()
-    if st not in _STAGE_ORDER:
-        raise ValueError(f"未知阶段: {st}")
-
-    def change(doc: dict[str, Any]) -> bool:
-        _apply_stage(doc, st, source, note)
-        return True
-
-    saved, _ = mutate_pipeline(market_user_id, change, username=username)
-    logger.info("pipeline 阶段已保存 uid=%s stage=%s source=%s", market_user_id, st, source)
+    saved = update_pipeline_progress(
+        market_user_id, stage=str(stage or ""), username=username, source=source, note=note
+    )
+    logger.info("pipeline 阶段已保存 uid=%s stage=%s source=%s", market_user_id, saved["stage"], source)
     return saved
 
 
@@ -526,4 +544,5 @@ __all__ = [
     "repair_pipeline_crm",
     "save_pipeline",
     "set_pipeline_stage",
+    "update_pipeline_progress",
 ]

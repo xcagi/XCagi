@@ -1,8 +1,10 @@
 """Verify committed customer state across process termination and overlapping operations."""
 
+import importlib.util
 import json
 import multiprocessing
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -99,8 +101,54 @@ def _paused_intake(data_dir, observed, resume):
     host_services.mark_demand_intake_sent(702)
 
 
+def _registered_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    mod = "xcagi-customer-service-bridge"
+    entry = (
+        Path(__file__).resolve().parents[2] / "mods" / "bridge" / mod / "backend" / "blueprints.py"
+    )
+    spec = importlib.util.spec_from_file_location("customer_progress_routes", entry)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    app = FastAPI()
+    module.register_fastapi_routes(app, mod)
+    return TestClient(app)
+
+
+def _paused_public_update(data_dir, observed, resume, *, method):
+    os.environ["XCAGI_DATA_DIR"] = data_dir
+    read = pipelines._read_pipeline_file
+
+    def pause(*args, **kwargs):
+        record = read(*args, **kwargs)
+        if not observed.is_set():
+            observed.set()
+            if not resume.wait(20):
+                raise RuntimeError("other process did not release HTTP update")
+        return record
+
+    pipelines._read_pipeline_file = pause
+    route = "/api/mod/xcagi-customer-service-bridge/user-cs/pipeline"
+    if method == "POST":
+        route += "/stage"
+    with _registered_client() as client:
+        response = client.request(method, route, json={"market_user_id": 702, "intake_sent": True})
+    assert response.status_code == 200 and response.json()["success"]
+
+
 @pytest.mark.parametrize(
-    "other_operation,field", [(_paused_repair, "crm_db_synced_at"), (_paused_intake, "intake_sent")]
+    "other_operation,field",
+    [
+        (_paused_repair, "crm_db_synced_at"),
+        (_paused_intake, "intake_sent"),
+        pytest.param(partial(_paused_public_update, method="PUT"), "intake_sent", id="public-put"),
+        pytest.param(
+            partial(_paused_public_update, method="POST"), "intake_sent", id="public-stage"
+        ),
+    ],
 )
 def test_customer_operations_and_payment_commit_both_effects_across_processes(
     tmp_path, monkeypatch, other_operation, field
@@ -126,7 +174,7 @@ def test_customer_operations_and_payment_commit_both_effects_across_processes(
         assert writer.exitcode == payment.exitcode == 0
         doc = json.loads(pipelines._pipeline_file(702).read_bytes())
         assert doc[field] and doc["reconciliation"]["order_ref"] == "ORDER-702"
-        if field == "intake_sent":
+        if other_operation is _paused_intake:
             assert any(entry["source"] == "demand_intake" for entry in doc["timeline"])
         assert pipelines.build_closed_loop_status(702)["closed"]
     finally:
@@ -166,3 +214,35 @@ def test_stage_without_receipt_stays_open_across_reload(tmp_path, monkeypatch):
     committed = pipelines.record_reconciliation(702, amount_yuan="0.00", order_ref="FREE-702")
     assert committed["reconciliation"]["order_ref"] == "FREE-702"
     assert pipelines.build_closed_loop_status(702)["closed"]
+
+
+def test_public_stage_and_intake_are_a_single_commit_and_invalid_input_preserves_it(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    initial = pipelines.load_pipeline(707)
+    path = pipelines._pipeline_file(707)
+    actual_replace = os.replace
+    published = []
+
+    def inspect_replace(source, destination):
+        if Path(destination) == path:
+            published.append(json.loads(Path(source).read_bytes()))
+        return actual_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", inspect_replace)
+    url = "/api/mod/xcagi-customer-service-bridge/user-cs/pipeline"
+    with _registered_client() as client:
+        idle = client.put(url, json={"market_user_id": 707}).json()
+        assert idle["data"]["pipeline"] == initial and not published
+        accepted = client.put(
+            url, json={"market_user_id": 707, "stage": "quoted", "intake_sent": True}
+        )
+        assert accepted.json()["success"] and len(published) == 1
+        assert published[0]["intake_sent"] and published[0]["stage"] == "quoted"
+        assert [event["stage"] for event in published[0]["timeline"]] == ["quoted"]
+        before = path.read_bytes()
+        refused = client.post(
+            url + "/stage", json={"market_user_id": 707, "stage": "invalid", "intake_sent": True}
+        )
+        assert not refused.json()["success"] and before == path.read_bytes() and len(published) == 1
