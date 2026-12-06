@@ -334,7 +334,8 @@ def test_status_observes_independently_loaded_engines_without_creating_duplicate
 
 class TestPendingDenialPriority:
     @pytest.mark.parametrize(
-        "message", ["取消", "取消！", "取消开单", "停止", "CANCEL!", "不要确认", "no"]
+        "message",
+        ["取消", "取消！", "取消开单", "取消补充客户", "停止", "CANCEL!", "不要确认", "no"],
     )
     def test_current_denial_overrides_pending_write(self, message):
         recognizer = object.__new__(UnifiedIntentRecognizer)
