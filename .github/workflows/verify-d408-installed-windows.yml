@@ -1,0 +1,37 @@
+name: Independent Windows installed runtime at d4082c22
+on:
+  push:
+    branches: [verification/windows-installed-runtime-d4082c22]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed-runtime:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d4082c224800c9b9e00701cae352b36f366ae449
+          persist-credentials: false
+      - name: Download exact previous-run ZIP and check uploaded bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d4082c224800c9b9e00701cae352b36f366ae449"
+          gh api repos/xcagi/XCagi/actions/artifacts/15972816154/zip > candidate.zip
+          echo '21a4d2ae2bb1c9a1436c9cbe187cc00c418c242295f5f382808b49cffb89ad29  candidate.zip' | sha256sum -c -
+          unzip -tq candidate.zip
+          unzip -q candidate.zip -d installer
+      - name: Validate original bytes and run the existing install, launch and uninstall checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $r = Get-Content -Raw installer/build-receipt.json | ConvertFrom-Json
+          if ($r.source_sha -cne 'd4082c224800c9b9e00701cae352b36f366ae449' -or $r.run_id -ne '47612434438' -or $r.signature_status -ne 'NotSigned' -or $r.filename -cne 'XCAGI-Enterprise-Setup-1.0.0.7-x64.exe') { throw 'Original build provenance differs' }
+          $exe = Get-Item -LiteralPath (Join-Path installer $r.filename)
+          if ($exe.Length -ne $r.size -or (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $r.sha256) { throw 'Executable digest or size differs from original' }
+          Write-Host "Verified installer SHA256=$($r.sha256) size=$($r.size) product=$($r.version)"
+          & ./xc/scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $exe.FullName -AllowUnsigned -ExpectedBuildSha $r.source_sha -ExpectedProductVersion $r.version *>&1 | ForEach-Object { "$_" -replace '(?i)(pairingCode=)[^;\s]+','$1[redacted]' }
