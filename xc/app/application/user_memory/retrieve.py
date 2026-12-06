@@ -232,7 +232,7 @@ def recall_scoped_memories(
         result = get_user_memory_rag_app_service().query(
             user_id=user_id, query_text=query, top_k=bounded
         )
-        hits = result.get("hits") or [] if result.get("success") else []
+        hits = (result.get("hits") or []) if result.get("success") else []
     except PermissionError:
         raise
     except RECOVERABLE_ERRORS:
@@ -242,9 +242,7 @@ def recall_scoped_memories(
         )
     channel = current_ai_feature_channel()
     hits = filter_recalled_memories(user_id, hits)
-    return [
-        hit for hit in hits if allows_channel(hit.get("metadata"), channel)
-    ][:bounded]
+    return [hit for hit in hits if allows_channel(hit.get("metadata"), channel)][:bounded]
 
 
 def relation_recall_hits(
