@@ -82,6 +82,13 @@ class TestLedgerItemFromInvoice:
 class TestListLedger:
     """测试 list_ledger 函数。"""
 
+    @pytest.fixture(autouse=True)
+    def isolated_ledger(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage
+
+        with ledger_storage(tmp_path, monkeypatch):
+            yield
+
     def test_empty_ledger(self):
         with patch(
             "app.domain.shared_services.finance_unified_archive._items_from_db", return_value=[]
@@ -136,16 +143,15 @@ class TestListLedger:
             return_value=[],
         ):
             with patch(
-                "app.domain.shared_services.finance_unified_archive.list_crm_invoices",
-                return_value={"items": [{"id": 1, "amount_cents": 500}]},
-                create=True,
+                "app.domain.shared_services.user_cs_crm_store.list_invoices_for_users",
+                return_value=[{"id": 1, "market_user_id": 10, "amount_cents": 500}],
             ):
                 with patch(
                     "app.domain.shared_services.finance_unified_archive._items_from_pipeline",
                     return_value=[],
                 ):
                     result = list_ledger()
-                    assert len(result) >= 0
+                    assert [row["amount_cents"] for row in result] == [500]
 
     def test_market_user_id_filter(self):
         with patch(
