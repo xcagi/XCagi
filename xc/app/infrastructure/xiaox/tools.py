@@ -295,12 +295,25 @@ class XiaoxToolBridge:
         allowlist = binding.metadata.get("allowed_actions")
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
+        check_params = params or {}
+        if (spec.tool_id, spec.action) == ("business_db", "read"):
+            # The catalog already projected the authorized entity enum. Discovery
+            # and describe have no entity parameter; do not recheck a fictitious
+            # generic permission in place of the actual entity permissions.
+            entities = spec.input_schema.get("properties", {}).get("entity", {}).get("enum", [])
+            if "entity" in check_params:
+                if check_params["entity"] not in entities:
+                    return False
+            elif entities:
+                check_params = {**check_params, "entity": entities[0]}
+            else:
+                return False
         return (
             actor_tool_denial(
                 spec.tool_id,
                 spec.action,
                 binding.context,
-                params or {},
+                check_params,
                 resolved_actor=resolved_actor,
             )
             is None
@@ -556,6 +569,13 @@ class XiaoxToolBridge:
                 binding.context, include_aiopen=True, specs={action_key: spec}
             ).get(action_key)
         if spec is None or not XiaoxToolBridge._allowed(spec, binding, args.get("params")):
+            # Reuse the authoritative denial for an explicit requested operation;
+            # no role, tenant, allowlist or projected schema is bypassed.
+            tool, action = str(args.get("tool_id") or ""), str(args.get("action") or "")
+            if isinstance(args.get("params"), dict):
+                denial = actor_tool_denial(tool, action, binding.context, args["params"])
+                if denial:
+                    raise XiaoxBindingError("permission_denied", str(denial["reason"]))
             raise XiaoxBindingError("permission_denied", "当前账号或员工未获授权使用该能力")
         return spec
 
