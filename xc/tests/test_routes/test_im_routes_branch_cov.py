@@ -39,6 +39,75 @@ from app.utils.operational_errors import BOUNDARY_ERRORS
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
+@pytest.fixture
+def admin_employee_client(trusted_actor, monkeypatch):
+    from app.db.models.user import Session as UserSession
+
+    actor = trusted_actor(user_id=1, tenant_id=7, role="admin", tier="admin")
+    with actor.factory.begin() as db:
+        session = db.get(UserSession, actor.session_row_id)
+        session.account_kind = "admin"
+        session.market_is_admin = True
+
+    monkeypatch.setattr(_mod, "HostSessionLocal", actor.factory)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, headers=actor.headers, raise_server_exceptions=False) as client:
+        yield client
+
+
+def _assert_admin_employee_call(service, message, **expected_context):
+    service.invoke.assert_called_once()
+    args, kwargs = service.invoke.call_args
+    assert args == ()
+    assert set(kwargs) == {"user_id", "message", "context"}
+    assert kwargs["user_id"] == 1
+    assert kwargs["message"] == message
+    context = kwargs["context"]
+    assert context["actor_id"] == context["user_id"] == "1"
+    assert context["tenant_id"] == "7"
+    assert context["_actor_authorization"]["user_id"] == "1"
+    for key, value in expected_context.items():
+        assert context[key] == value
+
+
+@pytest.mark.parametrize("employee", ["claude", "cursor", "codex"])
+def test_employee_invoke_requires_admin_session(admin_employee_client, trusted_actor, employee):
+    member = trusted_actor(user_id=2, tenant_id=7)
+    url = f"/api/admin/{employee}-super-employee/messages"
+    del admin_employee_client.headers["X-Session-ID"]
+    with patch.object(_mod, f"{employee.title()}SuperEmployeeService") as service:
+        assert admin_employee_client.post(url, json={"message": "hi"}).status_code == 401
+        denied = admin_employee_client.post(url, headers=member.headers, json={"message": "hi"})
+        assert denied.status_code == 403
+        service.assert_not_called()
+
+
+@pytest.mark.parametrize("employee", ["claude", "cursor", "codex"])
+def test_employee_invoke_persists_pending_approval(admin_employee_client, monkeypatch, employee):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.super_employee_service import SuperEmployeeService
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=_mod.HostSessionLocal)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository._agent_run_repository", repo
+    )
+    with patch.object(SuperEmployeeService, "_invoke_native") as native:
+        resp = admin_employee_client.post(
+            f"/api/admin/{employee}-super-employee/messages",
+            json={"message": "hi", "context": {"request_id": f"route-approval-{employee}"}},
+        )
+        native.assert_not_called()
+    assert resp.status_code == 200
+    result = resp.json()
+    assert result["execution_state"] == "waiting_approval"
+    assert result["success"] is False and result["dispatch"]["accepted"] is False
+    run = repo.get(result["run_id"])
+    assert run.user_id == "1" and run.metadata["runtime_context"]["tenant_id"] == "7"
+    assert run.status == "waiting_user" and run.metadata["persistence"]["durable"]
+    assert run.steps[0].attempt_count == 0 and run.tool_calls == []
+
+
 def _assert_shared_list_messages_non_admin_403_0(self, client, _case_value_0):
     with (
         patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
@@ -55,35 +124,25 @@ def _assert_shared_list_messages_non_admin_403_0(self, client, _case_value_0):
 def _assert_shared_invoke_recoverable_error_500_0(
     self, client, _shared_literal_0, _shared_literal_1
 ):
-    with (
-        patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-        patch("app.fastapi_routes.im_routes._is_admin_customer_service_session", return_value=True),
-        patch(_shared_literal_0) as mock_svc_cls,
-    ):
-        mock_db = MagicMock()
-        mock_db_cls.return_value = mock_db
+    with patch(_shared_literal_0) as mock_svc_cls:
         mock_svc = MagicMock()
         mock_svc.invoke.side_effect = RuntimeError("db error")
         mock_svc_cls.return_value = mock_svc
         resp = client.post(_shared_literal_1, json={"message": "hi"})
     assert resp.status_code == 500
+    _assert_admin_employee_call(mock_svc, "hi")
 
 
 def _assert_shared_invoke_value_error_400_1(
     self, client, _shared_literal_0, _shared_literal_1, _shared_literal_2
 ):
-    with (
-        patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-        patch("app.fastapi_routes.im_routes._is_admin_customer_service_session", return_value=True),
-        patch(_shared_literal_0) as mock_svc_cls,
-    ):
-        mock_db = MagicMock()
-        mock_db_cls.return_value = mock_db
+    with patch(_shared_literal_0) as mock_svc_cls:
         mock_svc = MagicMock()
         mock_svc.invoke.side_effect = ValueError(_shared_literal_1)
         mock_svc_cls.return_value = mock_svc
         resp = client.post(_shared_literal_2, json={"message": "hi"})
     assert resp.status_code == 400
+    _assert_admin_employee_call(mock_svc, "hi")
 
 
 def _assert_shared_list_messages_recoverable_error_500_2(
@@ -1018,90 +1077,56 @@ class TestClaudeSuperEmployeeRoutes:
             "/api/admin/claude-super-employee/messages",
         )
 
-    def test_invoke_admin(self, client: TestClient) -> None:
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session",
-                return_value=True,
-            ),
-            patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
+    def test_invoke_admin(self, admin_employee_client: TestClient) -> None:
+        with patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.invoke.return_value = {"dispatch": {"status": "queued"}}
             mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/claude-super-employee/messages",
                 json={"message": "hello"},
             )
         assert resp.status_code == 200
         assert resp.json()["success"] is True
+        _assert_admin_employee_call(mock_svc, "hello")
 
-    def test_invoke_with_body_field(self, client: TestClient) -> None:
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session",
-                return_value=True,
-            ),
-            patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
+    def test_invoke_with_body_field(self, admin_employee_client: TestClient) -> None:
+        with patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.invoke.return_value = {"ok": True}
             mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/claude-super-employee/messages",
                 json={"body": "via body field"},
             )
         assert resp.status_code == 200
-        mock_svc.invoke.assert_called_once_with(
-            user_id=1,
-            message="via body field",
-            context={},
-        )
+        _assert_admin_employee_call(mock_svc, "via body field")
 
-    def test_invoke_with_context(self, client: TestClient) -> None:
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session",
-                return_value=True,
-            ),
-            patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
+    def test_invoke_with_context(self, admin_employee_client: TestClient) -> None:
+        with patch("app.fastapi_routes.im_routes.ClaudeSuperEmployeeService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.invoke.return_value = {"ok": True}
             mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/claude-super-employee/messages",
                 json={"message": "hi", "context": {"key": "value"}},
             )
         assert resp.status_code == 200
-        mock_svc.invoke.assert_called_once_with(
-            user_id=1,
-            message="hi",
-            context={"key": "value"},
-        )
+        _assert_admin_employee_call(mock_svc, "hi", key="value")
 
-    def test_invoke_value_error_400(self, client: TestClient) -> None:
+    def test_invoke_value_error_400(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_value_error_400_1(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.ClaudeSuperEmployeeService",
             "invalid input",
             "/api/admin/claude-super-employee/messages",
         )
 
-    def test_invoke_recoverable_error_500(self, client: TestClient) -> None:
+    def test_invoke_recoverable_error_500(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_recoverable_error_500_0(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.ClaudeSuperEmployeeService",
             "/api/admin/claude-super-employee/messages",
         )
@@ -1135,39 +1160,31 @@ class TestCursorSuperEmployeeRoutes:
             self, client, "/api/admin/cursor-super-employee/messages"
         )
 
-    def test_invoke_admin(self, client: TestClient) -> None:
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session",
-                return_value=True,
-            ),
-            patch("app.fastapi_routes.im_routes.CursorSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
+    def test_invoke_admin(self, admin_employee_client: TestClient) -> None:
+        with patch("app.fastapi_routes.im_routes.CursorSuperEmployeeService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.invoke.return_value = {"ok": True}
             mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/cursor-super-employee/messages",
                 json={"message": "hi"},
             )
         assert resp.status_code == 200
+        _assert_admin_employee_call(mock_svc, "hi")
 
-    def test_invoke_value_error_400(self, client: TestClient) -> None:
+    def test_invoke_value_error_400(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_value_error_400_1(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.CursorSuperEmployeeService",
             "bad",
             "/api/admin/cursor-super-employee/messages",
         )
 
-    def test_invoke_recoverable_error_500(self, client: TestClient) -> None:
+    def test_invoke_recoverable_error_500(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_recoverable_error_500_0(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.CursorSuperEmployeeService",
             "/api/admin/cursor-super-employee/messages",
         )
@@ -1187,44 +1204,31 @@ class TestCursorSuperEmployeeRoutes:
 
 
 class TestCodexSuperEmployeeAdditional:
-    def test_invoke_with_body_field(self, client: TestClient) -> None:
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session",
-                return_value=True,
-            ),
-            patch("app.fastapi_routes.im_routes.CodexSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
+    def test_invoke_with_body_field(self, admin_employee_client: TestClient) -> None:
+        with patch("app.fastapi_routes.im_routes.CodexSuperEmployeeService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.invoke.return_value = {"ok": True}
             mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/codex-super-employee/messages",
                 json={"body": "via body"},
             )
         assert resp.status_code == 200
-        mock_svc.invoke.assert_called_once_with(
-            user_id=1,
-            message="via body",
-            context={},
-        )
+        _assert_admin_employee_call(mock_svc, "via body")
 
-    def test_invoke_value_error_400(self, client: TestClient) -> None:
+    def test_invoke_value_error_400(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_value_error_400_1(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.CodexSuperEmployeeService",
             "bad",
             "/api/admin/codex-super-employee/messages",
         )
 
-    def test_invoke_recoverable_error_500(self, client: TestClient) -> None:
+    def test_invoke_recoverable_error_500(self, admin_employee_client: TestClient) -> None:
         return _assert_shared_invoke_recoverable_error_500_0(
             self,
-            client,
+            admin_employee_client,
             "app.fastapi_routes.im_routes.CodexSuperEmployeeService",
             "/api/admin/codex-super-employee/messages",
         )
