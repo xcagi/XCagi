@@ -675,6 +675,7 @@ jobs:
           tests/test_routes/test_catalog_knowledge_route_owners.py
           tests/test_routes/test_knowledge_v1.py
           tests/test_routes/test_knowledge_persistence_processes.py
+          tests/test_routes/test_persy_memory_routes.py
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
           tests/test_application/test_xiaox_knowledge_authority.py
