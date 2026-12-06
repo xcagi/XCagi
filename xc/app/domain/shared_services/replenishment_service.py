@@ -13,6 +13,7 @@ W1-06 改造：
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from decimal import Decimal
 from typing import Any
 
@@ -41,7 +42,8 @@ def suggest_replenishment(
     threshold: float | Decimal | None = None,
     per_page: int = 50,
     *,
-    source_event_log_id: int | None = None,
+    product_id: int | None = None,
+    session=None,
 ) -> dict[str, Any]:
     """返回需要补货的产品与建议采购量。
 
@@ -52,7 +54,7 @@ def suggest_replenishment(
     """
     threshold_dec: Decimal | None = _dec(threshold) if threshold is not None else None
 
-    with get_db() as db:
+    with nullcontext(session) if session is not None else get_db() as db:
         # 同一查询读取启用状态、阈值与跨仓可用量，避免并发启用的产品被误判为零库存。
         products = (
             db.query(Product, func.coalesce(func.sum(InventoryLedger.available_quantity), 0))
@@ -61,15 +63,8 @@ def suggest_replenishment(
             .group_by(Product.id)
             .order_by(Product.name.asc())
         )
-        source_ref = None
-        if source_event_log_id is not None:
-            from app.infrastructure.enterprise_cognition_events import verified_inventory_source
-
-            movement = verified_inventory_source(db, source_event_log_id)
-            if movement is None:
-                return {"success": False, "error_code": "inventory_source_unavailable"}
-            products = products.filter(Product.id == movement["product_id"])
-            source_ref = {"event_log_id": source_event_log_id, "transaction_id": movement["id"]}
+        if product_id is not None:
+            products = products.filter(Product.id == product_id)
         products = products.all()
 
         suggestions = []
@@ -111,7 +106,6 @@ def suggest_replenishment(
 
         return {
             "success": True,
-            **({"source": source_ref} if source_ref is not None else {}),
             "data": suggestions,
             "count": len(suggestions),
             "summary": {
