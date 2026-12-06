@@ -540,6 +540,8 @@ jobs:
           tests/neuro/test_intent_conscious_processor_path.py
           tests/test_neuro_plan.py
           tests/test_services/test_unified_intent_recognizer.py
+      - name: Verify durable customer pipeline reads and concurrent publication
+        run: uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_pipeline.py
       - name: Run business scenarios and verify receipts
         run: |
           uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"
