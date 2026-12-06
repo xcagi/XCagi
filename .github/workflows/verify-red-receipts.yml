@@ -1,0 +1,72 @@
+name: Reconcile fixed-source original failures
+on:
+  push:
+    branches: [verification/backend-red-receipts-16d9369c]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify original ZIP digests and distinct JUnit identities
+        env:
+          READ_ACTIONS_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import collections, hashlib, io, json, os, urllib.request, zipfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          out=Path(os.environ["RUNNER_TEMP"])/"receipt"
+          out.mkdir()
+          base="https://api.github.com/repos/xcagi/XCagi/"
+          def download(path):
+              req=urllib.request.Request(base+path)
+              req.add_unredirected_header("Authorization","Bearer "+os.environ["READ_ACTIONS_TOKEN"])
+              return urllib.request.urlopen(req,timeout=80).read()
+          def key(node):
+              base,sep,params=node.partition("[")
+              bits=base.split("::")
+              bits[0]=bits[0].removesuffix(".py").replace("/",".")
+              return ".".join(bits[:-1]),bits[-1]+sep+params
+          expected=collections.Counter()
+          observed=collections.Counter()
+          outcomes={}
+          missing=[]
+          for a in json.loads(download("actions/runs/47584527425/artifacts"))["artifacts"]:
+              image=download("actions/artifacts/"+str(a["id"])+"/zip")
+              assert "sha256:"+hashlib.sha256(image).hexdigest()==a["digest"]
+              (out/(str(a["id"])+".zip")).write_bytes(image)
+              with zipfile.ZipFile(io.BytesIO(image)) as z:
+                  assert not z.testzip() and z.read("tested-commit.txt").decode().strip()=="16d9369c1b829cf030747712590a2000377355a8"
+                  original=json.loads(z.read("original-red.json"))
+                  expected.update(original)
+                  chosen=json.loads(z.read("current-selected.json"))
+                  absent=json.loads(z.read("missing-originals.json"))
+                  assert set(chosen).isdisjoint(absent) and set(chosen)|set(absent)==set(original)
+                  missing+=absent
+                  mapping={key(x):x for x in chosen}
+                  for x in ET.fromstring(z.read("rechecked.xml")).iter("testcase"):
+                      raw_key=(x.get("classname",""),x.get("name",""))
+                      if raw_key not in mapping:
+                          assert x.find("skipped") is not None and x.find("skipped").get("message")=="collection skipped"
+                          continue
+                      node=mapping[raw_key]
+                      state=next((s for s in ["error","failure","skipped"] if x.find(s) is not None),"passed")
+                      observed[node]+=1
+                      outcomes[node]={"state":state,"artifact":a["id"],"diagnostic":x.find(state).get("message","")[:200] if state!="passed" else ""}
+          assert len(expected)==479 and max(expected.values())==1 and max(observed.values())==1
+          assert set(expected)==set(observed)|set(missing) and not(set(observed)&set(missing))
+          summary={"source":"16d9369c1b829cf030747712590a2000377355a8","original_failures":len(expected),"executed":len(observed),"outcomes":dict(collections.Counter(x["state"] for x in outcomes.values())),"missing_original_ids":missing}
+          (out/"summary.json").write_text(json.dumps(summary,indent=2))
+          (out/"per-node.json").write_text(json.dumps(outcomes,indent=2))
+          print("RED_RECHECK",json.dumps(summary))
+          
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: checked-original-reds-16d9369c
+          path: ${{ runner.temp }}/receipt
+          retention-days: 14
