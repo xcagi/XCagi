@@ -182,6 +182,16 @@ class ProactiveService:
                             json.dumps(event.as_dict(), ensure_ascii=False),
                         ),
                     )
+                    # Record the intended recipients before any channel can run.
+                    # The socket host can then resume even if this producer exits.
+                    if in_app_sender in self._senders:
+                        db.executemany(
+                            "INSERT INTO deliveries (event_id, channel, status) VALUES (?, ?, 'pending')",
+                            (
+                                (event.event_id, f"v2:in_app_sender:{user_id}")
+                                for user_id in dict.fromkeys(event.user_ids)
+                            ),
+                        )
                     db.commit()
                 delivered: list[str] = []
                 skipped: list[str] = []
@@ -316,7 +326,7 @@ class ProactiveService:
         """Claim one previously queued notification in the authenticated WS host.
 
         Producer processes use the same outbox and lock. Only recipient-specific
-        skipped/failed receipts are eligible; old aggregate/unknown receipts
+        pending/skipped/failed receipts are eligible; old ambiguous receipts
         remain fenced. A crashed claimant leaves an inflight receipt.
         """
         if type(user_id) is not int or user_id <= 0:
@@ -335,7 +345,7 @@ class ProactiveService:
                     "(SELECT 1 FROM json_each(events.payload, '$.user_ids') WHERE value=?) "
                     "AND EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id=events.id "
                     "AND (d.channel IN (?, ?, ?) OR d.channel LIKE ? OR d.channel LIKE ?) "
-                    "AND d.status IN ('skipped','failed')) ORDER BY at, rowid",
+                    "AND d.status IN ('pending','skipped','failed')) ORDER BY at, rowid",
                     (user_id, channel, hashed, f"{hashed}:{user_id}", f"%:in_app_sender:{user_id}", "%:in_app_sender"),
                 )
                 for event_id, raw in rows:
@@ -343,7 +353,7 @@ class ProactiveService:
                     state = self._delivery_status(db, event_id, channel)
                     if aggregate not in {None, "skipped"}:
                         continue
-                    if state not in {"skipped", "failed"} and not (
+                    if state not in {"pending", "skipped", "failed"} and not (
                         aggregate == "skipped" and state is None
                     ):
                         continue
