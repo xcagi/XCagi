@@ -675,6 +675,7 @@ RUNTIME_PRIVATE_KEYS = frozenset(
     {
         "runtime_context",
         "runtime_current_request_key",
+        "draft_publication",
         "goal_response",
         "verification_feedback",
         "runtime_goal_verification",

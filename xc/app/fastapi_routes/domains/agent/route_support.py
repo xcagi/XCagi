@@ -245,11 +245,12 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
         or (metadata.get("runtime_context") or {}).get("source") == "xiaox_runtime"
     )
     if native_runtime:
-        from app.infrastructure.xiaox.receipts import intermediate_artifacts
+        from app.infrastructure.xiaox.receipts import intermediate_artifacts, published_drafts
         # The original download endpoint rechecks authorization and file bytes.
         data["intermediate_artifacts"] = intermediate_artifacts(
             run, read_run or get_agent_run_repository().get
         )
+        data["draft_artifacts"] = published_drafts(run, read_run or get_agent_run_repository().get)
     if isinstance(data.get("metadata"), dict):
         data["metadata"].pop("_tool_approval_grants", None)
         context = data["metadata"].get("runtime_context")
