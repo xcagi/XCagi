@@ -54,10 +54,6 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _safe_json_line(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-
-
 async def _default_completion(
     messages: list[dict[str, str]], *, runtime_context: dict[str, Any] | None = None
 ) -> dict[str, Any]:
