@@ -7,10 +7,10 @@ import re
 from copy import deepcopy
 from typing import Any
 
-from app.application.agent_orchestrator.tool_schema_values import (
+from app.domain.task_lifecycle.tool_schema_values import (
     allows_empty_value,
 )
-from app.application.agent_orchestrator.tool_schema_values import (
+from app.domain.task_lifecycle.tool_schema_values import (
     type_matches as _type_matches,
 )
 
