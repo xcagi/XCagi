@@ -53,6 +53,56 @@ void main() {
     }}).needsApproval, isFalse);
   });
 
+  test('native task presentation preserves the four host phase facts', () {
+    for (final row in [
+      ('running', 'withheld', 'verifying'),
+      ('pending', 'withheld', 'waiting_verification'),
+      ('blocked', 'withheld', 'waiting_verification'),
+      ('inconclusive', 'withheld', 'waiting_verification'),
+      ('failed', 'withheld', 'verification_failed'),
+      ('passed', 'ready', 'waiting_delivery'),
+      ('passed', 'pending', 'waiting_delivery'),
+      ('passed', 'failed', 'delivery_failed'),
+      ('passed', 'delivered', 'completed'),
+    ]) {
+      final facts = <String, Object?>{
+        'execution_status': 'completed',
+        'approval_status': 'not_required',
+        'verification_status': row.$1,
+        'delivery_status': row.$2,
+      };
+      for (final payload in <Map<String, Object?>>[
+        facts,
+        {'metadata': {'state_dimensions': facts}},
+      ]) {
+        final task = MobileTaskSummary.fromJson({'status': 'completed', ...payload});
+        expect(task.status, 'completed');
+        expect(task.executionStatus, 'completed');
+        expect(task.approvalStatus, 'not_required');
+        expect(task.verificationStatus, row.$1);
+        expect(task.deliveryStatus, row.$2);
+        expect(task.presentationStatus, row.$3);
+        expect(task.needsApproval, isFalse);
+      }
+    }
+    final facts = {
+      'status': 'completed',
+      'execution_status': 'completed',
+      'verification_status': 'passed',
+      'delivery_status': 'ready',
+    };
+    expect(MobileTaskSummary.fromJson({...facts, 'outcome_uncertain': true}).presentationStatus, 'unknown');
+    expect(MobileTaskSummary.fromJson({...facts, 'status': 'cancelled'}).presentationStatus, 'cancelled');
+    expect(MobileTaskSummary.fromJson({...facts, 'status': 'paused'}).presentationStatus, 'paused');
+    expect(MobileTaskSummary.fromJson({...facts, 'metadata': {
+      'state_dimensions': {'verification_status': 'failed', 'delivery_status': 'delivered'},
+    }}).presentationStatus, 'waiting_delivery');
+    final legacy = MobileTaskSummary.fromJson({'status': 'completed'});
+    expect(legacy.executionStatus, 'unknown');
+    expect(legacy.verificationStatus, 'unknown');
+    expect(legacy.deliveryStatus, 'unknown');
+  });
+
   test('mobile task list tolerates missing fields', () {
     final data = MobileTaskListData.fromJson(const {
       'items': [
