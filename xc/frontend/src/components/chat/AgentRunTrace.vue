@@ -5,10 +5,10 @@
     data-testid="agent-run-trace"
   >
     <summary class="art-summary" @click.prevent="userOpen = !(userOpen ?? defaultOpen)">
-      <i class="fa fa-sitemap art-trace-icon" aria-hidden="true"></i>
+      <i class="fa art-trace-icon" :class="toolCount === 1 ? phaseIconClass(toolPhases[0]) : 'fa-sitemap'" aria-hidden="true"></i>
       <span class="art-task-title">{{ taskTitle }}</span>
       <span v-if="toolCount" class="art-tool-count">{{ toolCount }} 个工具</span>
-      <span :class="['art-status-pill', `is-${trace.status}`]">{{ statusLabel }}</span>
+      <span :class="['art-status-pill', `is-${trace.status}`]"><ToolStatusIcon :state="trace.status" />{{ statusLabel }}</span>
       <span v-if="durationLabel" class="art-duration">{{ durationLabel }}</span>
       <i class="fa fa-angle-down art-chevron" aria-hidden="true"></i>
     </summary>
@@ -40,7 +40,8 @@
             <span v-if="isTool(phase) && phase.retries > 0" class="art-step-badge is-retry">重试 {{ phase.retries }}</span>
             <span v-if="isTool(phase) && phase.waiting_approval" class="art-step-badge is-waiting">需确认</span>
             <span v-if="phase.duration_ms != null" class="art-step-duration">{{ formatDuration(phase.duration_ms) }}</span>
-            <i class="fa art-step-status" :class="statusIconClass(phase.status)" aria-hidden="true"></i>
+            <ToolStatusIcon class="art-step-status" :state="phase.status" />
+            <span class="sr-only">{{ stepStateLabel(phase.status) }}</span>
             <i v-if="hasPhaseDetails(phase)" class="fa fa-chevron-right art-step-chevron" aria-hidden="true"></i>
           </summary>
 
@@ -102,6 +103,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ToolStatusIcon from './ToolStatusIcon.vue'
+import { stepStateLabel } from '@/utils/agentStepChain'
 import type {
   AgentRunTraceData,
   TracePhase,
@@ -153,7 +156,9 @@ const taskTitle = computed(() => {
   if (INTENT_LABELS[intent]) return INTENT_LABELS[intent]
   const primary = toolPhases.value[0]
   if (primary && toolPhases.value.length === 1) {
-    return `${toolDisplayName(primary.tool_id)} · ${actionDisplayName(primary.action)}`
+    const tool = toolDisplayName(primary.tool_id)
+    const action = actionDisplayName(primary.action)
+    return tool === action || !primary.action ? tool : `${tool} · ${action}`
   }
   if (intent && /[\u3400-\u9fff]/.test(intent)) {
     const readable = executionProgressDisplayText(intent)
@@ -189,16 +194,6 @@ function phaseIconClass(phase: TracePhase): string {
   if (isTool(phase)) return toolIconClass(phase.tool_id, phase.action)
   if (isPlanner(phase)) return 'fa-list-ul'
   return 'fa-flag-checkered'
-}
-
-function statusIconClass(status: string): string {
-  if (status === 'success') return 'fa-check-circle'
-  if (status === 'failed') return 'fa-times-circle'
-  if (status === 'waiting') return 'fa-pause-circle'
-  if (status === 'paused') return 'fa-pause-circle'
-  if (status === 'cancelled') return 'fa-ban'
-  if (status === 'blocked') return 'fa-ban'
-  return 'fa-circle-o-notch fa-spin'
 }
 
 function phaseDisplayTitle(phase: TracePhase): string {

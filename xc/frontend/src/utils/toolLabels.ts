@@ -95,9 +95,18 @@ export function executionProgressDisplayText(raw: unknown, fallback = '执行记
   return HAS_CHINESE.test(text) ? text : fallback
 }
 
+function activityKey(raw: unknown): string {
+  return labelKey(String(raw ?? '').trim().replace(/[.…]+$/, ''))
+}
+
+export function isToolActivityLabel(raw: unknown): boolean {
+  const key = activityKey(raw)
+  return key === 'tool_call' || HOST_TOOL_LABELS.has(key)
+}
+
 export function executionActivityLabel(raw: unknown, fallback = '小C正在执行…'): string {
   const value = String(raw ?? '').trim()
-  const key = labelKey(value.replace(/[.…]+$/, ''))
+  const key = activityKey(value)
   const active = new Map<string, string>([
     ['execute_action', '小C正在执行…'],
     ['running', '小C正在执行…'],

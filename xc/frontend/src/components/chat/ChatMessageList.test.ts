@@ -148,6 +148,11 @@ describe('ChatMessageList', () => {
     expect(wrapper.findAll('[data-testid="chat-turn-pending"]')).toHaveLength(1)
     expect(wrapper.find('.chat-loading-row').exists()).toBe(false)
 
+    await wrapper.setProps({ loadingProgressText: 'execute_action' })
+    const pending = wrapper.get('[data-testid="chat-turn-pending"]')
+    expect(pending.text()).toContain('小C正在执行…')
+    expect(pending.find('.tool-status-icon.fa-spin').exists()).toBe(true)
+
     await wrapper.setProps({ messages: [...messages, {
       role: 'ai', content: '', time: '12:01', turnId: 'current', streamingShell: true, streamStatus: 'submitted',
     }], isStreamingReply: true })
@@ -827,13 +832,42 @@ it('retries only the exact user turn and does not substitute a later unbound mes
   expect(wrapper.find('[data-testid="chat-retry-model"]').exists()).toBe(false)
 })
 
-it('localizes execute action in the live conversation without changing the backend status', () => {
+it('animates a bare tool progress label and removes the activity when the turn settles', async () => {
   const message: ChatMessage = {
     role: 'ai', content: '', time: '12:00', streamStatus: 'streaming',
     workflowAction: 'running', toolProgressLabel: 'execute action',
   }
   const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [message], isLoading: true, isStreamingReply: true } })
-  expect(wrapper.get('.chat-typing-indicator').text()).toContain('小C正在执行…')
-  expect(wrapper.get('.chat-typing-indicator').text()).not.toContain('execute action')
+  const activity = wrapper.get('.chat-typing-indicator')
+  expect(activity.text()).toContain('小C正在执行…')
+  expect(activity.text()).not.toContain('execute action')
+  expect(activity.find('.tool-status-icon.is-running').exists()).toBe(true)
+  expect(activity.find('.chat-typing-indicator__dot').exists()).toBe(false)
   expect(message.workflowAction).toBe('running')
+  await wrapper.setProps({ messages: [{ ...message, streamStatus: 'ready', workflowAction: 'completed' }] })
+  expect(wrapper.find('.tool-status-icon.is-running').exists()).toBe(false)
+})
+
+it.each([
+  { workflowAction: 'queued' },
+  { workflowAction: 'waiting_approval' },
+  { waitingHint: '模型正在分析任务…' },
+  { toolProgressLabel: 'thinking' },
+  { toolProgressLabel: '' },
+  { liveSteps: [runningStep()] },
+])('keeps ordinary activity dots when the hint is stale, generic or represented by a tool row (%o)', override => {
+  const message: ChatMessage = { role: 'ai', content: '', time: '12:00', streamStatus: 'streaming',
+    toolProgressLabel: 'execute_action', ...override }
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [message] } })
+  const activity = wrapper.get('.chat-typing-indicator')
+  expect(activity.findAll('.chat-typing-indicator__dot')).toHaveLength(3)
+  expect(activity.find('.tool-status-icon.is-running').exists()).toBe(false)
+})
+
+it('uses the same tool indicator for a qualified loading label before the chat shell appears', async () => {
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [], isLoading: true,
+    loadingProgressText: 'mcp__host__execute_action…' } })
+  expect(wrapper.get('.chat-loading-row').find('.tool-status-icon.is-running').exists()).toBe(true)
+  await wrapper.setProps({ loadingProgressText: 'thinking' })
+  expect(wrapper.get('.chat-loading-row').find('.tool-status-icon').exists()).toBe(false)
 })

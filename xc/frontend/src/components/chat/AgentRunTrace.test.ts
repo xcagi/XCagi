@@ -93,6 +93,21 @@ describe('AgentRunTrace', () => {
     expect(card.get('.art-duration').text()).toBe('1.3s')
   })
 
+  it('shows a running icon in the closed summary and switches it with the run status', async () => {
+    const wrapper = mount(AgentRunTrace, { props: { trace: makeTrace('running') } })
+    const summary = wrapper.get('.art-summary')
+    expect((wrapper.element as HTMLDetailsElement).open).toBe(false)
+    expect(summary.get('.art-status-pill .tool-status-icon').classes()).toContain('fa-spin')
+    for (const [state, icon] of [
+      ['waiting', 'fa-pause-circle'], ['paused', 'fa-pause-circle'], ['blocked', 'fa-ban'],
+      ['cancelled', 'fa-ban'], ['failed', 'fa-times-circle'], ['success', 'fa-check-circle'],
+    ] as const) {
+      await wrapper.setProps({ trace: makeTrace(state) })
+      expect(summary.get('.art-status-pill .tool-status-icon').classes()).toContain(icon)
+      expect(wrapper.find('.fa-spin').exists()).toBe(false)
+    }
+  })
+
   it('exposes nested tool input and output through a details row', () => {
     const wrapper = mount(AgentRunTrace, { props: { trace: makeTrace('success') } })
     const toolStep = wrapper.findAll('.art-step').find((node) => node.classes().includes('is-tool'))
@@ -230,5 +245,5 @@ it.each([
   Object.assign(trace.phases[1], { tool_id: 'execute_action', action: 'execute action', status: 'running' })
   const wrapper = mount(AgentRunTrace, { props: { trace } })
   expect(wrapper.get('.is-tool .art-step-title').text()).toBe('小C正在执行…')
-  expect(wrapper.get('.art-task-title').text()).not.toContain('execute')
+  expect(wrapper.get('.art-task-title').text()).toBe('执行任务')
 })

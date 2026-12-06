@@ -194,8 +194,11 @@
       </div>
 
       <div v-else ref="messageListRef" class="floating-chat-messages" @scroll.passive="onMessageScroll">
-        <div v-for="(msg, idx) in visibleMessages" :key="`${idx}-${msg.time}`" class="floating-chat-message" :class="msg.role">
+        <div v-for="({ msg, tool }, idx) in visibleMessages" :key="`${idx}-${msg.time}`" class="floating-chat-message" :class="msg.role">
           <div class="floating-chat-bubble">
+            <span v-if="tool" class="floating-chat-tool" :role="tool.state === 'running' ? 'status' : undefined">
+              <ToolStatusIcon :state="tool.state" />{{ tool.label }}
+            </span>
             <MessageBody
               v-if="msg.role === 'ai'"
               :content="aiMarkdownSourceFromContent(msg.content)"
@@ -205,8 +208,13 @@
           </div>
           <div class="floating-chat-time">{{ msg.time }}</div>
         </div>
-        <div v-if="activeIsLoading && !isStreamingReply" class="floating-chat-message ai" role="status" aria-live="polite">
-          <div class="floating-chat-bubble">{{ loadingProgressText }}</div>
+        <div v-if="activeIsLoading && !isStreamingReply && !currentTool" class="floating-chat-message ai" role="status" aria-live="polite">
+          <div class="floating-chat-bubble">
+            <span v-if="showLoadingTool" class="floating-chat-tool">
+              <ToolStatusIcon state="running" />{{ executionActivityLabel(loadingProgressText) }}
+            </span>
+            <template v-else>{{ isToolActivityLabel(loadingProgressText) ? executionProgressDisplayText(loadingProgressText) : loadingProgressText }}</template>
+          </div>
         </div>
       </div>
 
@@ -240,6 +248,9 @@ import { publicAssetUrl } from '@/utils/publicAssetUrl'
 import { sanitizeChatBubbleHtml } from '@/utils/sanitizeHtml'
 import { aiMarkdownSourceFromContent } from '@/utils/chatBubbleDisplay'
 import { createChatComposerImeGuard } from '@/utils/chatComposerIme'
+import { messageToolSteps, stepStateLabel, type ToolStatus } from '@/utils/agentStepChain'
+import { executionActivityLabel, executionProgressDisplayText, isToolActivityLabel, toolDisplayName } from '@/utils/toolLabels'
+import ToolStatusIcon from '@/components/chat/ToolStatusIcon.vue'
 import MessageBody from '@/components/chat/MessageBody.vue'
 import { readAiSessionIdFromStorage, writeAiSessionIdToStorage } from '@/utils/chatStorageKeys'
 
@@ -355,7 +366,67 @@ const {
   refreshMessages: async () => { await syncSessionMessages() },
 })
 
-const visibleMessages = computed(() => activeMessages.value.slice(-20))
+function toolBadge(state: ToolStatus, toolId: string, action: string, title: string) {
+  const tool = [toolId, action].find(isToolActivityLabel)
+  if (state === 'running' && tool) return { state, label: executionActivityLabel(tool) }
+  return { state, label: `${tool ? executionProgressDisplayText(tool, title) : title} · ${stepStateLabel(state)}` }
+}
+
+function compactToolStatus(message: ChatMessage, current: boolean) {
+  if (message.role !== 'ai') return
+  const trace = message.agentRunTrace
+  const action = message.workflowAction
+  const waiting = action === 'waiting_approval' || action === 'waiting_auth'
+    || message.approvalCard?.status === 'pending' || trace?.status === 'waiting'
+  const canRun = current && (!action || action === 'running') && !waiting
+    && (!trace || (!trace.terminal && trace.status === 'running'))
+  const activeState = canRun ? 'running' : waiting ? 'waiting' : action === 'queued' ? 'pending' : 'unknown'
+  const badges = new Map<string, ReturnType<typeof toolBadge>>()
+  for (const phase of trace?.phases || []) {
+    if (phase.kind !== 'tool') continue
+    const state = phase.status === 'running' ? activeState : phase.status
+    badges.set(phase.node_id, toolBadge(state, phase.tool_id, phase.action, toolDisplayName(phase.tool_id || phase.action || phase.title)))
+  }
+  for (const step of messageToolSteps(message, canRun)) {
+    const unfinished = step.state === 'running' || (step.state === 'unknown'
+      && message.liveSteps?.some(item => item.id === step.id && item.state === 'running'))
+    // A matching trace phase supplies its own receipt. Preserve explicit SDK
+    // partial / unreconciled outcomes even if a generic success also arrived.
+    const phase = badges.get(step.id)
+    if (phase && (unfinished || (step.state === 'success' && ['failed', 'blocked', 'cancelled'].includes(phase.state)))) continue
+    badges.set(step.id, toolBadge(unfinished ? activeState : step.state, step.toolId, step.action, step.title))
+  }
+  const latest = [...badges.values()].reverse()
+  if (latest.length) return latest.find(badge => badge.state === 'running')
+    || latest.find(badge => badge.state !== 'success') || latest[0]
+
+  const progress = message.executionProgress?.at(-1)
+  const raw = message.waitingHint || message.toolProgressLabel || progress?.label || ''
+  if (!current || !isToolActivityLabel(raw)) return
+  if (waiting || action === 'queued') {
+    return toolBadge(waiting ? 'waiting' : 'pending', raw, '', '工具')
+  }
+  if (canRun && !trace && (!progress || ['running', 'retrying'].includes(progress.status))) {
+    return { state: 'running' as const, label: executionActivityLabel(raw) }
+  }
+}
+
+const visibleMessages = computed(() => {
+  const messages = activeMessages.value.slice(-20)
+  return messages.map((msg, index) => {
+    const streaming = msg.streamStatus ? ['streaming', 'submitted'].includes(msg.streamStatus) : msg.streamingShell
+    const current = index === messages.length - 1
+      && (msg.workflowAction === 'running' || (activeIsLoading.value && Boolean(streaming)))
+    return { msg, current, tool: compactToolStatus(msg, current) }
+  })
+})
+const currentTool = computed(() => {
+  const row = visibleMessages.value.at(-1)
+  return row?.current && row.tool
+})
+// Before the new assistant shell arrives, only the loading row can own a tool event.
+const showLoadingTool = computed(() => activeMessages.value.at(-1)?.role !== 'ai'
+  && isToolActivityLabel(loadingProgressText.value))
 const rootStyle = computed(() => ({
   left: `${rootLeft.value}px`,
   top: `${rootTop.value}px`,
