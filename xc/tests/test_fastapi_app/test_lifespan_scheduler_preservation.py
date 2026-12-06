@@ -66,7 +66,7 @@ def runtime(monkeypatch):
         ["start_process_memory_guard", "stop_process_memory_guard"],
     )
     isolate("app.fastapi_app.mod_startup", ["wait_for_background_mod_load"])
-    isolate("app.fastapi_app.resource_cleanup", asynchronous=["close_llm_http_clients"])
+    isolate("app.fastapi_app.resource_cleanup", asynchronous=["close_execution_resources"])
     isolate("app.infrastructure.llm.trace_store", ["get_trace_store", "reset_trace_store"])
     isolate("app.fastapi_app.enterprise_cs_scheduler", ["start_enterprise_cs_scheduler"])
     isolate("app.application.employee_runtime.scheduler", ["stop_employee_scheduler"])
@@ -150,7 +150,7 @@ def test_scheduler_and_elt_survive_lifespan(runtime, monkeypatch, passive, fast_
         calls["stop_stale_watchdog"].assert_called_once_with()
     calls["start_paid_asset_installs"].assert_called_once_with()
     calls["stop_paid_asset_installs"].assert_awaited_once_with()
-    calls["close_llm_http_clients"].assert_awaited_once_with()
+    calls["close_execution_resources"].assert_awaited_once_with()
     calls["teardown_neuro_bus"].assert_awaited_once_with()
     calls["reset_trace_store"].assert_called_once_with()
     assert calls["schedule_deferred_heavy_startup"].await_count == int(fast_start)
