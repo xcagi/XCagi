@@ -87,6 +87,41 @@ def post_and_read(engine, rows, replace=True):
     return response.status_code, body, names, receipt.status
 
 
+def test_import_hook_observes_committed_rows_and_skips_failed_replacement(catalog, monkeypatch):
+    from app.di.registry import ServiceContainer
+    from app.infrastructure.mods import hooks
+
+    calls = []
+
+    def record(event_name, **payload):
+        with catalog.connect() as db:
+            names = db.execute(text("SELECT name FROM products ORDER BY name")).scalars().all()
+        calls.append((event_name, payload, names))
+
+    monkeypatch.setattr(hooks, "trigger", record)
+    service = ServiceContainer().product_import_service
+    rows = [{"product_name": "New", "remark": TAG}]
+    result = service.import_data(rows, replace_attendance_detail_tagged=True)
+    assert result["imported"] == 1
+    assert calls == [
+        ("product.imported", {"count": 1, "products": rows}, ["Catalog", "New", "Other"])
+    ]
+    duplicate_rows = [
+        {"product_name": name, "product_code": "SAME-SKU", "remark": TAG}
+        for name in ("One", "Two")
+    ]
+    failed = service.import_data(duplicate_rows, replace_attendance_detail_tagged=True)
+    assert failed["error"] == "product_import_failed"
+    assert failed["imported"] == 0
+    assert len(calls) == 1
+    with catalog.connect() as db:
+        assert db.execute(text("SELECT name FROM products ORDER BY name")).scalars().all() == [
+            "Catalog",
+            "New",
+            "Other",
+        ]
+
+
 def test_replacement_commits_once_and_can_be_repeated(catalog):
     for _ in range(2):
         status, body, names, log = post_and_read(catalog, [{"product_name": "New", "remark": TAG}])

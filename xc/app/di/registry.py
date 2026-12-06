@@ -228,10 +228,13 @@ class ServiceContainer:
     @property
     def product_import_service(self) -> ProductImportService:
         from app.domain.shared_services.product_import_service import ProductImportService
+        from app.infrastructure.mods.hooks import trigger
 
         return cast(
             "ProductImportService",
-            self._lazy("_product_import_service", ProductImportService),
+            self._lazy(
+                "_product_import_service", lambda: ProductImportService(hook_trigger=trigger)
+            ),
         )
 
     @property

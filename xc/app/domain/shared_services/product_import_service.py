@@ -5,6 +5,7 @@
 """
 
 import logging
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
@@ -27,9 +28,9 @@ _IMPORT_ERRORS = (*RECOVERABLE_ERRORS, IntegrityError, DataError)
 class ProductImportService(NeuroEventPublisherMixin):
     """产品数据导入服务类"""
 
-    def __init__(self):
-        """初始化产品导入服务"""
-        pass
+    def __init__(self, *, hook_trigger: Callable[..., Any] | None = None):
+        """初始化产品导入服务，通知由宿主组合根提供。"""
+        self._hook_trigger = hook_trigger
 
     def clean_data(self, data: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
@@ -249,12 +250,11 @@ class ProductImportService(NeuroEventPublisherMixin):
                         )
 
             result["imported"] = len(inserted)
-            try:
-                from app.infrastructure.mods.hooks import trigger
-
-                trigger("product.imported", count=result["imported"], products=inserted)
-            except RECOVERABLE_ERRORS as hook_err:
-                logger.warning("Hook trigger failed: %s", hook_err)
+            if self._hook_trigger is not None:
+                try:
+                    self._hook_trigger("product.imported", count=result["imported"], products=inserted)
+                except RECOVERABLE_ERRORS as hook_err:
+                    logger.warning("Hook trigger failed: %s", hook_err)
 
             logger.info(
                 "产品导入完成：成功%s, 跳过%s, 失败%s",
