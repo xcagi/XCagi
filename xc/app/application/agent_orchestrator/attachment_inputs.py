@@ -38,14 +38,18 @@ class _InlineReadBudget:
     text_bytes: int = _CONTEXT_TEXT_BYTES
 
 
-def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBudget | None) -> str:
+def _docx_preview(
+    raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBudget | None, paged: bool = False
+) -> str:
     from docx import Document
     from docx.opc.constants import RELATIONSHIP_TYPE
     from docx.oxml.exceptions import InvalidXmlError
     from docx.oxml.ns import qn
     from docx.text.paragraph import Paragraph
 
-    max_tables, max_rows, max_columns, max_cell_chars = 20, 200, 40, 500
+    max_tables, max_rows, max_columns, max_cell_chars = (
+        (200_000, 200_000, 16_384, MAX_PAGED_TEXT) if paged else (20, 200, 40, 500)
+    )
     coverage.update(
         scope="paragraphs_and_tables",
         max_tables=max_tables,
@@ -55,7 +59,7 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
     )
     paragraph_tag, table_tag, row_tag, cell_tag = map(qn, ("w:p", "w:tbl", "w:tr", "w:tc"))
     lines: list[str] = []
-    remaining = MAX_TEXT
+    remaining = MAX_PAGED_TEXT if paged else MAX_TEXT
 
     def append(text: str, *, cell: bool = False) -> bool:
         nonlocal remaining
@@ -94,6 +98,7 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
         ):
             coverage["truncated"] = True
         table_index = 0
+        cell_count = 0
         for block in document.element.body:
             if block.tag == paragraph_tag:
                 if not append(Paragraph(block, document).text):
@@ -111,6 +116,9 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
                     if column < 1 or row.grid_after < 0:
                         raise ValueError("Invalid DOCX grid offset")
                     for cell in row.iterchildren(cell_tag):
+                        cell_count += 1
+                        if paged and cell_count > 200_000:
+                            raise AttachmentInputError("Word 表格超过安全读取预算")
                         if column > max_columns:
                             coverage["truncated"] = True
                             break
@@ -125,7 +133,8 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
                                 Paragraph(p, document).text
                                 for p in cell.iterchildren(paragraph_tag)
                             )
-                            text = " ".join(text.split())
+                            if not paged:
+                                text = " ".join(text.split())
                             if len(text) > max_cell_chars:
                                 coverage["truncated"] = True
                             if text and not append(
@@ -139,6 +148,42 @@ def _docx_preview(raw: bytes, coverage: dict[str, Any], *, budget: _InlineReadBu
                 coverage["truncated"] = True
     except (BadZipFile, InvalidXmlError, KeyError, SyntaxError, ZlibError) as exc:
         raise AttachmentInputError("附件解析失败，请重新上传可读取的文件") from exc
+    return "\n".join(lines)
+
+
+def _paged_workbook_text(raw: bytes, coverage: dict[str, Any]) -> str:
+    """Project the existing native workbook facts, without preview-only limits."""
+    from app.application.tabular_workbook import read_workbook_facts
+
+    document = read_workbook_facts(raw)
+    status = document.get("status")
+    coverage.update(
+        method="native_workbook",
+        parser_status=status if status in {"complete", "partial"} else "unknown",
+        truncated=status != "complete",
+        sheet_count=len(document["sheets"]),
+    )
+    lines: list[str] = []
+    size = 0
+
+    def append(line: str) -> None:
+        nonlocal size
+        size += len(line) + bool(lines)
+        if size > MAX_PAGED_TEXT:
+            raise AttachmentInputError("附件解析文本超过安全读取预算")
+        lines.append(line)
+
+    for sheet in document["sheets"]:
+        append("[工作表] " + json.dumps(sheet["sheet"], ensure_ascii=False))
+        for cell in sheet["cells"]:
+            fact = {
+                key: cell[key]
+                for key in ("value", "value_state", "formula", "cached_value", "cache_state")
+            }
+            append(
+                f"[{cell['address']}] "
+                + json.dumps(fact, ensure_ascii=False, default=str, allow_nan=False)
+            )
     return "\n".join(lines)
 
 
@@ -156,6 +201,15 @@ def _decode(
         raise AttachmentInputError("附件续读位置无效")
 
     def finish(text: str) -> tuple[str, dict[str, Any]]:
+        coverage.setdefault("parser_status", "partial" if coverage["truncated"] else "complete")
+
+        def mark_status() -> None:
+            coverage["status"] = (
+                "unknown" if coverage["parser_status"] == "unknown"
+                else "partial" if coverage["truncated"]
+                else "complete"
+            )
+
         if offset is not None:
             if len(text) > MAX_PAGED_TEXT:
                 raise AttachmentInputError("附件解析文本超过安全读取预算")
@@ -177,6 +231,7 @@ def _decode(
                 if coverage["truncated"]
                 else "已读取此格式支持的文字内容。"
             )
+            mark_status()
             return text[offset:end], coverage
         coverage["truncated"] = coverage["truncated"] or len(text) > MAX_TEXT
         coverage["notice"] = (
@@ -184,13 +239,21 @@ def _decode(
             if coverage["truncated"]
             else "已读取此格式支持的文字内容。"
         )
+        mark_status()
         return text[:MAX_TEXT], coverage
 
     if suffix in {".xlsx", ".xlsm"}:
+        if offset is not None:
+            return finish(_paged_workbook_text(raw, coverage))
         from openpyxl import load_workbook
         from openpyxl.utils.cell import get_column_letter
 
-        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+        from app.infrastructure.document_parsing.archive_safety import inspect_office_archive
+
+        inspect_office_archive(raw)
+        # The bounded preview may show formula source, not a recalculated value.
+        # A formula-bearing workbook requires the native paged facts for coverage.
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
         coverage.update(max_sheets=20, max_rows_per_sheet=200, max_columns=40, max_cell_chars=500)
         try:
             lines: list[str] = []
@@ -217,11 +280,19 @@ def _decode(
                     min_col=1,
                     max_row=min(sheet.max_row or 200, 200),
                     max_col=column_count,
-                    values_only=True,
+                    values_only=False,
                 )
                 # Read-only openpyxl yields missing rows and cells at their original positions.
                 for number, row in enumerate(rows, start=1):
-                    cells = ["" if value is None else str(value) for value in row]
+                    cells = []
+                    for cell in row:
+                        value = cell.value
+                        if cell.data_type == "f":
+                            coverage["truncated"] = True
+                            coverage["formula_preview_only"] = True
+                            if not isinstance(value, str):
+                                value = getattr(value, "text", None)
+                        cells.append("" if value is None else str(value))
                     coverage["truncated"] |= any(len(cell) > 500 for cell in cells)
                     ref = f"A{number}:{last_column}{number}"
                     values = json.dumps([cell[:500] for cell in cells], ensure_ascii=False)
@@ -236,7 +307,12 @@ def _decode(
         parsed = parse_document_bytes_with_docling(raw, suffix)
         if parsed is not None and parsed.text.strip():
             facts = parsed.metadata.get("document_facts") or {}
-            coverage.update(method=parsed.parser, truncated=facts.get("status") != "complete")
+            status = facts.get("status")
+            coverage.update(
+                method=parsed.parser,
+                parser_status=status if status in {"complete", "partial"} else "unknown",
+                truncated=status != "complete",
+            )
             return finish(parsed.text)
         if suffix == ".pdf":
             import pdfplumber
@@ -268,7 +344,9 @@ def _decode(
 
         with Image.open(io.BytesIO(raw)) as image:
             blocks = get_ocr_service().recognize_text_blocks(image) or []
-        coverage["method"] = "ocr_unverified"
+        coverage.update(
+            method="ocr_unverified", parser_status="unknown", truncated=True, page_count=1
+        )
         return finish(
             "\n".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict))
         )
@@ -280,6 +358,7 @@ def _decode(
                 raw,
                 coverage,
                 budget=budget or (_InlineReadBudget() if inline_context else None),
+                paged=offset is not None,
             )
         )
     raise AttachmentInputError("附件格式暂不支持，请重新上传 PDF、图片、CSV 或 XLSX")
@@ -363,6 +442,7 @@ def resolve_attachment_inputs(
                     **coverage,
                     "truncated": True,
                     "max_text_chars": 2000,
+                    "status": "unknown" if coverage.get("parser_status") == "unknown" else "partial",
                     "notice": "仅提取了部分附件内容，不得据此声称已读完整文件或作全量统计。",
                 }
             if budget is not None:
