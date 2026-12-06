@@ -200,10 +200,12 @@ def test_reverify_original_child_releases_scoped_file_without_dispatch(
 def test_interrupted_original_turn_shows_verified_file_without_replaying(
     workbook_runtime, monkeypatch
 ):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_runtime.chat import runtime_chat_payload
     from app.application.ai_chat.conversation_history import persist_chat_turn
     from app.application.task_conversation_store import TaskConversationStore
     from app.db.models.agent import AgentRunRecord
+    from app.db.models.user import Session
     from app.domain.shared_services.conversation_service import ConversationService
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.fastapi_routes.domains.agent.artifact_routes import router as artifacts
@@ -226,6 +228,20 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
     [artifact] = receipt["artifacts"]
     child = state.repository.get(receipt["run_id"])
     original = read_verified_run_file(child.run_id, artifact)
+
+    second_params = copy.deepcopy(params)
+    second_params["input"]["plan"]["phases"][0]["width"] = 28
+    second = state.invoke("write-second", second_params)
+    if second.get("pending_approval"):
+        second_child = state.approve(second)
+        second = next(
+            row["receipt"] for row in state.store.receipt_snapshot(state.parent.run_id)
+            if row["child_run_id"] == second_child.run_id
+        )
+    assert second.get("verified") is True, second
+    [second_artifact] = second["artifacts"]
+    second_content = read_verified_run_file(second["run_id"], second_artifact)
+    assert artifact["uri"] != second_artifact["uri"]
 
     session, turn = context["session_id"], context["turn_id"]
     request_key = canonical_digest({"turn_id": turn, "owner": parent.user_id})
@@ -273,10 +289,15 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
             history = conversations.get_history(
                 session_id=session_id, user_id=user_id, turn_id=turn
             )
-        return next((row for row in history["messages"] if row["role"] == "assistant"), None)
+        return next(
+            (row for row in history["messages"] if row["id"] == ack["message_ids"][-1]), None
+        )
 
     stale = assistant()
-    assert json.loads(stale["metadata"])["summary"]["status"] == "queued"
+    assert (json.loads(stale["metadata"]).get("summary") or {}).get("status") == "queued", stale
+    with tenant_scope(state.actor.tenant_id):
+        persisted = conversations.get_conversation(session_id=session, user_id=state.actor.user_id)
+    original_message = next(row for row in persisted["messages"] if row["id"] == stale["id"])
     stopped = state.queue.finish(
         parent.run_id,
         "stopped-worker",
@@ -285,6 +306,11 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
         execution_count=claim.execution_count,
     )
     assert stopped.state == "unknown" and not stopped.lease_owner
+    state.actor.factory.kw["bind"].dispose()
+    reopened = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory, auto_create=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository", lambda: reopened
+    )
     parent_before, child_before = (
         state.repository.get(parent.run_id),
         state.repository.get(child.run_id),
@@ -296,7 +322,10 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
     assert meta["summary"]["status"] == "unknown" and meta["summary"]["success"] is False
     assert meta["ui"]["runtimeContinuation"]["runId"] is None
     assert meta["ui"]["execution"] == {"effect": "unknown", "outcome": "unknown"}
-    [file] = meta["ui"]["outputArtifacts"]
+    assert "outputArtifacts" not in meta["ui"]
+    files = {item["uri"]: item for item in meta["ui"]["intermediateArtifacts"]}
+    assert set(files) == {artifact["uri"], second_artifact["uri"]}
+    file = files[artifact["uri"]]
     assert (file["run_id"], file["uri"], file["metadata"]["sha256"]) == (
         child.run_id,
         artifact["uri"],
@@ -311,7 +340,7 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
     with tenant_scope(state.actor.tenant_id + 1):
         wrong_tenant = assistant(tenant=state.actor.tenant_id + 1)
     assert (
-        wrong_tenant is None or "outputArtifacts" not in json.loads(wrong_tenant["metadata"])["ui"]
+        wrong_tenant is None or "intermediateArtifacts" not in json.loads(wrong_tenant["metadata"])["ui"]
     )
 
     forged = copy.deepcopy(parent_before)
@@ -324,7 +353,10 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
     # against actual storage corruption without weakening that write guard.
     with state.actor.factory.begin() as db:
         db.get(AgentRunRecord, forged.run_id).payload_json = json.dumps(forged.to_dict())
-    assert assistant() == stale
+    remaining = json.loads(assistant()["metadata"])["ui"].get("intermediateArtifacts", [])
+    assert {item["uri"] for item in remaining} == {
+        uri for uri, item in files.items() if item["run_id"] != call["child_run_id"]
+    }
     with state.actor.factory.begin() as db:
         db.get(AgentRunRecord, parent_before.run_id).payload_json = json.dumps(
             parent_before.to_dict()
@@ -335,13 +367,18 @@ def test_interrupted_original_turn_shows_verified_file_without_replaying(
     app.include_router(artifacts)
     with TestClient(app, headers=state.actor.headers) as client:
         assert client.get(file["uri"]).content == original
+        assert client.get(second_artifact["uri"]).content == second_content
         artifact_path(child.run_id, artifact["artifact_id"]).write_bytes(b"damaged original result")
         assert client.get(file["uri"]).status_code == 410
-        assert assistant() == stale
+        survivor = json.loads(assistant()["metadata"])["ui"]
+        assert [item["uri"] for item in survivor["intermediateArtifacts"]] == [second_artifact["uri"]]
+        assert "outputArtifacts" not in survivor
+        with state.actor.factory.begin() as db:
+            db.delete(db.query(Session).filter_by(session_id=state.actor.headers["X-Session-ID"]).one())
+        assert client.get(second_artifact["uri"]).status_code == 401
     with tenant_scope(state.actor.tenant_id):
         persisted = conversations.get_conversation(session_id=session, user_id=state.actor.user_id)
-    original_message = next(row for row in persisted["messages"] if row["role"] == "assistant")
-    assert original_message == stale
+    assert next(row for row in persisted["messages"] if row["id"] == stale["id"]) == original_message
 
 
 def test_numerical_contract_failure_keeps_original_write_receipt(workbook_runtime):
