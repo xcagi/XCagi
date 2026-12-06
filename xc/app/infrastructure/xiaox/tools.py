@@ -700,15 +700,9 @@ class XiaoxToolBridge:
         review, approval_preview = {}, ""
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
-            if params.get("open_pr"):
-                delivery = "推送任务分支并创建 GitHub 草稿 PR"
-            elif params.get("publish"):
-                delivery = "推送任务分支至 origin"
-            elif params.get("operation") == "verify":
-                delivery = "验证现有提交"
-            else:
-                delivery = "仅保存本地任务分支"
-            approval_preview = f"软件工程 · {params['workspace_id']} · {delivery}\n{params['task']}"
+            from app.application.super_employee.engineering_action import engineering_approval_preview
+
+            approval_preview = engineering_approval_preview(params)
         if (spec.tool_id, spec.action) == ("employee", "execute"):
             from app.application.agent_orchestrator.verification_development import (
                 trusted_development_reader,
