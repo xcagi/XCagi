@@ -127,15 +127,25 @@ def proposal(paragraphs, previous=None):
     }
 
 
-def publish(state, call_id, params):
+def publish(state, call_id, params, *, inspect_pending=None):
     receipt = state.invoke(call_id, params, *OFFICE_ACTION)
     assert receipt.get("pending_approval"), receipt
     child = state.repository.get(receipt["run_id"])
-    assert all(
-        text in child.steps[0].description for text in params[DRAFT]["paragraphs"]
+    import json
+    from app.fastapi_routes.domains.agent.route_support import public_run_dict
+
+    prompt = public_run_dict(
+        child, read_run=state.repository.get, principal=state.actor.principal
+    )["steps"][0]["description"]
+    assert all(text in prompt for text in params[DRAFT]["paragraphs"])
+    assert params[DRAFT]["paragraphs"][0] not in json.dumps(
+        public_run_dict(child, read_run=state.repository.get), ensure_ascii=False
     )
+
     if params[DRAFT]["previous_version"]:
-        assert params[DRAFT]["previous_version"]["sha256"] in child.steps[0].description
+        assert params[DRAFT]["previous_version"]["sha256"] in prompt
+    if inspect_pending is not None:
+        inspect_pending(child)
     child = state.approve(receipt)
     rows = state.store.receipt_snapshot(state.parent.run_id)
     verified = next(
@@ -151,14 +161,79 @@ def publish(state, call_id, params):
     return child
 
 
-def test_approved_authored_draft_is_downloadable_without_accepting_the_goal(office):
+def test_approved_authored_draft_is_downloadable_without_accepting_the_goal(
+    office, trusted_actor
+):
     state = office
     paragraphs = [
         "开场五分钟由主持人展示三项本周偏差。",
         "每位负责人带来一项证据，并在会后确认行动负责人与截止时间。",
     ]
     params = proposal(paragraphs)
-    child = publish(state, "agenda-draft", params)
+    from app.fastapi_routes.domains.agent.agent_routes import router as run_router
+
+    app = FastAPI()
+    app.include_router(run_router)
+    alternate = trusted_actor(
+        user_id=state.actor.user_id,
+        tenant_id=state.actor.tenant_id,
+        permissions=["tool.generate_office_document.execute"],
+    )
+
+    def inspect_pending(child):
+        url = f"/api/agent/runs/{child.run_id}"
+        with TestClient(app, headers=state.actor.headers) as client:
+            authorized = client.get(url)
+            assert authorized.status_code == 200, authorized.text
+            assert all(
+                paragraph in authorized.json()["data"]["steps"][0]["description"]
+                for paragraph in paragraphs
+            )
+            assert authorized.json()["approval"]["step_id"] == child.steps[0].step_id
+            alternate_view = client.get(url, headers=alternate.headers)
+            assert alternate_view.status_code == 200
+            assert not alternate_view.json().get("approval")
+            from app.application.agent_orchestrator.task_models import task_id_of_run
+
+            task_url = f"/api/agent/tasks/{task_id_of_run(child)}"
+            task_card = client.get(task_url)
+            assert task_card.status_code == 200, task_card.text
+            assert all(
+                paragraph
+                in task_card.json()["data"]["active_run"]["steps"][0]["description"]
+                for paragraph in paragraphs
+            )
+            task_hidden = client.get(task_url, headers=alternate.headers)
+            assert task_hidden.status_code == 200
+            assert all(paragraph not in task_hidden.text for paragraph in paragraphs)
+            assert all(paragraph not in alternate_view.text for paragraph in paragraphs)
+            from app.db.models.permission import Permission, Role
+
+            with state.actor.factory.begin() as db:
+                role = db.query(Role).filter_by(name="user").one()
+                original_grant = (
+                    db.query(Permission)
+                    .filter_by(code="tool.generate_office_document.execute")
+                    .one()
+                )
+                role.permissions.remove(original_grant)
+            revoked = client.get(url)
+            assert revoked.status_code == 200
+            assert "approval" not in revoked.json()
+            assert all(paragraph not in revoked.text for paragraph in paragraphs)
+            with state.actor.factory.begin() as db:
+                role = db.query(Role).filter_by(name="user").one()
+                role.permissions.append(
+                    db.query(Permission)
+                    .filter_by(code="tool.generate_office_document.execute")
+                    .one()
+                )
+
+    child = publish(state, "agenda-draft", params, inspect_pending=inspect_pending)
+    with TestClient(app, headers=alternate.headers) as client:
+        archived = client.get(f"/api/agent/runs/{child.run_id}")
+        assert archived.status_code == 200
+        assert all(paragraph not in archived.text for paragraph in paragraphs)
     parent = state.repository.get(state.parent.run_id)
     [row] = published_drafts(parent, state.repository.get)
     assert (row["version"], row["publication_status"], row["previous_version"]) == (
@@ -505,6 +580,9 @@ def test_original_conversation_projection_and_separate_final_evidence(
         return json.loads(page["messages"][0]["metadata"])["ui"]
 
     public = public_run_dict(root, read_run=state.repository.get)
+    assert initial[DRAFT]["paragraphs"][0] not in json.dumps(
+        public_run_dict(first, read_run=state.repository.get), ensure_ascii=False
+    )
     assert initial["user_request"] not in json.dumps(public, ensure_ascii=False)
     [draft] = public["draft_artifacts"]
     assert history(state.turn)["draftArtifacts"] == [draft]

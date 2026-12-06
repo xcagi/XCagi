@@ -216,7 +216,12 @@ def redact_internal_errors(value: Any) -> Any:
     return value
 
 
-def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -> dict[str, Any]:
+def public_run_dict(
+    run: Any,
+    *,
+    read_run: Callable[[str], Any] | None = None,
+    principal: AgentPrincipal | None = None,
+) -> dict[str, Any]:
     from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
     from app.application.agent_orchestrator.task_models import (
         attention_for_status,
@@ -269,6 +274,16 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
 
         # Apply the public boundary after all fresh child and artifact readbacks.
         data = public_runtime_result(data)
+        if principal is not None and run.status == "waiting_user":
+            from app.infrastructure.xiaox.office_drafts import pending_approval_preview
+
+            review = pending_approval_preview(
+                run, principal, read_run or get_agent_run_repository().get
+            )
+            if review is not None:
+                for step in data.get("steps") or []:
+                    if step.get("step_id") == review[0]:
+                        step["description"] = review[1]
     return data
 
 
@@ -347,7 +362,25 @@ def run_response(
             read_run = repository.get
         execution = queue.get(run.run_id)
         run = project_execution_failure(run, execution)
-        approval = issue_approval_grant(run, principal_id=principal.user_id)
+        from app.application.agent_orchestrator.approval_grant import waiting_step
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION
+
+        data = public_run_dict(run, read_run=read_run, principal=principal)
+        waiting = waiting_step(run)
+        draft_wait = (
+            waiting
+            and (waiting.tool_id, waiting.action) == OFFICE_ACTION
+            and DRAFT in waiting.params
+        )
+        review_visible = not draft_wait or any(
+            step.get("step_id") == waiting.step_id and step.get("description")
+            for step in data.get("steps", [])
+        )
+        approval = (
+            issue_approval_grant(run, principal_id=principal.user_id)
+            if review_visible
+            else None
+        )
         extra: dict[str, Any] = {"capabilities": task_capabilities(run)}
         if target := _feedback_target(run):
             extra["feedback_target"] = target
@@ -358,7 +391,7 @@ def run_response(
             extra["approval"] = approval
         if execution is not None:
             extra["execution"] = execution.to_dict()
-        return success(public_run_dict(run, read_run=read_run), **extra)
+        return success(data, **extra)
 
 
 def run_reference_response(run: Any) -> dict[str, Any]:

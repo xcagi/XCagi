@@ -147,7 +147,11 @@ def requires_retry_reconciliation(run: AgentRun, *, respect_retry_policy: bool =
 
 
 def continuation_conversation_error(
-    run: AgentRun, context: dict[str, Any], locked_db: Any = None
+    run: AgentRun,
+    context: dict[str, Any],
+    locked_db: Any = None,
+    *,
+    read_only: bool = False,
 ) -> str:
     """Never revive old history from a native checkpoint after clear/delete/rebinding."""
     conversation = str(context.get("conversation_id") or "").strip()
@@ -254,7 +258,7 @@ def continuation_conversation_error(
             with agent_mod_execution_scope(context.get("_mod_authorization")), get_db() as db:
                 if locked_db is not None and _same_database(locked_db.get_bind(), db.get_bind()):
                     db = locked_db
-                else:
+                elif not read_only:
                     begin_conversation_write(db)
                 lock_conversation_session(
                     db,
@@ -262,6 +266,7 @@ def continuation_conversation_error(
                     user_id=owner,
                     expected_revision=revision,
                     create=False,
+                    **({"read_only": True} if read_only else {}),
                 )
         finally:
             reset_current_http_request(request_token)

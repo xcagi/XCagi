@@ -101,6 +101,12 @@ def public_runtime_result(value: Any) -> Any:
         for key, item in value.items():
             if str(key).startswith("_") or str(key).lower() in _PRIVATE_KEYS:
                 continue
+            if (
+                key == "description"
+                and isinstance(value.get("params"), dict)
+                and DRAFT in value["params"]
+            ):
+                continue
             if key == "message" and value.get("event_type") == "runtime.model.failure":
                 item = "模型请求未完成"
             if key == "goal_coverage" and isinstance(item, dict):

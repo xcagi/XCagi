@@ -108,6 +108,68 @@ def bind_draft_claim(parent, calls, params, store):
     raise XiaoxBindingError("draft_version_unavailable", "原草稿版本不可用")
 
 
+def pending_approval_preview(child, principal, read_run):
+    """Render approved-to-view text only for the original account's current review."""
+    from app.application.agent_orchestrator.approval_grant import waiting_step
+    from app.application.agent_orchestrator.unified_task import run_owned_by
+    from app.domain.office_draft import draft_preview
+    from app.infrastructure.xiaox.binding import (
+        XiaoxBinding,
+        XiaoxBindingStore,
+    )
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    step = waiting_step(child)
+    if (
+        principal is None
+        or step is None
+        or (step.tool_id, step.action) != OFFICE_ACTION
+        or DRAFT not in step.params
+    ):
+        return None
+    parent_id = (child.metadata.get("runtime_context") or {}).get("parent_run_id")
+    parent = read_run(parent_id) if parent_id else None
+    if (
+        parent is None
+        or not run_owned_by(parent, principal)
+        or not run_owned_by(child, principal)
+    ):
+        return None
+    context = parent.metadata.get("runtime_context") or {}
+    if (
+        not principal.actor_authorization
+        or principal.actor_authorization != context.get("_actor_authorization")
+        or (principal.mod_authorization or None)
+        != (context.get("_mod_authorization") or None)
+    ):
+        return None
+    try:
+        binding = XiaoxBinding(parent)
+        scope = original_scope(parent)
+        row = next(
+            (
+                row
+                for row in binding.metadata.get("calls", {}).values()
+                if row.get("child_run_id") == child.run_id and draft_action(row)
+            ),
+            None,
+        )
+        if (
+            row is None
+            or row["params"] != step.params
+            or any(row["draft_scope"].get(k) != v for k, v in scope.items())
+        ):
+            return None
+        XiaoxBindingStore._validate_authority(parent, binding.metadata, read_only=True)
+        XiaoxToolBridge.authorized_action_spec(binding, row)
+        return (
+            step.step_id,
+            f"发布第 {row['draft_scope']['version']} 版待验收草稿\n{draft_preview(step.params)}",
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _original_approval(child, step):
     """Both original execution policies bind an immutable action on its SQL child."""
     from app.application.agent_orchestrator.approval_grant import approval_scope_matches
@@ -256,7 +318,11 @@ def draft_readable(
         ):
             return False
         XiaoxBindingStore._validate_authority(
-            parent, native, locked_db, credential_current=credential_current
+            parent,
+            native,
+            locked_db,
+            credential_current=credential_current,
+            read_only=locked_db is None,
         )
         XiaoxToolBridge.authorized_action_spec(XiaoxBinding(parent), original)
         read_owned_run_file(child, artifact)
