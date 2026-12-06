@@ -143,6 +143,10 @@ def test_owned_legacy_sources_are_complete_and_follow_original_precedence(tmp_pa
         "nested_owner",
         "invalid_invoice",
         "invalid_payment",
+        "missing_invoice_amount",
+        "missing_confirmed_payment_amount",
+        "amount_without_unit",
+        "primary_amount",
         "fractional_cents",
         "unreadable_root",
     ],
@@ -154,6 +158,12 @@ def test_storage_errors_return_no_financial_total(tmp_path, monkeypatch, failure
             with engine.begin() as conn:
                 conn.exec_driver_sql("DROP TABLE financial_transactions")
             insert_invoices(tmp_path, [(10, 99)])
+        elif failure == "primary_amount":
+            transactions(engine, [("manual", 100, 1, 10)])
+            with engine.begin() as conn:
+                conn.exec_driver_sql(
+                    "UPDATE financial_transactions SET amount='unknown' WHERE tenant_id=1"
+                )
         elif failure == "crm":
             (tmp_path / "crm.db").write_bytes(b"not a sqlite database")
         elif failure == "crm_amount":
@@ -168,9 +178,36 @@ def test_storage_errors_return_no_financial_total(tmp_path, monkeypatch, failure
                 "nested_owner": '{"market_user_id":10,"invoice":{"market_user_id":12,"amount_cents":700}}',
                 "invalid_invoice": '{"market_user_id":10,"invoice":"unreadable"}',
                 "invalid_payment": '{"market_user_id":10,"payment":["unreadable"]}',
+                "missing_invoice_amount": '{"market_user_id":10,"invoice":{"invoice_no":"test"}}',
+                "missing_confirmed_payment_amount": '{"market_user_id":10,"payment":{"confirmed_at":"confirmed"}}',
+                "amount_without_unit": '{"market_user_id":10,"invoice":{"amount":700}}',
                 "fractional_cents": '{"market_user_id":10,"invoice":{"amount_cents":3.75}}',
             }
             (pipeline / "10.json").write_text(corrupt[failure])
         response = client.get(SUMMARY)
         assert response.status_code == 500, response.text
         assert response.json()["summary"] is None and response.json()["success"] is False
+
+
+def test_postgres_primary_storage_failure_does_not_fall_back(tmp_path, monkeypatch):
+    with (
+        ledger_storage(tmp_path, monkeypatch, postgres=True, tenant_id=None) as engine,
+        client_for(10) as client,
+    ):
+        insert_invoices(tmp_path, [(10, 99)])
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE financial_transactions")
+        response = client.get(SUMMARY)
+        assert response.status_code == 500
+        assert response.json()["summary"] is None and response.json()["success"] is False
+
+
+def test_explicit_zero_cents_are_valid_for_both_legacy_documents(tmp_path, monkeypatch):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        (tmp_path / "pipeline" / "10.json").write_text(
+            '{"market_user_id":10,"invoice":{"amount_cents":0,"amount":75},'
+            '"payment":{"confirmed_at":"confirmed","contract_amount_cents":0,"amount_cents":400}}'
+        )
+        assert client.get(SUMMARY).json()["summary"] == {
+            "contract": {"count": 2, "amount_cents": 0}
+        }

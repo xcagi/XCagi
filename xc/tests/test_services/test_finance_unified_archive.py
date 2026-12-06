@@ -177,9 +177,9 @@ class TestSummarizeLedger:
             transactions(engine, [("", 100, 1, 10)])
             assert summarize_ledger() == {"manual": {"count": 1, "amount_cents": 100}}
 
-    def test_summary_missing_amount_cents(self, tmp_path, monkeypatch):
+    def test_summary_explicit_zero_amount_cents(self, tmp_path, monkeypatch):
         with ledger_storage(tmp_path, monkeypatch):
             (tmp_path / "pipeline" / "10.json").write_text(
-                '{"market_user_id":10,"invoice":{"invoice_no":"test"}}', encoding="utf-8"
+                '{"market_user_id":10,"invoice":{"invoice_no":"test","amount_cents":0}}', encoding="utf-8"
             )
             assert summarize_ledger() == {"contract": {"count": 1, "amount_cents": 0}}

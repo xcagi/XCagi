@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 
 from app.domain.context.current_request import TenantScopeError
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -75,7 +76,7 @@ def finance_unified_ledger_summary(
             {"success": False, "message": "财务汇总需要已验证的企业范围", "summary": None},
             status_code=403,
         )
-    except RECOVERABLE_ERRORS:
+    except (DBAPIError, *RECOVERABLE_ERRORS):
         logger.exception("unified-ledger summary failed")
         return JSONResponse(
             {"success": False, "message": "财务台账服务暂时不可用", "summary": None},

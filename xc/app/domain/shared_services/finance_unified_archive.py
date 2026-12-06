@@ -150,7 +150,7 @@ def _pipeline_summary_cents(doc: dict[str, Any]) -> Iterator[int]:
     """Read only whole cents for documents belonging to the verified pipeline owner."""
     owner = doc["market_user_id"]
     for kind, fields in (
-        ("invoice", ("amount_cents", "amount")),
+        ("invoice", ("amount_cents",)),
         ("payment", ("contract_amount_cents", "amount_cents")),
     ):
         record = doc.get(kind)
@@ -163,7 +163,7 @@ def _pipeline_summary_cents(doc: dict[str, Any]) -> Iterator[int]:
             raise ValueError("财务凭证的客户归属不一致")
         if not record or (kind == "payment" and not record.get("confirmed_at")):
             continue
-        amount = next((record[field] for field in fields if record.get(field) is not None), 0)
+        amount = next((record[field] for field in fields if record.get(field) is not None), None)
         if type(amount) is int:
             yield amount
         elif isinstance(amount, str) and re.fullmatch(r"-?[0-9]+", amount):
@@ -173,7 +173,7 @@ def _pipeline_summary_cents(doc: dict[str, Any]) -> Iterator[int]:
 
 
 def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
-    from sqlalchemy import BigInteger, cast, func
+    from sqlalchemy import BigInteger, case, cast, func
 
     from app.db import HostSessionLocal, SessionLocal
     from app.db.models.finance import FinancialTransaction
@@ -192,14 +192,25 @@ def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
     # binary numbers, so round at the declared two-decimal row scale first.
     cents = cast(func.round(txn.amount * 100), BigInteger)
     with SessionLocal() as db:
-        query = db.query(track, func.count(txn.id), func.sum(cents)).filter(
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite affinity also permits text or out-of-range REAL in a NUMERIC(12, 2) field.
+            supported = func.typeof(txn.amount).in_(("integer", "real")) & txn.amount.between(
+                Decimal("-9999999999.99"), Decimal("9999999999.99")
+            )
+            cents = case((supported, cents))
+        query = db.query(track, func.count(txn.id), func.count(cents), func.sum(cents)).filter(
             txn.tenant_id == tenant_id
         )
         if market_user_id is not None:
             query = query.filter(txn.counterparty_id == market_user_id)
         totals = query.group_by(track).all()
     if totals:
-        return {key: {"count": count, "amount_cents": int(amount)} for key, count, amount in totals}
+        result = {}
+        for key, count, valid_count, amount in totals:
+            if count != valid_count:
+                raise ValueError("台账流水金额无效")
+            result[key] = {"count": count, "amount_cents": int(amount)}
+        return result
 
     # Legacy sources identify customers by market account, without a tenant
     # column. Resolve active ownership before reading any financial documents.
