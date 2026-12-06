@@ -168,6 +168,7 @@ export interface AgentVerificationReport {
 }
 
 export interface AgentRunResponse extends ApiResponse<AgentRun> {
+  feedback_target?: { turn_id: string; session_id: string }
   approval?: AgentApprovalGrant
   capabilities?: AgentTaskCapabilities
   control_command?: AgentTaskControlCommand

@@ -564,6 +564,9 @@ class XiaoxBindingStore:
         def admit(run: AgentRun, metadata: dict[str, Any]) -> None:
             nonlocal denied
             denied = ""
+            window = metadata.get("user_feedback_window") or {}
+            if window.get("generation") == generation and window.get("received"):
+                raise XiaoxBindingError("user_feedback_pending", "原任务已收到补充，请结束本轮并读取新要求")
             count = metadata.get("tool_invocation_count", len(metadata.get("calls") or {}))
             if type(count) is not int or count < 0:
                 raise XiaoxBindingError("invalid_budget", "原任务工具调用计数无效")
@@ -771,11 +774,13 @@ class XiaoxBindingStore:
         admit: Callable[[AgentRun, dict[str, Any]], None] | None = None,
     ) -> None:
         from app.infrastructure.xiaox.lifecycle import begin_runtime_attempt
+        from app.infrastructure.xiaox.queued_runtime import bind_worker_feedback_window
 
         def begin(run: AgentRun, metadata: dict[str, Any]) -> None:
             begin_runtime_attempt(run, metadata, generation=generation, host_attempt=host_attempt)
             if admit is not None:
                 admit(run, metadata)
+            bind_worker_feedback_window(self.repository, metadata, generation, host_attempt)
 
         self.update(run_id, begin, generation=generation)
 

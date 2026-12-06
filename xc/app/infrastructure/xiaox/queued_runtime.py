@@ -111,110 +111,6 @@ def stage_queued_request(
     return result
 
 
-def accept_initial_queue_feedback(
-    store: XiaoxBindingStore,
-    parent: AgentRun,
-    *,
-    request_id: str,
-    message: str,
-    source_turn: str | None = None,
-) -> str:
-    """Persist an explicit correction before the original worker's first claim."""
-    from app.application.agent_orchestrator.observation_contract import append_runtime_user_answer
-    from app.application.agent_orchestrator.task_models import task_id_of_run, tenant_id_of_run
-    from app.application.aiopen.service import api_key_execution_publication_scope
-    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
-    from app.db.models.user import Session as UserSession
-    from app.db.models.user import User
-
-    context = parent.metadata["runtime_context"]
-    key = canonical_digest({"turn_id": request_id, "owner": parent.user_id})
-    digest = canonical_digest({"queued_feedback": message})
-    with (
-        api_key_execution_publication_scope(context) as credential_current,
-        store.repository.transaction() as db,
-    ):
-        # Queue first, then run. A worker claiming the same row wins or reads the
-        # committed answer along with the original request on its first model turn.
-        record = AgentTaskExecutionRecord
-        fenced = (
-            db.query(record)
-            .filter_by(
-                run_id=parent.run_id,
-                task_id=task_id_of_run(parent),
-                user_id=parent.user_id,
-                tenant_id=tenant_id_of_run(parent),
-                state="queued",
-                execution_count=0,
-                lease_owner=None,
-                lease_expires_at=None,
-            )
-            .update({record.updated_at: record.updated_at}, synchronize_session=False)
-        )
-        row = db.get(AgentRunRecord, parent.run_id)
-        current = store.repository._record_to_run(row) if row is not None else None
-        if (
-            current is None
-            or current.user_id != parent.user_id
-            or (current.metadata.get("runtime_context") != context)
-        ):
-            raise XiaoxBindingError("owner_changed", "原任务归属或会话已变化")
-        metadata = current.metadata["xiaox_runtime"]
-        db.get(User, int(current.user_id), with_for_update=True)
-        db.get(UserSession, context["_actor_authorization"]["session_row_id"], with_for_update=True)
-        store._validate_authority(current, metadata, db, credential_current=credential_current)
-        store._validate_control(current)
-        requests = current.metadata["runtime_requests"]
-        pending = current.metadata.get("_xiaox_queued_request") or {}
-        if source_turn is not None and pending.get("request_key") != canonical_digest(
-            {"turn_id": source_turn, "owner": current.user_id}
-        ):
-            raise XiaoxBindingError("binding_conflict", "原排队回执与当前轮次不一致")
-        if key in requests:
-            receipt = requests[key]
-            if receipt.get("digest") == digest and receipt.get("feedback_event_id"):
-                return receipt["feedback_event_id"]
-            raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
-        if (
-            fenced != 1
-            or current.status != "queued"
-            or metadata.get("generation") != 0
-            or metadata.get("coordinator_active")
-            or metadata.get("runtime_status") != "not_started"
-            or metadata.get("calls")
-            or metadata.get("model_requests")
-            or metadata.get("thread_id")
-            or pending.get("answer_to_waiting_input")
-            or pending.get("state") != "queued"
-            or pending.get("generation") != 0
-            or pending.get("worker_turn_id") == request_id
-            or pending.get("request_key") != current.metadata.get("runtime_current_request_key")
-            or (requests.get(pending.get("request_key")) or {}).get("state") != "queued"
-            or context.get("parent_run_id")
-            or current.metadata.get("subtask_contract")
-        ):
-            raise XiaoxBindingError("binding_conflict", "原任务当前不能接收首次执行前的反馈")
-        # Reserve one request slot for the worker itself.
-        if len(requests) >= 255:
-            raise XiaoxBindingError("request_limit", "运行任务已达到反馈请求上限")
-        previous = copy.deepcopy(current)
-        event = append_runtime_user_answer(
-            current, question=None, answer=message, input_data=None, request_key=key
-        )
-        requests[key] = {
-            "turn_id": request_id,
-            "state": "returned",
-            "digest": digest,
-            "feedback_event_id": event.event_id,
-            "returned_at": event.created_at,
-        }
-        if not store.repository.save_if_unchanged_in_session(
-            db, current, previous, require_uncontrolled=True
-        ):
-            raise XiaoxBindingError("binding_conflict", "原任务状态已变化，请重新读取")
-        return event.event_id
-
-
 def _return_queue_result(run: AgentRun, key: str, result: dict[str, Any]) -> None:
     run.metadata["_xiaox_queued_request"]["state"] = "returned"
     run.metadata["runtime_requests"][key].update(
@@ -474,6 +370,22 @@ class _ClaimedRuntimeRepository(SQLAlchemyAgentRunRepository):
                     execution_count=self._execution.execution_count,
                 )
             yield db
+
+
+def bind_worker_feedback_window(
+    repository: SQLAlchemyAgentRunRepository,
+    metadata: dict[str, Any],
+    generation: int,
+    host_attempt: int,
+) -> None:
+    """Only the worker holding the original SQL lease can promise to consume new input."""
+    if isinstance(repository, _ClaimedRuntimeRepository):
+        metadata["user_feedback_window"] = {
+            "generation": generation,
+            "host_attempt": host_attempt,
+            "execution_count": repository._execution.execution_count,
+            "lease_owner": repository._owner,
+        }
 
 
 def _execute_queued_runtime(

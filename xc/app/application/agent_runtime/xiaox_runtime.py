@@ -1868,6 +1868,10 @@ async def run_xiaox_agent(
                             generation=generation,
                         )
                         binding = store.get(run_id)
+                        feedback_window = binding.metadata.get("user_feedback_window") or {}
+                        received_feedback = feedback_window.get("received")
+                        if received_feedback:
+                            texts.clear()  # Withhold the stale answer even if this worker must stop.
                         if (
                             _model_unsettled(binding.metadata)
                             or _budget_stop_reason(binding)
@@ -1878,6 +1882,18 @@ async def run_xiaox_agent(
                             )
                         ):
                             break
+                        if received_feedback:
+                            # The native terminal closes admission before this read. Start a
+                            # user turn on the same thread and budget with all durable answers.
+                            goal_feedback = None
+                            text = _input_text(
+                                task,
+                                [],
+                                input_data,
+                                goal=binding.run.metadata["runtime_goal_contract"],
+                                answers=goal_answers(binding.run),
+                            )
+                            continue
                         if hierarchy_feedback := _hierarchy_feedback(binding, rows):
                             texts.clear()
                             goal_feedback = await recover_without_review(

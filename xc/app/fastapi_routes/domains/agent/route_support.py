@@ -319,6 +319,13 @@ def run_response(
         run = project_execution_failure(run, execution)
         approval = issue_approval_grant(run, principal_id=principal.user_id)
         extra: dict[str, Any] = {"capabilities": task_capabilities(run)}
+        pending = run.metadata.get("_xiaox_queued_request") or {}
+        if run.status in {"queued", "running"} and pending.get("state") == "queued":
+            source = (run.metadata.get("runtime_requests") or {}).get(pending.get("request_key")) or {}
+            context = run.metadata.get("runtime_context") or {}
+            session_id = context.get("session_id") or context.get("conversation_id")
+            if source.get("state") == "queued" and source.get("turn_id") and session_id:
+                extra["feedback_target"] = {"turn_id": source["turn_id"], "session_id": session_id}
         command = repository.latest_task_control(run.run_id)
         if command is not None:
             extra["control_command"] = command.to_dict()
@@ -487,20 +494,29 @@ def control_xiaox_run(
         ) != (context.get("_mod_authorization") or None):
             raise XiaoxBindingError("owner_changed", "恢复需要原任务的可信登录与业务范围")
         store._validate_authority(run, binding.metadata)
-        if run.status in {"completed", "cancelled", "rejected"}:
-            raise XiaoxBindingError("run_inactive", "终态任务不能恢复；重新执行业务请提交新任务")
-        if (
-            requires_retry_reconciliation(run)
-            or binding.metadata.get("model_reconciliation_required")
-            or any(
-                call.get("state") in {"reserved", "unknown"}
-                for call in (binding.metadata.get("model_requests") or {}).values()
-            )
-        ):
-            raise XiaoxBindingError("reconciliation_required", "原任务结果尚需核对，不能续跑")
-        rows = store.receipt_snapshot(run.run_id)
-        if any(row.get("state") in {"unknown", "claimed"} for row in rows):
-            raise XiaoxBindingError("reconciliation_required", "原调用结果尚未确定，不能重放")
+        feedback_context = data.get("runtime_context")
+        scoped_feedback = (
+            action == "resume"
+            and isinstance(feedback_context, dict)
+            and "queued_feedback_for_turn" in feedback_context
+        )
+        if not scoped_feedback:
+            # A resume can start execution. An explicitly scoped correction only
+            # records input and validates its original queue/phase under the SQL lock.
+            if run.status in {"completed", "cancelled", "rejected"}:
+                raise XiaoxBindingError("run_inactive", "终态任务不能恢复；重新执行业务请提交新任务")
+            if (
+                requires_retry_reconciliation(run)
+                or binding.metadata.get("model_reconciliation_required")
+                or any(
+                    call.get("state") in {"reserved", "unknown"}
+                    for call in (binding.metadata.get("model_requests") or {}).values()
+                )
+            ):
+                raise XiaoxBindingError("reconciliation_required", "原任务结果尚需核对，不能续跑")
+            rows = store.receipt_snapshot(run.run_id)
+            if any(row.get("state") in {"unknown", "claimed"} for row in rows):
+                raise XiaoxBindingError("reconciliation_required", "原调用结果尚未确定，不能重放")
         prompt = run.metadata.get("_xiaox_system_prompt")
         if not isinstance(prompt, str):
             raise XiaoxBindingError(
@@ -555,7 +571,6 @@ def control_xiaox_run(
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
         existing = (run.metadata.get("runtime_requests") or {}).get(request_key) or {}
-        scoped_feedback = "queued_feedback_for_turn" in raw_context
         if action == "resume" and (
             scoped_feedback
             or (
@@ -566,7 +581,7 @@ def control_xiaox_run(
                 )
             )
         ):
-            from app.infrastructure.xiaox.queued_runtime import accept_initial_queue_feedback
+            from app.infrastructure.xiaox.queue_feedback import accept_queue_feedback
 
             if not (data.get("request_id") or raw_context.get("turn_id")):
                 raise XiaoxBindingError("invalid_request", "排队反馈需要可重试的请求标识")
@@ -578,7 +593,7 @@ def control_xiaox_run(
                 or len(source_turn) > 160
             ):
                 raise XiaoxBindingError("invalid_request", "原排队轮次或文字反馈无效")
-            event_id = accept_initial_queue_feedback(
+            event_id = accept_queue_feedback(
                 store, run, request_id=request_id, message=message, source_turn=source_turn
             )
             response = run_response(run, principal=principal)
