@@ -1,0 +1,45 @@
+name: Pinned conversation lifecycle, store and frozen-scope controls
+on:
+  push:
+    branches: [verification/conversation-frozen-ee3683e2]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: ee3683e2d16421fc28dc631a497b91d72e27376e
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ee3683e2d16421fc28dc631a497b91d72e27376e
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run frozen-scope controls and original conversation lifecycle modules
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/conversation-readback"
+          git rev-parse HEAD > "$RUNNER_TEMP/conversation-readback/tested-commit.txt"
+          status=0
+          for module in test_conversation_recovery_frozen_scope test_conversation_lifecycle test_task_conversation_store test_conversation_turn_boundaries test_conversation_turn_receipts
+          do
+            uv run --no-sync pytest -q "tests/test_application/$module.py" --junitxml="$RUNNER_TEMP/conversation-readback/$module.xml" || status=1
+          done
+          exit "$status"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: conversation-ee3683e2
+          path: ${{ runner.temp }}/conversation-readback
+          if-no-files-found: error
+          retention-days: 14
