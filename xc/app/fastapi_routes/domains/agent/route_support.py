@@ -286,6 +286,33 @@ def internal_error_response(operation: str) -> JSONResponse:
     )
 
 
+def _feedback_target(run: Any) -> dict[str, str] | None:
+    """Advertise only the original root conversation eligible for scoped feedback."""
+    context = run.metadata.get("runtime_context") or {}
+    pending = run.metadata.get("_xiaox_queued_request") or {}
+    key = pending.get("request_key")
+    if (
+        run.metadata.get("runtime_type") != "xiaox"
+        or run.status not in {"queued", "running"}
+        or context.get("parent_run_id")
+        or run.metadata.get("subtask_contract")
+        or pending.get("state") != "queued"
+        or not key
+        or key != run.metadata.get("runtime_current_request_key")
+    ):
+        return None
+    source = (run.metadata.get("runtime_requests") or {}).get(key) or {}
+    turn = source.get("turn_id")
+    session = context.get("session_id") or context.get("conversation_id")
+    if (
+        source.get("state") == "queued"
+        and isinstance(turn, str) and turn
+        and isinstance(session, str) and session
+    ):
+        return {"turn_id": turn, "session_id": session}
+    return None
+
+
 def run_response(
     run: Any, *, principal: AgentPrincipal, read_run: Callable[[str], Any] | None = None
 ) -> dict[str, Any]:
@@ -319,13 +346,8 @@ def run_response(
         run = project_execution_failure(run, execution)
         approval = issue_approval_grant(run, principal_id=principal.user_id)
         extra: dict[str, Any] = {"capabilities": task_capabilities(run)}
-        pending = run.metadata.get("_xiaox_queued_request") or {}
-        if run.status in {"queued", "running"} and pending.get("state") == "queued":
-            source = (run.metadata.get("runtime_requests") or {}).get(pending.get("request_key")) or {}
-            context = run.metadata.get("runtime_context") or {}
-            session_id = context.get("session_id") or context.get("conversation_id")
-            if source.get("state") == "queued" and source.get("turn_id") and session_id:
-                extra["feedback_target"] = {"turn_id": source["turn_id"], "session_id": session_id}
+        if target := _feedback_target(run):
+            extra["feedback_target"] = target
         command = repository.latest_task_control(run.run_id)
         if command is not None:
             extra["control_command"] = command.to_dict()
