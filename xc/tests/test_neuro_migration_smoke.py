@@ -1,7 +1,5 @@
 """Neuro 迁移栈：路由 + Domain 注册 + Application 桥接冒烟（不依赖真实 LLM）。"""
 
-import os
-
 import pytest
 
 
@@ -16,6 +14,30 @@ def test_migration_smoke_route(client):
     data = r.json()
     assert "registered_domain_count" in data
     assert data.get("neuro_stack_enabled") is True
+    assert data["reflex_greeting_hit"] is True
+
+
+def test_migration_smoke_does_not_publish_intent_or_mutate_live_cache(client, monkeypatch):
+    from app.domain.neuro.reflex_arc import get_reflex_arc
+    from app.neuro_bus.integrations import intent_integration
+
+    def unexpected_domain():
+        pytest.fail("diagnostic probe must not publish business intent events")
+
+    monkeypatch.setattr(intent_integration, "get_intent_domain", unexpected_domain)
+    live = get_reflex_arc()
+    before = live.get_stats()
+    response = client.get("/api/neuro/migration-smoke")
+    assert response.status_code == 200
+    assert response.json()["reflex_greeting_hit"] is True
+    assert live.get_stats() == before
+
+
+def test_migration_smoke_does_not_probe_when_disabled(client, monkeypatch):
+    monkeypatch.setenv("XCAGI_NEURO_INTENT", "0")
+    response = client.get("/api/neuro/migration-smoke")
+    assert response.status_code == 200
+    assert response.json()["reflex_greeting_hit"] is False
 
 
 def test_health_includes_neuro(client):
