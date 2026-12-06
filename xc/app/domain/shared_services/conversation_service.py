@@ -52,6 +52,8 @@ def lock_conversation_session(
     create: bool = False,
     employee_memory: bool = False,
 ) -> AIConversationSession:
+    if type(user_id) is not int or user_id <= 0:
+        raise PermissionError("A durable conversation owner is required")
     if session_id.startswith(EMPLOYEE_MEMORY_PREFIX) != employee_memory:
         raise PermissionError("conversation session is reserved for employee memory")
     query = db.query(AIConversationSession).filter(AIConversationSession.session_id == session_id)
@@ -219,6 +221,14 @@ class ConversationService(NeuroEventPublisherMixin):
             return int(text)
         return None
 
+    def _require_write_owner(self, user_id: Any) -> int:
+        owner = self._normalize_user_id(user_id)
+        # Preserve legacy rows as-is; noncanonical aliases cannot create new
+        # messages that the canonical owner queries or retry keys cannot see.
+        if type(owner) is not int or owner <= 0 or str(user_id) != str(owner):
+            raise PermissionError("A durable conversation owner is required")
+        return owner
+
     def save_message(
         self,
         session_id: str,
@@ -258,8 +268,8 @@ class ConversationService(NeuroEventPublisherMixin):
         _employee_memory: bool = False,
     ) -> list[int]:
         """Commit a complete receipt atomically, fenced by the conversation revision."""
-        owner = self._normalize_user_id(user_id)
-        message_owner = str(user_id) if user_id is not None else None
+        owner = self._require_write_owner(user_id)
+        message_owner = str(owner)
         ids: list[int] = []
         notifications: list[tuple[int, int, str]] = []
         with get_db() as db:
@@ -659,14 +669,12 @@ class ConversationService(NeuroEventPublisherMixin):
         Returns:
             新创建的会话 ID
         """
+        owner = self._require_write_owner(user_id)
         with get_db() as db:
             try:
                 if reuse_latest:
                     from app.db.models import User
 
-                    owner = self._normalize_user_id(user_id)
-                    if owner is None or owner <= 0:
-                        raise PermissionError("A durable conversation owner is required")
                     # The owner exists even before their first public session. Serialize
                     # concurrent first openings, including across PostgreSQL workers.
                     begin_conversation_write(db)
@@ -685,7 +693,7 @@ class ConversationService(NeuroEventPublisherMixin):
                 session_id = str(uuid.uuid4())
                 session = AIConversationSession(
                     session_id=session_id,
-                    user_id=self._normalize_user_id(user_id),
+                    user_id=owner,
                     title=title,
                     message_count=0,
                     last_message_at=datetime.now(),

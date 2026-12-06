@@ -34,6 +34,57 @@ def storage(tmp_path, monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.parametrize("owner", [None, "", "default", "0", "-1", "042", " 42 ", True])
+def test_new_conversation_writes_require_canonical_owner(storage, owner):
+    svc, factory, push = storage
+    with pytest.raises(PermissionError, match="durable conversation owner"):
+        svc.create_session(user_id=owner)
+    with pytest.raises(PermissionError, match="durable conversation owner"):
+        svc.save_message("unowned", owner, "assistant", "must not persist")
+    with factory() as db:
+        assert db.query(AIConversationSession).count() == 0
+        assert db.query(AIConversation).count() == 0
+    push.assert_not_called()
+
+
+@pytest.mark.parametrize("owner", [None, 0, -1, True, "42"])
+def test_task_store_cannot_create_or_reserve_ownerless_session(storage, owner):
+    from app.application.task_conversation_store import TaskConversationStore
+
+    _, factory, push = storage
+    store = TaskConversationStore()
+    with pytest.raises(PermissionError, match="durable conversation owner"):
+        store.prepare_revision(session_id="unowned", user_id=owner)
+    with pytest.raises(PermissionError, match="durable conversation owner"):
+        store.save_message(
+            session_id="unowned", user_id=owner, role="user", content="must not persist"
+        )
+    with factory() as db:
+        assert db.query(AIConversationSession).count() == 0
+        assert db.query(AIConversation).count() == 0
+    push.assert_not_called()
+
+
+def test_legacy_ownerless_history_is_not_claimed_or_deleted(storage):
+    svc, factory, _ = storage
+    with factory.begin() as db:
+        db.add(AIConversationSession(session_id="legacy", user_id=None))
+        db.flush()
+        db.add(
+            AIConversation(
+                session_id="legacy", user_id="default", role="user", content="original"
+            )
+        )
+    with pytest.raises(PermissionError, match="durable conversation owner"):
+        svc.save_message("legacy", "default", "assistant", "must not persist")
+    with pytest.raises(PermissionError, match="another user"):
+        svc.save_message("legacy", "42", "assistant", "must not claim")
+    assert svc.delete_session("legacy") is False
+    with factory() as db:
+        assert db.query(AIConversationSession).one().user_id is None
+        assert db.query(AIConversation).one().content == "original"
+
+
 def test_idempotency_replay_after_more_than_100_messages_does_not_push_twice(storage):
     svc, factory, push = storage
     original = svc.save_message(
