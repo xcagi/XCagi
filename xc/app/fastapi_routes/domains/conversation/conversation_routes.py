@@ -99,13 +99,14 @@ def conversations_get(
 ):
     from app.application.ai_chat.conversation_history import apply_history_fault
     from app.application.task_conversation_store import task_conversation_store
-    from app.request_active_mod_ctx import get_request_active_mod_id
 
+    actor, scope = _history_identity(request)
     return apply_history_fault(
         task_conversation_store.get_history(
             session_id=session_id.strip(),
-            user_id=int(_history_actor(request)),
-            mod_id=get_request_active_mod_id() or "",
+            user_id=int(actor),
+            tenant_id=scope.get("tenant_id") or "",
+            mod_id=scope.get("mod_id") or "",
             limit=limit,
             before_id=before_id,
             turn_id=turn_id,
