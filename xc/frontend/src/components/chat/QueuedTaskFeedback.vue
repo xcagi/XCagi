@@ -1,7 +1,7 @@
 <template>
   <div class="queued-task-feedback">
     <button v-if="!open && available" type="button" class="btn btn-secondary btn-sm" @click="open = true">
-      补充原任务
+      {{ artifactVersion ? '反馈此版本 · ' + artifactVersion.sha256.slice(0, 12) : '补充原任务' }}
     </button>
     <form v-if="open && available" @submit.prevent="submit">
       <label>补充要求
@@ -19,12 +19,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { agentRunsApi } from '@/api/agentRuns'
+import { agentRunsApi, type FeedbackArtifactVersion } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
 import { createTraceId } from '@/utils/networkStability'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
-const props = defineProps<{ runId: string; turnId: string; scopeKey: string }>()
+const props = defineProps<{ runId: string; turnId: string; scopeKey: string; artifactVersion?: FeedbackArtifactVersion }>()
 const open = ref(false)
 const busy = ref(false)
 const available = ref(true)
@@ -35,7 +35,9 @@ const submittedText = ref('')
 const notice = ref('')
 // The parent keys this instance by account, Mod, conversation, turn and run.
 // Only the retry ID is retained across reloads. The user's text stays in the form.
-const storageKey = 'xcagi_queued_feedback_' + JSON.stringify([props.scopeKey, props.turnId, props.runId])
+const target = [props.scopeKey, props.turnId, props.runId]
+if (props.artifactVersion) target.push(props.artifactVersion.run_id, props.artifactVersion.artifact_id, props.artifactVersion.sha256)
+const storageKey = 'xcagi_queued_feedback_' + JSON.stringify(target)
 const requestId = ref('')
 try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
 if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
@@ -62,10 +64,16 @@ async function submit() {
   let acknowledged = false
   let retryOnActiveRun = false
   try {
-    const result = await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
+    const version = props.artifactVersion
+    const result = version
+      ? await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
+      : await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
     if (!current()) return
     const receipt = result?.feedback_receipt
     if (!result?.success || result.data?.run_id !== props.runId || receipt?.request_id !== id
+      || (version && (receipt?.artifact_version?.run_id !== version.run_id
+        || receipt?.artifact_version?.artifact_id !== version.artifact_id
+        || receipt?.artifact_version?.sha256 !== version.sha256))
       || typeof receipt.event_id !== 'string' || !receipt.event_id) {
       throw new Error('missing_feedback_receipt')
     }

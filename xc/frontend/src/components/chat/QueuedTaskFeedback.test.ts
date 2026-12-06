@@ -99,3 +99,26 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.text()).not.toContain('已收到')
   })
 })
+
+it('retries the same version and accepts only a receipt for that exact file', async () => {
+  const version = { run_id: 'child', artifact_id: 'file', sha256: 'a'.repeat(64) }
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
+    .mockImplementationOnce(async (_run, _turn, _text, id) => ({
+      ...receipt(id), feedback_receipt: { ...receipt(id).feedback_receipt, artifact_version: { ...version, sha256: 'b'.repeat(64) } },
+    }))
+    .mockImplementationOnce(async (_run, _turn, _text, id) => ({
+      ...receipt(id), feedback_receipt: { ...receipt(id).feedback_receipt, artifact_version: version },
+    }))
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const wrapper = mount(QueuedTaskFeedback, { props: { ...props, artifactVersion: version } })
+    await wrapper.get('button').trigger('click')
+    await wrapper.get('textarea').setValue('只修改这份表')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain(attempt === 0 ? '未读到反馈回执' : '原任务已收到补充')
+    wrapper.unmount()
+  }
+  expect(send.mock.calls[0]).toEqual(['parent', 'original-turn', '只修改这份表', expect.any(String), version])
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+})
