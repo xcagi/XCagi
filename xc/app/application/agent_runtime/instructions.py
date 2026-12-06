@@ -294,8 +294,8 @@ def _input_text(
 ) -> str:
     """Serialize task evidence and any history that has no native message provenance."""
     sections = []
+    request = (goal or {}).get("request") or {}
     if goal:
-        request = goal.get("request") or {}
         sections.append(
             "宿主持久的原始需求及补答；必须覆盖全部目标和条件，不能用本轮简短补答替换原需求：\n"
             + json.dumps(
@@ -369,8 +369,17 @@ def _input_text(
             + json.dumps(historical, ensure_ascii=False)
         )
     if input_data:
-        sections.append(
-            "本轮附加数据：\n" + json.dumps(input_data, ensure_ascii=False, allow_nan=False)
-        )
-    sections.append("本轮用户请求：\n" + task)
+        rendered = json.dumps(input_data, ensure_ascii=False, allow_nan=False)
+        # Compare the exact JSON representation, not Python equality (True == 1).
+        # Only large identical payloads are worth replacing with a reference.
+        if goal and len(rendered) >= 256 and rendered == json.dumps(
+            request.get("input_data"), ensure_ascii=False, allow_nan=False
+        ):
+            sections.append("本轮附加数据：与上述宿主持久原始需求的 input_data 完全一致。")
+        else:
+            sections.append("本轮附加数据：\n" + rendered)
+    if goal and len(task) >= 256 and task == request.get("text"):
+        sections.append("本轮用户请求：与上述宿主持久原始需求的 request 完全一致，以其原文为准。")
+    else:
+        sections.append("本轮用户请求：\n" + task)
     return "\n\n".join(sections)
