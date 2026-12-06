@@ -5,6 +5,7 @@ Revises: ba97c759c51d
 Create Date: 2026-03-21 10:00:00.000000
 
 """
+import os
 from typing import Sequence, Union
 
 from alembic import op
@@ -255,16 +256,19 @@ def _seed_data(conn):
 
     result = conn.execute(text("SELECT id FROM users WHERE username = 'admin'"))
     if not result.fetchone():
+        bootstrap_password = os.environ.get("ADMIN_PASSWORD", "").strip()
+        if not bootstrap_password:
+            raise RuntimeError("ADMIN_PASSWORD required to replay legacy administrator bootstrap")
         if is_pg:
             conn.execute(text("""
                 INSERT INTO users (username, password, display_name, email, role, is_active, created_at)
                 VALUES ('admin', :password, '管理员', 'admin@local', 'admin', TRUE, :now)
-            """), {"password": generate_password_hash("admin123"), "now": utc_now_naive()})
+            """), {"password": generate_password_hash(bootstrap_password), "now": utc_now_naive()})
         else:
             conn.execute(text("""
                 INSERT INTO users (username, password, display_name, email, role, is_active, created_at)
                 VALUES ('admin', :password, '管理员', 'admin@local', 'admin', 1, :now)
-            """), {"password": generate_password_hash("admin123"), "now": utc_now_naive()})
+            """), {"password": generate_password_hash(bootstrap_password), "now": utc_now_naive()})
 
 
 def downgrade() -> None:

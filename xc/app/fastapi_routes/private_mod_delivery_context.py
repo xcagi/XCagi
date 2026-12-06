@@ -112,7 +112,7 @@ def _schedule_delivery_outbox_push() -> None:
             from app.application.xcmax_sync_app import push_outbox
 
             result = push_outbox(
-                remote_host=os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147"),
+                remote_host=os.environ.get("XCMAX_REMOTE_HOST", ""),
                 remote_port=int(os.environ.get("XCMAX_REMOTE_PORT", "9999")),
             )
             logger.info("private Mod delivery outbox push: %s", result)
