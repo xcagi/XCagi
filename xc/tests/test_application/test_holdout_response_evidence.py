@@ -1,5 +1,9 @@
 import importlib.util
+import json
+import os
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -133,3 +137,44 @@ def test_protected_run_preserves_source_bound_raw_evidence_on_failure(protected_
         "xc/test_reports/holdout_runtime_evidence/",
         "xc/test_reports/holdout-13x3-junit.xml",
     } <= set(upload["with"]["path"].splitlines())
+
+
+@pytest.mark.parametrize(
+    "http_status,schema,source_sha,expected",
+    [
+        (401, "xcmax.runtime-qualification-evidence.v1", "current", "AUTH_BLOCKED"),
+        (429, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
+        (500, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
+        ("401", "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
+        (401, "unrelated", "current", "BLOCKED"),
+        (401, "xcmax.runtime-qualification-evidence.v1", "stale", "BLOCKED"),
+        (None, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
+    ],
+)
+def test_protected_run_classifies_preflight_auth_evidence(
+    protected_holdout_steps, tmp_path, http_status, schema, source_sha, expected
+):
+    marker = next(s for s in protected_holdout_steps if "holdout_13x3_status.json" in s.get("run", ""))
+    script = marker["run"].split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    reports = tmp_path / "test_reports"
+    reports.mkdir()
+    (reports / "holdout_runtime_preflight.json").write_text(json.dumps({
+        "source_sha": source_sha,
+        "status": "BLOCKED",
+        "reason": "independent_deployment_qualification_failed",
+    }))
+    attempt = tmp_path / "xcagi-holdout-runtime-123-1" / "attempt-test"
+    attempt.mkdir(parents=True)
+    if http_status is not None:
+        (attempt / "evidence.json").write_text(json.dumps({
+            "schema": schema, "ok": False, "models": [{"gateway_http_status": http_status}],
+        }))
+    env = {
+        **os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_SHA": "current",
+        "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+        "QUALIFICATION": "failure", "VERIFICATION": "skipped",
+    }
+    subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, check=True)
+    result = json.loads((reports / "holdout_13x3_status.json").read_text())
+    assert result["status"] == expected
+    assert result["passed_all_trials"] is None

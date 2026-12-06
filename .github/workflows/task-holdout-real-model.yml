@@ -294,6 +294,32 @@ jobs:
                       setup = json.loads(preflight.read_text())
                       if setup["source_sha"] == sha and setup["status"] == "BLOCKED":
                           reason = setup["reason"]
+                          if reason == "independent_deployment_qualification_failed":
+                              root = Path(os.environ["RUNNER_TEMP"]) / (
+                                  "xcagi-holdout-runtime-" + os.environ["GITHUB_RUN_ID"] + "-"
+                                  + os.environ["GITHUB_RUN_ATTEMPT"]
+                              )
+                              for path in root.glob("attempt-*/evidence.json"):
+                                  if root.is_symlink() or path.parent.is_symlink() or path.is_symlink():
+                                      continue
+                                  try:
+                                      evidence = json.loads(path.read_text())
+                                  except (ValueError, OSError):
+                                      continue
+                                  if not isinstance(evidence, dict):
+                                      continue
+                                  models = evidence.get("models")
+                                  if (
+                                      evidence.get("schema") == "xcmax.runtime-qualification-evidence.v1"
+                                      and evidence.get("ok") is False
+                                      and isinstance(models, list)
+                                      and any(
+                                          isinstance(model, dict) and model.get("gateway_http_status") == 401
+                                          for model in models
+                                      )
+                                  ):
+                                      status, reason = "AUTH_BLOCKED", "provider_or_runtime_authorization_rejected"
+                                      break
               else:
                   report = json.loads((directory / "task_holdout_report.json").read_text())
                   if (report["source_sha"] != sha or report["ci_run_id"] != os.environ["GITHUB_RUN_ID"]
