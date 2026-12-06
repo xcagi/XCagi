@@ -7,3 +7,15 @@
 - Historical pending candidates are reviewed in batches of five during authorized chat captures. The scoped POST /datasets/{dataset_id}/memories/auto-review endpoint accepts scope, limit (1–100) and after cursor. Both paths re-read the authenticated user's stored message and check the server-bound conversation key, scope, tenant, Mod, original excerpt, candidate revision, conflicts and deletion/supersession fences. Eligible existing records retain their memory ID and advance revision with an auditable receipt; missing or ambiguous evidence stays pending. Older history that cannot be independently verified is not bulk-approved.
 - Set XCAGI_MEMORY_AUTO_REVIEW=0 to disable automatic review; XCAGI_MEMORY_CAPTURE=0 stops automatic capture. Existing records, deletion tombstones, revision validation and projection repair remain intact.
 - Release acceptance requires CI, real installed-model fingerprints, SQLite/PostgreSQL migration and rollback, tenant/Mod isolation, and desktop/production performance verification. This change alone does not certify runtime readiness.
+
+## Checking terminal memory and document retrieval on a deployment
+
+Start the target backend with `XCAGI_AGENT_RUNTIME_HOOKS=1` to enable terminal memory delivery. The default is off. After restarting the backend, `GET /api/knowledge/v1/health` reports `terminal_memory_hooks_enabled`, `memory_capture_enabled` and `rag_enabled` for the serving API process. For a separate worker, apply the same settings to its process and verify its delivery using the run receipt. A task-level capture opt-out still applies.
+
+For a deployment acceptance run, use an authorized test account and a document owned by its test tenant. Record the deployment revision, the document ID and the IDs from these steps.
+
+1. In session A, complete a read-only business task with independent result verification. Check the committed run's `runtime.memory_writeback` event and `memory_feedback`. A newly proposed observation has a memory ID and status `pending`.
+2. Confirm the candidate with the same owner's existing MemoryV2 review action. Open a fresh session B and ask a knowledge question relevant to the business action and the published document. Inspect the original goal's `context_evidence`, `memory_references` and `retrieval_calls`. Match the memory ID or its vector source, document ID and chunk position to the original records.
+3. Repeat with a user denied document access and with the original user's session revoked. Verify the private observation and protected text are absent from new requests. On retry after a delivery outage, compare the original memory and task IDs and verify the business action was executed only once.
+
+Keep deployment evidence in its authorized environment. Run, memory and document references are sufficient for the acceptance record.
