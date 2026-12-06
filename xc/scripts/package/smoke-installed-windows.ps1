@@ -3,6 +3,7 @@ param(
   [string]$ProductSku = 'enterprise',
   [string]$InstalledExe = '',
   [switch]$RestartApp,
+  [switch]$OfflinePairing,
   [int]$ReadyTimeoutSeconds = 180,
   [string[]]$RequiredModIds = @(
     'xcagi-erp-domain-bridge',
@@ -207,15 +208,40 @@ Invoke-Check 'report-dashboard' {
   'code=200'
 }
 
-Invoke-Check 'mobile-pairing-issue' {
-  $payload = Invoke-XcagiJson '/api/mobile/v1/pairing/issue' -Method POST -Body @{
-    deviceName = 'PackageSmoke'
-    platform = 'windows-smoke'
-  } -TimeoutSec 10
-  $data = Get-EnvelopeData $payload
-  $code = @($data.shortCode, $data.code, $data.pairingCode | Where-Object { $_ } | Select-Object -First 1)
-  if (-not $code -or -not $code[0]) { throw 'missing pairing code' }
-  "code=200;pairingCode=$($code[0])"
+if ($OfflinePairing) {
+  Invoke-Check 'mobile-pairing-unavailable-offline' {
+    $uri = [uri]($BaseUrl.TrimEnd('/') + '/api/mobile/v1/pairing/issue')
+    if (-not $uri.IsLoopback) { throw 'Offline pairing check requires the installed loopback API' }
+    Add-Type -AssemblyName System.Net.Http
+    $client = [Net.Http.HttpClient]::new()
+    $request = [Net.Http.StringContent]::new('{}', [Text.Encoding]::UTF8, 'application/json')
+    try {
+      $client.Timeout = [TimeSpan]::FromSeconds(10)
+      $response = $client.PostAsync($uri, $request).GetAwaiter().GetResult()
+      try {
+        $status = [int]$response.StatusCode
+        if ($status -ne 503) { throw "Offline pairing returned HTTP $status instead of 503" }
+        $payload = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($payload.code -ne 503 -or $payload.success -isnot [bool] -or $payload.success -or
+            $payload.PSObject.Properties.Name -notcontains 'data' -or $null -ne $payload.data) {
+          throw 'Offline pairing must report unavailability without issuing a payload'
+        }
+        'code=503; issued=false'
+      } finally { $response.Dispose() }
+    } finally { $request.Dispose(); $client.Dispose() }
+  }
+} else {
+  Invoke-Check 'mobile-pairing-issue' {
+    $payload = Invoke-XcagiJson '/api/mobile/v1/pairing/issue' -Method POST -Body @{
+      deviceName = 'PackageSmoke'
+      platform = 'windows-smoke'
+    } -TimeoutSec 10
+    $data = Get-EnvelopeData $payload
+    $code = @($data.shortCode, $data.code, $data.pairingCode) | Where-Object { $_ } | Select-Object -First 1
+    if ($payload.code -ne 200 -or $payload.success -isnot [bool] -or -not $payload.success -or
+        [string]$code -cnotmatch '^[0-9]{6}$') { throw 'Missing a valid issued pairing code' }
+    'code=200; issued=true'
+  }
 }
 
 Invoke-Check 'erp-mod-products-list' {
