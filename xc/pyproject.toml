@@ -177,6 +177,8 @@ langgraph-sdk = { path = "packages/xcagi_langgraph_sdk", editable = true }
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# The standalone Retort distribution supports Python 3.10.
+per-file-target-version = { "packages/retort_engine/**/*.py" = "py310" }
 exclude = [
     ".git",
     ".venv",

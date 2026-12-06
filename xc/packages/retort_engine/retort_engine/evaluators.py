@@ -1,3 +1,4 @@
+# Modified by XCagi after the Retort 0.4.0 import.
 from __future__ import annotations
 
 import json
@@ -135,7 +136,7 @@ def collect_project_signals(
     gate_sources: dict[str, str] = {}
     if context_policy == "provided":
         gate_results = _gate_results_from_state(state)
-        gate_sources = {name: "provided_context" for name in gate_results}
+        gate_sources = dict.fromkeys(gate_results, "provided_context")
     if _bool_state(state, "run_local_gates"):
         local_results, local_sources = _run_local_gates(project_path)
         gate_results.update(local_results)
