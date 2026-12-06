@@ -280,7 +280,9 @@ class MobileOfflineStore {
         final unread = row['unread_count'];
         if (id is! String || id.isEmpty || unread is! int || unread < 0 ||
             row['is_pinned'] is! bool || row['is_hidden'] is! bool ||
-            row['is_followed'] is! bool) continue;
+            row['is_followed'] is! bool) {
+          continue;
+        }
         final value = jsonEncode({
           'conversation_id': id, 'is_pinned': row['is_pinned'],
           'is_hidden': row['is_hidden'], 'is_followed': row['is_followed'],
