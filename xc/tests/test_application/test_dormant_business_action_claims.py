@@ -11,6 +11,7 @@ from alembic.operations import Operations
 from app.application.agent_orchestrator.business_action_ledger import (
     BusinessActionLedger,
     LedgerClaimError,
+    canonical_hash,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.db.models.agent_business_action import AgentBusinessActionRecord as Record
@@ -18,8 +19,34 @@ from app.db.schema_migrations.business_action_ledger import (
     LedgerSchemaError,
     prepare_business_action_schema,
 )
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+
+def test_ledger_digest_reuses_runtime_authority():
+    assert canonical_hash is canonical_digest
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"),
+        ({"z": 1, "a": 2}, "c2985c5ba6f7d2a55e768f92490ca09388e95bc4cccb9fdf11b15f4d42f93e73"),
+        (
+            {"客户": {"金额": 19.99, "批准": True}, "订单": ["A", 2, None]},
+            "6a9a4f57f353379a4e0cfa8cfa4afd95a39df057bb702746f2abe532b259b1dd",
+        ),
+    ],
+)
+def test_ledger_digest_keeps_persisted_identity(value, expected):
+    assert canonical_hash(value) == expected
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), {"x": [float("nan")]}])
+def test_ledger_digest_rejects_nonfinite_values(value):
+    with pytest.raises(ValueError):
+        canonical_hash(value)
 
 
 @pytest.fixture

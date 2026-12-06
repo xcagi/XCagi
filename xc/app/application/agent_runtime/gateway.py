@@ -68,7 +68,6 @@ _CONTEXT_COMPARISON = (
     "_actor_authorization",
     "_credential_authorization",
     "_mod_authorization",
-    "_credential_authorization",
     "session_id",
     "conversation_id",
     "_conversation_revision",

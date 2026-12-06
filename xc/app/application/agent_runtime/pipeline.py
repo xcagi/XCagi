@@ -171,7 +171,7 @@ def meter_llm_call(
 def _terminal_candidate(
     owner: str, metadata: dict[str, Any], feedback_id: str, tool_calls: tuple[tuple[str, str], ...]
 ) -> dict[str, Any]:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
     from app.domain.shared_services.user_memory_service import get_user_memory_service
     from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
@@ -260,7 +260,7 @@ def record_run_outcome(
     """Record the transcript and submit an observed candidate for MemoryV2 review."""
     from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_task_context import scoped_conversation_user_id
     from app.application.ai_chat.conversation_history import (
         _storage_safe,

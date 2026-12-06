@@ -575,7 +575,7 @@ def approval_execution_denial(
 
 
 def _fingerprint(params: dict[str, Any], context: dict[str, Any] | None = None) -> str:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     ctx = context if context is not None else params.get("_runtime_context")
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -1194,7 +1194,7 @@ def begin_idempotent_replay(
 
 
 def _lease_claim_marker(claim: tuple[str, str, int], kind: str) -> str:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     run_id, owner_id, generation = claim
     return f"{kind}-lease-v1:{canonical_hash(run_id)}:{generation}:{canonical_hash(owner_id)}:"

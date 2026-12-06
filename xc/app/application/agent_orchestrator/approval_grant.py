@@ -61,7 +61,7 @@ def _approval_digest(value: Any) -> str:
 
 def _enterprise_claims(run: AgentRun) -> dict[str, str]:
     """Bind new business-goal approvals to the original complete frozen plan."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     runtime = run.metadata.get("runtime_context") or {}
     plan = run.metadata.get("plan") or {}
