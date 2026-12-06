@@ -28,7 +28,9 @@ STORE = {"marketing_version": "2.1.0", "build_number": "010"}
         (json.dumps({PRODUCT: {**STORE, "marketing_version": PRODUCT}}), False),
     ],
 )
-def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, approved):
+@pytest.mark.parametrize("product", [PRODUCT, "1.0.0.9", "1.0.1.0"])
+def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mapping, approved, product):
+    mapping = mapping.replace(PRODUCT, product)
     workflow = yaml.safe_load(NIGHTLY.read_text())
     steps = workflow["jobs"]["release"]["steps"]
     dispatch = next(s for s in steps if s.get("name") == "Dispatch the verified product candidate")
@@ -49,7 +51,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "GITHUB_STEP_SUMMARY": str(summary),
         "REPO": "example/test",
         "APPROVED_IOS_VERSIONS": mapping,
-        "PRODUCT_VERSION": PRODUCT,
+        "PRODUCT_VERSION": product,
         "SOURCE_SHA": SOURCE,
     }
     subprocess.run(["bash", "-c", dispatch["run"]], env=env, check=True)
@@ -65,7 +67,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
     ]
     assert argv[7:13] == [
         "-f",
-        f"version={PRODUCT}",
+        f"version={product}",
         "-f",
         f"source_sha={SOURCE}",
         "-f",
