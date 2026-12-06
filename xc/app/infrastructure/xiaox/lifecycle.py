@@ -36,6 +36,14 @@ _STATUSLESS_ITEMS = frozenset(
 )
 
 
+def native_snapshot_item_terminal(item: dict[str, Any]) -> bool:
+    """Use the same status contract for readback and live native observations."""
+    if "status" not in item:
+        return item.get("type") in _STATUSLESS_ITEMS
+    status = item["status"]
+    return isinstance(status, str) and status in _TERMINAL
+
+
 class RuntimeEventUnchanged(Exception):
     """An existing observation needs no SQL write or repeated public notification."""
 

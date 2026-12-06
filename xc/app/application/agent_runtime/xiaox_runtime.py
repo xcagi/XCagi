@@ -1707,7 +1707,8 @@ async def run_xiaox_agent(
                             admit=admit,
                         )
                         texts.clear()
-                        agent_message_keys: list[str] = []
+                        pending_message_keys: set[str] = set()
+                        completed_message_keys: set[str] = set()
                         result.pop("goal_response", None)
                         runtime_status = "running"
                         if goal_feedback is not None:
@@ -1802,25 +1803,23 @@ async def run_xiaox_agent(
                                     key = str(
                                         event.get("item_id") or payload.get("itemId") or "message"
                                     )
-                                    texts[key] = texts.get(key, "") + str(
-                                        payload.get("delta") or ""
-                                    )
+                                    # Deltas only identify outstanding messages. Their text
+                                    # cannot amend a durably observed completion body.
+                                    if key not in completed_message_keys:
+                                        pending_message_keys.add(key)
                                 if (
                                     method == "item/completed"
                                     and item.get("type") == "agentMessage"
                                 ):
                                     key = str(item.get("id") or event.get("item_id") or "message")
-                                    if item.get("phase") == "commentary":
-                                        texts.pop(key, None)
-                                    else:
-                                        texts[key] = str(item.get("text") or "")
-                                        # Only the last agent message is the public
-                                        # answer; earlier progress narration inside
-                                        # the same turn must not leak into it.
-                                        for prior in agent_message_keys:
-                                            if prior != key:
-                                                texts.pop(prior, None)
-                                        agent_message_keys.append(key)
+                                    completed_message_keys.add(key)
+                                    pending_message_keys.discard(key)
+                                    if item.get("phase") != "commentary":
+                                        # Only the last durably completed agent message is
+                                        # the public answer, never its subsequent deltas.
+                                        texts.clear()
+                                        if data["status"] == "completed":
+                                            texts[key] = str(item.get("text") or "")
                                 if method == "turn/plan/updated":
                                     from app.infrastructure.xiaox.lifecycle import (
                                         RuntimeEventUnchanged,
@@ -1907,9 +1906,7 @@ async def run_xiaox_agent(
                         from app.infrastructure.xiaox.lifecycle import native_item_completion_missing
 
                         # A completed turn alone cannot authorize delta-only or unfinished items.
-                        if native_item_completion_missing(store.get(run_id).metadata) or (
-                            set(texts).difference(agent_message_keys)
-                        ):
+                        if native_item_completion_missing(store.get(run_id).metadata) or pending_message_keys:
                             result["native_item_completion_missing"] = True
                             texts.clear()
                             break

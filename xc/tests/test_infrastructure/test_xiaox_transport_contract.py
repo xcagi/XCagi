@@ -195,9 +195,13 @@ for line in sys.stdin:
         notify("turn/started", {"threadId":"thread-1", "turn":turn()})
         if mode == "disconnect":
             sys.exit(0)
-        if mode == "late-message":
-            notify("item/started", {"threadId":"thread-1","turnId":"turn-1",
-              "item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"}})
+        if mode in ("late-message", "delta-only"):
+            if mode == "late-message":
+                notify("item/started", {"threadId":"thread-1","turnId":"turn-1",
+                  "item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"}})
+            else:
+                notify("item/agentMessage/delta", {"threadId":"thread-1","turnId":"turn-1",
+                  "itemId":"message-1","delta":"unverified draft"})
             finish()
             continue
         if mode == "approval":
@@ -776,15 +780,19 @@ def test_windowed_launcher_uses_only_sdk_win32_pipes_and_owned_job(
     assert not {"provider_token", "mcp_token", "job_name", "env"} & diagnostic.keys()
 
 
-def test_native_terminal_readback_recovers_missing_message(config, fake_runtime):
+@pytest.mark.parametrize("mode,first_item", [
+    ("late-message", "item/started"),
+    ("delta-only", "item/agentMessage/delta"),
+])
+def test_native_terminal_readback_recovers_missing_message(config, fake_runtime, mode, first_item):
     binary, log = fake_runtime
 
     async def scenario():
         async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
             await runtime.start_thread()
-            events = [event async for event in runtime.stream_turn("late-message")]
+            events = [event async for event in runtime.stream_turn(mode)]
             assert [row["method"] for row in events] == [
-                "turn/started", "item/started", "item/completed", "turn/completed",
+                "turn/started", first_item, "item/completed", "turn/completed",
             ]
             assert events[2]["observation_source"] == "native_snapshot"
             assert events[2]["payload"]["item"]["text"] == "readback reply"
@@ -793,3 +801,40 @@ def test_native_terminal_readback_recovers_missing_message(config, fake_runtime)
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([row for row in calls if row.get("method") == "turn/start"]) == 1
     assert len([row for row in calls if row.get("method") == "thread/read"]) == 1
+
+
+def test_readback_recovers_original_items_in_snapshot_order_without_inventing_status(config):
+    runtime = XiaoxTransport(config)
+    runtime.thread_id, runtime.turn_id = "thread-1", "turn-1"
+    open_items = {
+        "z-tool": "mcpToolCall",
+        "a-message": "agentMessage",
+        "running": "mcpToolCall",
+        "missing-status": "mcpToolCall",
+        "wrong-kind": "agentMessage",
+        "duplicate": "agentMessage",
+        "absent": "agentMessage",
+    }
+    turn = {
+        "id": "turn-1",
+        "status": "completed",
+        "itemsView": "full",
+        "items": [
+            {"id": "z-tool", "type": "mcpToolCall", "status": "failed"},
+            {"id": "a-message", "type": "agentMessage", "text": "original answer"},
+            {"id": "running", "type": "mcpToolCall", "status": "inProgress"},
+            {"id": "missing-status", "type": "mcpToolCall"},
+            {"id": "wrong-kind", "type": "reasoning"},
+            {"id": "duplicate", "type": "agentMessage", "text": "one"},
+            {"id": "duplicate", "type": "agentMessage", "text": "two"},
+            {"id": "unobserved", "type": "agentMessage", "text": "not observed"},
+        ],
+    }
+    for mutation in ({"id": "foreign"}, {"itemsView": "summary"}, {"status": "inProgress"}):
+        assert list(runtime._readback_items({**turn, **mutation}, open_items)) == []
+    recovered = list(runtime._readback_items(turn, open_items))
+    assert [row["item_id"] for row in recovered] == ["z-tool", "a-message"]
+    assert recovered[0]["payload"]["item"]["status"] == "failed"
+    assert all(row["observation_source"] == "native_snapshot" for row in recovered)
+    assert set(open_items) == {"running", "missing-status", "wrong-kind", "duplicate", "absent"}
+    assert list(runtime._readback_items(turn, open_items)) == []
