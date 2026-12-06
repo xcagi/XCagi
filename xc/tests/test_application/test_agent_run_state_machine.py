@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.domain.task_lifecycle.adapters import LegacyTransitionError
@@ -252,3 +252,77 @@ def test_explicit_run_id_task_binding_is_retained(repository):
     candidate.metadata["task_context"]["task_id"] = "replacement-task"
     assert not repository.save_if_unchanged(candidate, bound)
     assert repository.get(run.run_id).to_dict() == bound.to_dict()
+
+
+@pytest.mark.parametrize("terminal", ["completed", "succeeded"])
+@pytest.mark.parametrize("active_kind", ["step", "retry", "tool"])
+def test_success_requires_settlement_of_local_execution(repository, terminal, active_kind):
+    run = _run("running")
+    step = AgentStep(node_id="node", tool_id="example", action="read")
+    if active_kind == "step":
+        step.status = "running"
+    elif active_kind == "retry":
+        step.status = "retrying"
+    else:
+        step.status = "completed"
+        run.tool_calls.append(
+            ToolCall(step_id=step.step_id, node_id="node", tool_id="example", action="read")
+        )
+    run.steps.append(step)
+    previous = repository.save(run)
+    prior_task = _task(repository)
+    candidate = copy.deepcopy(previous)
+    candidate.status = terminal
+    with pytest.raises(LegacyTransitionError, match="成功终态"):
+        repository.save(copy.deepcopy(candidate))
+    assert not repository.save_if_unchanged(candidate, previous)
+    assert repository.get(run.run_id).to_dict() == previous.to_dict()
+    assert _task(repository) == prior_task
+
+    settled = copy.deepcopy(previous)
+    settled.status = terminal
+    settled.steps[0].status = "completed"
+    settled.steps[0].output = {"success": True}
+    for call in settled.tool_calls:
+        call.status = "completed"
+        call.output = {"success": True}
+    saved = repository.save(settled)
+    assert saved.status == terminal
+    assert _task(repository)["status"] == terminal
+
+
+@pytest.mark.parametrize("terminal", ["completed", "succeeded"])
+def test_late_active_snapshot_cannot_pollute_successful_run(repository, terminal):
+    stale = repository.save(_run("running"))
+    finished = copy.deepcopy(stale)
+    finished.status = terminal
+    previous = repository.save(finished)
+    prior_task = _task(repository)
+
+    late = copy.deepcopy(stale)
+    late.steps.append(
+        AgentStep(node_id="late", tool_id="example", action="read", status="running")
+    )
+    late.tool_calls.append(
+        ToolCall(
+            step_id=late.steps[0].step_id,
+            node_id="late",
+            tool_id="example",
+            action="read",
+        )
+    )
+    with pytest.raises(LegacyTransitionError, match="成功终态"):
+        repository.save(late)
+    assert repository.get(previous.run_id).to_dict() == previous.to_dict()
+    assert _task(repository) == prior_task
+
+
+def test_initial_success_with_open_tool_call_is_not_persisted(repository):
+    run = _run("completed")
+    run.tool_calls.append(
+        ToolCall(step_id="step", node_id="node", tool_id="example", action="read")
+    )
+    with pytest.raises(LegacyTransitionError, match="成功终态"):
+        repository.save(run)
+    assert repository.get(run.run_id) is None
+    assert repository.get_task(user_id="owner", task_id="task", tenant_id="tenant") is None

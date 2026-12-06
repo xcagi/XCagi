@@ -158,8 +158,11 @@ def test_terminal_before_start_and_late_item_preserve_monotone_turn(lifecycle):
     assert [e.data["next_status"] for e in _events(binding.run)] == ["completed", "completed"]
 
 
-def test_two_independent_writers_commit_one_native_observation(lifecycle):
-    notice = _notice("turn/started", "inProgress")
+@pytest.mark.parametrize(
+    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed"), ("item/completed", "completed")]
+)
+def test_two_independent_writers_commit_one_native_observation(lifecycle, method, status):
+    notice = _notice(method, status)
     with ThreadPoolExecutor(max_workers=2) as pool:
         calls = [
             pool.submit(_record, lifecycle, notice, store=_reopen(lifecycle)) for _ in range(2)
@@ -193,7 +196,10 @@ def test_cas_retry_keeps_other_committed_facts_and_no_phantom_event(lifecycle, m
     assert len(_events(run)) == 1
 
 
-def test_real_transaction_failure_rolls_back_state_and_history(lifecycle, monkeypatch):
+@pytest.mark.parametrize(
+    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed"), ("item/completed", "completed")]
+)
+def test_real_transaction_failure_rolls_back_state_and_history(lifecycle, monkeypatch, method, status):
     repository = lifecycle.store.repository
     original = repository.save_in_session
     before = repository.get(lifecycle.run.run_id).to_dict()
@@ -205,10 +211,10 @@ def test_real_transaction_failure_rolls_back_state_and_history(lifecycle, monkey
 
     monkeypatch.setattr(repository, "save_in_session", fail_after_flush)
     with pytest.raises(RuntimeError, match="injected lifecycle"):
-        _record(lifecycle, _notice("turn/started", "inProgress"))
+        _record(lifecycle, _notice(method, status))
     assert _reopen(lifecycle).get(lifecycle.run.run_id).run.to_dict() == before
     monkeypatch.setattr(repository, "save_in_session", original)
-    assert _record(lifecycle, _notice("turn/started", "inProgress"))
+    assert _record(lifecycle, _notice(method, status))
     assert len(_events(_reopen(lifecycle).get(lifecycle.run.run_id).run)) == 1
 
 
@@ -536,3 +542,13 @@ def test_cas_rejects_state_change_paired_with_unrelated_or_inconsistent_event(
     with pytest.raises(XiaoxBindingError):
         repo.save_if_unchanged(candidate, previous)
     assert _reopen(lifecycle).get(lifecycle.run.run_id).run.to_dict() == previous.to_dict()
+
+
+def test_repeated_agent_message_start_does_not_conflict_with_draft_evolution(lifecycle):
+    assert _record(lifecycle, _notice("item/started", text=""))
+    before = lifecycle.store.get(lifecycle.run.run_id).run.to_dict()
+    assert not _record(lifecycle, _notice("item/started", text="draft"), store=_reopen(lifecycle))
+    assert lifecycle.store.get(lifecycle.run.run_id).run.to_dict() == before
+    assert _record(lifecycle, _notice("item/completed", text="final"))
+    with pytest.raises(XiaoxBindingError):
+        _record(lifecycle, _notice("item/completed", text="different final"))

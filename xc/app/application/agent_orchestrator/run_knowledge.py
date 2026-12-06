@@ -7,12 +7,15 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import AgentRunRepository
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_STATES
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+_DELIVERY_ERRORS = (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS)
 
 
 def reconcile_unavailable_terminal_memory(
@@ -236,22 +239,22 @@ class RunKnowledge:
             from app.application.neuro_learning import record_verified_run_feedback
 
             record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
-        except RECOVERABLE_ERRORS as exc:
+        except _DELIVERY_ERRORS as exc:
             logger.warning("verified learning feedback deferred: %s", type(exc).__name__)
         self.observe_complexity_outcome_for(run)
         try:
             # Uncertain adopted effects must withdraw advice even when they are
             # ineligible for success memory. Only committed SQL facts are used.
             self._propose_recovery_learning(run)
-        except RECOVERABLE_ERRORS:
-            logger.debug("memory writeback hook skipped", exc_info=True)
-            return
+        except _DELIVERY_ERRORS:
+            # The dispatcher reconciles recovery learning separately. The memory
+            # observer must still verify its own original business and authority receipts.
+            logger.warning("recovery learning observation deferred", exc_info=True)
         self._write_terminal_memory(run)
 
     def _write_terminal_memory(self, run: AgentRun, *, retry: bool = False) -> None:
         """Keep memory delivery independent of business execution and learning."""
         try:
-            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
             from app.application.agent_orchestrator.redecomposition import (
                 recovery_learning_metadata,
             )
@@ -262,6 +265,9 @@ class RunKnowledge:
                 agent_runtime_hooks_enabled,
                 memory_capture_enabled,
                 record_run_outcome,
+            )
+            from app.domain.task_lifecycle.agent_runtime_contract import (
+                canonical_digest as canonical_hash,
             )
             from app.domain.task_lifecycle.results import (
                 execution_result_error,
@@ -318,7 +324,10 @@ class RunKnowledge:
             )
 
             if not retry:
-                propose_selection_learning(self.repository, run)
+                try:
+                    propose_selection_learning(self.repository, run)
+                except _DELIVERY_ERRORS:
+                    logger.warning("selection learning observation deferred", exc_info=True)
             ctx = dict(committed.metadata.get("runtime_context") or {})
             previous = committed.metadata.get("memory_feedback") or {}
             enabled = agent_runtime_hooks_enabled()
@@ -420,7 +429,6 @@ class RunKnowledge:
                         ctx.get("_conversation_revision"),
                     ]
                 ),
-                **recovery_learning_metadata(committed),
             }
             if retry and (
                 previous != run.metadata.get("memory_feedback")
@@ -436,20 +444,35 @@ class RunKnowledge:
                 )
             ):
                 return
-            receipt = record_run_outcome(
-                user_id=committed.user_id,
-                task=committed.message,
-                context=ctx,
-                tool_calls=tuple((call.tool_id, call.action) for call in committed.tool_calls),
-                summary=summary,
-                success=completed,
-                session_id=str(ctx.get("session_id") or ctx.get("conversation_id") or ""),
-                metadata=metadata,
-            )
+            try:
+                metadata.update(recovery_learning_metadata(committed))
+                receipt = record_run_outcome(
+                    user_id=committed.user_id,
+                    task=committed.message,
+                    context=ctx,
+                    tool_calls=tuple((call.tool_id, call.action) for call in committed.tool_calls),
+                    summary=summary,
+                    success=completed,
+                    session_id=str(ctx.get("session_id") or ctx.get("conversation_id") or ""),
+                    metadata=metadata,
+                )
+            except _DELIVERY_ERRORS:
+                # The acknowledgement can be lost after either store committed.
+                # Reconcile these original idempotency keys under fresh authority.
+                logger.warning("terminal memory acknowledgement unavailable", exc_info=True)
+                receipt = {
+                    "memory_status": "unavailable",
+                    "conversation_status": "unavailable"
+                    if ctx.get("session_id") or ctx.get("conversation_id")
+                    else "skipped",
+                    "remembered": False,
+                    "reason": "terminal_delivery_unconfirmed",
+                }
             feedback = {**metadata, **receipt}
             if (
                 retry
-                and receipt.get("reason") == "conversation_write_unconfirmed"
+                and receipt.get("reason")
+                in {"conversation_write_unconfirmed", "terminal_delivery_unconfirmed"}
                 and previous.get("memory_status") in {"pending", "active", "rejected", "withdrawn"}
             ):
                 # Older deliveries could already have an independent memory acknowledgement.
@@ -470,8 +493,20 @@ class RunKnowledge:
                 "已记录终态记忆处理结果",
                 feedback,
             )
-        except RECOVERABLE_ERRORS:
-            logger.debug("memory writeback hook skipped", exc_info=True)
+        except _DELIVERY_ERRORS:
+            logger.warning("terminal memory source verification unavailable", exc_info=True)
+            if not retry:
+                # Without a verified source and delivery scope, this is diagnostic
+                # only. Never give the sweeper authority to backfill this run.
+                run.add_event(
+                    "runtime.memory_writeback.source_unavailable",
+                    "原始终态证据暂不可核对，未投递记忆",
+                    {
+                        "remembered": False,
+                        "status": str(run.status),
+                        "reason": "terminal_memory_source_unavailable",
+                    },
+                )
 
     def observe_complexity_outcome_for(self, run: AgentRun) -> dict[str, Any]:
         """Export a derived observation after commit; the run remains the fact source.
@@ -524,7 +559,7 @@ class RunKnowledge:
                 },
             )
             return feedback
-        except RECOVERABLE_ERRORS:
+        except _DELIVERY_ERRORS:
             logger.debug("complexity observation export unavailable", exc_info=True)
             return {"status": "blocked", "reason": "observation_export_unavailable"}
 

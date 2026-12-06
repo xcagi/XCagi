@@ -275,6 +275,50 @@ def test_thousand_goals_are_reviewed_in_bounded_batches_with_host_source_coverag
     assert len({goal["goal_id"] for goal in report["review"]["goals"]}) == 1000
 
 
+@pytest.mark.parametrize("delivery_review", [False, True])
+@pytest.mark.parametrize("unmet", [False, True])
+@pytest.mark.parametrize("change", ["unchanged", "output", "proof"])
+def test_whole_batch_verdict_reuse_preserves_cost_and_goal_coverage(
+    verifier, delivery_review, unmet, change
+):
+    _large_source_review(verifier, 65)
+    if delivery_review:
+        verifier.run.metadata["runtime_goal_contract"] = build_goal_contract(
+            verifier.run, review_at_delivery=True
+        )
+    if unmet:
+        last = json.loads(verifier.replies[-1]["output"][0]["content"][0]["text"])
+        last["goals"][0].update(status="unmet", evidence_ids=[])
+        verifier.replies[-1] = response(last)
+    original_replies = copy.deepcopy(verifier.replies)
+    first = verifier.verify()
+    assert first["status"] == ("needs_work" if unmet else "verified"), first["feedback"]
+    assert first["accepted"] is not unmet
+    assert len(verifier.requests) == 2
+    verifier.run.metadata["runtime_goal_verification"] = copy.deepcopy(first)
+    if change == "output":
+        verifier.output += "。补充说明"
+    elif change == "proof":
+        stored = verifier.run.metadata["runtime_goal_verification"]
+        stored["source_coverage"]["covered_span_ids"].pop()
+        stored["report_digest"] = canonical_digest(
+            {key: value for key, value in stored.items() if key != "report_digest"}
+        )
+    if change != "unchanged":
+        verifier.replies = original_replies
+    second = verifier.verify()
+    assert second["status"] == first["status"], second["feedback"]
+    assert second["accepted"] is first["accepted"]
+    if change == "unchanged":
+        assert second == first
+        assert len(verifier.requests) == 2  # No extra model/settlement request.
+    else:
+        assert len(verifier.requests) == 4
+        for request in verifier.requests[2:]:
+            payload = json.loads(json.loads(request.content)["input"][1]["content"])
+            assert payload["source_batch"]  # A miss cannot widen into a single request.
+
+
 @pytest.mark.parametrize("change", ["unchanged", "version", "pending", "removed", "late_version"])
 def test_batched_goal_review_retains_exact_hierarchy_through_final_merge(verifier, change):
     from app.application.agent_runtime.verification_budget import JOB_KEY

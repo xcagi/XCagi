@@ -379,32 +379,45 @@ def test_docx_preview_reports_omitted_content_control():
     assert coverage["truncated"] is True
 
 
-def test_inline_docx_distinguishes_footnote_reference_from_package_template():
+@pytest.mark.parametrize("referenced", [False, True], ids=["template-only", "referenced-note"])
+def test_inline_docx_distinguishes_footnote_reference_from_package_template(referenced):
     from docx import Document
     from docx.opc.constants import CONTENT_TYPE, RELATIONSHIP_TYPE
     from docx.opc.packuri import PackURI
     from docx.opc.part import Part
     from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
 
     from app.application.agent_orchestrator.attachment_inputs import _decode
 
     document = Document()
     paragraph = document.add_paragraph("Relevant body")
+    note = b""
+    if referenced:
+        reference = OxmlElement("w:footnoteReference")
+        reference.set(qn("w:id"), "1")
+        paragraph.add_run()._r.append(reference)
+        note = (
+            b'<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>'
+            b'<w:r><w:t>Only in the cited note</w:t></w:r></w:p></w:footnote>'
+        )
     footnotes = Part(
         PackURI("/word/footnotes.xml"),
         CONTENT_TYPE.WML_FOOTNOTES,
-        b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+        b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        + note + b'</w:footnotes>',
         document.part.package,
     )
     document.part.relate_to(footnotes, RELATIONSHIP_TYPE.FOOTNOTES)
     raw = _docx_bytes(document)
-    before = _decode(raw, ".docx")
-    assert _decode(raw, ".docx", inline_context=True) == before
-
-    paragraph.add_run()._r.append(OxmlElement("w:footnoteReference"))
-    raw = _docx_bytes(document)
-    assert _decode(raw, ".docx") == before
-    assert _decode(raw, ".docx", inline_context=True)[1]["truncated"] is True
+    expected_status = "partial" if referenced else "complete"
+    for inline in (False, True):
+        text, coverage = _decode(raw, ".docx", inline_context=inline)
+        assert text == "Relevant body"
+        assert coverage["scope"] == "paragraphs_and_tables"
+        assert coverage["parser_status"] == coverage["status"] == expected_status
+        assert coverage["truncated"] is referenced
 
 
 def test_docx_preview_rejects_oversized_expanded_package():
@@ -576,3 +589,70 @@ def test_attachment_pdf_fallback_never_certifies_unreadable_pages(monkeypatch, o
     if offset is not None:
         assert coverage["parser_partial"]
 
+
+
+def test_attachment_paged_workbook_uses_native_cells_and_formula_cache():
+    import io
+
+    from openpyxl import Workbook
+
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+
+    book = Workbook()
+    book.active["A1"] = 0
+    book.active["B1"] = "=A1+3"
+    book.active["AO201"] = "outside preview"
+    book.create_sheet("last")["A1"] = False
+    raw = io.BytesIO()
+    book.save(raw)
+    book.close()
+    preview, preview_coverage = _decode(raw.getvalue(), ".xlsx")
+    assert "=A1+3" in preview and preview_coverage["truncated"]
+    text, coverage = _decode(raw.getvalue(), ".xlsx", offset=0)
+    assert "[AO201]" in text and "outside preview" in text
+    assert '"formula": "=A1+3"' in text
+    assert '"cache_state": "missing"' in text
+    assert '[工作表] "last"' in text and '"value": false' in text
+    assert coverage["parser_status"] == "complete"
+    assert coverage["status"] == "complete" and not coverage["parser_partial"]
+
+
+def test_attachment_paged_docx_fallback_retains_long_paragraph(monkeypatch):
+    from docx import Document
+
+    from app.application.agent_orchestrator.attachment_inputs import MAX_TEXT, _decode
+    from app.infrastructure.document_parsing import router
+
+    monkeypatch.setattr(router, "parse_document_bytes_with_docling", lambda *_: None)
+    doc = Document()
+    original = "a" * (MAX_TEXT + 123) + "尾部"
+    doc.add_paragraph(original)
+    raw = _docx_bytes(doc)
+    first, coverage = _decode(raw, ".docx", offset=0)
+    assert coverage["next_offset"] == MAX_TEXT
+    assert not coverage["parser_partial"]
+    last, final = _decode(raw, ".docx", offset=coverage["next_offset"])
+    assert final["next_offset"] is None
+    assert first + last == original
+    assert coverage["parsed_sha256"] == final["parsed_sha256"]
+
+
+def test_attachment_ocr_never_certifies_unverified_text(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+    from app.domain.shared_services import ocr_service
+
+    monkeypatch.setattr(
+        ocr_service, "get_ocr_service",
+        lambda: SimpleNamespace(recognize_text_blocks=lambda _: [{"text": "visible"}]),
+    )
+    raw = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(raw, format="PNG")
+    text, coverage = _decode(raw.getvalue(), ".png", offset=0)
+    assert text == "visible"
+    assert coverage["status"] == "unknown"
+    assert coverage["page_count"] == 1
+    assert coverage["truncated"] and coverage["parser_partial"]

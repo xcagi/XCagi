@@ -1,0 +1,166 @@
+"""Read-only dataset discovery for chat and original goal admission."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from app.application.dataset_rag.access_policy import (
+    DATASET_READ_PERMISSION,
+    _has_dataset_permission,
+)
+from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+logger = logging.getLogger(__name__)
+DATASET_QUERY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-knowledge")
+_QUERY_TIMEOUT_SECONDS = 4.0
+_KNOWLEDGE_QUERY = re.compile(
+    r"(?:查(?:一下|下|询|看)?|搜索|找一下|告诉我|请问|有哪些|是什么|多少|谁是|介绍一下|说明一下|"
+    r"怎么(?:办|用|做|使用|操作)|如何(?:使用|操作)|使用指南|操作手册|为什么|是否|有没有|能不能|可以吗|产品|客户|订单|账单|库存|"
+    r"报价|合同|业务文档|知识库).{0,40}(?:[？?]|$|产品|客户|订单|账单|库存|报价|合同|文档|知识|"
+    r"有哪些|是什么|多少|怎么|如何)|(?:[？?]|有哪些|是什么|多少|谁是|有没有)"
+    r"|(?:知识库|知识网络|业务文档|操作手册|使用说明|使用指南|制度|政策|规范|流程).{0,40}(?:怎么|如何|什么|哪些|步骤|流程|使用|说明|查询|$)"
+)
+_WRITE_REQUEST = re.compile(
+    r"(?:删除|修改|新增|保存|导入|入库|出库|发货|下单|开单|审批|执行|创建|清理|清空|清除|重置)"
+)
+_CONVERSATION_FOLLOWUP = re.compile(r"(?:刚才|之前|上次|上面|你记得|记不记得)")
+# In a question about policy, “审批” in “审批流程” names the subject.
+# Other verbs in the same request still suppress automatic retrieval.
+_PROCEDURE_SUBJECT = re.compile(
+    _WRITE_REQUEST.pattern + r"(?=的?(?:流程|政策|规范|制度|规则|步骤|条件|权限))"
+)
+_REQUESTS_INFORMATION = re.compile(
+    r"是什么|有哪些|怎么|如何|为什么|哪些|什么|查询|查一下|查看|解释|介绍|说明"
+)
+_DIRECT_ACTION = re.compile(r"(?:帮我|替我|为我|请|立即|马上|直接)\s*" + _WRITE_REQUEST.pattern)
+
+
+_KNOWLEDGE_TOPIC = re.compile(
+    r"知识|资料|文档|手册|指南|说明书|制度|政策|规范|流程|规则|报销|产品|客户|订单|账单|库存|报价|合同"
+    r"|\b(?:polic(?:y|ies)|procedures?|manuals?|documentation|knowledge base)\b",
+    re.I,
+)
+_EXPLICIT_LOOKUP = re.compile(r"查阅|检索|搜索|查找|查询|查一下|查下|找一下")
+
+
+def is_knowledge_question(message: str, *, for_goal: bool = False) -> bool:
+    if not _KNOWLEDGE_QUERY.search(message) or _CONVERSATION_FOLLOWUP.search(message):
+        return False
+    if for_goal and not (_KNOWLEDGE_TOPIC.search(message) or _EXPLICIT_LOOKUP.search(message)):
+        return False
+    if _REQUESTS_INFORMATION.search(message) and not _DIRECT_ACTION.search(message):
+        message = _PROCEDURE_SUBJECT.sub("", message)
+    return _WRITE_REQUEST.search(message) is None
+
+
+def dataset_selection(context: dict[str, Any]) -> str:
+    # These aliases select a source. Target/artefact ids describe a write.
+    for key in ("knowledge_dataset_id", "dataset_id", "rag_dataset_id"):
+        if value := str(context.get(key) or "").strip():
+            return value
+    return ""
+
+
+def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
+    if not isinstance(catalog, dict):
+        return []
+    eligible = [
+        key
+        for key, info in catalog.items()
+        if isinstance(info, dict) and (info.get("document_count") or 0) > 0
+    ]
+    preferred = os.environ.get("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "").strip()
+    return sorted(eligible, key=lambda key: (key != preferred, key))[:16]
+
+
+def _source_references(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Dataset.query returns retrieval hits before answer synthesis; the source
+    # position is already on each committed chunk. No model call is required.
+    return [
+        {
+            "source": chunk["source"],
+            "document_id": chunk["metadata"]["document_id"],
+            "document_version": chunk["metadata"].get("document_version"),
+            "chunk_index": chunk["chunk_index"],
+            "char_range": [chunk["char_start"], chunk["char_end"]],
+            "page": chunk.get("page"),
+        }
+        for chunk in chunks
+        if chunk.get("source")
+        and (chunk.get("metadata") or {}).get("document_id")
+        and all(type(chunk.get(k)) is int for k in ("chunk_index", "char_start", "char_end"))
+    ]
+
+
+def goal_dataset_evidence(
+    context: dict[str, Any],
+    *,
+    query: str,
+    selected: str,
+) -> list[dict[str, Any]]:
+    """Resolve live scope, retrieve source positions, and freeze only confirmed hits."""
+    from app.application.dataset_rag_app_service import get_dataset_rag_app_service
+    from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
+
+    targets = [selected] if selected else []
+    owner, tenant, mod = "", "", ""
+    try:
+        access = agent_dataset_access_context(context)
+        owner, tenant, mod = str(access.actor_id), str(access.tenant_id), access.mod_id
+        if not selected and (
+            not tenant or not _has_dataset_permission(access, DATASET_READ_PERMISSION)
+        ):
+            return []
+        scope: dict[str, Any] = {"tenant_id": tenant, "access_context": access}
+        service = get_dataset_rag_app_service()
+        if selected:
+            result = service.query(dataset_id=selected, query=query, top_k=5, **scope)
+        else:
+            catalog = service.status(include_documents=False, **scope)
+            if not catalog.get("success"):
+                return [{"source": "dataset_catalog", "status": "unavailable"}]
+            targets = visible_dataset_ids(catalog.get("datasets"))
+            if not targets:
+                return []
+            # One fused top-five across the visible catalog limits prompt size.
+            # The existing service applies document ACLs inside every dataset.
+            future = DATASET_QUERY_POOL.submit(
+                service.multi_query, dataset_ids=targets, query=query[:4000], top_k=5, **scope
+            )
+            try:
+                result = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
+            except TimeoutError:
+                future.cancel()
+                raise
+    except RECOVERABLE_ERRORS:
+        logger.warning("Xiaox original goal knowledge recall unavailable", exc_info=True)
+        result = {}
+    if not targets:
+        return [{"source": "dataset_catalog", "status": "unavailable"}]
+    failed = {item["dataset_id"] for item in result.get("failed_datasets") or []}
+    evidence = []
+    for dataset_id in targets:
+        ok = result.get("success") is True and dataset_id not in failed
+        chunks = [
+            row
+            for row in result.get("chunks") or []
+            if ok and (selected or row.get("dataset_id") == dataset_id)
+        ]
+        evidence.append(
+            {
+                "source": "dataset_rag",
+                "dataset_id": dataset_id,
+                "owner_id": owner,
+                "tenant_id": tenant,
+                "mod_id": mod,
+                "status": "completed" if ok else "unavailable",
+                "chunks": chunks,
+                "citations": (result.get("citations") if selected and ok else None)
+                or _source_references(chunks),
+            }
+        )
+    return evidence

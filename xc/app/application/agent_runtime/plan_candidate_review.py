@@ -609,12 +609,31 @@ def review_plan_candidates(
         inventory_digest = canonical_digest(inventory)
         report.update(inventory=inventory, inventory_digest=inventory_digest)
         set_digest = canonical_digest(candidates.model_dump(mode="json"))
+        # Independent review never receives generator estimates or provenance.
+        # Keep the candidate identity, revision and schema bound to the stage:
+        # changing the graph behind the same identity must still fail the
+        # original _request input-digest check. Final selection retains the
+        # complete candidate_set_digest and recalculates its own scores.
+        semantic_key = canonical_digest(
+            candidates.model_dump(
+                mode="json",
+                exclude={"candidates": {"__all__": {"predictions", "provenance"}}},
+            )
+        )
+        review_stage = "review:" + semantic_key
+        legacy_stage = "review:" + set_digest
+        # Previously persisted stages remain readable, including unresolved
+        # requests. Never bypass their settlement or input integrity checks.
+        if legacy_stage != review_stage and _stage(
+            bridge, binding, child, identity, legacy_stage
+        ):
+            review_stage = legacy_stage
         review = _request(
             bridge,
             binding,
             child,
             identity,
-            "review:" + set_digest,
+            review_stage,
             {
                 "task": "review_frozen_candidate_graphs",
                 **original,

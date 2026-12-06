@@ -72,3 +72,19 @@ def test_capabilities_endpoint_contract():
     engines = body["intent_engines"]
     assert "rule" in engines
     assert "rasa" in engines
+
+
+def test_pgvector_pool_exhaustion_is_reported(monkeypatch):
+    from unittest.mock import Mock
+
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    import app.db as db
+    from app.fastapi_routes.health_k8s import _check_pgvector
+
+    engine = Mock()
+    engine.connect.side_effect = PoolTimeout("pool full")
+    monkeypatch.setenv("VECTOR_DB_URL", "postgresql+psycopg://localhost/test")
+    monkeypatch.setattr(db, "_get_engine_for_url", lambda url: engine)
+    assert _check_pgvector() == {"status": "unhealthy", "error": "database_pool_exhausted"}
+    engine.dispose.assert_not_called()

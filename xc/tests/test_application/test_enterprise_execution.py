@@ -14,7 +14,8 @@ from app.application.agent_orchestrator import AgentOrchestrator, SQLAlchemyAgen
 from app.application.enterprise_cognition.execution import EnterpriseExecutionService
 from app.application.enterprise_cognition.goals import GoalBindingError, GoalService
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
-from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.db.models.enterprise_goal import EnterpriseGoalBinding
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
@@ -126,6 +127,51 @@ def test_retry_reuses_original_run_without_model_or_tool_replay(execution_env):
     assert not second.tool_calls
     with pytest.raises(GoalBindingError, match="request_id_already_bound"):
         submit(service, message="改成取消订单")
+
+
+@pytest.mark.parametrize("fault", ["missing_task", "wrong_run", "missing_queue", "wrong_queue_scope"])
+def test_goal_dispatch_rejects_unverified_sql_receipt(execution_env, fault):
+    from app.application.agent_runtime.gateway import run_runtime_task
+
+    service, _goals, _projection, _repo, state, factory = execution_env
+
+    def admit(**kwargs):
+        result = run_runtime_task(**kwargs)
+        with factory.begin() as db:
+            task = db.query(AgentTaskRecord).one()
+            queued = db.get(AgentTaskExecutionRecord, task.active_run_id)
+            assert queued is not None
+            assert queued.task_id == task.task_id
+            if fault == "missing_task":
+                db.delete(task)
+            elif fault == "wrong_run":
+                task.active_run_id = "unrelated-run"
+            elif fault == "missing_queue":
+                db.delete(queued)
+            else:
+                queued.tenant_id = "999"
+        return result
+
+    service.runtime_gateway = admit
+    with pytest.raises(GoalDispatchReceiptError, match="goal_dispatch_receipt_unverified"):
+        submit(service)
+    assert not state.transports
+    with factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
+
+
+def test_goal_dispatch_retry_checks_original_queue_without_replay(execution_env):
+    service, _goals, _projection, _repo, state, factory = execution_env
+    first = submit(service)
+    with factory.begin() as db:
+        queued = db.get(AgentTaskExecutionRecord, first.run_id)
+        assert queued is not None
+        db.delete(queued)
+    with pytest.raises(GoalDispatchReceiptError, match="goal_dispatch_receipt_unverified"):
+        submit(service)
+    assert not state.transports
+    with factory() as db:
+        assert db.query(AgentTaskRecord).count() == db.query(AgentRunRecord).count() == 1
 
 
 def test_model_tool_attaches_one_child_to_original_parent_and_projects_its_state(

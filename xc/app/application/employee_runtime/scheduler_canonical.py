@@ -31,6 +31,7 @@ from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import execution_result_outcome_unknown
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+from app.utils.operational_errors import is_database_transaction_conflict
 
 if TYPE_CHECKING:
     from app.application.employee_runtime.scheduler import EmployeeCronJob
@@ -299,7 +300,9 @@ def submit_occurrence(
             automatic=automatic, registration_generation=registration_generation,
         )
     except OperationalError as exc:
-        if (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) == "55P03":
+        if is_database_transaction_conflict(exc):
+            # Do not replay an occurrence or create another run after contention.
+            # Reconcile the original task through its existing authoritative path.
             raise UnifiedTaskConflictError("原定时任务正在变更，请读取原任务后再处理") from exc
         raise
 

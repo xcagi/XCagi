@@ -151,6 +151,8 @@ def _sqlite_desktop_mode() -> bool:
 
 
 def _create_engine_for_url(url: str):
+    from app.infrastructure.db.pool_sizing import queue_pool_options
+
     if url.startswith("sqlite"):
         # 内存库必须共享同一连接，否则每个 session 会看到不同的数据库。
         # 文件型桌面库会同时承载 HTTP 请求和 Agent worker；StaticPool 会让
@@ -185,9 +187,7 @@ def _create_engine_for_url(url: str):
                 url,
                 connect_args={"check_same_thread": False, "timeout": 45},
                 poolclass=pool.QueuePool,
-                pool_size=8,
-                max_overflow=16,
-                pool_timeout=45,
+                **queue_pool_options(default_size=8, default_overflow=16, default_timeout=45),
                 pool_pre_ping=True,
                 echo=False,
             )
@@ -203,10 +203,8 @@ def _create_engine_for_url(url: str):
         url,
         connect_args=connect_args,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
+        **queue_pool_options(),
         pool_recycle=3600,
-        pool_timeout=30,
         echo=False,
     )
 

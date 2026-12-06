@@ -12,6 +12,7 @@ import asyncio
 import atexit
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
@@ -33,8 +34,12 @@ Operation = Callable[[Any], Awaitable[Any]]
 Connection = Callable[[McpServerConfig, Operation], Awaitable[Any]]
 _MAX_SESSIONS = 32
 _MAX_PENDING = 16
+_CLOSE_TIMEOUT_SECONDS = 5.0
 _LOCK = threading.Lock()
 _SESSIONS: dict[tuple[str, str], _Session] = {}
+# Released sessions retain their capacity until the SDK owner thread exits.
+_RETIRING: dict[tuple[str, str], _Session] = {}
+logger = logging.getLogger(__name__)
 
 
 class McpSessionError(RuntimeError):
@@ -73,7 +78,8 @@ class _Session:
 
     def close(self) -> None:
         self.lose()
-        loop, scope = self._loop, self._cancel_scope
+        with self._lock:
+            loop, scope = self._loop, self._cancel_scope
         if loop is not None and scope is not None:
             try:
                 # Respect the official SDK's shielded process/transport cleanup.
@@ -82,13 +88,25 @@ class _Session:
                 pass
 
     def wait_closed(self, timeout: float) -> None:
-        self._closed.wait(timeout=max(0.0, timeout))
+        # The event alone can be set just before the owner thread exits.
+        if self._thread is not threading.current_thread():
+            self._thread.join(timeout=max(0.0, timeout))
+
+    def resource_counts(self) -> tuple[bool, bool, int]:
+        with self._lock:
+            return self._thread.is_alive(), self._lost, len(self._pending)
 
     def _run(self) -> None:
         try:
             asyncio.run(self._serve())
         finally:
             self.lose()
+            # A lost run still needs its generation tombstone, not its closed
+            # event loop, queued operations or SDK cancellation scope.
+            with self._lock:
+                self._loop = None
+                self._queue = None
+                self._cancel_scope = None
             self._ready.set()
             self._closed.set()
 
@@ -137,10 +155,12 @@ class _Session:
                 raise McpSessionError("mcp_session_lost", self.session_id)
             if len(self._pending) >= _MAX_PENDING:
                 raise McpSessionError("mcp_session_busy", self.session_id)
+            loop, queue = self._loop, self._queue
+            if loop is None or queue is None:
+                raise McpSessionError("mcp_session_lost", self.session_id)
             self._pending.add(future)
         try:
-            assert self._loop is not None and self._queue is not None
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, (operation, future, deadline))
+            loop.call_soon_threadsafe(queue.put_nowait, (operation, future, deadline))
             result = future.result(timeout=max(0.0, deadline - time.monotonic()))
             if time.monotonic() >= deadline:
                 raise FutureTimeout
@@ -170,6 +190,10 @@ def call_persistent(
     deadline = time.monotonic() + timeout
     key = (config.name, scope)
     with _LOCK:
+        _reap_retiring_locked()
+        retiring = _RETIRING.get(key)
+        if retiring is not None:
+            raise McpSessionError("mcp_session_lost", expected_session_id or retiring.session_id)
         session = _SESSIONS.get(key)
         if expected_session_id is not None and (
             session is None or session.session_id != expected_session_id
@@ -178,8 +202,11 @@ def call_persistent(
         if session is None:
             if tool_name not in config.session_start_tools:
                 raise McpSessionError("mcp_session_not_started")
-            count = sum(server == config.name for server, _scope in _SESSIONS)
-            if count >= config.max_sessions or len(_SESSIONS) >= _MAX_SESSIONS:
+            count = sum(
+                server == config.name
+                for server, _scope in (*_SESSIONS, *_RETIRING)
+            )
+            if count >= config.max_sessions or len(_SESSIONS) + len(_RETIRING) >= _MAX_SESSIONS:
                 raise McpSessionError("mcp_session_limit")
             session = _Session(config, connection)
             _SESSIONS[key] = session
@@ -189,27 +216,67 @@ def call_persistent(
     return session.call(operation, deadline), session.session_id
 
 
+def _reap_retiring_locked() -> None:
+    for key, session in tuple(_RETIRING.items()):
+        if not session._thread.is_alive():
+            del _RETIRING[key]
+
+
+def session_resource_snapshot() -> dict[str, int]:
+    """Aggregate diagnostics only; never expose run scopes, credentials or arguments."""
+    with _LOCK:
+        _reap_retiring_locked()
+        registered = [session.resource_counts() for session in _SESSIONS.values()]
+        retiring = [session.resource_counts() for session in _RETIRING.values()]
+        counts = registered + retiring
+        return {
+            "registered": len(registered),
+            "retiring": len(retiring),
+            "live_owner_threads": sum(alive for alive, _, _ in counts),
+            "closing_owner_threads": sum(alive and lost for alive, lost, _ in counts),
+            "closed_tombstones": sum(not alive and lost for alive, lost, _ in registered),
+            "pending_calls": sum(pending for _, _, pending in counts),
+        }
+
+
 def close_scope(scope: str, *, server_name: str | None = None) -> int:
     """Release only the caller's authenticated run; wait briefly for SDK cleanup."""
     with _LOCK:
+        _reap_retiring_locked()
         keys = [key for key in _SESSIONS if key[1] == scope and server_name in (None, key[0])]
-        sessions = [_SESSIONS.pop(key) for key in keys]
+        for key in keys:
+            _RETIRING[key] = _SESSIONS.pop(key)
+        sessions = [
+            session for key, session in _RETIRING.items()
+            if key[1] == scope and server_name in (None, key[0])
+        ]
     _close(sessions)
-    return len(sessions)
+    return len(keys)
 
 
 def _close(sessions: list[_Session]) -> None:
     for session in sessions:
         session.close()
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + _CLOSE_TIMEOUT_SECONDS
     for session in sessions:
         session.wait_closed(deadline - time.monotonic())
+    remaining = sum(session._thread.is_alive() for session in sessions)
+    if remaining:
+        logger.warning(
+            "MCP session cleanup deadline exceeded: %d owner thread(s) still live; "
+            "capacity remains reserved",
+            remaining,
+        )
+    with _LOCK:
+        _reap_retiring_locked()
 
 
 def close_all_sessions() -> None:
     with _LOCK:
-        sessions = list(_SESSIONS.values())
+        _reap_retiring_locked()
+        _RETIRING.update(_SESSIONS)
         _SESSIONS.clear()
+        sessions = list(_RETIRING.values())
     _close(sessions)
 
 

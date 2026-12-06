@@ -120,16 +120,15 @@ def test_mobile_reads_the_original_desktop_task_and_later_execution_receipt(nati
 @pytest.mark.parametrize("attention", ["", "approval_required"])
 def test_mobile_does_not_infer_approval_from_a_legacy_waiting_task(native, attention):
     client, repo = native
-    repo.save_task(
-        AgentTask(
-            task_id="legacy-wait",
-            user_id="owner",
-            tenant_id="tenant",
-            title="旧等待任务",
-            status="waiting_user",
-            attention_state=attention,
-        )
+    task = AgentTask(
+        task_id="legacy-wait",
+        user_id="owner",
+        tenant_id="tenant",
+        title="旧等待任务",
+        status="waiting_user",
+        attention_state=attention,
     )
+    repo._tasks[(task.tenant_id, task.user_id, task.task_id)] = task
     response = client.get("/api/mobile/v1/workspace/agent/tasks/legacy-wait")
     assert response.status_code == 200
     payload = response.json()["data"]
@@ -159,7 +158,7 @@ def test_mobile_summary_projects_original_attempt_and_run_identity():
 def test_native_task_preserves_desktop_tenant_boundary(native, suffix):
     client, repo = native
     task = AgentTask(task_id="private", user_id="owner", tenant_id="other", title="private")
-    repo.save_task(task)
+    repo._tasks[(task.tenant_id, task.user_id, task.task_id)] = task
     before = task.to_dict()
     response = client.request(
         "POST" if suffix else "GET", f"/api/mobile/v1/workspace/agent/tasks/private{suffix}"

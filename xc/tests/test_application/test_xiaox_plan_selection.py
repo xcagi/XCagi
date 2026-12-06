@@ -157,9 +157,16 @@ def _register_candidates(setup, call_id, candidates):
     assert [row["candidate_id"] for row in registered["candidates"]] == [
         candidate["candidate_id"] for candidate in candidates
     ]
-    # Registering changes the original child ledger. Never reuse its prior
-    # selection digest, even when the proposed execution graphs are identical.
-    return _evaluation_arguments(setup, call_id, candidates)
+    # The registration receipt is already bound to the committed child
+    # ledger. No extra task_recovery_context model/tool round is required.
+    assert registered["selection_context_digest"] != context["selection"]["context_digest"]
+    return {
+        "call_id": call_id,
+        "candidate_set": {
+            "context_digest": registered["selection_context_digest"],
+            "candidates": copy.deepcopy(candidates),
+        },
+    }
 
 
 def _query_candidates(setup, args, *, register=True):

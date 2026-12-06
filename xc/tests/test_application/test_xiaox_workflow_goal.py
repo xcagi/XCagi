@@ -114,6 +114,51 @@ def test_discovery_is_authorized_paginated_and_returns_the_exact_contract(dynami
     assert state.store.get(state.parent.run_id).metadata["calls"] == {}
 
 
+def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, monkeypatch):
+    from app.application.agent_orchestrator import tool_permission
+
+    state = dynamic_runtime
+    original = tool_permission.actor_tool_denial
+    checks = []
+
+    def count_projection(tool_id, action, *args, **kwargs):
+        checks.append((tool_id, action))
+        return original(tool_id, action, *args, **kwargs)
+
+    monkeypatch.setattr(tool_permission, "actor_tool_denial", count_projection)
+
+    def identity(spec):
+        return spec.tool_id, spec.action, spec.schema_digest
+
+    with state.bridge._scope(state.grant.mcp_token) as binding:
+        all_visible = list(state.bridge.visible_actions(binding, []))
+        full_checks = len(checks)
+        checks.clear()
+
+        query = "products.query"
+        expected = [
+            identity(spec)
+            for spec in all_visible
+            if query in f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
+        ]
+        actual = [identity(spec) for spec in state.bridge.visible_actions(binding, [query])]
+        assert actual == expected
+        assert any(row[:2] == ("products", "query") for row in actual)
+        assert 0 < len(checks) < full_checks
+        assert all(
+            query in f"{tool}.{action} {get_tool_action_spec(tool, action).description}".casefold()
+            for tool, action in checks
+        )
+
+        # Filtering static text is not permission: denied contracts remain hidden.
+        denied = list(state.bridge.visible_actions(binding, ["materials.query"]))
+        assert not any((spec.tool_id, spec.action) == ("materials", "query") for spec in denied)
+
+        checks.clear()
+        assert list(state.bridge.visible_actions(binding, ["no-such-capability-49"])) == []
+        assert checks == []
+
+
 def test_mcp_thread_reads_current_sql_parent_budget_before_running_action(
     dynamic_runtime, monkeypatch
 ):
