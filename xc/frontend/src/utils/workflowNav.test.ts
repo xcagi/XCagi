@@ -1,6 +1,8 @@
 import { describe, expect, it, afterEach, vi } from 'vitest'
 import { resolveWorkflowVisualizationLocation, workflowVisualizationModPath } from './workflowNav'
 
+import { resolveWorkflowPageRedirectForRouteName } from './workflowPagePaths'
+
 const CORE_LS = 'xcagi_workflow_viz_mod_pages_enabled'
 
 describe('workflowNav', () => {
@@ -26,5 +28,15 @@ describe('workflowNav', () => {
     expect(resolveWorkflowVisualizationLocation()).toEqual({
       path: workflowVisualizationModPath(),
     })
+  })
+  it('shares the guarded physical path in both admin and enterprise builds', () => {
+    localStorage.setItem(CORE_LS, '1')
+    const expected = '/mod/xcagi-workflow-visualization-bridge/workflow-visualization'
+    for (const admin of ['1', '']) {
+      vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', admin)
+      expect(resolveWorkflowPageRedirectForRouteName('workflow-visualization')).toBe(expected)
+      expect(workflowVisualizationModPath()).toBe(expected)
+      expect(resolveWorkflowVisualizationLocation()).toEqual({ path: expected })
+    }
   })
 })

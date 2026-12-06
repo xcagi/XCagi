@@ -79,3 +79,53 @@ def test_malformed_persisted_context_is_not_treated_as_unscoped(frozen_conversat
 
     monkeypatch.setattr("app.db.session.get_db", must_not_open)
     assert "原任务冻结的会话范围" in continuation_conversation_error(run, context)
+
+
+@pytest.mark.parametrize("mod_id", ["", "example-192"])
+def test_native_message_receipt_freezes_the_scope_of_the_new_row(
+    trusted_actor, monkeypatch, mod_id
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.application.agent_orchestrator import chat_trace
+    from app.application.agent_orchestrator.run_models import RunContextScope
+    from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+    from app.db.models.ai import AIConversation
+    from app.fastapi_app.middleware_extra import register_extra_middleware
+    from app.fastapi_routes.domains.conversation.conversation_routes import router
+
+    owner = trusted_actor(tenant_id=49, mod_id=mod_id)
+    repo = SQLAlchemyAgentRunRepository(session_factory=owner.factory)
+    monkeypatch.setattr(chat_trace, "get_agent_run_repository", lambda: repo)
+    app = FastAPI()
+    app.include_router(router)
+    register_extra_middleware(app)
+    session = "new-receipt"
+    note = {"session_id": session, "role": "user", "content": "own dispatch note"}
+    with TestClient(app) as client:
+        received = client.post("/api/ai/message/save", headers=owner.headers, json=note)
+        assert received.status_code == 200
+        receipt = received.json()
+        empty = client.post(
+            "/api/ai/message/save", headers=owner.headers, json={**note, "content": ""}
+        )
+        assert empty.status_code == 400
+    original = SQLAlchemyAgentRunRepository(session_factory=owner.factory).get(receipt["run_id"])
+    assert original is not None and original.user_id == str(owner.user_id)
+    assert RunContextScope(str(owner.tenant_id), mod_id, session, 0).matches(original)
+    assert tenant_id_of_run(original) == str(owner.tenant_id)
+    assert mod_id_of_run(original) == mod_id
+    assert original.final_output["chat_payload"]["data"]["route_result"] == {
+        "success": True,
+        "message_id": receipt["message_id"],
+        "revision": 0,
+    }
+    with owner.factory() as reopened:
+        row = reopened.query(AIConversation).one()
+        assert (row.id, row.session_id, row.user_id, row.content) == (
+            receipt["message_id"],
+            session,
+            str(owner.user_id),
+            note["content"],
+        )

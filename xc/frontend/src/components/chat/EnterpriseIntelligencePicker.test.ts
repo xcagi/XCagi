@@ -12,6 +12,9 @@ const { apiFetch, create } = vi.hoisted(() => ({
 
 const profile = reactive({
   loaded: true,
+  localUserId: 7,
+  tenantIsOwner: true,
+  personalPlan: false,
   tenantId: 42,
   isAdminAccount: false,
   isImpersonating: false,
@@ -66,6 +69,10 @@ describe('EnterpriseIntelligencePicker', () => {
     apiFetch.mockReset()
     create.mockReset()
     profile.tenantId = 42
+    profile.personalPlan = false
+    profile.accountKind = 'enterprise'
+    profile.userRole = 'tenant:owner'
+    profile.tenantIsOwner = true
   })
 
   it('previews drag updates and saves one enterprise-scoped change on release', async () => {
@@ -99,6 +106,67 @@ describe('EnterpriseIntelligencePicker', () => {
     resolveSave(enterpriseLevel(4, 8))
     await flushPromises()
     expect(trigger.attributes('aria-label')).toBe('本企业智能等级 L4 · 自治智能')
+  })
+
+  it('uses the personal account receipt and refuses a level above its entitlement', async () => {
+    profile.personalPlan = true
+    const { emit } = mockSlider()
+    const receipt = { owner_id: 'session:7', editable: true, level: 1, revision: 0, entitled_autonomy_level: 3 }
+    apiFetch.mockResolvedValueOnce(Response.json(receipt))
+    const trigger = await openPicker()
+    expect(trigger.attributes('aria-label')).toBe('个人智能等级 L1 · 辅助智能')
+    emit('change', 4)
+    await flushPromises()
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.enterprise-level-status')?.textContent).toBe('当前授权最高可选 L3')
+    apiFetch.mockResolvedValueOnce(Response.json({ ...receipt, level: 2, revision: 1 }))
+    emit('change', 2)
+    await flushPromises()
+    expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/intelligence', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ level: 2, expected_owner_id: 'session:7', expected_revision: 0 }),
+    }))
+  })
+
+  it('marks an expired selection as unavailable until the owner chooses an entitled level', async () => {
+    profile.personalPlan = true
+    const { emit } = mockSlider()
+    const receipt = { owner_id: 'session:7', editable: true, level: 3, revision: 1, entitled_autonomy_level: 1 }
+    apiFetch.mockResolvedValueOnce(Response.json(receipt))
+    const trigger = await openPicker()
+    expect(trigger.attributes('aria-label')).toBe('个人智能等级 L3 · 工作智能（当前不可用）')
+    expect(document.querySelector('.enterprise-level-status')?.textContent).toContain('原选 L3 已超出当前权益')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    apiFetch.mockResolvedValueOnce(Response.json({ ...receipt, level: 1, revision: 2 }))
+    emit('change', 1)
+    await flushPromises()
+    expect(trigger.attributes('aria-label')).toBe('个人智能等级 L1 · 辅助智能')
+  })
+
+  it('displays a personal-tier company member’s own tenant as read-only', async () => {
+    profile.accountKind = 'personal'
+    profile.userRole = 'user'
+    profile.tenantIsOwner = false
+    const { emit } = mockSlider()
+    apiFetch.mockResolvedValueOnce(enterpriseLevel(2, 7, false))
+    const trigger = await openPicker()
+    expect(trigger.attributes('aria-label')).toBe('本企业智能等级 L2 · 执行智能')
+    expect(document.querySelector('.enterprise-level-status')?.textContent).toBe('仅企业主账号可修改')
+    emit('change', 3)
+    await flushPromises()
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['session:8', 'tenant:99'])('rejects a receipt from a different owner %s', async (foreignOwner) => {
+    profile.accountKind = 'personal'
+    profile.userRole = 'user'
+    profile.tenantIsOwner = false
+    apiFetch.mockResolvedValueOnce(Response.json({ owner_id: foreignOwner, editable: true, level: 6, revision: 1 }))
+    const wrapper = mount(EnterpriseIntelligencePicker)
+    onTestFinished(() => { wrapper.unmount() })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('.enterprise-level-trigger').element.disabled).toBe(true)
+    expect(wrapper.text()).not.toContain('经营智能')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the current level read-only when the account lacks edit access', async () => {

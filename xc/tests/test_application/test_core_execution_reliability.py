@@ -240,6 +240,13 @@ def test_create_parks_a_real_queue_row_before_approval(tmp_path, monkeypatch):
         created = _post_task(env, "task-queue-before-approval")
         data = created["data"]
         assert data["status"] == "waiting_user"
+        run_response = env["client"].get(f'/api/agent/runs/{data["run_id"]}')
+        assert run_response.status_code == 200, run_response.text
+        assert not run_response.json().get("approval")
+        assert run_response.json()["capabilities"]["approve"] is False
+        detail = env["client"].get("/api/agent/tasks/task-queue-before-approval")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["data"]["capabilities"]["approve"] is False
         execution = created["execution"]
         assert execution["state"] == "waiting_approval"
         assert execution["execution_count"] == 0

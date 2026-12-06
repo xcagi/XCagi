@@ -18,32 +18,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await composer.fill('请核对订单差异')
       await composer.focus()
       await expect(composer).toBeFocused()
-      // Check the keyboard focus indicator, not merely the active element.
-      await composer.evaluate(element => (element as HTMLElement).blur())
-      const unfocused = await composer.evaluate(element => {
-        const style = getComputedStyle(element)
-        return style.outline + '|' + style.boxShadow
-      })
+      const viewport = page.locator('.chat-rich-text').filter({ has: composer })
+      await composer.blur()
+      const idleShadow = await viewport.evaluate(element => getComputedStyle(element).boxShadow)
       await composer.focus()
-      const focused = await composer.evaluate(element => {
-        const style = getComputedStyle(element)
-        return style.outline + '|' + style.boxShadow
-      })
-      expect(focused, 'focused input must visibly differ from its idle state').not.toBe(unfocused)
-      const editorCue = await composer.evaluate(element => {
-        const style = getComputedStyle(element)
-        const wrapper = element.closest('.chat-rich-text')
-        return {
-          outline: style.outlineStyle,
-          shadow: style.boxShadow,
-          color: style.color,
-          wrapperOutline: wrapper ? getComputedStyle(wrapper).outlineStyle : 'none',
-        }
-      })
-      expect(editorCue.outline).toBe('none')
-      expect(editorCue.wrapperOutline).toBe('none')
-      expect(editorCue.shadow).toContain('inset')
-      expect(editorCue.shadow).toContain(editorCue.color)
+      await expect(composer).toHaveCSS('outline-style', 'none')
+      await expect(viewport).toHaveCSS('outline-style', 'none')
+      const focusShadow = await viewport.evaluate(element => getComputedStyle(element).boxShadow)
+      expect(focusShadow).not.toBe(idleShadow)
+      expect(focusShadow).toContain('inset')
+      expect(focusShadow).toContain(await viewport.evaluate(element => getComputedStyle(element).color))
       await capture(page, 'a11y-composer-focused-' + colorScheme + '-' + width, 'device')
       await page.keyboard.press('Tab')
       await expect(composer).not.toBeFocused()
@@ -62,3 +46,23 @@ for (const colorScheme of ['light', 'dark'] as const) {
     })
   }
 }
+
+test('multiline keyboard focus stays on the scroll viewport in forced colors', async ({ page, baseURL }) => {
+  await isolate(page, baseURL!)
+  await installStartupReadinessMocks(page)
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.locator('.app-shell.is-ready')).toBeVisible({ timeout: 30000 })
+  const composer = page.locator('#messageInput')
+  const viewport = page.locator('.chat-rich-text').filter({ has: composer })
+  await composer.fill(Array.from({ length: 50 }, (_, i) => 'draft line ' + i).join('\n'))
+  await composer.focus()
+  await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  await viewport.evaluate(el => { el.scrollTop = 0 })
+  expect(await viewport.evaluate(el => el.scrollTop)).toBe(0)
+  await expect(viewport).toHaveCSS('box-shadow', /inset/)
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(viewport).toHaveCSS('outline-style', 'solid')
+  await expect(viewport).toHaveCSS('outline-width', '2px')
+  await composer.blur()
+  await expect(viewport).not.toHaveCSS('outline-style', 'solid')
+})

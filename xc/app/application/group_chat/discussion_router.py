@@ -22,6 +22,7 @@ from app.application.group_chat.protocols import (
     RouteDiscussion,
     SuperDiscussionReply,
 )
+from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -35,9 +36,11 @@ class GroupDiscussion:
         timeout: Callable[[], float],
         reply: SuperDiscussionReply,
         route: RouteDiscussion,
+        assistant_name: str = "",
     ) -> None:
         self.messages = messages
         self.make_row = make_row
+        self.assistant_name = assistant_name or xiaoc_display_name()
         self.complete = complete
         self.timeout = timeout
         self.reply = reply
@@ -65,7 +68,7 @@ class GroupDiscussion:
         discussion_turns.append(
             {
                 "employee_id": _XIAOC_ASSISTANT_ID,
-                "name": "小C助理",
+                "name": self.assistant_name,
                 "body": assessment,
                 "round": "0",
             }
@@ -75,7 +78,7 @@ class GroupDiscussion:
             group_id=group_id,
             role="ai",
             sender_id=_XIAOC_ASSISTANT_ID,
-            sender_name="小C助理",
+            sender_name=self.assistant_name,
             sender_avatar="",
             body=assessment,
             kind="discussion",

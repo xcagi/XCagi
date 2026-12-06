@@ -16,6 +16,7 @@ from app.application.group_chat.constants import (
     _REQUIRED_GROUP_MEMBER_IDS,
     _XIAOC_ASSISTANT_ID,
 )
+from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _GROUP_TURN: ContextVar[dict[str, Any] | None] = ContextVar("group_runtime_turn", default=None)
@@ -86,11 +87,11 @@ async def _default_completion(
     }
 
 
-def _xiaoc_assistant_member() -> dict[str, Any]:
+def _xiaoc_assistant_member(assistant_name: str = "") -> dict[str, Any]:
     return {
         "employee_id": _XIAOC_ASSISTANT_ID,
         "mod_id": "xcagi-core-assistant",
-        "name": "小C助理",
+        "name": assistant_name or xiaoc_display_name(),
         "avatar": "",
         "avatar_key": "assistant",
         "summary": "企业智能助手，负责群内上下文、任务拆解和工作汇报串联。",
@@ -128,10 +129,12 @@ def _member_public_shape(member: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _with_required_group_members(members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _with_required_group_members(
+    members: list[dict[str, Any]], assistant_name: str = ""
+) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
-    for member in [_xiaoc_assistant_member(), *members]:
+    for member in [_xiaoc_assistant_member(assistant_name), *members]:
         if not isinstance(member, dict):
             continue
         shaped = _member_public_shape(member)
