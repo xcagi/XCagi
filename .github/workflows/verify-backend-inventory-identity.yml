@@ -1,0 +1,124 @@
+name: Compare two collections of all backend test identities
+on:
+  push:
+    branches: [verification/backend-inventory-identity-8647efb6]
+permissions:
+  contents: read
+jobs:
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        shard: [1, 2]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: [6379/tcp]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      BACKEND_SHARD_INDEX: ${{ matrix.shard }}
+      BACKEND_SHARD_TOTAL: '8'
+      BACKEND_SOURCE_SHA: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Set up the locked backend and frontend compiler
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          cd frontend
+          bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund
+      - name: Install Calc for the original workbook checks
+        run: |
+          if ! command -v soffice >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends libreoffice-calc
+          fi
+          soffice --version
+      - name: Collect the standalone suite and execute one disjoint group
+        working-directory: xc
+        env:
+          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+          XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          export EVIDENCE_DIR="$RUNNER_TEMP/xcagi-evidence"
+          mkdir -p "$EVIDENCE_DIR"
+          git rev-parse HEAD > "$EVIDENCE_DIR/tested-commit.txt"
+          cat > "$RUNNER_TEMP/xcagi_inventory.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+          
+          import pytest
+          
+          
+          @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+          def pytest_collection_modifyitems(config, items):
+              yield
+              # Assign complete test files after the product and its original plugins have collected every item.
+              out = Path(os.environ["EVIDENCE_DIR"])
+              nodes = [item.nodeid for item in items]
+              (out / "global-nodes.json").write_text(json.dumps(sorted(nodes), ensure_ascii=False))
+              counts = Counter(n.split("::", 1)[0] for n in nodes)
+              assert nodes and len(nodes) == len(set(nodes)), "empty or duplicate collection"
+              files = sorted(counts)
+              index, total = int(os.environ["BACKEND_SHARD_INDEX"]), int(os.environ["BACKEND_SHARD_TOTAL"])
+              assigned = set(files[index - 1::total])
+              kept, other = [], []
+              for item in items:
+                  (kept if item.nodeid.split("::", 1)[0] in assigned else other).append(item)
+              assert len(kept) == sum(counts[name] for name in assigned) and len(other) + len(kept) == len(nodes)
+              manifest = {"count": len(nodes), "files": len(files), "group":index, "groups":total,
+                          "assigned_files":len(assigned), "assigned_tests":len(kept),
+                          "sha256":hashlib.sha256(json.dumps(sorted(nodes),ensure_ascii=False).encode()).hexdigest()}
+              (out / "collection.json").write_text(json.dumps(manifest))
+              (out / "file-counts.json").write_text(json.dumps(dict(sorted(counts.items()))))
+              (out / "assigned-files.txt").write_text("\n".join(sorted(assigned)) + "\n")
+              (out / "assigned-nodes.json").write_text(json.dumps([item.nodeid for item in kept]))
+              print(json.dumps(manifest), flush=True)
+              config.hook.pytest_deselected(items=other)
+              items[:] = kept
+          
+          
+          def pytest_collection_finish(session):
+              if session.testsfailed:
+                  return
+              out = Path(os.environ["EVIDENCE_DIR"])
+              expected = json.loads((out / "assigned-nodes.json").read_text())
+              assert sorted(item.nodeid for item in session.items) == sorted(expected)
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          uv run --no-sync python -m pytest -q --collect-only -p xcagi_inventory tests > "$RUNNER_TEMP/collection.log"
+      - name: Preserve per-test results and the discovered inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inventory-identities-8647efb6-${{ matrix.shard }}
+          path: ${{ runner.temp }}/xcagi-evidence
+          if-no-files-found: error
+          retention-days: 14
