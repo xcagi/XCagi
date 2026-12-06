@@ -124,7 +124,8 @@ class AIChatApplicationService:
             logger.debug("neuro_notify_chat_received skipped", exc_info=True)
         from app.application.agent_orchestrator.business_harness import business_write_requested
 
-        ctx = context
+        # Keep the admitted identity unchanged even if enrichment mutates its copy.
+        ctx = dict(context)
 
         def _finalize(resp: dict[str, Any]) -> dict[str, Any]:
             def unknown_result(payload: dict[str, Any]) -> dict[str, Any]:
