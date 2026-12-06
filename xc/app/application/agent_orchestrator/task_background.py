@@ -425,9 +425,7 @@ class BackgroundTaskExecutionMixin:
         # Startup and lease takeover must apply the same registry fence. Do
         # not rewrite the historical step's idempotency or risk as evidence.
         if any(
-            not can_replay_interrupted_read(
-                step, get_tool_action_spec(step.tool_id, step.action)
-            )
+            not can_replay_interrupted_read(step, get_tool_action_spec(step.tool_id, step.action))
             for step in other_steps
         ):
             run.status = "blocked"
