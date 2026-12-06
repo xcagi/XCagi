@@ -315,6 +315,89 @@ def test_rate_limited_model_retries_respect_budget_disconnect_and_billing(
         assert result.headers["Retry-After"] == header
 
 
+@pytest.mark.parametrize("kind", ["concurrency", "circuit", "rate"])
+@pytest.mark.parametrize(
+    ("mode", "expected", "expected_admissions", "expected_waits"),
+    [
+        ("recover", 200, 2, 1),
+        ("exhaust", 429, 3, 2),
+        ("deadline", 429, 1, 0),
+        ("disconnect", 499, 1, 1),
+    ],
+)
+def test_local_model_admission_retry_never_reserves_or_dispatches_while_waiting(
+    gateway, monkeypatch, kind, mode, expected, expected_admissions, expected_waits
+):
+    from app.domain.model_admission_errors import (
+        ModelCircuitOpenError,
+        ModelConcurrencyLimitError,
+        ModelRateLimitError,
+    )
+    from app.infrastructure.llm import model_admission
+
+    client, store, calls, _, _ = gateway
+    attempts, waits = [], []
+    active = 0
+    error_type = {
+        "concurrency": ModelConcurrencyLimitError,
+        "circuit": ModelCircuitOpenError,
+        "rate": ModelRateLimitError,
+    }[kind]
+    original_deadline = store.binding.metadata["deadline_at"]
+    retry_after = 120 if mode == "deadline" else 1
+
+    def check():
+        attempts.append(kind)
+        if mode != "recover" or len(attempts) == 1:
+            raise error_type(retry_after)
+
+    @contextmanager
+    def slot(*args, **kwargs):
+        nonlocal active
+        if kind != "rate":
+            check()
+        active += 1
+        try:
+            yield
+        finally:
+            active -= 1
+
+    def admit(*args, **kwargs):
+        if kind == "rate":
+            check()
+
+    async def wait(request, delay):
+        waits.append(delay)
+        assert active == 0
+        assert not calls
+        assert not store.binding.metadata.get("model_requests")
+        assert ledger.get_model_wallet("71")["balance_units"] == 100
+        return mode != "disconnect"
+
+    monkeypatch.setattr(model_admission, "model_call_slot", slot)
+    monkeypatch.setattr(model_admission, "admit_model_call", admit)
+    monkeypatch.setattr(
+        "app.infrastructure.xiaox.model_gateway._wait_for_model_retry", wait
+    )
+    result = post(client)
+    assert result.status_code == expected
+    assert len(attempts) == expected_admissions
+    assert waits == [1.0] * expected_waits
+    assert active == 0
+    assert store.binding.metadata["deadline_at"] == original_deadline
+    assert not store.binding.metadata.get("model_reconciliation_required")
+    rows = list(store.binding.metadata.get("model_requests", {}).values())
+    if expected == 200:
+        assert len(calls) == len(rows) == 1
+        assert rows[0]["attempt"] == 1 and rows[0]["state"] == "completed"
+        assert ledger.get_model_wallet("71")["balance_units"] == 98
+    else:
+        assert not calls and not rows
+        assert ledger.get_model_wallet("71")["balance_units"] == 100
+        if expected == 429:
+            assert result.headers["Retry-After"] == str(retry_after)
+
+
 @pytest.mark.asyncio
 async def test_rate_limit_wait_stops_when_asgi_client_disconnects():
     async def receive():
