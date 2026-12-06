@@ -26,7 +26,13 @@ def _manager(tenant=1, *, shared=False, employee="same-worker", **kwargs):
 def vectors(tmp_path, monkeypatch):
     from app.application import user_memory_vector_app_service as service
     from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+    from app.domain.shared_services import user_memory_service as authority
 
+    # Use real durable MemoryV2 storage isolated from other suites and owners.
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setattr(authority, "_user_memory_service", None)
+    monkeypatch.setattr(authority.UserMemoryService, "_instance", None)
+    monkeypatch.setattr(authority.UserMemoryStore, "_instance", None)
     store = SQLiteUserMemoryVectorStore(str(tmp_path / "memory.sqlite"))
     ingest = service.UserMemoryVectorIngestApplicationService(vector_store=store)
     monkeypatch.setattr(service, "get_user_memory_vector_store", lambda: store)
@@ -101,6 +107,71 @@ def test_scope_and_provenance_are_rechecked_for_each_vector_hit(vectors):
         ],
     )
     assert manager.recall("invoice contaminated", user_id=41, top_k=20).hits == []
+
+
+def test_employee_observation_reuses_authority_revision_and_tombstone(vectors):
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+
+    manager = _manager()
+    owner = manager.scope.long_term_index(41)
+    authority = get_user_memory_service()
+    manager.remember("invoice old", "original outcome", user_id=41)
+    manager.remember("invoice old", "original outcome", user_id=41)
+
+    records = authority.list_memories(owner)
+    assert len(records) == 1
+    record = records[0]
+    assert record["status"] == "pending"
+    assert record["eligible_for_planner"] is False
+    source_id = record["memory_id"]
+    original = manager.recall("invoice old", user_id=41).hits
+    assert len(original) == 1
+    assert original[0]["metadata"]["source_memory_id"] == source_id
+    assert original[0]["metadata"]["source_revision"] == record["revision"]
+
+    corrected = authority.correct_memory(
+        owner, source_id, value={"statement": "invoice corrected outcome"}
+    )
+    assert corrected["success"]
+    assert corrected["projection"]["user_vector"] == "current"
+    assert manager._filter_long_term_hits(original, user_id=41) == []
+    fresh = manager.recall("invoice corrected", user_id=41).hits
+    assert len(fresh) == 1
+    assert fresh[0]["content"] == "invoice corrected outcome"
+    assert fresh[0]["metadata"]["source_revision"] == corrected["memory"]["revision"]
+
+    removed = authority.delete_memory(owner, source_id)
+    assert removed["success"]
+    assert removed["projection"]["user_vector"] == "removed"
+    assert vectors.forget_source(user_id=owner, source_memory_id=source_id) == 0
+    # Simulate an old replica reappearing after deletion and a delayed run replay.
+    assert vectors.upsert_governed(
+        user_id=owner,
+        source_memory_id=source_id,
+        revision=record["revision"],
+        text=original[0]["content"],
+        metadata=original[0]["metadata"],
+    )
+    manager.remember("invoice old", "original outcome", user_id=41)
+    assert manager.recall("invoice old", user_id=41).hits == []
+    assert authority.list_memories(owner)[0]["status"] == "deleted"
+    assert authority.rebuild_memory_projections(owner)["retry_required"] == 0
+    assert vectors.forget_source(user_id=owner, source_memory_id=source_id) == 0
+
+
+def test_employee_legacy_v2_vector_with_valid_scope_but_no_authority_is_quarantined(vectors):
+    from app.application.user_memory_vector_app_service import UserMemoryVectorChunk
+
+    manager = _manager()
+    metadata = {
+        **manager._metadata(41),
+        "execution_status": "completed",
+    }
+    vectors.ingest_chunks(
+        manager.scope.long_term_index(41),
+        [UserMemoryVectorChunk("old-v2", "invoice orphan experience", metadata)],
+    )
+    assert manager.recall("invoice orphan experience", user_id=41).hits == []
 
 
 def test_failed_experience_retains_its_run_source_and_failure_label(vectors):

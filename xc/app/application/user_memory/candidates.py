@@ -21,6 +21,7 @@ from app.application.user_memory.relation_retrieval import (
     relation_write_conflicts,
     validate_relation_value,
 )
+from app.domain.employee.memory_scope import is_employee_memory_owner
 from app.domain.user_memory.policy import is_scoped_memory_owner
 from app.domain.user_memory.records import UserMemory
 
@@ -144,7 +145,7 @@ class CandidateMemory:
             }:
                 return {"success": True, "created": False, "candidate": dict(record)}
             # Scoped owner revocations and superseded revisions survive repeated capture.
-            if is_scoped_memory_owner(user_id) and (
+            if (is_scoped_memory_owner(user_id) or is_employee_memory_owner(user_id)) and (
                 (record.get("fingerprint") == fingerprint and record.get("status") == "deleted")
                 or any(
                     (revision.get("previous") or {}).get("fingerprint") == fingerprint

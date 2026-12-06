@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
 from app.application.user_memory.protocols import MemoryOperation
+from app.domain.employee.memory_scope import (
+    MemoryScope,
+    has_employee_run_source,
+    is_employee_memory_owner,
+)
 from app.domain.user_memory.policy import (
     is_erp_bound_memory,
     is_recallable_memory,
@@ -59,6 +65,66 @@ def _projection_signature(record: dict[str, Any] | None) -> tuple[Any, ...] | No
     )
 
 
+def employee_observation_metadata(
+    owner: str, record: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Only scoped, live MemoryV2 observations can back employee projections.
+
+    Pending execution summaries remain observations, never confirmed facts.
+    Recompute ownership from the authority evidence, not from vector metadata.
+    """
+    if (
+        not is_employee_memory_owner(owner)
+        or record.get("source") != "agent_observation"
+        or record.get("memory_type") != "episodic"
+        or record.get("status") not in {"pending", "active"}
+        or record.get("source_policy") == "blocked"
+        or not isinstance(record.get("value"), dict)
+        or not isinstance(record["value"].get("statement"), str)
+        or not record["value"]["statement"].strip()
+    ):
+        return None
+
+    from app.application.user_memory_vector_app_service import _memory_vector_limits
+    from app.domain.conversation.message_visibility import is_employee_memory
+
+    # Replay may not refresh an expired observation's recall eligibility.
+    timestamp = record.get("recorded_at_utc")
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        recorded = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return None
+    ttl_days, _ = _memory_vector_limits()
+    if recorded.tzinfo is None or recorded < datetime.now(UTC) - timedelta(days=ttl_days):
+        return None
+    evidence = record.get("evidence")
+    if not isinstance(evidence, list):
+        return None
+    for item in evidence:
+        if (
+            not isinstance(item, dict)
+            or item.get("kind") != "employee_execution_summary"
+            or not is_employee_memory(item)
+            or item.get("scope_version") != 2
+            or item.get("memory_scope") not in {"user", "tenant"}
+            or item.get("execution_status") not in {"completed", "failed"}
+            or item.get("provenance_status") != "linked_run"
+            or item.get("verified_business_result") is not False
+            or not has_employee_run_source(item)
+        ):
+            continue
+        scope = MemoryScope(
+            employee_id=str(item.get("employee_id") or ""),
+            tenant_id=item.get("tenant_id"),
+            user_scoped=item["memory_scope"] == "user",
+        )
+        if scope.long_term_index(item.get("user_id")) == owner:
+            return {key: value for key, value in item.items() if key != "kind"}
+    return None
+
+
 def sync_memory_projection(
     user_id: str,
     record: dict[str, Any],
@@ -71,7 +137,8 @@ def sync_memory_projection(
     Retry one changed snapshot inline, then report remaining races for replay.
     Each authority read releases its transaction before touching either replica.
     """
-    if not is_scoped_memory_owner(user_id):
+    employee = is_employee_memory_owner(user_id)
+    if not is_scoped_memory_owner(user_id) and not employee:
         return {"user_vector": "quarantined", "mem0": "quarantined"}
     from app.infrastructure.memory.mem0_backend import get_long_term_memory
 
@@ -107,7 +174,9 @@ def sync_memory_projection(
         logger.warning("memory authority could not verify projection", exc_info=True)
         status = {"user_vector": "retry_required", "mem0": "retry_required"}
 
-    if "retry_required" in status.values():
+    if employee:
+        status["mem0"] = "disabled"
+    if not employee and "retry_required" in status.values():
         # Replay both stores after a vector-only outage or an unverified write,
         # even if Mem0 previously cached this owner as synchronized.
         try:
@@ -138,12 +207,27 @@ def _write_current_projection(
     status: dict[str, str] = {}
     # ERP-bound claims have no trusted actor/source authorization at the
     # vector/Mem0 indexer. Remove replicas and use Persy's verified read path.
-    active = is_recallable_memory(record) and not is_erp_bound_memory(record)
+    employee = is_employee_memory_owner(user_id)
+    if employee:
+        observation = employee_observation_metadata(user_id, record)
+        active = observation is not None
+        if observation is not None:
+            metadata = {
+                **observation,
+                **metadata,
+                "source": observation["source"],
+                "eligible_for_planner": False,
+            }
+    else:
+        active = is_recallable_memory(record) and not is_erp_bound_memory(record)
     for name, provider in (
         ("user_vector", get_user_memory_vector_ingest_app_service),
         ("mem0", get_long_term_memory),
     ):
         try:
+            if employee and name == "mem0":
+                status[name] = "disabled"
+                continue
             backend = provider()
             if name == "mem0" and not cast(Mem0LongTermMemory, backend).enabled:
                 status[name] = "disabled"
@@ -168,7 +252,7 @@ def _write_current_projection(
 
 def rebuild_memory_projections(user_id: str, *, memory_service: Any = None) -> dict[str, int]:
     """Replay current authority after a model/collection change or an indexing outage."""
-    if not is_scoped_memory_owner(user_id):
+    if not is_scoped_memory_owner(user_id) and not is_employee_memory_owner(user_id):
         return {"total": 0, "current": 0, "retry_required": 0}
     from app.domain.shared_services.user_memory_service import get_user_memory_service
 
