@@ -61,7 +61,9 @@ def _make_event(payload: dict[str, Any]) -> MagicMock:
     """构造一个最小可用的 event mock（payload + metadata.event_id）。"""
     ev = MagicMock()
     ev.payload = payload
-    ev.metadata.event_id = "evt-123"
+    from app.neuro_bus.events.events_base import EventMetadata
+
+    ev.metadata = EventMetadata(event_id="evt-123")
     return ev
 
 
@@ -77,7 +79,7 @@ class _FakeProductCacheInvalidatedEvent:
     ) -> None:
         self.payload = payload or {}
         self.source = source
-        self.correlation_id = correlation_id
+        self.correlation_id = correlation_id or getattr(kwargs.get("metadata"), "correlation_id", None)
 
     def __repr__(self) -> str:
         return f"<FakeProductCacheInvalidatedEvent payload={self.payload!r}>"
@@ -95,7 +97,7 @@ class _FakeProductPriceChangedEvent:
     ) -> None:
         self.payload = payload or {}
         self.source = source
-        self.correlation_id = correlation_id
+        self.correlation_id = correlation_id or getattr(kwargs.get("metadata"), "correlation_id", None)
 
     def __repr__(self) -> str:
         return f"<FakeProductPriceChangedEvent payload={self.payload!r}>"

@@ -39,6 +39,16 @@ class EventMetadata:
     max_retries: int = 3
     timeout_ms: int = 5000
     dedup_key: str | None = None
+    causation_id: str | None = None
+
+    def child(self) -> "EventMetadata":
+        """Create a fresh event identity while preserving the business chain."""
+        return EventMetadata(
+            correlation_id=self.correlation_id or self.event_id,
+            causation_id=self.event_id,
+            trace_id=self.trace_id,
+            parent_span_id=self.span_id,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,6 +64,7 @@ class EventMetadata:
             "max_retries": self.max_retries,
             "timeout_ms": self.timeout_ms,
             "dedup_key": self.dedup_key,
+            **({"causation_id": self.causation_id} if self.causation_id is not None else {}),
         }
 
 
@@ -93,6 +104,11 @@ class NeuroEvent:
                 timestamp=time.time(),
                 dedup_key=None,
             )
+
+        # New roots receive a business identity; historical preserved records
+        # must not acquire a fabricated correlation.
+        if not preserve_queue_identity and not self.metadata.correlation_id:
+            self.metadata.correlation_id = self.metadata.event_id
 
         if self.event_type == "intent.process" or not self.metadata.dedup_key:
             self.metadata.dedup_key = self._generate_dedup_key()
