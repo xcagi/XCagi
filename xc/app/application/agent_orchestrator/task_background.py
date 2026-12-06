@@ -10,6 +10,7 @@ from app.application.agent_orchestrator.artifact_attachment import (
 )
 from app.application.agent_orchestrator.run_lifecycle import (
     RunLifecycleMixin,
+    can_replay_interrupted_read,
     requires_retry_reconciliation,
 )
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
@@ -421,12 +422,14 @@ class BackgroundTaskExecutionMixin:
             return True
         approved_elt = checkpoint_step(run)
         other_steps = [step for step in running_steps if step is not approved_elt]
-        for step in other_steps:
-            current_spec = get_tool_action_spec(step.tool_id, step.action)
-            # Old persisted plans may carry a superseded replay-safety claim.
-            # Never upgrade an unsafe historical step based on a newer registry.
-            step.idempotent = bool(step.idempotent and current_spec and current_spec.idempotent)
-        if any(not step.idempotent for step in other_steps):
+        # Startup and lease takeover must apply the same registry fence. Do
+        # not rewrite the historical step's idempotency or risk as evidence.
+        if any(
+            not can_replay_interrupted_read(
+                step, get_tool_action_spec(step.tool_id, step.action)
+            )
+            for step in other_steps
+        ):
             run.status = "blocked"
             run.error = _NON_IDEMPOTENT_RECOVERY_BLOCKED
             run.metadata["non_retryable"] = True
@@ -437,7 +440,7 @@ class BackgroundTaskExecutionMixin:
             }
             run.add_event(
                 "task.recovery_blocked",
-                "非幂等步骤结果未知，已阻止自动重放",
+                "原步骤不满足当前低风险只读幂等恢复条件，已阻止自动重放",
                 {
                     "error_code": _NON_IDEMPOTENT_RECOVERY_BLOCKED,
                     "step_ids": [step.step_id for step in running_steps],
