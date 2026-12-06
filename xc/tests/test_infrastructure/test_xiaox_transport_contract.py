@@ -784,12 +784,44 @@ def test_native_terminal_readback_recovers_missing_message(config, fake_runtime)
             await runtime.start_thread()
             events = [event async for event in runtime.stream_turn("late-message")]
             assert [row["method"] for row in events] == [
-                "turn/started", "item/started", "item/completed", "turn/completed",
+                "turn/started", "item/started", "turn/completed", "item/completed",
             ]
-            assert events[2]["observation_source"] == "native_snapshot"
-            assert events[2]["payload"]["item"]["text"] == "readback reply"
+            assert events[2]["terminal_readback_pending"] is True
+            assert events[3]["observation_source"] == "native_snapshot"
+            assert events[3]["payload"]["item"]["text"] == "readback reply"
 
     asyncio.run(scenario())
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([row for row in calls if row.get("method") == "turn/start"]) == 1
     assert len([row for row in calls if row.get("method") == "thread/read"]) == 1
+
+
+def test_native_terminal_is_yielded_before_failed_readback(config, fake_runtime, monkeypatch):
+    binary, _ = fake_runtime
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            reads = []
+
+            async def unavailable(turn_id):
+                reads.append(turn_id)
+                return None
+
+            monkeypatch.setattr(runtime, "_read_terminal_turn", unavailable)
+            stream = runtime.stream_turn("late-message")
+            try:
+                assert (await anext(stream))["method"] == "turn/started"
+                assert (await anext(stream))["method"] == "item/started"
+                terminal = await anext(stream)
+                assert terminal["method"] == "turn/completed"
+                assert terminal["payload"]["turn"]["status"] == "completed"
+                assert terminal["terminal_readback_pending"] is True
+                assert reads == []
+                with pytest.raises(StopAsyncIteration):
+                    await anext(stream)
+                assert reads == ["turn-1"]
+            finally:
+                await stream.aclose()
+
+    asyncio.run(scenario())
