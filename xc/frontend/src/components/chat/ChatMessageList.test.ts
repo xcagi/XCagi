@@ -892,3 +892,25 @@ it('offers explicit feedback only on an identified queued receipt in the current
   expect(controls[1].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('3')
   expect(controls[0].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('0')
 })
+
+it('binds the correction buttons for two same-name files to their own verified versions', () => {
+  const files = ['a', 'b'].map(id => ({
+    run_id: 'child-' + id, artifact_id: 'file-' + id, name: '报表.xlsx',
+    uri: '/api/agent/runs/child-' + id + '/artifacts/file-' + id,
+    artifact_type: 'file' as const, metadata: { sha256: id.repeat(64) },
+  }))
+  const row: ChatMessage = {
+    role: 'ai', content: '执行中', time: '', turnId: 'turn-1', workflowAction: 'running',
+    runtimeContinuation: { runId: 'parent', sessionId: 'room', status: 'running' },
+    intermediateArtifacts: files,
+  }
+  const wrapper = mount(ChatMessageList, { props: {
+    ...defaultProps, sessionId: 'room', sessionKey: 'account:room',
+    messages: [row, { ...row, turnId: 'other', runtimeContinuation: { ...row.runtimeContinuation!, sessionId: 'other' } }],
+  } })
+  const actions = wrapper.findAllComponents({ name: 'QueuedTaskFeedback' })
+    .map(component => component.props('artifactVersion')).filter(Boolean)
+  expect(actions).toEqual(files.map(file => ({
+    run_id: file.run_id, artifact_id: file.artifact_id, sha256: file.metadata.sha256,
+  })))
+})

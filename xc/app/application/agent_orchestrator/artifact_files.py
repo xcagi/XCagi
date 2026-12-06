@@ -11,7 +11,7 @@ import re
 import stat
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from xml.etree.ElementTree import ParseError
 
 from defusedxml.common import DefusedXmlException
@@ -23,6 +23,10 @@ from app.application.shipment_excel_elt_security import (
     _windows_open_relative,
 )
 from app.utils.path_io.path_utils import get_app_data_dir
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import AgentArtifact, AgentRun
+
 
 RUN_FILE_MIME_TYPES = {
     ".png": "image/png",
@@ -239,6 +243,16 @@ def read_verified_run_file(run_id: str, artifact: dict[str, Any]) -> bytes:
     if path.suffix in _OWNER_BOUND_TYPES:
         _verify_bound_content(content, path.suffix)
     return content
+
+
+def read_owned_run_file(run: AgentRun, artifact: AgentArtifact) -> bytes:
+    """Read the exact file under its authoritative owner and tenant."""
+    from app.application.agent_orchestrator.task_models import tenant_id_of_run
+
+    for field, expected in (("owner_user_id", run.user_id), ("tenant_id", tenant_id_of_run(run))):
+        if field in artifact.metadata and str(artifact.metadata[field]) != expected:
+            raise ValueError("artifact owner or tenant mismatch")
+    return read_verified_run_file(run.run_id, artifact.to_dict())
 
 
 read_verified_spreadsheet = read_verified_run_file

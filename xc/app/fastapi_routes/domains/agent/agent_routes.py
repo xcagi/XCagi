@@ -610,7 +610,7 @@ def _control_agent_run(
                 orchestrator=orchestrator,
                 body=control_input or {"runtime_context": runtime_context or {}},
             )
-        if runtime_context and "queued_feedback_for_turn" in runtime_context:
+        if runtime_context and {"queued_feedback_for_turn", "artifact_version"} & runtime_context.keys():
             return JSONResponse(
                 {"success": False, "error_code": "binding_conflict", "message": "任务不支持排队反馈"},
                 status_code=409,

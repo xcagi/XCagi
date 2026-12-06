@@ -1,13 +1,14 @@
 <template>
   <div v-if="files.length" class="agent-artifact-downloads" aria-label="下载文件">
-    <button
-      v-for="file in files"
-      :key="file.uri"
-      type="button"
-      class="btn btn-primary btn-sm"
-      :disabled="Boolean(downloadingId)"
-      @click.stop="download(file)"
-    >{{ downloadingId === file.uri ? '正在下载…' : `下载 ${file.name}` }}</button>
+    <template v-for="file in files" :key="file.uri">
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        :disabled="Boolean(downloadingId)"
+        @click.stop="download(file)"
+      >{{ downloadingId === file.uri ? '正在下载…' : `下载 ${file.name}` }}</button>
+      <slot :file="file" />
+    </template>
     <p v-if="downloadError" role="alert">{{ downloadError }}</p>
   </div>
 </template>
