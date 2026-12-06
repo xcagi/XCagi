@@ -310,7 +310,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   let observedTurn: { turn: ActiveChatTurn; controller: AbortController; message: ChatMessage; checkingReceipt: boolean;
     sessionId: string; revision?: number; isCurrent: () => boolean; retryAt: number; failures: number;
     stream?: AuthenticatedEventStream; reconnectTimer?: number; lastEventId?: string;
-    events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean } | undefined
+    events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean; stageDue: boolean } | undefined
 
   function stopTurnObservation() {
     observedTurn?.controller.abort()
@@ -359,7 +359,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const observation = { turn, controller, message, checkingReceipt: false, sessionId: scope.sessionId,
       revision: options.revision, isCurrent: () => scope.isCurrent() && options.isCurrent?.() !== false, retryAt: 0, failures: 0,
       events: [] as AgentRunEvent[], seenEvents: new Set<string>(), stream: undefined as AuthenticatedEventStream | undefined,
-      reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false }
+      reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false, stageDue: false }
     observedTurn = observation
     const isCurrent = () => observedTurn === observation && observation.isCurrent() && messages.value.includes(message)
     const connectRunEvents = () => {
@@ -399,7 +399,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             delete message.waitingHint
           }
         }
-        if (['runtime.xiaox.finished', 'run.state_changed', 'runtime.model.failure'].includes(event.event_type))
+        const milestone = ['runtime.xiaox.turn.completed', 'runtime.goal.verified'].includes(event.event_type)
+          || (event.event_type === 'runtime.xiaox.item.completed' && asRecord(event.data).item_type === 'mcpToolCall')
+          || event.event_type === 'run.state_changed'
+        if (milestone) observation.stageDue = true
+        if (milestone || ['runtime.xiaox.finished', 'runtime.model.failure'].includes(event.event_type))
           void agentTaskRuntime.refreshTasks().catch(() => undefined)
       }
       for (const name of ['runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
@@ -424,6 +428,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             observation.seenEvents = new Set(baseline.map(event => event.event_id))
             observation.lastEventId = baseline.at(-1)?.event_id
             message.agentRunTrace = buildAgentRunTraceFromEvents(baseline, turn.runId)
+            observation.stageDue = true
             void agentTaskRuntime.refreshTasks().catch(() => undefined)
           } catch (error) {
             if (error instanceof ApiError && [401, 403].includes(error.status) && isCurrent()) stopTurnObservation()
@@ -519,6 +524,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const taskId = asString(fields.taskId).trim()
     if (taskId) observation.message.recoveryTaskId = taskId
     const status = activeChatTurnStatus(asString(fields.rawRunStatus))
+    const stageRead = status === 'running' && observation.stageDue
     if (status) {
       observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
       if (observation.message.workflowAction !== status) {
@@ -528,9 +534,10 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       }
       observation.message.workflowAction = status
       chatSessionActivity.forSession(observation.sessionId).setStatus(['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
-      if (status !== 'blocked') return
+      if (status !== 'blocked' && !stageRead) return
     }
-    if (Date.now() < observation.retryAt) return
+    if (!stageRead && Date.now() < observation.retryAt) return
+    if (stageRead) observation.stageDue = false
     observation.checkingReceipt = true
     try {
       // getConversation has a finite transport timeout; only one read is in flight.
@@ -550,6 +557,18 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         && message.id === binding.message_id && message.role === 'assistant')
       const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
       if (receipt.activeTurn) {
+        const summary = asString(binding.stage_summary).trim()
+        if (stageRead && receipt.activeTurn.status === 'running' && data.durable === true
+          && data.id === observation.sessionId && typeof data.revision === 'number'
+          && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId && summary) {
+          const index = messages.value.indexOf(observation.message)
+          if (index >= 0 && observation.message.workflowAction === 'running') {
+            observation.turn.message = summary
+            applyPlainTextToMessageIndex(index, summary)
+            observation.message.workflowAction = 'running'
+          }
+          return
+        }
         if (receipt.activeTurn.status === 'blocked') observeActiveTurn(receipt.activeTurn, { revision: observation.revision, resume: false })
       } else if (data.success === true && data.durable === true && receipt.savedMessage
         && ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown'].includes(asString(binding.status))
@@ -576,6 +595,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       observation.checkingReceipt = false
     }
     if (observedTurn !== observation || !observation.isCurrent()) return
+    // A missing interim summary does not make the original running task unknown.
+    if (stageRead) return
     observation.retryAt = Date.now() + Math.min(2000 * 2 ** Math.min(observation.failures++, 4), 30_000)
     applyPlainTextToMessageIndex(messages.value.indexOf(observation.message),
       '原任务交付回执正在同步。业务结果请在原任务中核对，无需重复提交。', { workflowAction: 'unknown' })
