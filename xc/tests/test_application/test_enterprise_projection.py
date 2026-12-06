@@ -1065,3 +1065,69 @@ def test_journal_entry_authority_is_scoped_without_invented_account_balances(wor
     permissions.remove("tool.finance.ledger_query")
     with pytest.raises(PermissionError):
         get(service, "journal_entry", "620")
+
+
+def test_truncated_journal_detail_changes_invalidate_world_reference(world):
+    from datetime import date
+
+    from app.application.enterprise_cognition.service import (
+        make_fact_reference,
+        verify_source_reference,
+    )
+    from app.db.models.accounting import JournalEntry, JournalEntryLine
+
+    service, sessions, clock, _ = world
+    with sessions.begin() as db:
+        db.add(
+            JournalEntry(
+                id=720, tenant_id=11, entry_no="WORLD-J-LARGE",
+                journal_date=date(2026, 11, 24), status="posted",
+                debit_total=Decimal("100.00"), credit_total=Decimal("100.00"),
+            )
+        )
+        db.flush()
+        db.add_all([
+            JournalEntryLine(
+                id=800 + index, tenant_id=11, entry_id=720,
+                account_code="1122" if index < 100 else "6001",
+                debit=Decimal(1 if index < 100 else 0),
+                credit=Decimal(1 if 100 <= index < 200 else 0),
+            )
+            for index in range(201)
+        ])
+    original = get(service, "journal_entry", "720")
+    state = original["state"]
+    assert len(state["lines"]) == 200
+    assert state["lines_truncated"] is True and state["lines_total_count"] == 201
+    assert len(state["lines_full_sha256"]) == 64
+    reference = make_fact_reference(original)
+    assert reference is not None
+    with sessions.begin() as db:
+        db.get(JournalEntryLine, 1000).account_code = "6002"
+    clock[0] += 1
+    changed = get(service, "journal_entry", "720", force_refresh=True)
+    assert changed["state"]["lines"] == state["lines"]
+    assert changed["state"]["lines_full_sha256"] != state["lines_full_sha256"]
+    assert changed["source_version"] != original["source_version"]
+    assert verify_source_reference(
+        changed, original["source_version"], reference["fact_token"]
+    )["status"] == "superseded"
+    clock[0] += 1
+    unchanged = get(service, "journal_entry", "720", force_refresh=True)
+    assert unchanged["source_version"] == changed["source_version"]
+
+
+def test_truncated_detail_digest_includes_omitted_fields_without_exposing_them():
+    from types import SimpleNamespace
+
+    from app.infrastructure.enterprise_cognition_sources import _bounded_details
+
+    rows = [SimpleNamespace(id=index, quantity=Decimal(index)) for index in range(201)]
+    original, changed = {}, {}
+    _bounded_details(original, "items", rows, ("id", "quantity"))
+    rows[-1].quantity = Decimal(99999)
+    _bounded_details(changed, "items", rows, ("id", "quantity"))
+    assert original["items"] == changed["items"]
+    assert len(changed["items"]) == 200 and changed["items_total_count"] == 201
+    assert original["items_full_sha256"] != changed["items_full_sha256"]
+    assert all(row["quantity"] != "99999" for row in changed["items"])
