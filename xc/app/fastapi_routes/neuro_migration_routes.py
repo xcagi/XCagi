@@ -4,12 +4,9 @@ Neuro 迁移与分层观测路由（不改变业务契约，仅用于健康检�
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from fastapi import APIRouter
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/neuro", tags=["neuro-migration"])
 
@@ -19,20 +16,25 @@ async def neuro_migration_smoke() -> dict[str, Any]:
     """
     返回 Neuro 栈与 Domain 注册、反射弧、Application 挂钩等自检信息。
     """
+    from app.domain.neuro.reflex_arc import IntentReflexArc, ReflexType
     from app.neuro_bus.bus import get_neuro_bus
     from app.neuro_bus.domains.domains_base import get_domain_registry
-    from app.neuro_bus.integrations.intent_integration import (
-        is_neuro_stack_enabled,
-        try_neuro_reflex_intent,
-    )
+    from app.neuro_bus.integrations.intent_integration import is_neuro_stack_enabled
 
     enabled = is_neuro_stack_enabled()
     bus = get_neuro_bus()
     domains: list[str] = []
-    reflex_hit: dict[str, Any] | None = None
+    reflex_greeting_hit = False
     if enabled:
         domains = list(get_domain_registry().list_domains())
-        reflex_hit = try_neuro_reflex_intent("你好", "migration-smoke")
+        # Probe the existing implementation in isolation. A diagnostic GET must
+        # not publish a business intent or warm the live recognizer cache.
+        result = IntentReflexArc().process("你好")
+        reflex_greeting_hit = (
+            result.triggered
+            and result.confidence >= 0.8
+            and result.reflex_type is ReflexType.GREETING
+        )
 
     return {
         "neuro_stack_enabled": enabled,
@@ -40,7 +42,7 @@ async def neuro_migration_smoke() -> dict[str, Any]:
         "registered_domains": domains,
         "registered_domain_count": len(domains),
         "expected_domain_count": 11,
-        "reflex_greeting_hit": bool(reflex_hit and reflex_hit.get("is_greeting")),
+        "reflex_greeting_hit": reflex_greeting_hit,
         "application_layer_hooks": [
             "AIChatApplicationService.process_chat → neuro_notify_chat_received / neuro_notify_chat_completed",
             "ConversationApplicationService.save_message → neuro_notify_conversation_message_saved",
