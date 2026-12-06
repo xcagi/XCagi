@@ -13,6 +13,10 @@ import 'package:xcagi_flutter_poc/src/data/offline/mobile_offline_store.dart';
 import 'package:xcagi_flutter_poc/src/features/chat/chat_task_feedback.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
 
+// Widget registration installs Flutter's global 400-only HttpClient mock.
+// Use the real loopback transport for the repository contract tests.
+class _LoopbackTransport extends HttpOverrides {}
+
 class _FeedbackRepository extends MobileRepository {
   _FeedbackRepository(MobileApiClient client, this.db) : super(client: client);
   final MobileOfflineStore db;
@@ -45,7 +49,7 @@ void main() {
       replyStatus = 202;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       base = 'http://127.0.0.1:${server.port}/';
-      http = HttpClient();
+      http = _LoopbackTransport().createHttpClient(null);
       api = MobileApiClient(
           config: const MobileApiConfig(baseUrl: 'http://unused.invalid/'),
           httpClient: http,
