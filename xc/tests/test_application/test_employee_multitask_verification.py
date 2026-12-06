@@ -320,3 +320,41 @@ def test_historical_chain_claim_cannot_replace_sql_receipts(actual_children):
     }
     assert _verify(data.case, output)["status"] != "verified"
     assert data.env.calls == data.original_calls
+
+
+@pytest.mark.parametrize("attempted", [False, True])
+def test_employee_completion_after_safe_or_unresolved_supersession(actual_children, attempted):
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.db.models.agent import AgentRunRecord
+
+    data = actual_children
+    child = data.env.repository.get(data.child_id)
+    original = _project_run(child, "clerk")
+    assert original["business_success"] is True
+    step = child.steps[0]
+    retired = AgentStep(
+        node_id="superseded-before-dispatch",
+        tool_id=step.tool_id,
+        action=step.action,
+        params=copy.deepcopy(step.params),
+        status="failed",
+        attempt_count=int(attempted),
+    )
+    child.steps.insert(0, retired)
+    child.metadata["plan_revision"] = {"superseded_step_ids": [retired.step_id]}
+    planned = effect_safe_completion_steps(child)
+    assert bool(planned) is not attempted
+    projected = _project_run(child, "clerk")
+    assert projected["business_success"] is not attempted
+    assert projected["independent_verified"] == (original["independent_verified"] and not attempted)
+
+    # Readback uses the same durable history, without dispatching the old step.
+    with data.env.repository.transaction() as db:
+        row = db.get(AgentRunRecord, child.run_id)
+        row.payload_json = json.dumps(child.to_dict())
+    case = _host_case(data.env, "read", task_id=data.child_id)
+    output = _execute_case(data.env, case)
+    report = _verify(case, output)
+    assert (report["status"] == "verified") is not attempted
+    assert data.env.calls == data.original_calls
