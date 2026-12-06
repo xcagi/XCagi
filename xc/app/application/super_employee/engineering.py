@@ -31,13 +31,16 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _git(cwd: Path, *args: str, optional: bool = False) -> str:
+def _git(
+    cwd: Path, *args: str, optional: bool = False, input_text: str | None = None
+) -> str:
     env = {key: val for key, val in os.environ.items() if not key.startswith("GIT_")}
     result = subprocess.run(
         ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args],
         cwd=cwd,
         env={**env, "GIT_TERMINAL_PROMPT": "0"},
         capture_output=True,
+        input=input_text,
         encoding="utf-8",
         errors="replace",
         timeout=180,
@@ -293,6 +296,7 @@ def run_engineering(
     open_pr: bool = False,
     expected_binding: dict | None = None,
     before_publish: Callable[[], None] | None = None,
+    patch: str | None = None,
 ) -> dict:
     result = {
         "success": False,
@@ -312,6 +316,14 @@ def run_engineering(
             raise ValueError("只验证已有提交时不能推送")
         if type(open_pr) is not bool or (open_pr and (not publish or operation != "change")):
             raise ValueError("创建草稿 PR 需要同时授权代码变更和推送")
+        if patch is not None and (
+            operation != "change"
+            or not isinstance(patch, str)
+            or not patch.strip()
+            or len(patch) > 16000
+            or "\x00" in patch
+        ):
+            raise ValueError("工程补丁无效或不适用于当前操作")
         binding = engineering_workspace_binding(workspace_id)
         if expected_binding is not None and binding != expected_binding:
             raise ValueError("工作区、验证命令或发布目标已变化，需要重新审批")
@@ -327,9 +339,11 @@ def run_engineering(
                 cli = str(bundled_codex_path())
             except (ImportError, OSError, RuntimeError) as exc:
                 raise ValueError("宿主未安装 Codex 工程执行器") from exc
-        signature = _digest(
-            json.dumps([binding, task, operation, publish, open_pr], sort_keys=True)
-        )
+        signature_data = [binding, task, operation, publish, open_pr]
+        if patch is not None:
+            result["patch_sha256"] = _digest(patch)
+            signature_data.append(result["patch_sha256"])
+        signature = _digest(json.dumps(signature_data, sort_keys=True))
         record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             record.mkdir(mode=0o700)
@@ -346,6 +360,7 @@ def run_engineering(
                 publish=publish,
                 operation=operation,
                 open_pr=open_pr,
+                patch=patch,
             ):
                 return saved
             raise ValueError("已有原任务记录，需要核对")
@@ -360,14 +375,21 @@ def run_engineering(
         )
         if operation == "change":
             stage = "coding"
-            _edit(cli, worktree, task)
+            if patch is None:
+                _edit(cli, worktree, task)
+            else:
+                # Apply the model-authored patch within the original isolated worktree.
+                _git(worktree, "apply", "--index", "--whitespace=error-all", "-", input_text=patch)
         stage = "verification"
         if (
             _git(worktree, "symbolic-ref", "HEAD") != f"refs/heads/{branch}"
             or _git(worktree, "rev-parse", "HEAD") != base
         ):
             raise ValueError("工程执行器更改了原分支或提交")
-        _git(worktree, "add", "-A", "--", ".")
+        if patch is None:
+            _git(worktree, "add", "-A", "--", ".")
+        else:
+            _git(worktree, "diff", "--quiet", "--no-ext-diff", "--")
         tree = _git(worktree, "write-tree")
         if operation == "change" and tree == _git(root, "rev-parse", f"{base}^{{tree}}"):
             raise ValueError("工作树没有可交付的代码变更")
@@ -464,6 +486,7 @@ def verify_engineering(
     publish: bool,
     operation: str = "change",
     open_pr: bool = False,
+    patch: str | None = None,
 ) -> bool:
     """Read the host-owned validation logs, local object/ref and optional remote ref again."""
     try:
@@ -478,6 +501,7 @@ def verify_engineering(
             or result["request_id"] != request_id
             or result["open_pr"] is not open_pr
             or result["operation"] != operation
+            or result.get("patch_sha256") != (_digest(patch) if patch is not None else None)
             or result["success"] is not True
             or result["branch"] != branch
             or result["published"] is not publish
