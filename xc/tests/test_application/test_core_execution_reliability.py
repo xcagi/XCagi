@@ -357,7 +357,9 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
             assert summary["attention_state"] == "result_unread"
             assert summary["approval_required"] is False
         assert client.get(f"/api/agent/runs/{run_id}").json()["data"]["execution_status"] == phase
-        assert client.post(paths[1] + "/read", json={}).status_code == 200
+        read = client.post(paths[1] + "/read", json={})
+        assert read.status_code == 200
+        assert read.json()["data"]["approval_status"] == "approved"
         assert client.get(paths[0]).json()["data"]["attention_state"] == ""
         assert all(task["attention_state"] == "" for task in summaries())
         assert _product_models(env) == ["RECEIPT-1", "RECEIPT-2"]
@@ -405,6 +407,12 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
             assert settled_import_status(changed, db) is None
             db.rollback()
         assert settled_import_status(original) == phase
+        archived = client.post(paths[int(partial)] + "/archive")
+        assert archived.status_code == 200
+        for row in [archived.json()["data"], client.get(paths[0]).json()["data"]]:
+            assert row["archived_at"]
+            assert (row["approval_status"], row["execution_status"]) == ("approved", phase)
+            assert row["attention_state"] == ""
     finally:
         env["engine"].dispose()
 

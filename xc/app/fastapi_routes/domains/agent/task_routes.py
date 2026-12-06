@@ -861,7 +861,8 @@ def archive_agent_task(
             task_id=task_id,
             tenant_id=principal.tenant_id,
         )
-        return success(archived.to_dict() if archived is not None else owned.to_dict())
+        task = project_task_dimensions(archived or owned, orchestrator.get_run, principal)
+        return success(task.to_dict())
     except RECOVERABLE_ERRORS:
         return internal_error_response("archive agent task")
 
