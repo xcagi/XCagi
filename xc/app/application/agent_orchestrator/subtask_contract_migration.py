@@ -303,6 +303,7 @@ def migrate_queued_subtasks(
         # Normal roots and already-contracted children need no per-run session.
         query = (
             db.query(AgentTaskExecutionRecord.run_id, AgentRunRecord)
+            .select_from(AgentTaskExecutionRecord)
             .outerjoin(
                 AgentRunRecord, AgentRunRecord.run_id == AgentTaskExecutionRecord.run_id
             )
