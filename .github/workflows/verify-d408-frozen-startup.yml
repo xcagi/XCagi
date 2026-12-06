@@ -1,0 +1,66 @@
+name: Diagnose installed Windows backend startup at d4082c22
+on:
+  push:
+    branches: [verification/windows-backend-startup-d4082c22]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  frozen-startup:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - name: Read and verify the exact candidate ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/xcagi/XCagi/actions/artifacts/15972816154/zip > candidate.zip
+          echo '21a4d2ae2bb1c9a1436c9cbe187cc00c418c242295f5f382808b49cffb89ad29  candidate.zip' | sha256sum -c -
+          unzip -q candidate.zip -d installer
+      - name: Inspect the original installed resources and real backend stderr
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Get-Content installer/build-receipt.json -Raw | ConvertFrom-Json
+          if ($receipt.source_sha -cne 'd4082c224800c9b9e00701cae352b36f366ae449') { throw 'Wrong revision' }
+          $exe = Get-Item (Join-Path 'installer' $receipt.filename)
+          if ((Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne '4a0a604c0796f0e8525f09ccd2248fe9d469b448f300a91a6f1fab466f98b222') { throw 'Wrong installer' }
+          $install = Join-Path $env:RUNNER_TEMP 'fresh-windows-install'
+          $data = Join-Path $env:RUNNER_TEMP 'new-backend-data'
+          New-Item -ItemType Directory $data | Out-Null
+          $p = Start-Process $exe.FullName -ArgumentList @('/S',"/D=$install") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exit $($p.ExitCode)" }
+          $bin = Join-Path $install 'resources/backend'
+          Get-ChildItem $bin -File -Recurse -Filter '*.lark' | ForEach-Object { Write-Host "Bundled grammar: $($_.Name)" }
+          $env:XCAGI_DESKTOP_MODE='1'
+          $env:XCAGI_DESKTOP_FAST_START='1'
+          $env:XCAGI_DATA_DIR=$data
+          $env:PYTHONUTF8='1'
+          $out = Join-Path $env:RUNNER_TEMP 'startup-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'startup-err.txt'
+          $p = Start-Process (Join-Path $bin 'xcagi-backend.exe') -ArgumentList @('--desktop','--headless','--host','127.0.0.1','--port','17500','--data-dir',$data) -WorkingDirectory $bin -PassThru -RedirectStandardError $err -RedirectStandardOutput $out
+          try {
+            if (!$p.WaitForExit(90000)) {
+              $response = Invoke-WebRequest http://127.0.0.1:17500/api/health -TimeoutSec 4 -UseBasicParsing
+              Write-Host "Direct startup health $($response.StatusCode)"
+              exit 0
+            }
+            $p.Refresh()
+            foreach ($path in @($err,$out)) {
+              foreach ($line in (Get-Content -LiteralPath $path)) {
+                if ($line -match 'File "([^"]+)", line (\d+), in ([\w<>.]+)') {
+                  $frame = Split-Path -Leaf $Matches[1]
+                  if ($frame -notmatch '^<|importers|bootstrap') { Write-Host "Frame $frame line $($Matches[2])" }
+                }
+                if ($line -match '(?<kind>[A-Za-z.]+(?:Error|Exception)):\s*(?<message>.+)$') {
+                  $kind = $Matches.kind; $message=$Matches.message
+                  $assets = [regex]::Matches($message,'[a-zA-Z0-9_.-]+\.(?:lark|grammar|json|toml|txt|py|dll)\b') | ForEach-Object { $_.Value }
+                  $module = if ($message -match "No module named '([\w.]+)'") { $Matches[1] } else { '' }
+                  Write-Host "Startup exception type=$kind module=$module resource=$($assets -join ',')"
+                }
+              }
+            }
+            throw "Original installed backend exited before readiness; exit=$($p.ExitCode)"
+          } finally { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force } }
