@@ -24,7 +24,7 @@ describe('agentRunsApi', () => {
     expect(apiMock.post.mock.calls).toEqual([
       ['/api/agent/owner-plans/preview', { conversation_id: 'current-chat', workbooks: books }, options],
       ['/api/agent/owner-plans', { conversation_id: 'current-chat', preview: 'preview-token', confirmed: true }, options],
-      ['/api/agent/owner-plans/scope%2FX/revoke', {}, options],
+      ['/api/agent/owner-plans/scope%2FX/revoke', {}, { ...options, keepalive: true }],
     ])
   })
   it('downloads artifacts through the authenticated client with encoded identities', async () => {

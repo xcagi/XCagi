@@ -74,6 +74,15 @@ describe('chat workbook authorization', () => {
     expect(agentRunsApi.revokeOwnerWorkbooks).toHaveBeenCalledWith('grant-1')
   })
 
+  it('retires a preview on page exit without keeping a reusable token in the page', async () => {
+    const ui = render(); await request(ui)
+    window.dispatchEvent(new Event('pagehide')); await flushPromises()
+    expect(agentRunsApi.revokeOwnerWorkbooks).toHaveBeenCalledOnce()
+    expect(agentRunsApi.revokeOwnerWorkbooks).toHaveBeenCalledWith('grant-1')
+    expect(button(ui, '以所有者身份')).toBeUndefined()
+    expect(agentRunsApi.confirmOwnerWorkbooks).not.toHaveBeenCalled()
+  })
+
   it('blocks expired grants and never submits missing or mismatched row data', async () => {
     vi.useFakeTimers()
     const ui = render(); await request(ui)

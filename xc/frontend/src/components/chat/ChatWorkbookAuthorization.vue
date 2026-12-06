@@ -67,8 +67,15 @@ function retire() {
   if (scopeId) void release(scopeId).catch(() => undefined)
 }
 watch(() => [props.conversationId, props.scopeKey, props.selection], retire, { deep: true, flush: 'sync' })
-onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 1000) })
-onBeforeUnmount(() => { clearInterval(timer); retire() })
+onMounted(() => {
+  timer = setInterval(() => { now.value = Date.now() }, 1000)
+  window.addEventListener('pagehide', retire)
+})
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  window.removeEventListener('pagehide', retire)
+  retire()
+})
 
 async function prepare() {
   if (!sessionIsCurrent() || busy.value || preview.value || props.selection.reason || !props.selection.workbooks.length) return

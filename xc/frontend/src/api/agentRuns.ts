@@ -351,7 +351,7 @@ export const agentRunsApi = {
   revokeOwnerWorkbooks(scopeId: string) {
     const url = `/api/agent/owner-plans/${encodeURIComponent(scopeId)}/revoke`
     return api.post<ApiResponse<{ scope_id: string; state: string }>>(url, {}, {
-      headers: getActiveExtensionModHeaders(url),
+      keepalive: true, headers: getActiveExtensionModHeaders(url),
     })
   },
 
