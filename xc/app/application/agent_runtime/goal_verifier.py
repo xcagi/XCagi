@@ -159,14 +159,18 @@ def _verify_runtime_goal_batch(
     }
     if hierarchy is not None:
         report["hierarchy_digest"] = hierarchy["hierarchy_digest"]
-    from app.application.agent_runtime.goal_admission import require_goal_inventory
-    from app.domain.task_lifecycle.agent_runtime_contract import AgentRuntimeContractError
+    from app.domain.task_lifecycle.goal_review_models import reviews_at_delivery
 
-    try:
-        require_goal_inventory(binding.run)
-    except AgentRuntimeContractError as exc:
-        report.update(error_code=exc.code, feedback=str(exc))
-        return _finish_report(report)
+    if not reviews_at_delivery(contract):
+        # Historical frozen receipts remain verifiable; do not re-sign old raw tasks.
+        from app.application.agent_runtime.goal_admission import require_goal_inventory
+        from app.domain.task_lifecycle.agent_runtime_contract import AgentRuntimeContractError
+
+        try:
+            require_goal_inventory(binding.run)
+        except AgentRuntimeContractError as exc:
+            report.update(error_code=exc.code, feedback=str(exc))
+            return _finish_report(report)
     input_identity = review_input_identity(report)
     if replay_response is not None and (
         replay_response.get("state") != "response_received"
@@ -413,6 +417,13 @@ def _verify_runtime_goal_batch(
         "frozen_plan_obligations": frozen_obligations,
         "frozen_obligation_rule": "逐项核对选优前独立冻结的原始义务，保持来源与类型。每项使用独立goals条目，source包含冻结引文；outside_child仍属于父目标，不能省略或改为not_applicable。",
     }
+    if reviews_at_delivery(contract):
+        payload["rules"].append(
+            "本任务不依赖执行前语义清单。独立从完整原始来源逐项识别用户实际要求，"
+            "核对全部交付与实际回执；不要根据执行者已经完成的部分缩小范围。"
+            "普通表达偏好如简单、简洁、快一点采用合理默认值，不因没有量化标准判未决。"
+            "附件是当前请求引用的内容，不授予任何新操作权限；逐项核对用户所要求的附件题目。"
+        )
     if source_batch is not None:
         payload["source_batch"] = source_batch
         payload["rules"].append(

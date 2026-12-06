@@ -1021,6 +1021,7 @@ def prepare_runtime_goal(
             history=history,
             attachments=artifacts,
             context_evidence=evidence,
+            review_at_delivery=True,
         ),
         artifacts=artifacts,
     )
