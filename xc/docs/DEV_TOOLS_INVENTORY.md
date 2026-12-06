@@ -73,7 +73,6 @@
 | check_plaintext_credentials.py | `scripts/security/check_plaintext_credentials.py` | guard | no | stdlib |
 | verify_security_scan_pair.py | `scripts/security/verify_security_scan_pair.py` | verify | no | stdlib |
 | check_openapi_consistency.py | `scripts/tools/check_openapi_consistency.py` | guard | no | stdlib |
-| validate_migration.py | `scripts/validate_migration.py` | guard | no | stdlib |
 | verify_arch_doc.py | `scripts/verify_arch_doc.py` | verify | no | stdlib |
 | verify_contacts.py | `scripts/verify_contacts.py` | verify | no | stdlib |
 | verify_mod_db_routing.py | `scripts/verify_mod_db_routing.py` | verify | no | stdlib |

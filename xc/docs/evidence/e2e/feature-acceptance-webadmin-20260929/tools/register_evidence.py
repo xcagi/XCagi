@@ -20,20 +20,17 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import runpy
 import sys
 from datetime import date
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[6]
-CATALOG = REPO_ROOT / "成都修茈科技有限公司/data/capabilities/catalog.json"
 EVID_ROOT = "xc/docs/evidence/e2e/feature-acceptance-webadmin-20260929/tools/runs"
 
 
 def sha256_file(p: Path) -> str:
-    if not p.exists():
-        resolver = runpy.run_path(str(REPO_ROOT / "成都修茈科技有限公司/scripts/evidence_assets.py"))["resolve_source"]
-        p = resolver(REPO_ROOT, p.relative_to(REPO_ROOT).as_posix())
+    if not p.is_file():
+        raise FileNotFoundError(f"Restore the original evidence using its archive manifest: {p}")
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -59,14 +56,28 @@ def load_spec(path: Path):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--spec", required=True)
+    ap.add_argument("--catalog", required=True, type=Path, help="Approved writable public capability catalog")
     ap.add_argument("--reviewed-at", default=date.today().isoformat())
     args = ap.parse_args()
 
+    catalog_path = args.catalog.expanduser().resolve()
+    if not catalog_path.is_file():
+        ap.error("approved public capability catalog does not exist")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
     spec_path = Path(args.spec).resolve()
     mod = load_spec(spec_path)
     feature = mod.FEATURE
     platform = getattr(mod, "PLATFORM", "web")
     visible = dict(getattr(mod, "VISIBLE_RESULTS", {}) or {})
+    target = None
+    for dom in catalog["domains"]:
+        for m in dom["modules"]:
+            for f in m["features"]:
+                if f["id"] == feature:
+                    target = f
+    if target is None:
+        print(f"FAIL: catalog.json 中找不到能力 {feature}", file=sys.stderr)
+        return 7
 
     run_dir = REPO_ROOT / EVID_ROOT / feature
     run_path = next(run_dir.glob(f"*-{platform}-run.json"), None)
@@ -123,16 +134,6 @@ def main() -> int:
            else {"path": id_rel, "sha256": "admin_console_dist_sha256",
                  "git_sha": "site_git_sha", "version": "site_version"})
 
-    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-    target = None
-    for dom in catalog["domains"]:
-        for m in dom["modules"]:
-            for f in m["features"]:
-                if f["id"] == feature:
-                    target = f
-    if target is None:
-        print(f"FAIL: catalog.json 中找不到能力 {feature}", file=sys.stderr)
-        return 7
 
     ev = target.setdefault("evidence", {})
     # 只增不替换：同仓其它平台（如 macOS 轮次）的资产与媒体必须保留，否则会把别的平台证据抹掉。
@@ -163,14 +164,14 @@ def main() -> int:
         "raw": sorted({id_rel, ident["path"], art["path"]}),
     }
     ev["platform_assets"] = assets
-    rewrite_evidence_block(feature, ev)
+    rewrite_evidence_block(feature, ev, catalog_path)
     print(json.dumps({"feature": feature, "run": run_rel, "cases": len(run["cases"]),
                       "screenshots": len(shots), "videos": len(vids), "log": log_rel},
                      ensure_ascii=False))
     return 0
 
 
-def rewrite_evidence_block(feature: str, evidence: dict) -> None:
+def rewrite_evidence_block(feature: str, evidence: dict, catalog_path: Path) -> None:
     """只替换该能力的 evidence 文本块，保留目录其余部分的手工紧凑排版。
 
     整个文件重新 json.dumps 会把手工排版的 catalog 全面重排（数千行噪声），
@@ -178,7 +179,7 @@ def rewrite_evidence_block(feature: str, evidence: dict) -> None:
     """
     import re
 
-    text = CATALOG.read_text(encoding="utf-8")
+    text = catalog_path.read_text(encoding="utf-8")
     m = re.search(r'"id"\s*:\s*"' + re.escape(feature) + r'"', text)
     if not m:
         raise SystemExit(f"catalog 中未定位到能力 id: {feature}")
@@ -214,7 +215,7 @@ def rewrite_evidence_block(feature: str, evidence: dict) -> None:
     else:
         raise SystemExit(f"{feature} 的 evidence 大括号不配平")
     new_json = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
-    CATALOG.write_text(text[:k] + new_json + text[n + 1:], encoding="utf-8")
+    catalog_path.write_text(text[:k] + new_json + text[n + 1:], encoding="utf-8")
 
 
 if __name__ == "__main__":

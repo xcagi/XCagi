@@ -59,8 +59,6 @@
 - PostgreSQL 引擎与 ORM 模型仍在宿主
 - 安装门面 Mod 后，`/api/wechat_contacts/*` 映射为 `/api/mod/.../wechat_contacts/*`（实现仍委托 compat）
 
-## 同步
+## 源码与交付
 
-```powershell
-.\成都修茈科技有限公司\scripts\sync_all_platform_mods_to_fhd.ps1
-```
+仓内 [Mod manifest](../../mods/bridge/xcagi-erp-domain-bridge/manifest.json) 为当前包声明。通过正式 Mod 安装与授权流程交付。
