@@ -22,11 +22,11 @@ from typing import Any
 
 from app.neuro_bus.bus import get_neuro_bus
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
-from app.neuro_bus.event_publisher_mixin import publish_domain_event
 from app.neuro_bus.domains.report_domain import (
     REPORT_MONTHLY_SUMMARY_FAILED,
     REPORT_MONTHLY_SUMMARY_GENERATED,
 )
+from app.neuro_bus.event_publisher_mixin import publish_domain_event
 from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

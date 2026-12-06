@@ -16,7 +16,6 @@ from app.neuro_bus.events.ocr_events import (
     OCRTaskCompletedEvent,
     OCRTaskSubmittedEvent,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
