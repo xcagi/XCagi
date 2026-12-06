@@ -25,12 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: delegated-scope-175-candidate
-            source: e4173470820b0494e4c92894b021b40ca1872cbf
+          - suite: delegated-scope-175-main
+            source: 362e0624463479201126e1f64466209bfdf1e808
             targets: tests/test_application/test_xiaox_binding.py tests/test_application/test_aiopen_components.py tests/test_aiopen.py
-          - suite: assigned-ios-version-review
-            source: 375d0df4a60b405a72d6f7b18494e3af7762618b
-            targets: tests/test_dev/test_ios_nightly_dispatch.py tests/test_dev/test_ios_candidate_signing.py
+          - suite: office-drafts-673-main-and-native-calc
+            source: 10f5d33941c928a7b9481ebf92eb99182a7b429a
+            targets: tests/test_application/test_xiaox_office_drafts.py tests/test_application/test_xiaox_artifact_version_feedback.py tests/test_application/test_xiaox_employee_workbook_tools.py tests/test_application/test_xiaox_workbook_receipt_recovery.py tests/test_application/test_xiaox_workbook_write.py tests/test_application/test_xiaox_plan_revision_workbook.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +41,12 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Provide native LibreOffice Calc for the original workbook acceptance
+        if: matrix.suite == 'office-drafts-673-main-and-native-calc'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libreoffice-calc
+          soffice --version
       - name: Install repository-locked test dependencies
         working-directory: xc
         run: uv sync --locked --python 3.12 --extra server-api --extra dev
