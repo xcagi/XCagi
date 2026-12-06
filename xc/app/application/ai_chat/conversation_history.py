@@ -245,11 +245,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             or summary.get("turn_id") != turn_id
         ):
             continue
-        if row["role"] == "assistant" and (
-            (summary.get("status") == "queued" and ui.get("outputArtifacts"))
-            or summary.get("action") != "runtime_reply"
-            or summary.get("status") not in {"completed", "queued"}
-        ):
+        if row["role"] == "assistant" and summary.get("action") != "runtime_reply":
             continue
         if run_id not in runs:
             runs[run_id] = repository.get(run_id)
@@ -270,6 +266,28 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
                         {**metadata, "ui": {**ui, "inputAttachments": files}},
                         ensure_ascii=False,
                     )
+            continue
+        # Summary text is a read-only projection of scoped, committed run events.
+        # Match the chat turn in the original event envelope, not the native SDK
+        # turn ID or a client-side cache. Do not reuse another turn on the same run.
+        notes = [
+            event.data["stage_summary"]
+            for event in run.events
+            if event.run_id == run_id
+            and event.event_type == "runtime.xiaox.turn.completed"
+            and event.data.get("protocol") == "xiaox.lifecycle.v1"
+            and (event.data.get("harness") or {}).get("turn_id") == turn_id
+            and (event.data.get("harness") or {}).get("conversation_id") == scope.session_id
+            and isinstance(event.data.get("stage_summary"), str)
+            and event.data["stage_summary"]
+        ]
+        if notes:
+            ui = {**ui, "thinkingSteps": "\n".join(notes)}
+            row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
+        if (
+            (summary.get("status") == "queued" and ui.get("outputArtifacts"))
+            or summary.get("status") not in {"completed", "queued"}
+        ):
             continue
         key = canonical_digest({"turn_id": turn_id, "owner": owner})
         if summary.get("status") == "queued":

@@ -636,6 +636,8 @@ describe('persisted chat turn observation through the real SDK and task workspac
       if (url.pathname === '/api/agent/runs/original-run') return Response.json({ success: true, data: {
         run_id: 'original-run', user_id: 'owner', message: 'Original', status: 'running', events: [
           { event_id: 'baseline', run_id: 'original-run', event_type: 'runtime.model.completed', data: { request_id: 'old' } },
+          { event_id: 'stage-1', run_id: 'original-run', event_type: 'runtime.xiaox.turn.completed',
+            data: { protocol: 'xiaox.lifecycle.v1', stage_summary: '阶段性总结：原轮次已结束。', harness: { turn_id: 'original-turn' } } },
         ],
       } })
       return originalFetch(input, init)
@@ -647,7 +649,12 @@ describe('persisted chat turn observation through the real SDK and task workspac
     await flushPromises()
     expect(runStreams).toHaveLength(2)
     const requests = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/agent/runs/original-run/events/stream'))
-    expect(String(requests.at(-1)?.[0])).toContain('after_event_id=baseline')
+    expect(String(requests.at(-1)?.[0])).toContain('after_event_id=stage-1')
+    expect(reply.thinkingSteps).toContain('阶段性总结：原轮次已结束。')
+    runStreams[1].emit({ event_id: 'stage-1', run_id: 'original-run', event_type: 'runtime.xiaox.turn.completed',
+      data: { protocol: 'xiaox.lifecycle.v1', stage_summary: '阶段性总结：原轮次已结束。', harness: { turn_id: 'original-turn' } } }, 'runtime.xiaox.turn.completed', 'stage-1')
+    await flushPromises()
+    expect(reply.thinkingSteps?.split('阶段性总结：原轮次已结束。')).toHaveLength(2)
     expect(resumed).toHaveLength(1)
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
     // The old model event builds the baseline trace but is not a new live hint.

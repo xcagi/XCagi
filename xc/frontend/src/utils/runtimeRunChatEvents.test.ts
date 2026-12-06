@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRunEvent } from '@/api/agentRuns'
-import { runtimeRunChatEvents, runtimeRunFeedbackText } from './runtimeRunChatEvents'
+import { runtimeRunChatEvents, runtimeRunFeedbackText, runtimeRunThinkingSteps } from './runtimeRunChatEvents'
 
 function event(event_type: string, data: Record<string, unknown> = {}): AgentRunEvent {
   return { event_id: event_type, run_id: 'run-1', event_type, data }
@@ -58,5 +58,19 @@ describe('incremental active chat body', () => {
     expect(body).toContain('12. 模型响应已完成')
     expect(body).not.toContain('\n\n4. ')
     expect(body).toContain('等待回执')
+  })
+})
+
+describe('stage summaries from the durable run ledger', () => {
+  it('replays in order by event identity without importing another conversation turn', () => {
+    const row = (id: string, turn: string, text: string): AgentRunEvent => ({
+      ...event('runtime.xiaox.turn.completed', {
+        protocol: 'xiaox.lifecycle.v1', stage_summary: text, harness: { turn_id: turn },
+      }), event_id: id,
+    })
+    const first = row('evt-1', 'turn-1', '阶段一')
+    const second = row('evt-2', 'turn-1', '阶段二')
+    const other = row('evt-3', 'turn-2', '另一轮')
+    expect(runtimeRunThinkingSteps([first, first, other, second], 'turn-1')).toBe('阶段一\n阶段二')
   })
 })
