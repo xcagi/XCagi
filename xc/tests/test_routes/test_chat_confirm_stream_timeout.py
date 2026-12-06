@@ -159,6 +159,7 @@ def test_token_events_chunk_final_text():
     assert [len(event["text"]) for event in events] == [80, 80, 10]
     assert "".join(event["text"] for event in events) == "字" * 170
 
+
 def test_stream_queues_signal_waiting_producer():
     from app.fastapi_routes import xcagi_compat_chat_stream as stream
 
