@@ -184,8 +184,7 @@ async def handle_products_imported(event: NeuroEvent) -> dict[str, Any]:
 
 async def handle_conversation_message_saved(event: NeuroEvent) -> dict[str, Any]:
     """消费 ``application.conversation.message_saved``：持久落库（会话消息投影）。"""
-    row_id = _persist_event_log(event, side_effect="persisted", raise_on_failure=True)
-    return {"success": row_id is not None, "event_log_id": row_id}
+    return await handle_application_observation(event)
 
 
 async def handle_customer_changed(event: NeuroEvent) -> dict[str, Any]:
