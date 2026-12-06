@@ -16,6 +16,7 @@ _TERMINAL = frozenset({"completed", "failed", "interrupted", "declined"})
 _MAX_EXECUTED_CALLS = 256
 _MAX_CALL_RECEIPT_IDENTITIES = 1024
 _ATTEMPT_ADMITTED = "runtime.xiaox.attempt.admitted"
+_HOST_EXIT = "runtime.xiaox.attempt.interrupted"
 # Status-less SDK ThreadItem variants cannot invent tool-style successful completion.
 _STATUSLESS_ITEMS = frozenset(
     {
@@ -108,19 +109,19 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return fact, native
 
 
-def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
-    """One authority for missing native termination, used on exit and resume."""
+def native_terminal_observed(metadata: dict[str, Any]) -> bool:
     prior = metadata.get("runtime_attempt") or {}
-    if not prior:
-        return False
-    terminal = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
-        prior.get("turn_id")
-    ) or {}
-    return (
-        terminal.get("state") not in _TERMINAL
-        or any(terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt"))
-        or native_item_completion_missing(metadata)
+    turn = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(prior.get("turn_id")) or {}
+    return bool(prior) and turn.get("native_status") in _TERMINAL and all(
+        turn.get(key) == prior.get(key) for key in ("generation", "host_attempt")
     )
+
+
+def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
+    """Host termination is not proof of native completion or safe replay."""
+    if not metadata.get("runtime_attempt"):
+        return False
+    return not native_terminal_observed(metadata) or native_item_completion_missing(metadata)
 
 
 def native_item_completion_missing(metadata: dict[str, Any]) -> bool:
@@ -132,10 +133,41 @@ def native_item_completion_missing(metadata: dict[str, Any]) -> bool:
         prior.get("turn_id")
     ) or {}
     return (
-        turn.get("state") == "completed"
+        turn.get("native_status") == "completed"
         and all(turn.get(key) == prior.get(key) for key in ("generation", "host_attempt"))
-        and any(item.get("state") not in _TERMINAL for item in (turn.get("items") or {}).values())
+        and any(item.get("native_status") not in _TERMINAL for item in (turn.get("items") or {}).values())
     )
+
+
+def _reduce_host_exit(metadata: dict[str, Any], fact: dict[str, Any]) -> None:
+    """Close the local observation, preserving the original native evidence."""
+    prior = metadata.get("runtime_attempt") or {}
+    if not prior or any(fact.get(key) != prior.get(key) for key in ("generation", "host_attempt", "turn_id")):
+        _conflict("宿主中断不属于原派发意图")
+    if fact.get("thread_id") != metadata.get("thread_id") or not native_attempt_unsettled(metadata):
+        _conflict("宿主中断不得替换原生终态或跨会话")
+    if fact.get("reason") not in {"failed", "interrupted", "running", "completed", "cancelled", "paused"}:
+        _conflict("宿主中断原因无效")
+    if prior.get("host_exit") is not None:
+        _conflict("宿主中断已经记录")
+    prior["host_exit"] = fact["reason"]
+    turn = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(prior.get("turn_id"))
+    if turn:
+        if turn["state"] not in _TERMINAL:
+            turn["state"] = "interrupted"
+        for item in turn["items"].values():
+            if item["state"] not in _TERMINAL:
+                item["state"] = "interrupted"
+
+
+def record_host_exit(run: Any, metadata: dict[str, Any], reason: str) -> None:
+    prior = metadata.get("runtime_attempt") or {}
+    if not native_attempt_unsettled(metadata) or prior.get("host_exit") is not None:
+        return
+    fact = {key: prior.get(key) for key in ("generation", "host_attempt", "turn_id")}
+    fact.update(thread_id=metadata.get("thread_id"), reason=reason)
+    _reduce_host_exit(metadata, fact)
+    run.add_event(_HOST_EXIT, data=fact)
 
 
 def require_settled_runtime_attempt(metadata: dict[str, Any]) -> None:
@@ -255,6 +287,11 @@ def _advance_lifecycle(
     prior_digest = target["seen"].get(phase)
     if prior_digest is not None:
         if prior_digest != fact["receipt_digest"]:
+            # Repeated message-start snapshots can contain evolving draft text.
+            # Start never proves delivery. Keep the first receipt and all identity
+            # checks; conflicting terminal content or tool receipts still fail closed.
+            if phase == "started" and fact["item_type"] == "agentMessage":
+                raise RuntimeEventUnchanged
             _conflict("相同运行事件身份出现不同的原始回执")
         raise RuntimeEventUnchanged
     if phase == "started" and (target["state"] in _TERMINAL or turn["state"] in _TERMINAL):
@@ -337,7 +374,7 @@ def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
     current = (run.metadata.get("xiaox_runtime") or {}).get("lifecycle")
 
     def lifecycle_event(event: Any) -> bool:
-        return bool(event.data.get("protocol") == PROTOCOL or event.event_type == _ATTEMPT_ADMITTED)
+        return bool(event.data.get("protocol") == PROTOCOL or event.event_type in {_ATTEMPT_ADMITTED, _HOST_EXIT})
 
     persisted = {event.event_id: event for event in previous.events if lifecycle_event(event)}
     incoming = [event for event in run.events if lifecycle_event(event)]
@@ -366,6 +403,9 @@ def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
         fact = copy.deepcopy(event.data)
         if event.run_id != run.run_id or fact.get("run_id") != run.run_id:
             _conflict("新增运行事件没有绑定原任务")
+        if event.event_type == _HOST_EXIT:
+            _reduce_host_exit(expected, fact)
+            continue
         if event.event_type == _ATTEMPT_ADMITTED:
             _admit_runtime_attempt(
                 expected, generation=fact.get("generation"), host_attempt=fact.get("host_attempt")
