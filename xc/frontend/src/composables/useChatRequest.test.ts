@@ -117,6 +117,37 @@ describe('useChatRequest', () => {
     }
   })
 
+  it.each(['auto', 'full'] as const)('keeps %s across successive single and batch turns, but not stale or disabled turns', async (selected) => {
+    const chat = (await import('@/api/chat')).default
+    const { useApprovalMode } = await import('./useApprovalMode')
+    const mode = useApprovalMode()
+    mode.setMode(selected)
+    mode.setEnabled(true)
+    const scope = { sessionId: 'session-1', messages: [], turnId: 'turn-1', isCurrent: () => true }
+    try {
+      expect(request.buildPlannerChatRequestPayload('first', undefined, scope).body.context)
+        .toHaveProperty('chat_approval_mode', selected)
+      await request.requestChatByModeBatch(['second', 'third'], {}, { ...scope, turnId: 'turn-2' })
+      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+        .toHaveProperty('chat_approval_mode', selected)
+      const stale = { ...scope, isCurrent: () => false }
+      expect(request.buildPlannerChatRequestPayload('stale', undefined, stale).body.context)
+        .not.toHaveProperty('chat_approval_mode')
+      await request.requestChatByModeBatch(['stale'], {}, stale)
+      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+        .not.toHaveProperty('chat_approval_mode')
+      mode.setEnabled(false)
+      expect(request.buildPlannerChatRequestPayload('disabled', undefined, scope).body.context)
+        .not.toHaveProperty('chat_approval_mode')
+      await request.requestChatByModeBatch(['disabled'], {}, scope)
+      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+        .not.toHaveProperty('chat_approval_mode')
+    } finally {
+      mode.setEnabled(false)
+      mode.setMode('manual')
+    }
+  })
+
   it('sends a model retry and a confirmed delete as separate decisions', () => {
     const retry = request.buildPlannerChatRequestPayload('清理全部客户和产品', {
       retryOf: 'turn-a',
