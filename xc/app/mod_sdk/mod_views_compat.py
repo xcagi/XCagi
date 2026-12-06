@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import mod_source_dir
@@ -59,10 +59,6 @@ PHYSICAL_VIEW_MODS: dict[str, list[str]] = {
 }
 
 
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _resolve_mod_dir(mod_id: str) -> Path | None:
     try:
         from app.infrastructure.mods.mod_manager import get_mod_manager
@@ -80,9 +76,9 @@ def _resolve_mod_dir(mod_id: str) -> Path | None:
 
 
 def is_mod_views_physical_enabled(mod_id: str) -> bool:
-    if _truthy_env("XCAGI_DISABLE_MOD_PHYSICAL_VIEWS"):
+    if env_flag("XCAGI_DISABLE_MOD_PHYSICAL_VIEWS"):
         return False
-    if _truthy_env("XCAGI_MOD_PHYSICAL_VIEWS"):
+    if env_flag("XCAGI_MOD_PHYSICAL_VIEWS"):
         return mod_id in PHYSICAL_VIEW_MODS
     mod_dir = _resolve_mod_dir(mod_id)
     if not mod_dir:
