@@ -64,7 +64,10 @@ jobs:
           flutter build apk --release --no-pub
       - name: Run Android foreground and background session write regressions
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: cd android && ./gradlew :app:testDebugUnitTest --tests com.xiuci.xcagi.mobile.WorkerSessionFileTest
+        run: |
+          set -euo pipefail
+          flutter build apk --release --config-only --no-pub
+          (cd android && ./gradlew :app:testDebugUnitTest --tests com.xiuci.xcagi.mobile.WorkerSessionFileTest)
       - name: Verify APK bytes and the generated test certificate
         shell: bash
         run: |

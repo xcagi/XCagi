@@ -147,7 +147,7 @@ class _ProfileSyncApi extends _FakeSyncApi {
   @override
   Stream<MobileSessionData> get sessionChanges => _sessions.stream;
 
-  void refreshSession() => _sessions.add(session);
+  void emitCurrentSession() => _sessions.add(session);
 
   void switchAccount() {
     beginLoginAttempt();
@@ -347,7 +347,7 @@ void main() {
     expect(find.text('资料、头像和工作台状态已同步'), findsOneWidget);
     await tester.tap(find.text('同步'));
     await tester.pumpAndSettle();
-    api.refreshSession();
+    api.emitCurrentSession();
     await tester.pumpAndSettle();
     expect(find.textContaining('已同步：推送 0 条，拉取 1 条'), findsOneWidget);
     expect(find.text('同步冲突 1 条'), findsOneWidget);
