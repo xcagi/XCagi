@@ -169,3 +169,33 @@ def test_publisher_packages_only_regular_release_files(tmp_path):
     write_dashboard_archive(release, archive)
     with tarfile.open(archive) as bundle:
         assert set(bundle.getnames()) == {"XCAGI-Full-Pipeline.html", "docs/xcagi-dashboard/app.js"}
+
+
+def test_publisher_requires_local_assets_referenced_by_the_page(tmp_path):
+    assets = tmp_path / "release" / "docs" / "xcagi-dashboard"
+    assets.mkdir(parents=True)
+    (assets / "app.js").write_text("app", encoding="utf-8")
+    root = tmp_path / "release"
+    (root / "XCAGI-Full-Pipeline.html").write_text(
+        '<link rel="stylesheet" href="docs/xcagi-dashboard/dashboard.css?v=1">'
+        '<script src="/xcmax-dashboard/docs/xcagi-dashboard/api-base.js"></script>'
+        '<link rel="stylesheet" href="https://example.test/fonts.css">',
+        encoding="utf-8",
+    )
+    archive = tmp_path / "release.tgz"
+    with pytest.raises(ValueError, match="api-base.js"):
+        write_dashboard_archive(root, archive)
+    assert not archive.exists()
+    (assets / "api-base.js").write_text("api", encoding="utf-8")
+    with pytest.raises(ValueError, match="dashboard.css"):
+        write_dashboard_archive(root, archive)
+    assert not archive.exists()
+    (assets / "dashboard.css").write_text("body {}", encoding="utf-8")
+    write_dashboard_archive(root, archive)
+    with tarfile.open(archive) as result:
+        assert set(result.getnames()) == {
+            "XCAGI-Full-Pipeline.html",
+            "docs/xcagi-dashboard/app.js",
+            "docs/xcagi-dashboard/api-base.js",
+            "docs/xcagi-dashboard/dashboard.css",
+        }
