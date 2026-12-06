@@ -952,8 +952,10 @@ def attach_verified_child_artifacts(
             continue
         seen.add(child_id)
         proven = {
-            (item["artifact_id"], item["uri"]) for item in verified_receipt_artifacts([row])
-        } - known
+            (item["artifact_id"], item["uri"]): item["metadata"]["sha256"]
+            for item in verified_receipt_artifacts([row])
+            if (item["artifact_id"], item["uri"]) not in known
+        }
         if not proven:
             continue
         child = store.repository.get(child_id)
@@ -966,12 +968,59 @@ def attach_verified_child_artifacts(
             continue
         for artifact in child.artifacts:
             identity = (artifact.artifact_id, artifact.uri)
-            if identity in proven and identity not in known:
+            if (
+                identity in proven
+                and identity not in known
+                and artifact.metadata.get("sha256") == proven[identity]
+            ):
                 copied = copy.deepcopy(artifact)
                 copied.metadata = {**copied.metadata, "skip_dataset_ingest": True}
                 run.artifacts.append(copied)
                 known.add(identity)
                 run.metadata["artifact_count"] = len(run.artifacts)
+                # Persist the existing artifact event in the same parent CAS.
+                # The conversation reads the current receipt; an event is only a wake-up.
+                run.add_event(
+                    "artifact.attached",
+                    "已核验中间成果可供下载",
+                    {"artifact_id": artifact.artifact_id, "child_run_id": child_id},
+                )
+
+
+def intermediate_artifacts(run: AgentRun, read_run: Any) -> list[dict[str, Any]]:
+    """Read current scoped child receipts, independent of parent completion."""
+    from app.domain.task_lifecycle.agent_runtime_results import verified_receipt_artifacts
+
+    native = run.metadata.get("xiaox_runtime") or {}
+    calls = native.get("calls") or {}
+    if not isinstance(calls, dict):
+        return []
+    files = []
+    children: dict[str, AgentRun | None] = {}
+    for item in verified_receipt_artifacts(list(calls.values())):
+        child_id = item["run_id"]
+        if child_id not in children:
+            children[child_id] = read_run(child_id)
+        child = children[child_id]
+        if (
+            child is None
+            or child.run_id == run.run_id
+            or child.user_id != run.user_id
+            or tenant_id_of_run(child) != tenant_id_of_run(run)
+            or mod_id_of_run(child) != mod_id_of_run(run)
+            or (child.metadata.get("runtime_context") or {}).get("parent_run_id")
+            != run.run_id
+        ):
+            continue
+        if any(
+            artifact.artifact_id == item["artifact_id"]
+            and artifact.uri == item["uri"]
+            and artifact.artifact_type == item["artifact_type"]
+            and artifact.metadata.get("sha256") == item["metadata"]["sha256"]
+            for artifact in child.artifacts
+        ):
+            files.append(item)
+    return files
 
 
 def sync_child_artifacts(store: XiaoxBindingStore, run_id: str, child_run_id: str) -> None:

@@ -94,6 +94,7 @@ export interface AgentRun extends AgentStateDimensions {
   steps?: AgentRunStep[]
   tool_calls?: AgentToolCall[]
   artifacts?: AgentArtifact[]
+  intermediate_artifacts?: AgentArtifact[]
   events?: AgentRunEvent[]
   final_output?: Record<string, unknown>
   error?: string
