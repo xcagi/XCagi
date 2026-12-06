@@ -375,6 +375,11 @@ def _cognition_fhd(
     }
 
 
+def _execution_handlers_conflict(handlers: list[str]) -> bool:
+    """One native Agent or distinct professional handlers, never duplicate execution."""
+    return ("agent" in handlers and handlers != ["agent"]) or handlers.count("direct_python") > 1
+
+
 def _actions_fhd(
     config: dict[str, Any],
     reasoning: dict[str, Any],
@@ -392,6 +397,22 @@ def _actions_fhd(
 ) -> dict[str, Any]:
     actions_cfg = _normalize_actions_cfg(config)
     handlers = _handler_list(actions_cfg)
+    if _execution_handlers_conflict(handlers):
+        return {
+            "task": task,
+            "handlers": handlers,
+            "outputs": [
+                {
+                    "handler": "configuration",
+                    "ok": False,
+                    "error_code": "employee_runtime_handlers_unsupported",
+                    "error": "执行器配置包含重复执行或混合 Agent，未执行",
+                    "retryable": False,
+                    "execution": {"outcome": "not_executed", "committed": False},
+                }
+            ],
+            "summary": "unsupported execution handler configuration",
+        }
     # A development operation already has an active tool call. Rebind it below
     # before running its specialized primitive, even when its pack also has an agent.
     raw_input = reasoning.get("input") if isinstance(reasoning, dict) else None
@@ -433,6 +454,26 @@ def _actions_fhd(
             ],
             "summary": "executed specialized handler",
         }
+    if handlers == ["agent"]:
+        return {
+            "task": task,
+            "handlers": handlers,
+            "outputs": [
+                run_agent_handler(
+                    actions_cfg,
+                    reasoning,
+                    task,
+                    employee_id,
+                    workspace_root=workspace_root,
+                    tools=agent_tools,
+                    gate=agent_gate,
+                    runtime_context=runtime_context,
+                    on_event=on_event,
+                    settings=settings,
+                )
+            ],
+            "summary": "executed 1 handlers",
+        }
     outputs: list[dict[str, Any]] = []
     for handler in handlers:
         if handler == "echo":
@@ -462,21 +503,6 @@ def _actions_fhd(
                         **({"pack_request": True} if pack_request else {}),
                     )
                 )
-        elif handler == "agent":
-            outputs.append(
-                run_agent_handler(
-                    actions_cfg,
-                    reasoning,
-                    task,
-                    employee_id,
-                    workspace_root=workspace_root,
-                    tools=agent_tools,
-                    gate=agent_gate,
-                    runtime_context=runtime_context,
-                    on_event=on_event,
-                    settings=settings,
-                )
-            )
         elif handler == "llm_md":
             outputs.append({"handler": "llm_md", "output": reasoning.get("reasoning", "")})
         else:
