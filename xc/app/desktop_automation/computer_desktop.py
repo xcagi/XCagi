@@ -472,7 +472,9 @@ class PyAutoGuiComputer:
         _require_plain_text_clipboard()
         return previous
 
-    def _step(self, gui: Any, step: dict, previous: str | None = None) -> bool | None:
+    def _step(
+        self, gui: Any, step: dict, previous: str | None, *, cancelled: Callable[[], bool]
+    ) -> tuple[bool | None, bool]:
         action = step["action"]
         if action == "click":
             gui.click(
@@ -501,10 +503,16 @@ class PyAutoGuiComputer:
         else:
             clip = self._clipboard
             restored = False
+            stopped = False
             try:
                 clip.copy(step["text"])
-                self._press(gui, ["command" if platform.system() == "Darwin" else "ctrl", "v"])
-                time.sleep(0.15)
+                keys = ["command" if platform.system() == "Darwin" else "ctrl", "v"]
+                # Clipboard writes may block. Recheck the original stop authority
+                # before issuing the separate keyboard side effect.
+                stopped = cancelled()
+                if not stopped:
+                    self._press(gui, keys)
+                    time.sleep(0.15)
             finally:
                 try:
                     if self._clipboard_text() == step["text"]:
@@ -512,8 +520,8 @@ class PyAutoGuiComputer:
                         restored = True
                 except BOUNDARY_ERRORS:
                     pass
-            return restored
-        return None
+            return restored, stopped
+        return None, False
 
     def execute(
         self,
@@ -621,16 +629,30 @@ class PyAutoGuiComputer:
                             ),
                             "screen_change": _screen_change(before_image, latest_image),
                         }
-                    if cancelled():
-                        return _failed(
-                            "cancelled", "桌面操作已停止", status="cancelled", completed=completed
-                        )
+                # All prechecks may take time, including clipboard and input-space reads.
+                if cancelled():
+                    return _failed(
+                        "cancelled", "桌面操作已停止", status="cancelled", completed=completed
+                    )
                 started = True
-                restored = self._step(gui, step, previous)
+                restored, stopped = self._step(gui, step, previous, cancelled=cancelled)
                 if restored is not None:
                     clipboard_restored = (
                         restored if clipboard_restored is None else clipboard_restored and restored
                     )
+                if stopped:
+                    # The clipboard write already started; preserve uncertainty and
+                    # restoration evidence, but do not count the unsent paste as a step.
+                    return {
+                        **_failed(
+                            "cancelled",
+                            "桌面操作已停止",
+                            status="cancelled",
+                            completed=completed,
+                            uncertain=True,
+                        ),
+                        "clipboard_text_restored": clipboard_restored,
+                    }
                 completed += 1
             if cancelled():
                 return _failed(
