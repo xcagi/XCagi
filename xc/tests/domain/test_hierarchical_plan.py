@@ -119,6 +119,45 @@ def test_three_level_local_refinement_keeps_other_branch_and_original_requiremen
     assert len(plan["nodes"]) == 3  # Pure proposals do not mutate the previous SQL snapshot.
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_maximum_depth_direct_resolution_survives_reordered_json_readback(reverse):
+    import json
+
+    plan = revise([node("branch-1", kind="composite"), node("other")])
+    parent = "branch-1"
+    for depth in range(2, MAX_DEPTH):
+        child = f"branch-{depth}"
+        plan = revise([node(child, kind="composite")], plan, parent=parent)
+        parent = child
+    plan = revise([node("a-leaf", goal=plan["nodes"][parent]["goal"])], plan, parent=parent)
+    calls = {"leaf": receipt("a-leaf", plan["version"]), "other": receipt("other")}
+    original = hierarchy_snapshot(plan, calls)
+    assert original["quality"]["maximum_depth"] == MAX_DEPTH
+    assert original["completed"] is True
+
+    restored = json.loads(json.dumps(plan, sort_keys=True))
+    if reverse:
+        restored["nodes"] = dict(reversed(list(restored["nodes"].items())))
+    assert restored["nodes"] == plan["nodes"]
+    assert list(restored["nodes"]) != list(plan["nodes"])
+    actual = hierarchy_snapshot(restored, calls)
+    assert actual["digest"] == original["digest"]
+    assert actual["completed"] is True
+    assert actual["original_goal_verification_required"] is True
+    assert validate_hierarchy_call(
+        restored, {}, node_id="a-leaf", tool_id="inventory", action="read"
+    )["ancestor_node_ids"][-1] == "root"
+    assert not hierarchy_snapshot(restored, {"other": calls["other"]})["completed"]
+
+
+def test_reordered_tree_still_rejects_duplicate_goals_across_branches():
+    plan = revise([node("branch", kind="composite"), node("other")])
+    plan = revise([node("leaf", goal=plan["nodes"]["branch"]["goal"])], plan, parent="branch")
+    plan["nodes"]["other"]["goal"] = plan["nodes"]["leaf"]["goal"]
+    plan["nodes"] = dict(reversed(list(plan["nodes"].items())))
+    assert_error("hierarchy_duplicate_goal", lambda: hierarchy_snapshot(plan, {}))
+
+
 def test_empty_patch_cannot_discard_parent_obligation():
     assert_error("hierarchy_coverage_gap", lambda: revise([]))
 

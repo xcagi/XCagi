@@ -265,7 +265,10 @@ def _validate_tree(plan: dict[str, Any]) -> dict[str, list[str]]:
     dependencies: dict[str, set[str]] = {
         key: set() for key in nodes if not children[key] and key != ROOT_NODE_ID
     }
-    for key, node in nodes.items():
+    # A persisted JSON object may be read back in a different key order.
+    # The direct atomic resolution exception must see its parent first.
+    for key in sorted(nodes, key=lambda key: (len(_ancestors(key, nodes)), key)):
+        node = nodes[key]
         ancestors = _ancestors(key, nodes)
         if len(ancestors) > MAX_DEPTH:
             _reject("hierarchy_depth_limit", "递归深度已达边界，请直接执行、缩减或保留阻塞")
