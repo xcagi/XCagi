@@ -683,7 +683,7 @@ def test_candidate_apk_archive_keeps_only_authorized_bytes(tmp_path, private, si
     assert (output / "build-info.txt").read_text() == "version=1.0.0.8\nrun_id=123456\nrun_attempt=2\n"
 
 
-@pytest.mark.parametrize("variant", ["valid", "wrong_product", "wrong_code", "wrong_package", "wrong_hash"])
+@pytest.mark.parametrize("variant", ["valid", "wrong_product", "wrong_code", "wrong_package", "wrong_hash", "wrong_receipt"])
 def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant):
     job = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"]["mobile-android"]
     steps = job["steps"]
@@ -706,7 +706,7 @@ def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant
     (output / "SHA256SUMS").write_text(f"{digest}  app-release.apk\n")
     if variant == "wrong_hash":
         apk.write_bytes(b"different apk")
-    old = "version=1.0.0.9\n"
+    old = "version=1.0.0.8\n" if variant == "wrong_receipt" else "version=1.0.0.9\n"
     (output / "build-info.txt").write_text(old)
     app_id = "com.xiuci.xcagi.mobile.enterprise" if variant != "wrong_package" else "other.application"
     version = "1.0.0.8" if variant == "wrong_product" else "1.0.0.9"

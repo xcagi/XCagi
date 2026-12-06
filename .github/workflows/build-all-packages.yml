@@ -210,13 +210,14 @@ jobs:
           [[ "$EXPECTED_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           apk=build/app/outputs/flutter-apk/app-release.apk
           output="$RUNNER_TEMP/android-candidate"
+          grep -Fxq "version=$EXPECTED_VERSION_NAME" "$output/build-info.txt" || { echo "::error::Archived Android receipt version mismatch"; exit 1; }
           (cd "$(dirname "$apk")" && sha256sum --check "$output/SHA256SUMS")
           aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
           "$aapt" dump badging "$apk" > "$RUNNER_TEMP/android-candidate.badging"
           IFS= read -r package < "$RUNNER_TEMP/android-candidate.badging"
-          [[ "$package" == "package: name='com.xiuci.xcagi.mobile.enterprise' "* ]]
-          grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package"
-          grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package"
+          [[ "$package" == "package: name='com.xiuci.xcagi.mobile.enterprise' "* ]] || { echo "::error::Archived Android application ID mismatch"; exit 1; }
+          grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
+          grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
           printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
