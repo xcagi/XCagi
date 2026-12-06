@@ -18,6 +18,7 @@ WORKSPACE_PREFS_KEY = "workspace_prefs"
 WORKSPACE_PREFS_REVISION_KEY = "_revision"
 ENTERPRISE_LEVEL_KEY = "enterprise_intelligence_level"
 ENTERPRISE_MODEL_KEY = "enterprise_model"
+PERSONAL_LEVEL_KEY = "personal_intelligence_level"
 
 
 @contextmanager
@@ -68,6 +69,7 @@ ALLOWED_TOP_LEVEL_KEYS = frozenset(
         "onboarding_ai_demo_done",
         ENTERPRISE_LEVEL_KEY,
         ENTERPRISE_MODEL_KEY,
+        PERSONAL_LEVEL_KEY,
     }
 )
 
@@ -157,6 +159,7 @@ def enterprise_intelligence_scope(user: Any) -> tuple[str, bool] | None:
                 User.is_active.is_(True),
                 User.tenant_id == tid,
                 User.tier == "enterprise",
+                User.account_tier.is_(None) | (User.account_tier != "personal"),
             )
             .one_or_none()
         )
@@ -196,6 +199,17 @@ def _life_principal(db, actor_id: int, *, lock: bool = False):
     ):
         raise ValueError("life_enterprise_owner_unavailable")
     return owner, tenant
+
+
+def personal_intelligence_owner(owner, actor_id: int) -> bool:
+    return (
+        owner is not None
+        and owner.id == actor_id
+        and (owner.tier == "personal" or owner.account_tier == "personal")
+        and owner.role not in {"admin", "superadmin"}
+        and owner.tier != "admin"
+        and owner.created_by is None
+    )
 
 
 def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
@@ -369,13 +383,21 @@ def workspace_membership_binding(
         owner, tenant = _life_principal(db, actor_id)
         if snapshot is not None:
             identity = snapshot.get("life_identity") or {}
+            scope = snapshot.get("owner_id")
+            if scope == f"session:{actor_id}":
+                valid_scope = personal_intelligence_owner(owner, actor_id)
+            else:
+                valid_scope = (
+                    owner is not None
+                    and owner.tier == "enterprise"
+                    and tenant is not None
+                    and scope == f"tenant:{tenant.id}"
+                    and owner.account_tier != "personal"
+                )
             if (
-                owner is None
-                or tenant is None
-                or owner.tier != "enterprise"
-                or snapshot.get("owner_id") != f"tenant:{tenant.id}"
+                not valid_scope
                 or identity.get("owner_user_id") != owner.id
-                or identity.get("tenant_id") != tenant.id
+                or identity.get("tenant_id") != (tenant.id if tenant else None)
                 or snapshot.get("editable") != (owner.id == actor_id)
             ):
                 raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
@@ -435,24 +457,114 @@ def enforce_autonomy_for_actor(
         raise ValueError("independent_certification_insufficient")
 
 
-def workspace_intelligence_level(prefs: dict[str, Any]) -> int | None:
-    level = prefs.get(ENTERPRISE_LEVEL_KEY)
+def workspace_intelligence_level(prefs: dict[str, Any], *, personal: bool = False) -> int | None:
+    level = prefs.get(PERSONAL_LEVEL_KEY, 1) if personal else prefs.get(ENTERPRISE_LEVEL_KEY)
     if level is not None and (type(level) is not int or not 1 <= level <= 6):
-        raise ValueError("Invalid persisted enterprise intelligence level")
+        raise ValueError("Invalid persisted workspace intelligence level")
     return level
 
 
-def workspace_execution_level(context: dict[str, Any]) -> int | None:
-    """Read the bound tenant's current choice, preserving any stricter L1/L2 task limit."""
+def _personal_runtime_level(
+    context: dict[str, Any], actor_id: int, tenant: str, limit: int | None
+) -> int:
+    from sqlalchemy import select
+
+    from app.db.models import UserPreference
+    from app.db.session import get_host_db
+    from app.domain.identity import LIFE_IDENTITY_KEY, LIFE_IDENTITY_OWNER_PREFIX, LifeIdentity
+    from app.fastapi_routes.market_account import fetch_market_subscription_level
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+    from app.utils.async_runtime import run_coroutine_sync
+
+    owner = f"session:{actor_id}"
+    selected = workspace_intelligence_level(get_workspace_prefs(owner, strict=True), personal=True)
+    if selected == 1:
+        return 1
+    denied = XiaoxBindingError(
+        "autonomy_level_denied", "个人所选智能等级缺少当前会员或独立认证；请重新选择有效等级。"
+    )
+
+    # Admission is read-only. It must never create or rebind a missing identity to qualify a task.
+    def current_identity_record():
+        with get_host_db() as db:
+            record = select(UserPreference.preference_value)
+            if tenant and db.scalar(
+                record.where(
+                    UserPreference.user_id == f"identity:tenant:{tenant}",
+                    UserPreference.preference_key == "life_owner",
+                )
+            ) != str(actor_id):
+                return None
+            return db.scalar(
+                record.where(
+                    UserPreference.user_id == f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}",
+                    UserPreference.preference_key == LIFE_IDENTITY_KEY,
+                )
+            )
+
+    raw = current_identity_record()
+    if not raw or selected is None:
+        raise denied
+    try:
+        identity = LifeIdentity.restore(raw).model_dump(mode="json")
+    except ValueError as exc:
+        raise denied from exc
+    try:
+        snapshot = {"owner_id": owner, "editable": True, "life_identity": identity}
+        if identity["owner_user_id"] != actor_id or str(identity["tenant_id"] or "") != tenant:
+            raise denied
+        if (_host_verified_autonomy_level(identity) or 0) < selected:
+            raise denied
+        binding = workspace_membership_binding(actor_id, snapshot)
+        if binding is None:
+            raise denied
+        membership = run_coroutine_sync(fetch_market_subscription_level(*binding))
+        _bound_actor(context)  # The submitting session must still be live after the market read.
+        if (
+            type(membership) is not int
+            or not selected <= membership <= 6
+            or current_identity_record() != raw
+            or workspace_membership_binding(actor_id, snapshot) != binding
+            or (_host_verified_autonomy_level(identity) or 0) < selected
+            or workspace_intelligence_level(get_workspace_prefs(owner, strict=True), personal=True)
+            != selected
+        ):
+            raise denied
+    except XiaoxBindingError:
+        raise
+    except ValueError as exc:
+        raise denied from exc
+    return min(selected, limit) if limit is not None else selected
+
+
+def workspace_execution_level(
+    context: dict[str, Any], *, actor: Any = None, business_write: bool = False
+) -> int | None:
+    """Recheck the authenticated owner's selection while preserving stricter task limits."""
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+
     prior = context.get("execution_autonomy_level")
     limit = prior if type(prior) is int and prior in (1, 2) else None
     tenant = str(context.get("tenant_id") or "")
     binding = context.get("_actor_authorization") or {}
-    if (
-        not tenant
-        or tenant != binding.get("tenant_id")
-        or tenant != binding.get("execution_tenant_id")
+    if tenant != binding.get("tenant_id") or tenant != binding.get("execution_tenant_id"):
+        return limit
+    if actor is None and type(binding.get("session_row_id")) is int:
+        actor = _bound_actor(context)
+    if actor is not None and (
+        getattr(actor, "tier", None) == "personal"
+        or getattr(actor, "account_tier", None) == "personal"
     ):
+        company = enterprise_intelligence_scope(actor)
+        if personal_intelligence_owner(actor, actor.id) and (company is None or company[1]):
+            if business_write:
+                from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+                raise XiaoxBindingError("autonomy_level_denied", "个人账号无企业业务写入权益")
+            personal_limit = prior if type(prior) is int and 1 <= prior <= 6 else None
+            return _personal_runtime_level(context, actor.id, tenant, personal_limit)
+    if not tenant:
         return limit
     selected = workspace_intelligence_level(get_workspace_prefs(f"tenant:{tenant}", strict=True))
     if limit is None:
@@ -556,6 +668,7 @@ def patch_workspace_prefs(
     *,
     expected_revision: int | None = None,
     enterprise_actor_id: int | None = None,
+    personal_actor_id: int | None = None,
 ) -> dict[str, Any]:
     """Merge fields atomically; optional revision token fences stale clients."""
     if expected_revision is not None and (
@@ -577,15 +690,25 @@ def patch_workspace_prefs(
 
         # Share the life binding's account lock before locking the actor/tenant.
         # SQLite already holds the original preference writer reservation.
+        actor_id = personal_actor_id if personal_actor_id is not None else enterprise_actor_id
         if db.get_bind().dialect.name == "postgresql":
-            _lock_preference_write(
-                db, f"{LIFE_IDENTITY_OWNER_PREFIX}{enterprise_actor_id}", LIFE_IDENTITY_KEY
-            )
+            _lock_preference_write(db, f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}", LIFE_IDENTITY_KEY)
+        if personal_actor_id is not None:
+            try:
+                principal, _ = _life_principal(db, personal_actor_id, lock=True)
+            except ValueError as exc:
+                raise WorkspacePrefsScopeConflict("workspace_prefs_actor_changed") from exc
+            if owner != f"session:{personal_actor_id}" or not personal_intelligence_owner(
+                principal, personal_actor_id
+            ):
+                raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
+            return
         actor = db.scalar(select(User).where(User.id == enterprise_actor_id).with_for_update())
         if (
             actor is None
             or not actor.is_active
             or actor.tier != "enterprise"
+            or actor.account_tier == "personal"
             or actor.role in {"admin", "superadmin"}
             or actor.tenant_id is None
             or owner != f"tenant:{actor.tenant_id}"
@@ -623,7 +746,7 @@ def patch_workspace_prefs(
         return json.dumps(merged, ensure_ascii=False)
 
     with _workspace_base_db_scope():
-        validation = {"validate": authorize} if enterprise_actor_id is not None else {}
+        validation = {"validate": authorize} if enterprise_actor_id or personal_actor_id else {}
         saved = get_user_preference_service().mutate_preference(
             owner, WORKSPACE_PREFS_KEY, merge, **validation
         )

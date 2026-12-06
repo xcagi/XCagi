@@ -4,13 +4,14 @@
     <div class="desktop-assistant-grip" aria-hidden="true"></div>
     <button type="button" :disabled="checking" title="打开 XCAGI 主窗口" aria-label="打开 XCAGI 主窗口" @click="openMain">
       <img :src="avatarUrl" alt="" draggable="false" width="44" height="44" />
-      <span>小C助理</span>
+      <span>{{ assistants.xiaoc.display_name }}</span>
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { assistants } from '../../../config/ai_workforce.json'
 import FloatingChatAssistant from '@/components/FloatingChatAssistant.vue'
 import { useAccountProfileStore } from '@/stores/accountProfile'
 import { LS_ENTERPRISE_SESSION_HINT } from '@/utils/authSessionCache'

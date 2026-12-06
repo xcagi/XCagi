@@ -36,6 +36,7 @@ from app.application.workspaces import get_workspace_registry as get_workspace_r
 from app.config import Config
 from app.db import HostSessionLocal, get_host_engine
 from app.domain.app_pure.execution_scope import factory_context as factory_context
+from app.fastapi_routes.im_cs_admin_routes import _is_admin_customer_service_session
 from app.fastapi_routes.im_cs_admin_routes import router as im_cs_admin_router
 from app.fastapi_routes.im_cs_client_routes import router as im_cs_client_router
 from app.infrastructure.auth.dependencies import (
@@ -94,24 +95,6 @@ def _uid_for_request(request: Request, user: CurrentUser) -> int:
     raise HTTPException(
         status_code=401,
         detail={"error": "user_id_required", "message": "请先登录后再执行此操作。"},
-    )
-
-
-def _is_admin_customer_service_session(request: Request, db) -> bool:
-    try:
-        from app.db.models.user import Session as UserSession
-        from app.infrastructure.auth.dependencies import session_id_from_request
-
-        sid = session_id_from_request(request)
-        if not sid:
-            return False
-        row = db.query(UserSession).filter(UserSession.session_id == sid).first()
-    except RECOVERABLE_ERRORS:
-        return False
-    return bool(
-        row is not None
-        and str(getattr(row, "account_kind", "") or "").strip() == "admin"
-        and bool(getattr(row, "market_is_admin", False))
     )
 
 

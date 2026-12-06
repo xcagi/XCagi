@@ -117,6 +117,7 @@ from app.application.group_chat.storage import GroupChatRepository, resolve_grou
 from app.application.group_chat.work_dispatch import WorkDispatch
 from app.application.group_chat.work_reports import WorkReports
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
+from app.mod_sdk.assistant_ssot import assistant_display_for_side, xiaoc_display_name
 from app.utils.path_io.json_records import encode_json_line as _safe_json_line
 
 
@@ -150,8 +151,11 @@ class AiGroupChatService:
         employee_loader: Callable[[], list[dict[str, Any]]] | None = None,
         mode: str = "admin",
         runtime_context: dict[str, Any] | None = None,
+        assistant_side: str | None = None,
     ) -> None:
         self._mode = mode if mode in {"admin", "enterprise"} else "admin"
+        display = assistant_display_for_side(assistant_side or self._mode)
+        assistant_name = str(display.get("display_name") or xiaoc_display_name())
         from functools import partial
 
         self._completion_fn = completion_fn or partial(
@@ -206,6 +210,7 @@ class AiGroupChatService:
         self._directory = GroupDirectory(
             groups,
             mode=self._mode,
+            assistant_name=assistant_name,
             load_employees=lambda: self._employee_loader(),
             load_departments=lambda: self._department_loader(),
         )
@@ -217,6 +222,7 @@ class AiGroupChatService:
                 lambda rows: self._backfill_department_members(rows),
             ),
             mode=self._mode,
+            assistant_name=assistant_name,
         )
         self._targeting = DispatchTargeting(self._mode)
         self._replies = ChatReplies(
@@ -230,11 +236,16 @@ class AiGroupChatService:
         self._progress = ProgressSync(
             messages, providers, lambda **kw: self.append_relay_work_report(**kw), make_row
         )
-        self._work_reports = WorkReports(groups, messages, progress_sources, make_row)
-        self._work_dispatch = WorkDispatch(messages, make_row, runtime_context=runtime_context)
+        self._work_reports = WorkReports(
+            groups, messages, progress_sources, make_row, assistant_name
+        )
+        self._work_dispatch = WorkDispatch(
+            messages, make_row, runtime_context=runtime_context, assistant_name=assistant_name
+        )
         self._discussion_router = GroupDiscussion(
             messages,
             make_row,
+            assistant_name=assistant_name,
             complete=lambda messages: self._completion_fn(messages),
             timeout=lambda: SUPER_DISCUSSION_COMPLETION_TIMEOUT_SEC,
             reply=lambda **kw: self._super_discussion_reply(**kw),
@@ -255,6 +266,7 @@ class AiGroupChatService:
             ),
             progress_sources,
             make_row,
+            assistant_name,
         )
 
     @contextlib.contextmanager

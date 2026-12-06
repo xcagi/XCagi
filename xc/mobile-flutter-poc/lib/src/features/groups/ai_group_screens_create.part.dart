@@ -133,9 +133,7 @@ class _AiGroupCreateScreenState extends State<AiGroupCreateScreen> {
   }
 
   Future<void> _load() async {
-    final candidates = _mobileGroupMemberCatalog(
-      await _repository.loadAiEmployees(),
-    );
+    final candidates = await _mobileGroupMemberCatalog(_repository);
     if (!mounted) return;
     final selected = <String>{};
     for (final candidate in candidates) {
