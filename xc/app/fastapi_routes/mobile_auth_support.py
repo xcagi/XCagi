@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.infrastructure.auth.dependencies import session_id_from_request
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -188,10 +189,13 @@ async def validate_mobile_session(
             status_code=401,
         )
     auth_header = request.headers.get("Authorization") or ""
-    payload = verify_jwt(auth_header[7:].strip()) if auth_header.startswith("Bearer ") else None
-    session_id = str(
-        (payload or {}).get("session_id") or request.headers.get("X-Session-ID") or ""
-    ).strip()
+    payload = None
+    if auth_header.startswith("Bearer "):
+        # Mobile bearer authentication binds the user to the signed session.
+        payload = verify_jwt(auth_header[7:].strip())
+        session_id = str((payload or {}).get("session_id") or "").strip()
+    else:
+        session_id = session_id_from_request(request)
     if not session_id:
         return JSONResponse(
             format_mobile_response(
@@ -207,7 +211,7 @@ async def validate_mobile_session(
     from app.application.session_account_meta import load_session_account_meta
 
     auth_app_service = get_auth_app_service()
-    if session_id.startswith("mobile-relay-"):
+    if payload and session_id.startswith("mobile-relay-"):
         meta = load_session_account_meta(session_id) or {}
         relay_data: dict[str, Any] = {
             "valid": True,
@@ -223,7 +227,7 @@ async def validate_mobile_session(
         return format_mobile_response(data=relay_data, message="会话有效")
 
     session_info = auth_app_service.session_manager.get_session_info(session_id)
-    if not session_info:
+    if not session_info or session_info.get("user_id") != user.id:
         return JSONResponse(
             format_mobile_response(
                 data={"valid": False},
