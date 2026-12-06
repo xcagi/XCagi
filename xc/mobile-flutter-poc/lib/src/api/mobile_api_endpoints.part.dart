@@ -28,6 +28,7 @@ class XcagiMobileEndpoints {
   static const syncStatus = '$base/sync/status';
   static const syncPull = '$base/sync/pull';
   static const syncPush = '$base/sync/push';
+  static const syncAck = '$base/sync/ack';
   static const syncConflicts = '$base/sync/conflicts';
   static const devicesRegister = '$base/devices/register';
   static const notificationsPending = '$base/notifications/pending';

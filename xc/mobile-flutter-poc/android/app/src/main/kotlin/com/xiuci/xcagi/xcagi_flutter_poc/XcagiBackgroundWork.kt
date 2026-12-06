@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.work.Data
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -19,14 +20,15 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import org.json.JSONException
 import org.json.JSONObject
 
 private const val SessionFileName = "xcagi_session.json"
-private const val CloudBaseUrl = "https://xiu-ci.com/fhd-api"
 private const val ClientHeader = "android"
 private const val ProductSku = "enterprise"
 
@@ -37,17 +39,24 @@ object XcagiBackgroundWork {
 
     fun reconcile(
         context: Context,
+        loggedIn: Boolean,
         autoSync: Boolean,
         autoLanProbe: Boolean,
+        routes: Data,
     ): Map<String, Boolean> {
         val appContext = context.applicationContext
         val wm = WorkManager.getInstance(appContext)
         val constraints =
             Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
+        if (!loggedIn) {
+            listOf(MobileSyncWork, PushPollWork, LanProbeWork).forEach { wm.cancelUniqueWork(it) }
+            return mapOf("mobileSync" to false, "pushPoll" to false, "lanProbe" to false)
+        }
         if (autoSync) {
             val req =
                 PeriodicWorkRequestBuilder<XcagiMobileSyncWorker>(15, TimeUnit.MINUTES)
+                    .setInputData(routes)
                     .setConstraints(constraints)
                     .build()
             wm.enqueueUniquePeriodicWork(
@@ -61,6 +70,7 @@ object XcagiBackgroundWork {
 
         val pushReq =
             PeriodicWorkRequestBuilder<XcagiPushPollWorker>(15, TimeUnit.MINUTES)
+                .setInputData(routes)
                 .setConstraints(constraints)
                 .build()
         wm.enqueueUniquePeriodicWork(
@@ -72,6 +82,7 @@ object XcagiBackgroundWork {
         if (autoLanProbe) {
             val lanReq =
                 PeriodicWorkRequestBuilder<XcagiLanProbeWorker>(15, TimeUnit.MINUTES)
+                    .setInputData(routes)
                     .build()
             wm.enqueueUniquePeriodicWork(
                 LanProbeWork,
@@ -95,12 +106,11 @@ class XcagiMobileSyncWorker(
     params: WorkerParameters,
 ) : Worker(context, params) {
     override fun doWork(): Result {
-        val session = XcagiWorkerSession.load(applicationContext)
+        val session = XcagiWorkerSession.load(applicationContext, inputData) ?: return Result.retry()
         if (!session.autoSync) return Result.success()
-        if (session.accessToken.isBlank()) return Result.success()
-        if (session.fhdHost.isBlank() && session.serverMode.lowercase() != "cloud") {
-            return Result.success()
-        }
+        if (session.json.optString("access_token").isBlank()) return Result.success()
+        if (session.accessToken.isBlank()) return Result.retry()
+        if (session.baseUrl.isBlank()) return Result.retry()
 
         return try {
             val response =
@@ -113,11 +123,23 @@ class XcagiMobileSyncWorker(
                 return Result.retry()
             }
             val data = response.optJSONObject("data") ?: JSONObject()
-            val cursor = data.optInt("cursor", session.syncCursor)
-            session.update {
-                put("sync_cursor", cursor.coerceAtLeast(0))
-                put("last_sync_at", Instant.now().toString())
+            val scoped = data.optString("cursor_scope") == "account"
+            val cursor = data.optLong("cursor", -1)
+            if (cursor < 0) return Result.retry()
+            val received = session.update {
+                put("sync_cursor", if (scoped) cursor else maxOf(session.syncCursor, cursor))
+            } ?: return Result.retry()
+            if (scoped) {
+                val receipt = XcagiWorkerHttp.postJson(
+                    received, "api/mobile/v1/sync/ack", JSONObject().put("cursor", cursor),
+                )
+                if (!receipt.optBoolean("success", receipt.optBoolean("ok", false)) ||
+                    (receipt.optJSONObject("data")?.optLong("acked", -1L) ?: -1L) < cursor
+                ) return Result.retry()
             }
+            received.update {
+                put("last_sync_at", Instant.now().toString())
+            } ?: return Result.retry()
             Result.success()
         } catch (_: Exception) {
             Result.retry()
@@ -130,8 +152,9 @@ class XcagiPushPollWorker(
     params: WorkerParameters,
 ) : Worker(context, params) {
     override fun doWork(): Result {
-        val session = XcagiWorkerSession.load(applicationContext)
-        if (session.accessToken.isBlank()) return Result.success()
+        val session = XcagiWorkerSession.load(applicationContext, inputData) ?: return Result.retry()
+        if (session.json.optString("access_token").isBlank()) return Result.success()
+        if (session.accessToken.isBlank()) return Result.retry()
 
         return try {
             val response =
@@ -148,7 +171,9 @@ class XcagiPushPollWorker(
             if (items != null) {
                 for (index in 0 until items.length()) {
                     val row = items.optJSONObject(index) ?: continue
-                    XcagiNotification.show(applicationContext, row)
+                    if (!WorkerSessionFile.ifCurrent(session.file, session.raw) {
+                            XcagiNotification.show(applicationContext, row)
+                        }) return Result.retry()
                 }
             }
             Result.success()
@@ -163,14 +188,16 @@ class XcagiLanProbeWorker(
     params: WorkerParameters,
 ) : Worker(context, params) {
     override fun doWork(): Result {
-        val session = XcagiWorkerSession.load(applicationContext)
-        val host = session.fhdHost.substringBefore("/").trim()
-        if (host.isBlank()) return Result.success()
+        val session = XcagiWorkerSession.load(applicationContext, inputData) ?: return Result.retry()
+        if (!session.json.optBoolean("auto_lan_probe") || session.accessToken.isBlank()) return Result.success()
+        val probe = inputData.getString("probeRoute").orEmpty().trimEnd('/')
+        if (probe.isBlank()) return Result.success()
 
         val ok =
             runCatching {
-                val url = URL("http://$host/fhd-api/api/mobile/v1/health")
+                val url = URL("$probe/api/health")
                 val connection = (url.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     connectTimeout = 3_000
                     readTimeout = 3_000
                     requestMethod = "GET"
@@ -182,50 +209,57 @@ class XcagiLanProbeWorker(
                 }
             }.getOrDefault(false)
 
-        if (!ok && session.serverMode.lowercase() == "lan") {
-            session.update { put("server_mode", "cloud") }
-        } else if (ok && session.serverMode.lowercase() == "cloud") {
-            session.update { put("server_mode", "lan") }
+        val mode = if (ok) "lan" else "cloud"
+        if (session.serverMode != mode) {
+            session.update(requireBackground = true) {
+                put("server_mode", mode)
+                put("sync_cursor", 0)
+                put("last_sync_at", "")
+            } ?: return Result.retry()
         }
         return Result.success()
     }
 }
 
 private data class XcagiWorkerSession(
-    val context: Context,
-    val json: JSONObject,
+    val file: File,
+    val raw: String,
+    val routes: Data,
 ) {
-    val accessToken: String = json.optString("access_token")
+    val json = JSONObject(raw.ifBlank { "{}" })
+    val accessToken: String by lazy { CredentialCipher.decrypt(json.optString("access_token")) }
     val sessionId: String = json.optString("session_id")
-    val serverMode: String = json.optString("server_mode", "cloud")
-    val fhdHost: String = json.optString("fhd_host")
-    val relayBaseUrl: String = json.optString("relay_base_url")
+    val serverMode: String = json.optString("server_mode").trim().lowercase().ifBlank { "cloud" }
     val autoSync: Boolean = json.optBoolean("auto_sync", true)
-    val syncCursor: Int = json.optInt("sync_cursor", 0)
+    val syncCursor: Long = json.optLong("sync_cursor", 0)
+    val baseUrl: String = routes.getString(if (serverMode == "lan") "lanRoute" else "cloudRoute").orEmpty()
 
-    fun baseUrl(): String {
-        if (serverMode.lowercase() == "lan" && fhdHost.isNotBlank()) {
-            return "http://${fhdHost.trim()}/fhd-api"
+    fun update(requireBackground: Boolean = false, change: JSONObject.() -> Unit): XcagiWorkerSession? {
+        val next = JSONObject(raw).apply(change).toString()
+        return try {
+            if (WorkerSessionFile.replace(file, raw, next, requireBackground)) copy(raw = next) else null
+        } catch (_: IOException) {
+            null
         }
-        if (relayBaseUrl.isNotBlank()) return relayBaseUrl.trim()
-        return CloudBaseUrl
-    }
-
-    fun update(block: JSONObject.() -> Unit) {
-        val next = JSONObject(json.toString()).apply(block)
-        sessionFile(context).writeText(next.toString())
     }
 
     companion object {
-        fun load(context: Context): XcagiWorkerSession {
+        fun load(context: Context, routes: Data): XcagiWorkerSession? {
             val file = sessionFile(context)
-            val json =
-                if (file.exists() && file.readText().trim().isNotBlank()) {
-                    JSONObject(file.readText())
-                } else {
-                    JSONObject()
-                }
-            return XcagiWorkerSession(context.applicationContext, json)
+            val session = try {
+                val raw = WorkerSessionFile.read(file) ?: return null
+                XcagiWorkerSession(file, raw, routes)
+            } catch (_: IOException) {
+                return null
+            } catch (_: JSONException) {
+                return null
+            }
+            // A pending WorkRequest can belong to a previous pairing or an older release.
+            if (routes.getString("host") != session.json.optString("fhd_host") ||
+                routes.getString("localBase") != session.json.optString("local_base_url") ||
+                session.baseUrl.isBlank()
+            ) return null
+            return session
         }
     }
 }
@@ -255,10 +289,11 @@ private object XcagiWorkerHttp {
         body: JSONObject?,
         suffix: String,
     ): JSONObject {
-        val base = session.baseUrl().trimEnd('/')
+        val base = session.baseUrl.trimEnd('/')
         val normalizedPath = path.trimStart('/')
         val url = URL("$base/$normalizedPath$suffix")
         val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = method
             connectTimeout = 8_000
             readTimeout = 15_000

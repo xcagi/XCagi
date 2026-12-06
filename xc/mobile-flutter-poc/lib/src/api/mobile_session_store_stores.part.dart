@@ -12,6 +12,18 @@ class FileMobileSessionStore implements MobileSessionStore {
   FileMobileSessionStore({String? filePath}) : _filePath = filePath;
 
   static const _channel = MethodChannel('xcagi/session_store');
+  // Android workers only mutate this file between Flutter read/modify/write
+  // transactions. They recheck the complete snapshot under their native lock.
+  static Future<T> withWorkerWritesPaused<T>(Future<T> Function() write) async {
+    if (!Platform.isAndroid) return write();
+    await _channel.invokeMethod<void>('beginWrite');
+    try {
+      return await write();
+    } finally {
+      await _channel.invokeMethod<void>('endWrite');
+    }
+  }
+
   final String? _filePath;
   File? _cachedFile;
 
