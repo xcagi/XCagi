@@ -235,6 +235,40 @@ class TestNeuroCircuitBreakerManager:
 
 
 class TestEventDeduplicator:
+    def test_distinct_events_in_same_millisecond_are_not_duplicates(self, monkeypatch):
+        monkeypatch.setattr(time, "time", lambda: 1700000000.0)
+        dedup = EventDeduplicator()
+        first = _make_event("inventory.changed", payload={"tenant_id": "a", "quantity": 1})
+        second = _make_event("inventory.changed", payload={"tenant_id": "b", "quantity": 2})
+        third = NeuroEvent(
+            first.event_type, dict(first.payload), metadata=first.metadata.child()
+        )
+        assert first.metadata.correlation_id != second.metadata.correlation_id
+        assert third.metadata.correlation_id == first.metadata.correlation_id
+        assert first.metadata.timestamp == second.metadata.timestamp == third.metadata.timestamp
+        assert len({event.get_dedup_key() for event in (first, second, third)}) == 3
+        assert all(dedup.mark_processing(event) for event in (first, second, third))
+        dedup.mark_processed(first, result="first")
+        assert dedup.get_result(second) is None
+        replay = NeuroEvent.from_dict(first.to_dict(), preserve_queue_identity=True)
+        assert replay.get_dedup_key() == first.get_dedup_key()
+        assert dedup.mark_processing(replay) is False
+        assert dedup.get_result(replay) == "first"
+
+    def test_preserved_explicit_business_dedup_key_still_deduplicates(self):
+        dedup = EventDeduplicator()
+        first, second = (
+            NeuroEvent(
+                "test.event", {}, metadata=EventMetadata(dedup_key="explicit-business-key"),
+                preserve_queue_identity=True,
+            )
+            for _ in range(2)
+        )
+        assert first.metadata.event_id != second.metadata.event_id
+        assert first.get_dedup_key() == second.get_dedup_key() == "explicit-business-key"
+        assert dedup.mark_processing(first) is True
+        assert dedup.mark_processing(second) is False
+
     def test_new_event_not_duplicate(self):
         dedup = EventDeduplicator()
         event = _make_event()
