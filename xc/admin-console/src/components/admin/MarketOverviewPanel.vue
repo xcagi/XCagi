@@ -138,7 +138,7 @@ const kpis = computed(() => [
 ])
 
 function metric(value: unknown): string {
-  return typeof value === 'number' && Number.isFinite(value) ? String(value) : '—'
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : '—'
 }
 
 function statusBadge(row: Row): { label: string; type: 'success' | 'warning' | 'danger' | 'info' } {

@@ -51,7 +51,6 @@ const adminModuleAliases = [
   'api/contractLifecycle.ts',
   'utils/dutyRosterEmployeeList.ts',
   'utils/automationPolicyLines.ts',
-  'utils/marketOverviewMetrics.ts',
   'components/admin/AutomationPolicyPanel.vue',
 ].flatMap((sub) => {
   const full = path.join(adminSrc, sub)

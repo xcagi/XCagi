@@ -1,0 +1,70 @@
+原路径：xc/admin-console/src/api/xcmaxAdmin.ts
+原 blob：61993982df3a958ef45f28f5cc4d2596b80c2424
+恢复说明：仅在正式页面确有调用需求时，将下面类型原文插入 export type CustomDeliveryArtifact 之前，将方法原文插入 xcmaxAdminApi 对象的 listTrialDeliveries() 之前。该归档不是运行入口。
+
+--- 类型原文 ---
+export type EntitlementFastLanePlan = {
+  id: string;
+  title: string;
+  description?: string;
+  catalog: 'account_license' | 'membership' | string;
+  license_type: 'permanent' | 'trial' | 'membership' | string;
+  account_tier?: string;
+  duration_days?: number;
+  price?: string;
+};
+
+export type EntitlementFastLaneActivePlan = {
+  user_plan_id: number;
+  plan_id: string;
+  title: string;
+  catalog: 'account_license' | 'membership' | string;
+  started_at?: string;
+  expires_at?: string;
+  auto_renew?: boolean;
+};
+
+export type EntitlementFastLaneResult = {
+  ok?: boolean;
+  duplicate?: boolean;
+  action?: 'assign' | 'revoke' | string;
+  account?: MarketAdminUser & { account_state?: string };
+  active_plans?: EntitlementFastLaneActivePlan[];
+  audit?: {
+    idempotency_key?: string;
+    actor_user_id?: number;
+    actor_username?: string;
+    aggregate_type?: string;
+  };
+  commerce?: {
+    order_generated?: boolean;
+    payment_generated?: boolean;
+    transaction_generated?: boolean;
+  };
+};
+
+--- 方法原文 ---
+  listEntitlementFastLanePlans() {
+    return api.get<{
+      items?: EntitlementFastLanePlan[];
+      ssot?: string;
+    }>('/api/xcmax/admin/market/entitlement-fast-lane/plans');
+  },
+  getEntitlementFastLaneAccount(account: string | number) {
+    return api.get<EntitlementFastLaneResult>(
+      `/api/xcmax/admin/market/entitlement-fast-lane/accounts/${encodeURIComponent(String(account))}`,
+    );
+  },
+  mutateEntitlementFastLane(payload: {
+    account: string;
+    action: 'assign' | 'revoke';
+    plan_id: string;
+    reason: string;
+    idempotency_key: string;
+    duration_days?: number;
+  }) {
+    return api.post<EntitlementFastLaneResult>(
+      '/api/xcmax/admin/market/entitlement-fast-lane/actions',
+      payload,
+    );
+  },
