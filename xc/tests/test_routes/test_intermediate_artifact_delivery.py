@@ -93,3 +93,61 @@ def test_foreign_child_unverified_receipt_and_changed_digest_are_withheld():
     for row in parent.metadata["xiaox_runtime"]["calls"].values():
         row["receipt"]["verified"] = False
     assert intermediate_artifacts(parent, read) == []
+
+
+def test_queued_history_replays_partial_files_only_in_original_scope(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from app.application.ai_chat.conversation_history import restore_runtime_history_files
+    from app.application.ai_chat.dialogue_memory import conversation_key
+    from app.domain.conversation.client_metadata import strip_client_recall_binding
+
+    parent, child = _fixture()
+    context = {
+        "local_user_id": 7,
+        "tenant_id": "12",
+        "mod_id": "office",
+        "session_id": "original",
+        "_conversation_revision": 2,
+    }
+    parent.metadata.update(runtime_type="xiaox", runtime_context=context.copy())
+    child.metadata["runtime_context"]["tenant_id"] = "12"
+    key = canonical_digest({"turn_id": "turn", "owner": "7"})
+    parent.metadata["_xiaox_queued_request"] = {"request_key": key}
+    parent.metadata["runtime_requests"] = {key: {"turn_id": "turn", "state": "queued"}}
+    repository = SimpleNamespace(get={parent.run_id: parent, child.run_id: child}.get)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: repository,
+    )
+    binding = {"run_id": parent.run_id, "turn_id": "turn", "conversation_id": "original"}
+    metadata = {
+        "business_harness": {
+            **binding, "recall_bound": True, "queued_reply": True,
+            "conversation_key": conversation_key(context),
+        },
+        "summary": {**binding, "status": "queued", "action": "runtime_reply"},
+        "ui": {"intermediateArtifacts": [{"uri": "forged"}]},
+    }
+    original = {"role": "assistant", "content": "原任务仍在执行", "metadata": json.dumps(metadata)}
+    assert "intermediateArtifacts" not in json.loads(
+        strip_client_recall_binding(original["metadata"])
+    )["ui"]
+
+    def replay(scope):
+        page = {"messages": [deepcopy(original)]}
+        restore_runtime_history_files(page, scope)
+        row = page["messages"][0]
+        assert row["content"] == original["content"]
+        restored = json.loads(row["metadata"])
+        assert restored["summary"]["status"] == "queued"
+        assert "outputArtifacts" not in restored["ui"]
+        return restored["ui"].get("intermediateArtifacts", [])
+
+    assert replay(context) == intermediate_artifacts(parent, repository.get)
+    assert len(replay(context)) == 1
+    assert replay({**context, "tenant_id": "13"}) == []
+    assert replay({**context, "_conversation_revision": 3}) == []
+    parent.metadata["_xiaox_queued_request"]["request_key"] = "new-turn"
+    assert replay(context) == []
