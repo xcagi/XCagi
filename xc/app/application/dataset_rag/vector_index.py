@@ -8,15 +8,10 @@ from collections.abc import Callable
 from typing import Any
 
 from app.application.dataset_rag.models import _DatasetState, _utc_now_iso
+from app.domain.dataset_rag.vector_similarity import embedding_fingerprint as _embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
 from app.infrastructure.rag.dataset_vector_index import DatasetVectorIndexBackend
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-
-def _embedding_fingerprint(embedder: Callable[[str], list[float]] | None) -> str:
-    owner = getattr(embedder, "__self__", embedder)
-    identity = getattr(owner, "embedding_fingerprint", "")
-    return identity if isinstance(identity, str) else ""
 
 
 def _embedding_metadata(embedder: Callable[[str], list[float]] | None, text: str) -> dict[str, Any]:
@@ -144,11 +139,19 @@ class VectorIndexService:
     ) -> list[RetrievedChunk] | None:
         if self.backend is None or self.embedder is None:
             return None
+        fingerprint = _embedding_fingerprint(self.embedder)
+        if fingerprint:
+            key = "_embedding_fingerprint"
+            supplied = metadata_filter.get(key, fingerprint)
+            allowed = supplied if isinstance(supplied, list) else [supplied]
+            if fingerprint not in allowed:
+                return []
+            metadata_filter = {**metadata_filter, key: fingerprint}
         try:
             query_vector = self.embedder(query)
             if not isinstance(query_vector, list) or not query_vector:
                 return None
-            return self.backend.query(
+            hits = self.backend.query(
                 dataset_id,
                 [float(value) for value in query_vector],
                 top_k=top_k,
@@ -156,6 +159,13 @@ class VectorIndexService:
                 version=version,
                 metadata_filter=metadata_filter,
             )
+            if fingerprint:
+                return [
+                    hit
+                    for hit in hits
+                    if (hit.metadata or {}).get("_embedding_fingerprint") == fingerprint
+                ]
+            return hits
         except RECOVERABLE_ERRORS:
             return None
 

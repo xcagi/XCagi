@@ -8,8 +8,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, SupportsFloat
 
+from app.domain.dataset_rag.vector_similarity import cosine_similarity, embedding_fingerprint
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -166,22 +166,23 @@ class HybridRetriever:
         self._embeddings = []
         if self._mode == "keyword" or self._vector_candidates is not None:
             return
-        precomputed: list[list[Any]] = []
-        for chunk in chunks:
-            embedding = (chunk.metadata or {}).get("_embedding")
-            if isinstance(embedding, list):
-                precomputed.append(embedding)
-        if len(precomputed) == len(chunks) and chunks:
-            self._embeddings = [
-                [float(value) for value in embedding] for embedding in (precomputed or [])
-            ]
-        elif self._embedder is not None:
-            try:
-                self._embeddings = [self._embedder(c.text) for c in chunks]
-            except RECOVERABLE_ERRORS as e:
-                logger.warning("embedder 计算失败，混合检索降级为 BM25: %s", e)
-                self._embeddings = []
-        else:
+        fingerprint = embedding_fingerprint(self._embedder)
+        try:
+            for chunk in chunks:
+                metadata = chunk.metadata or {}
+                cached = metadata.get("_embedding")
+                if isinstance(cached, list) and cached:
+                    if fingerprint and metadata.get("_embedding_fingerprint") != fingerprint:
+                        # Keep this row in the keyword corpus until its rebuild commits.
+                        self._embeddings.append([])
+                    else:
+                        self._embeddings.append([float(value) for value in cached])
+                elif self._embedder is not None:
+                    self._embeddings.append(self._embedder(chunk.text))
+                else:
+                    self._embeddings.append([])
+        except RECOVERABLE_ERRORS as exc:
+            logger.warning("embedder 计算失败，混合检索降级为 BM25: %s", exc)
             self._embeddings = []
 
     def retrieve(
