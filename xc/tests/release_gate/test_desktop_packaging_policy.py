@@ -479,15 +479,16 @@ def test_desktop_package_includes_and_probes_dynamic_xcmax_sync_appliers() -> No
     spec = (REPO_ROOT / "scripts" / "package" / "xcagi_backend.spec").read_text(encoding="utf-8")
     entrypoint = (REPO_ROOT / "XCAGI" / "run_fastapi.py").read_text(encoding="utf-8")
 
-    for module_name in (
-        "app.domain.shared_services.xcmax_sync_basic_appliers",
-        "app.domain.shared_services.xcmax_sync_extended_appliers",
-    ):
-        assert f'"{module_name}"' in spec
-    assert (
-        "from app.domain.shared_services.xcmax_sync_service import _ENTITY_APPLIERS" in entrypoint
-    )
-    assert '"account_entitlements"' in entrypoint
+    assert '"app.domain.shared_services.xcmax_sync_extended_appliers"' in spec
+    assert "xcmax_sync_basic_appliers" not in spec
+    assert not (REPO_ROOT / "app/domain/shared_services/xcmax_sync_basic_appliers.py").exists()
+    assert "from app.domain.shared_services.xcmax_sync_service import (" in entrypoint
+    required = entrypoint.split("required_sync_appliers = {", 1)[1].split("}", 1)[0]
+    assert '"account_entitlements"' in required
+    assert '"personnel"' not in required and '"department"' not in required
+    assert 'retired_sync_writers = {"personnel", "department"}' in entrypoint
+    assert "retired_sync_writers.intersection(_ENTITY_APPLIERS)" in entrypoint
+    assert "_RECEIPT_ONLY_ENTITIES" in entrypoint
     assert "missing_sync_appliers" in entrypoint
 
 

@@ -259,17 +259,23 @@ def _verify_frozen_critical_runtime() -> None:
 
     # Validate string-loaded sync appliers that static PyInstaller analysis cannot discover.
     print("[frozen-runtime-probe] sync applier import begin", file=sys.stderr, flush=True)
-    from app.domain.shared_services.xcmax_sync_service import _ENTITY_APPLIERS
+    from app.domain.shared_services.xcmax_sync_service import (
+        _ENTITY_APPLIERS,
+        _RECEIPT_ONLY_ENTITIES,
+    )
 
     print("[frozen-runtime-probe] sync applier import complete", file=sys.stderr, flush=True)
     required_sync_appliers = {
-        "personnel",
-        "department",
         "ecosystem",
         "workflow_employee",
         "account_entitlements",
         "private_mod_delivery",
     }
+    retired_sync_writers = {"personnel", "department"}
+    if retired_sync_writers.intersection(_ENTITY_APPLIERS) or not retired_sync_writers.issubset(
+        _RECEIPT_ONLY_ENTITIES
+    ):
+        raise RuntimeError("frozen XCMAX legacy personnel/department writers must be retired")
     missing_sync_appliers = required_sync_appliers.difference(_ENTITY_APPLIERS)
     if missing_sync_appliers:
         raise RuntimeError(
