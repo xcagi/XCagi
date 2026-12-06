@@ -12,7 +12,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Table
 
 from app.application.customer_service.service_request_response import (
+    owner_fields,
     record_service_request_response,
+    service_request_page,
+    ticket_owner,
 )
 from app.application.mobile_extensions.protocols import (
     DatabaseCall,
@@ -84,6 +87,7 @@ class SupportRoutes:
                 with ports.database() as db:
                     cast("Table", ServiceRequest.__table__).create(db.get_bind(), checkfirst=True)
                     row = ServiceRequest(
+                        **owner_fields(user),
                         source_instance_id=ports.mobile_cs_source_id(user),
                         source_instance_name=ports.mobile_cs_source_name(user),
                         request_type="mobile_ai_customer_service",
@@ -102,6 +106,18 @@ class SupportRoutes:
 
         self._persist_mobile_cs_request = _persist_mobile_cs_request
 
+        def read_scope(request: Request, user: MobilePrincipal) -> tuple[int, int | None] | None:
+            from app.infrastructure.auth.mobile_session import ADMIN_ROLES
+
+            owner = ticket_owner(user)
+            if owner is None:
+                raise HTTPException(status_code=403, detail="工单需要具名账号")
+            if str(getattr(user, "role", "")).lower() in ADMIN_ROLES:
+                _, error = ports.require_mobile_admin(request, user)
+                if error is None:
+                    return None
+            return owner
+
         @router.get("/service-bridge/requests", response_model=None)
         async def mobile_service_bridge_requests(
             request: Request,
@@ -118,31 +134,24 @@ class SupportRoutes:
                     status_code=401,
                 )
 
+            owner = read_scope(request, user)
             with ports.database() as db:
-                from app.db.models.service_request import ServiceRequest
-
-                q = db.query(ServiceRequest)
-                if status:
-                    q = q.filter(ServiceRequest.status == status)
-                if source_instance_id:
-                    q = q.filter(ServiceRequest.source_instance_id == source_instance_id)
-                if request_type:
-                    q = q.filter(ServiceRequest.request_type == request_type)
-                total = q.count()
-                items = (
-                    q.order_by(ServiceRequest.created_at.desc())
-                    .offset((page - 1) * per_page)
-                    .limit(per_page)
-                    .all()
+                items, total = service_request_page(
+                    db,
+                    status=status,
+                    source_instance_id=source_instance_id,
+                    owner=owner,
+                    request_type=request_type,
+                    page=page,
+                    per_page=per_page,
                 )
-                return format_mobile_response(
-                    data=paginate_list([r.to_dict() for r in items], total, page, per_page)
-                )
+            return format_mobile_response(data=paginate_list(items, total, page, per_page))
 
         self.mobile_service_bridge_requests = mobile_service_bridge_requests
 
         @router.put("/service-bridge/requests/{request_id}/respond", response_model=None)
         async def mobile_service_bridge_request_respond(
+            request: Request,
             request_id: int,
             body: MobileServiceBridgeRespondBody,
             user: MobilePrincipal | None = Depends(get_user),
@@ -163,13 +172,15 @@ class SupportRoutes:
                     status_code=401,
                 )
 
+            owner = read_scope(request, user)
             try:
                 with ports.database() as db:
                     result = record_service_request_response(
                         db,
                         request_id,
                         response=body.response,
-                        responded_by=body.responded_by,
+                        responded_by=ports.safe_user_text(user, "username") or f"mobile:{user.id}",
+                        owner=owner,
                         responded_at=ports.now(),
                         status=body.status,
                     )

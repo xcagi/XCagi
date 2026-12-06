@@ -284,6 +284,41 @@ def test_independent_outbox_consumer_claims_only_targeted_pending_event(tmp_path
     assert producer.publish(event(user_ids=(7, 8)))["delivered"] == ["in_app_sender"]
 
 
+def test_socket_host_recovers_unattempted_recipients_after_producer_exit(tmp_path):
+    code = """
+import os
+import sys
+from pathlib import Path
+from app.application.proactive.service import ProactiveEvent, ProactiveService, in_app_sender
+
+def stop_before_socket_delivery(event):
+    os._exit(19)
+
+producer = ProactiveService(Path(sys.argv[1]), tenant_id="a",
+                            senders=[stop_before_socket_delivery, in_app_sender])
+producer.publish(ProactiveEvent(kind="review", title="待复核", event_id="original",
+                                user_ids=(7, 8, 7)))
+"""
+    host = ProactiveService(tmp_path, tenant_id="a")
+    host.publish(event(event_id="storage-only", user_ids=(7,)))
+    producer = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2])),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert producer.returncode == 19, producer.stderr
+    assert [row["event_id"] for row in host.recent(user_id=7)] == ["storage-only", "original"]
+    assert host.claim_in_app(9) is None
+    assert ProactiveService(tmp_path, tenant_id="b").claim_in_app(7) is None
+    for user_id in (7, 8):
+        claimed = host.claim_in_app(user_id)
+        assert claimed is not None
+        assert (claimed["event_id"], claimed["user_ids"]) == ("original", [user_id])
+        assert host.claim_in_app(user_id) is None
+        host.finish_in_app("original", user_id, delivered=True)
+        assert host.claim_in_app(user_id) is None
+
+
 def test_authenticated_socket_host_drains_producer_outbox(tmp_path, monkeypatch):
     import asyncio
 

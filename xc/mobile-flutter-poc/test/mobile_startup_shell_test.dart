@@ -185,6 +185,14 @@ void main() {
     );
     expect(pairingPayloadFromDeepLinkRoute('pairing?code=123456'), '123456');
     expect(pairingPayloadFromDeepLinkRoute('654321'), '654321');
+    expect(pairingPayloadFromDeepLinkRoute('/app/pairing?code=123456'), '123456');
+    expect(pairingPayloadFromDeepLinkRoute('pairing?code=%GG'), isNull);
+    expect(resolveMobileDeepLinkRoute(uri: Uri.parse('https://xiu-ci.com/app/pairing?code=123456')),
+        '/app/pairing?code=123456');
+    for (final link in ['https://xiu-ci.com.example/app/approval/1', 'xcagi://user@pairing?code=123456',
+        'xcagi://pairing:4444?code=123456', 'http://xiu-ci.com/app/approval/1']) {
+      expect(resolveMobileDeepLinkRoute(uri: Uri.parse(link)), isNull);
+    }
     expect(
       resolveMobileDeepLinkRoute(
         uri: Uri.parse('https://xiu-ci.com/app/approval/12'),
@@ -488,6 +496,34 @@ void main() {
     expect(find.text('自动登录失败，请手动登录'), findsOneWidget);
     expect(find.text('正在自动登录'), findsNothing);
   });
+
+  for (final available in [true, false]) {
+    testWidgets('failed device unlock keeps home and linked approvals locked ($available)', (tester) async {
+      final gate = _FakeBiometricGate(canAuthenticateValue: available, promptValue: false);
+      final api = _FakeStartupApi(
+        session: const MobileSessionData(legalAcceptedVersion: 'legal-2', accessToken: 'access',
+            setupComplete: true, biometricEnabled: true),
+        config: _appConfig('legal-2'),
+      );
+      await tester.pumpWidget(MobileStartupApp(
+        repository: _StartupRepository(api), biometricGate: gate,
+        deepLinkBridge: _FakeDeepLinkBridge(initialRouteValue: 'approval/12'),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeShell), findsNothing);
+      expect(find.byType(ApprovalDetailScreen), findsNothing);
+      expect(gate.promptCalls, available ? 1 : 0);
+      await tester.tap(find.text('重新验证'));
+      await tester.pumpAndSettle();
+      expect(gate.canAuthenticateCalls, 2);
+      expect(find.byType(ApprovalDetailScreen), findsNothing);
+      gate.canAuthenticateValue = true;
+      gate.promptValue = true;
+      await tester.tap(find.text('重新验证'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApprovalDetailScreen), findsOneWidget);
+    });
+  }
 
   testWidgets('biometric root gate runs before Flutter home shell', (
     tester,
@@ -877,8 +913,8 @@ class _FakeBiometricGate extends PlatformBiometricGate {
     required this.promptValue,
   });
 
-  final bool canAuthenticateValue;
-  final bool promptValue;
+  bool canAuthenticateValue;
+  bool promptValue;
   var canAuthenticateCalls = 0;
   var promptCalls = 0;
   var finishCalls = 0;

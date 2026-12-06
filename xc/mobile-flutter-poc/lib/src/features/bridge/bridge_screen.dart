@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/mobile_repository.dart';
 import '../../data/mobile_repository_scope.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
+import '../../widgets/worklist_pager.dart';
+import '../../policy/mobile_error_policy.dart';
 
 class BridgeScreen extends StatefulWidget {
   const BridgeScreen({
@@ -52,8 +56,11 @@ class BridgeScreen extends StatefulWidget {
 }
 
 class _BridgeScreenState extends State<BridgeScreen> {
-  late final MobileRepository _repository;
-  late Future<List<BusinessListItem>> _future;
+  late MobileRepository _repository;
+  StreamSubscription<void>? _scopeSubscription;
+  late Future<BusinessListPage> _future;
+  var _page = 1;
+  var _loadGeneration = 0;
   final _replyController = TextEditingController();
   var _selectedId = 0;
   var _working = false;
@@ -65,11 +72,43 @@ class _BridgeScreenState extends State<BridgeScreen> {
       context,
       explicit: widget.repository,
     );
+    _watchScope();
     _future = _load();
+  }
+
+  void _watchScope() {
+    _scopeSubscription?.cancel();
+    final repository = _repository;
+    _scopeSubscription = repository.worklistScopeChanges.listen((_) {
+      if (!mounted || repository != _repository) return;
+      _page = 1;
+      _selectedId = 0;
+      _working = false;
+      _replyController.clear();
+      _refresh();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant BridgeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository ||
+        oldWidget.requestType != widget.requestType ||
+        oldWidget.initialItems != widget.initialItems) {
+      if (oldWidget.repository != widget.repository) {
+        _repository = MobileRepositoryScope.resolve(context, explicit: widget.repository);
+        _watchScope();
+      }
+      _page = 1;
+      _selectedId = 0;
+      _replyController.clear();
+      _future = _load();
+    }
   }
 
   @override
   void dispose() {
+    _scopeSubscription?.cancel();
     _replyController.dispose();
     super.dispose();
   }
@@ -90,11 +129,12 @@ class _BridgeScreenState extends State<BridgeScreen> {
               onBack: canPop ? () => Navigator.of(context).maybePop() : null,
             ),
             Expanded(
-              child: FutureBuilder<List<BusinessListItem>>(
+              child: FutureBuilder<BusinessListPage>(
+                key: ObjectKey(_future),
                 future: _future,
                 builder: (context, snapshot) {
                   final items =
-                      snapshot.data ?? widget.initialItems ?? const [];
+                      snapshot.data?.items ?? widget.initialItems ?? const [];
                   final selectedItem = _selectedItem(items);
                   return RefreshIndicator(
                     color: colors.brand,
@@ -106,7 +146,13 @@ class _BridgeScreenState extends State<BridgeScreen> {
                         WeSectionCaption(widget.sectionTitle),
                         WeCellGroup(
                           children: [
-                            if (items.isEmpty)
+                            if (snapshot.hasError)
+                              WeCell(
+                                title: mobileErrorText(snapshot.error!),
+                                subtitle: '重试',
+                                onTap: _refresh,
+                              )
+                            else if (items.isEmpty)
                               WeCell(
                                 title: widget.emptyTitle,
                                 subtitle: widget.emptySubtitle,
@@ -129,11 +175,22 @@ class _BridgeScreenState extends State<BridgeScreen> {
                                       ? colors.brandContainer
                                       : colors.surfaceHigh,
                                   showDivider: i < items.length - 1,
-                                  onTap: () => setState(
-                                    () => _selectedId = _itemId(items[i]),
-                                  ),
+                                  onTap: _working ? null : () {
+                                    final id = _itemId(items[i]);
+                                    if (id == _selectedId) return;
+                                    setState(() {
+                                      _selectedId = id;
+                                      _replyController.clear();
+                                    });
+                                  },
                                 ),
                           ],
+                        ),
+                        WorklistPager(
+                          page: _page,
+                          totalPages: snapshot.data?.totalPages ?? 0,
+                          onPage: !_working && snapshot.connectionState == ConnectionState.done
+                              ? _changePage : null,
                         ),
                         if (_customerServiceMode && selectedItem != null) ...[
                           const SizedBox(height: 12),
@@ -162,19 +219,32 @@ class _BridgeScreenState extends State<BridgeScreen> {
     );
   }
 
-  Future<List<BusinessListItem>> _load() async {
-    final items = widget.initialItems ??
-        await _repository.loadBridgeRequests(requestType: widget.requestType);
-    if (_customerServiceMode &&
-        mounted &&
-        _selectedId <= 0 &&
-        items.isNotEmpty) {
-      final firstId = _itemId(items.first);
-      if (firstId > 0) {
-        setState(() => _selectedId = firstId);
+  Future<BusinessListPage> _load() async {
+    final generation = ++_loadGeneration;
+    final seeded = widget.initialItems;
+    final result = seeded == null
+        ? await _repository.loadBridgeRequestsPage(page: _page, requestType: widget.requestType)
+        : BusinessListPage(seeded);
+    if (mounted && generation == _loadGeneration) {
+      final visible = result.items.any((row) => _itemId(row) == _selectedId);
+      if (!visible) {
+        final id = _customerServiceMode && result.items.isNotEmpty ? _itemId(result.items.first) : 0;
+        if (id != _selectedId) {
+          setState(() {
+            _selectedId = id;
+            _replyController.clear();
+          });
+        }
       }
     }
-    return items;
+    return result;
+  }
+
+  void _changePage(int page) {
+    _page = page;
+    _selectedId = 0;
+    _replyController.clear();
+    _refresh();
   }
 
   Future<void> _refresh() async {
@@ -187,7 +257,9 @@ class _BridgeScreenState extends State<BridgeScreen> {
 
   Future<void> _submit() async {
     final text = _replyController.text.trim();
-    if (_selectedId <= 0 || text.isEmpty) return;
+    if (_working || _selectedId <= 0 || text.isEmpty) return;
+    final repo = _repository;
+    final generation = repo.client.authGeneration;
     setState(() => _working = true);
     try {
       await _repository.respondBridgeRequest(
@@ -195,14 +267,19 @@ class _BridgeScreenState extends State<BridgeScreen> {
         response: text,
         respondedBy: widget.respondedBy,
       );
-      if (!mounted) return;
+      if (!mounted || repo != _repository || generation != repo.client.authGeneration) return;
       _replyController.clear();
       setState(() {
         _future = _load();
       });
-    } catch (_) {
+    } catch (error) {
+      if (mounted && repo == _repository && generation == repo.client.authGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(mobileErrorText(error))));
+      }
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (mounted && repo == _repository && generation == repo.client.authGeneration) {
+        setState(() => _working = false);
+      }
     }
   }
 

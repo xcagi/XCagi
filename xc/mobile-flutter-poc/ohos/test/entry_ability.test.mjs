@@ -12,7 +12,7 @@ import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 
 const source = fs.readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
 
-async function runner(t, show = async () => {}) {
+async function runner(t, show = async () => {}, auth = {}, speech = {}) {
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-harmony-'));
   t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
   const channels = new Map();
@@ -24,7 +24,9 @@ async function runner(t, show = async () => {}) {
     getPlugins: () => ({ add: plugin => plugins.push(plugin) }),
   };
   class FlutterAbility {
-    context = { cacheDir };
+    context = { cacheDir, applicationInfo: { accessTokenId: 12 } };
+    onForeground() {}
+    onBackground() {}
     onCreate(want, params) { lifecycle.push(['create', want, params]); this.configureFlutterEngine(engine); }
     onNewWant(want, params) { lifecycle.push(['want', want, params]); }
     configureFlutterEngine() {}
@@ -41,12 +43,23 @@ async function runner(t, show = async () => {}) {
     async show(context, options) { shares.push({ data: this.data, context, options }); await show(); }
   }
   const modules = {
-    '@kit.AbilityKit': { AbilityConstant: {}, Want: {}, common: {} },
+    '@kit.AbilityKit': { AbilityConstant: {}, Want: {}, common: {}, abilityAccessCtrl: {
+      GrantStatus: { PERMISSION_GRANTED: 0 },
+      createAtManager: () => speech.permissions,
+    } },
+    '@kit.CoreSpeechKit': { speechRecognizer: { createEngine: speech.createEngine } },
     '@kit.ArkTS': { url: { URL: { parseURL: value => new URL(value) } } },
     '@kit.CoreFileKit': { fileIo: { lstatSync: fs.lstatSync }, fileUri: { getUriFromPath: value => pathToFileURL(value).href } },
     '@kit.ArkData': { uniformTypeDescriptor: {
       UniformDataType: { FILE: 'general.file' },
       getUniformDataTypeByFilenameExtension: extension => `file${extension}`,
+    } },
+    '@kit.CryptoArchitectureKit': { cryptoFramework: { createRandom: () => ({
+      generateRandomSync: n => ({ data: new Uint8Array(n) }),
+    }) } },
+    '@kit.UserAuthenticationKit': { userAuth: {
+      UserAuthType: { PIN: 1, FACE: 2, FINGERPRINT: 4 }, AuthTrustLevel: { ATL3: 3 },
+      UserAuthResultCode: { SUCCESS: 12500000 }, ...auth,
     } },
     '@kit.ShareKit': { systemShare: {
       SharedData: class { constructor(record) { this.record = record; } },
@@ -57,9 +70,14 @@ async function runner(t, show = async () => {}) {
     '../plugins/XcagiPlatformPlugin': { default: class PlatformPlugin {} },
     '../plugins/XcagiScanPlugin': { default: class ScanPlugin {} },
   };
-  const context = createContext({ console });
+  const context = createContext({ console, canIUse: capability =>
+    capability === 'SystemCapability.AI.SpeechRecognizer' && speech.supported !== false });
   const module = new SourceTextModule(stripTypeScriptTypes(source), { context });
   await module.link(specifier => {
+    if (specifier === '../plugins/XcagiSpeech') {
+      const speechSource = fs.readFileSync(new URL('../entry/src/main/ets/plugins/XcagiSpeech.ets', import.meta.url), 'utf8');
+      return new SourceTextModule(stripTypeScriptTypes(speechSource), { context, identifier: specifier });
+    }
     const exports = modules[specifier];
     assert.ok(exports, `Unexpected platform import: ${specifier}`);
     return new SyntheticModule(Object.keys(exports), function () {
@@ -184,4 +202,155 @@ test('the exported singleton ability accepts the payment-return scheme', () => {
   assert.equal(ability.launchType, 'singleton');
   assert.ok(ability.skills.some(skill => skill.actions.includes('ohos.want.action.viewData') &&
     skill.entities.includes('entity.system.browsable') && skill.uris?.some(uri => uri.scheme === 'xcagi')));
+});
+
+test('device unlock checks available credentials, waits for the system and rejects canceled prompts', async t => {
+  let complete;
+  const credentials = [];
+  const r = await runner(t, undefined, {
+    getAvailableStatus: (type, level) => {
+      assert.equal(level, 3);
+      if (type !== 1) throw new Error('not enrolled');
+    },
+    getUserAuthInstance: (options) => {
+      credentials.push(options);
+      return {
+        on: (_event, listener) => { complete = listener.onResult; },
+        off: () => {}, start: () => {}, cancel: () => {},
+      };
+    },
+  });
+  r.ability.onCreate({}, {});
+  const invoke = method => r.call('xcagi/biometric', method);
+  assert.equal(await invoke('canAuthenticate'), true);
+  const canceled = invoke('authenticate');
+  const stale = complete;
+  assert.equal(await invoke('authenticate'), false);
+  complete({ result: 12500003 });
+  assert.equal(await canceled, false);
+  const verified = invoke('authenticate');
+  stale({ result: 12500000 });
+  complete({ result: 12500000 });
+  assert.equal(await verified, true);
+  assert.deepEqual(Array.from(credentials[0].authType), [1]);
+  assert.equal(credentials[0].challenge.length, 32);
+  const detached = invoke('authenticate');
+  r.ability.cleanUpFlutterEngine(r.engine);
+  assert.equal(await detached, false);
+  assert.equal(r.channels.get('xcagi/biometric').handler, null);
+});
+
+test('unconfigured device cannot authenticate', async t => {
+  const r = await runner(t, undefined, { getAvailableStatus: () => { throw new Error('not enrolled'); } });
+  r.ability.onCreate({}, {});
+  assert.equal(await r.call('xcagi/biometric', 'canAuthenticate'), false);
+  assert.equal(await r.call('xcagi/biometric', 'authenticate'), false);
+});
+
+function speechFixture(granted = true) {
+  const ops = [];
+  let listener;
+  let lastId;
+  const permissions = {
+    checkAccessTokenSync: () => granted ? 0 : -1,
+    requestPermissionsFromUser: async (_context, values) => {
+      ops.push(['permission', ...values]);
+      return { authResults: [granted ? 0 : -1] };
+    },
+  };
+  const engine = {
+    setListener: fn => { listener = fn; },
+    startListening: params => {
+      lastId = params.sessionId;
+      ops.push(['start', lastId, params.extraParams.recognitionMode, params.audioInfo.sampleRate]);
+      listener.onStart(lastId, '');
+    },
+    cancel: id => ops.push(['cancel', id]),
+    finish: id => ops.push(['finish', id]),
+    shutdown: () => ops.push(['shutdown']),
+  };
+  return {
+    ops, engine,
+    get listener() { return listener; }, get lastId() { return lastId; },
+    setGranted(value) { granted = value; },
+    sdk: { permissions, createEngine: async params => {
+      ops.push(['engine', params.language, params.online]);
+      return engine;
+    } },
+  };
+}
+
+const speechChannel = 'plugin.csdcorp.com/speech_to_text';
+
+test('system recognizer returns interim and final Mandarin and releases the microphone', async t => {
+  const f = speechFixture();
+  const r = await runner(t, undefined, {}, f.sdk);
+  r.ability.onCreate({}, {});
+  const call = (method, args) => r.call(speechChannel, method, args);
+  const events = r.channels.get(speechChannel).outgoing;
+  assert.equal(await call('initialize'), true);
+  assert.equal(await call('initialize'), true);
+  assert.equal(f.ops.filter(op => op[0] === 'engine').length, 1);
+  assert.deepEqual(f.ops[0], ['engine', 'zh-CN', 1]);
+  assert.equal(await call('listen', { localeId: 'zh_CN', partialResults: true }), true);
+  const first = f.lastId;
+  assert.deepEqual(f.ops.at(-1), ['start', first, 0, 16000]);
+  await assert.rejects(call('listen'), { code: 'speech_unavailable' });
+  f.listener.onResult(first, { result: '今日', isFinal: false, isLast: false });
+  await call('stop');
+  assert.deepEqual(f.ops.at(-1), ['finish', first]);
+  f.listener.onResult(first, { result: '今日订单', isFinal: true, isLast: true });
+  f.listener.onComplete(first, '');
+  const words = events.filter(e => e.method === 'textRecognition').map(e => JSON.parse(e.argument));
+  assert.deepEqual(words.map(w => [w.alternates[0].recognizedWords, w.resultType]), [['今日', 0], ['今日订单', 2]]);
+  assert.equal(events.at(-1).argument, 'done');
+  await call('listen');
+  await call('cancel');
+  const after = events.length;
+  f.listener.onResult(f.lastId, { result: '迟到的文字', isFinal: true, isLast: true });
+  assert.equal(events.length, after);
+  await call('listen');
+  r.ability.onBackground();
+  assert.deepEqual(f.ops.at(-1), ['cancel', f.lastId]);
+  await assert.rejects(call('listen'), { code: 'speech_unavailable' });
+  r.ability.onForeground();
+  await call('listen');
+  r.ability.cleanUpFlutterEngine(r.engine);
+  assert.deepEqual(f.ops.at(-1), ['shutdown']);
+  assert.equal(r.channels.get(speechChannel).handler, null);
+});
+
+test('permission denial, revoked access and unsupported languages never start recording', async t => {
+  const f = speechFixture(false);
+  const r = await runner(t, undefined, {}, f.sdk);
+  r.ability.onCreate({}, {});
+  assert.equal(await r.call(speechChannel, 'initialize'), false);
+  assert.deepEqual(f.ops, [['permission', 'ohos.permission.MICROPHONE']]);
+  f.setGranted(true);
+  assert.equal(await r.call(speechChannel, 'initialize'), true);
+  await assert.rejects(r.call(speechChannel, 'listen', { localeId: 'en_US' }), { code: 'speech_unavailable' });
+  f.setGranted(false);
+  await assert.rejects(r.call(speechChannel, 'listen'), { code: 'speech_unavailable' });
+  assert.equal(f.ops.some(op => op[0] === 'start'), false);
+});
+
+test('a detached engine is released even if initialization finishes late', async t => {
+  const f = speechFixture();
+  let resolveEngine;
+  const pending = new Promise(resolve => { resolveEngine = resolve; });
+  const r = await runner(t, undefined, {}, { ...f.sdk, createEngine: () => pending });
+  r.ability.onCreate({}, {});
+  const init = r.call(speechChannel, 'initialize');
+  r.ability.cleanUpFlutterEngine(r.engine);
+  resolveEngine(f.engine);
+  assert.equal(await init, false);
+  assert.deepEqual(f.ops, [['shutdown']]);
+});
+
+test('devices without the offline recognition kit skip the microphone permission request', async t => {
+  const f = speechFixture(false);
+  const r = await runner(t, undefined, {}, { ...f.sdk, supported: false });
+  r.ability.onCreate({}, {});
+  assert.equal(await r.call(speechChannel, 'initialize'), false);
+  assert.deepEqual(f.ops, []);
 });

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import Request
+from starlette.requests import Request
 
 from app.db.models.user import Session as HostSession
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -88,6 +89,7 @@ def m():
 def _user(uid: int = 1, role: str = "admin"):
     u = MagicMock()
     u.id = uid
+    u.tenant_id = None
     u.role = role
     u.username = "tester"
     u.display_name = "Tester"
@@ -670,7 +672,7 @@ class TestMobileServiceBridgeRequestRespond:
         """branch [863,864]: request_id <= 0 → 400."""
         body = SimpleNamespace(status="resolved", response="ok", responded_by="admin")
         result = await m.mobile_service_bridge_request_respond(
-            request_id=0, body=body, user=_user()
+            request=Request({"type": "http", "headers": []}), request_id=0, body=body, user=_user()
         )
         assert result.status_code == 400
 
@@ -679,7 +681,7 @@ class TestMobileServiceBridgeRequestRespond:
         """branch [868,873]: status not in valid list → 400."""
         body = SimpleNamespace(status="bogus_status", response="ok", responded_by="admin")
         result = await m.mobile_service_bridge_request_respond(
-            request_id=1, body=body, user=_user()
+            request=Request({"type": "http", "headers": []}), request_id=1, body=body, user=_user()
         )
         assert result.status_code == 400
 
@@ -687,7 +689,9 @@ class TestMobileServiceBridgeRequestRespond:
     async def test_user_none(self, m):
         """branch [873,874]: user is None → 401."""
         body = SimpleNamespace(status="resolved", response="ok", responded_by="admin")
-        result = await m.mobile_service_bridge_request_respond(request_id=1, body=body, user=None)
+        result = await m.mobile_service_bridge_request_respond(
+            request=Request({"type": "http", "headers": []}), request_id=1, body=body, user=None
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -699,7 +703,10 @@ class TestMobileServiceBridgeRequestRespond:
 
         with patch("app.db.session.get_db", return_value=mock_db):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=99, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=99,
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 404
 
@@ -711,7 +718,10 @@ class TestMobileServiceBridgeRequestRespond:
 
         with patch("app.db.session.get_db", side_effect=err_class("DB gone")):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=1, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=1,
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 500
 
@@ -992,7 +1002,7 @@ class TestMobileAdminCodexSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_codex_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 
@@ -1105,7 +1115,7 @@ class TestMobileAdminClaudeSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_claude_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 
@@ -1280,7 +1290,10 @@ class TestMobileAiGroupPost:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_group_uid",
         ):
             result = await m.mobile_ai_group_post(
-                request=MagicMock(), group_id="g1", body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                group_id="g1",
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 401
 

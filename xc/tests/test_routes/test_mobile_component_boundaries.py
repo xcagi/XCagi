@@ -27,8 +27,8 @@ from app.application.im_app_service import ImApplicationService
 from app.db.db_base import Base
 from app.db.models.ai import AIConversation, AIConversationSession
 from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRequest
-from app.db.models.customer import Customer
 from app.db.models.mobile_device import MobileDeviceToken
+from app.db.models.purchase_unit import PurchaseUnit
 from app.db.models.shipment import ShipmentRecord
 from app.db.models.user import Session as HostSession
 from app.db.models.user import User
@@ -547,7 +547,7 @@ def database(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
     tables = [
         Base.metadata.tables[model.__tablename__]
         for model in (
-            Customer,
+            PurchaseUnit,
             ApprovalFlow,
             ApprovalFlowNode,
             ApprovalRequest,
@@ -576,23 +576,28 @@ def _database_port(sessions: sessionmaker[Session]):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tenant", [11, 22, None])
-async def test_independent_worklists_preserve_real_tenant_filter(database, tenant):
+async def test_worklists_project_the_signed_in_members_host_records(database, tenant, monkeypatch):
+    from app.application.auth_app_service import get_auth_app_service
+    from app.application.customer_app_service import CustomerApplicationService
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
     with database.begin() as db:
-        db.add(User(id=71, username="synthetic-owner", password="unused"))
+        db.add(User(id=71, username="synthetic-owner", password="unused", tenant_id=tenant))
         db.add(ApprovalFlow(id=1, flow_key="synthetic", flow_name="synthetic"))
     for tid in (11, 22):
-        with tenant_scope(tid), database.begin() as db:
-            db.add(Customer(id=tid, customer_name=f"customer-{tid}"))
-            db.add(
-                ApprovalRequest(
-                    id=tid,
-                    request_no=f"approval-{tid}",
-                    flow_id=1,
-                    business_type="synthetic",
-                    applicant_id=71,
-                    title=f"approval-{tid}",
+        with owned_tenant_scope(tid), database.begin() as db:
+            db.add(PurchaseUnit(id=tid, unit_name=f"customer-{tid}", contact_phone="work phone"))
+            for seq in range(2):
+                db.add(
+                    ApprovalRequest(
+                        id=tid * 10 + seq,
+                        request_no=f"approval-{tid}-{seq}",
+                        flow_id=1,
+                        business_type="synthetic",
+                        applicant_id=71,
+                        title=f"approval-{tid}-{seq}",
+                    )
                 )
-            )
             db.add(
                 ShipmentRecord(
                     id=tid,
@@ -603,20 +608,41 @@ async def test_independent_worklists_preserve_real_tenant_filter(database, tenan
                 )
             )
     port = _database_port(database)
+    monkeypatch.setattr("app.db.session.get_host_db", port)
+    verified_permissions = []
+
+    def has_permission(actor, code):
+        verified_permissions.append((actor.id, code))
+        return True
+
+    monkeypatch.setattr(get_auth_app_service(), "has_permission", has_permission)
+    customer_service = CustomerApplicationService()
+    monkeypatch.setattr(customer_service, "_get_session", database)
+    monkeypatch.setattr("app.bootstrap.get_customer_app_service", lambda: customer_service)
+    models = MobileReadModels(MobileReadModelsPorts(database=port))
     component = WorklistRoutes(
-        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda request, user: {}),
+        WorklistRoutesPorts(read_models=models, employee_ssot_payload=lambda request, user: {}),
         _principal,
     )
-    with tenant_scope(tenant):
-        customers = _payload(await component.mobile_customers(1, 20, Principal()))
-        approvals = _payload(
-            await component.mobile_approval_list(_request(), None, 1, 20, Principal())
-        )
-        shipments = _payload(await component.mobile_shipments(1, 20, Principal()))
-        expected = [] if tenant is None else [tenant]
-        for result in (customers, approvals, shipments):
-            assert [row["id"] for row in result["data"]["items"]] == expected
-            assert result["data"]["pagination"]["total"] == len(expected)
+    user = SimpleNamespace(id=71, tenant_id=tenant)
+    customers = await component.mobile_customers(1, 20, user)
+    approvals = await component.mobile_approval_list(_request(), None, 2, 1, user)
+    shipments = await component.mobile_shipments(1, 20, user)
+    if tenant is None:
+        assert [r.status_code for r in (customers, approvals, shipments)] == [403, 403, 403]
+        return
+    assert customers["data"]["items"] == [
+        {"id": tenant, "name": f"customer-{tenant}", "phone": "work phone"}
+    ]
+    assert customers["data"]["pagination"]["total"] == 1
+    assert [r["id"] for r in shipments["data"]["items"]] == [tenant]
+    assert shipments["data"]["pagination"]["total"] == 1
+    assert verified_permissions == [(71, "customer.view"), (71, "shipment.view")]
+    assert shipments["data"]["items"] == models._shipment_items(user)
+    assert approvals["data"]["pagination"]["total"] == 2
+    own = models._approval_items(user)
+    assert len(own) == 2
+    assert approvals["data"]["items"] == [{**own[1], "applicant_id": 71}]
 
 
 def test_conversation_projection_uses_session_owner_even_if_message_claims_another(database):

@@ -128,8 +128,6 @@ Set<String> _flutterFhdApiEndpointPairs() => {
       'GET ${XcagiMobileEndpoints.shipments}',
       'GET ${XcagiMobileEndpoints.serviceBridgeRequests}',
       'PUT ${XcagiMobileEndpoints.serviceBridgeRequestsRespond}',
-      'GET ${XcagiMobileEndpoints.legacyServiceBridgeRequests}',
-      'PUT ${XcagiMobileEndpoints.legacyServiceBridgeRequestsRespondTemplate}',
       'GET ${XcagiMobileEndpoints.mods}',
       'GET ${XcagiMobileEndpoints.platformShell}',
       'GET ${XcagiMobileEndpoints.onboardingIndustries}',
@@ -152,7 +150,6 @@ Set<String> _flutterFhdApiEndpointPairs() => {
       'POST ${XcagiMobileEndpoints.syncPush}',
       'GET ${XcagiMobileEndpoints.syncConflicts}',
       'GET ${XcagiMobileEndpoints.inventoryItems}',
-      'GET ${XcagiMobileEndpoints.legacyModsList}',
       'POST ${XcagiMobileEndpoints.devicesRegister}',
       'GET ${XcagiMobileEndpoints.notificationsPending}',
       'POST ${XcagiMobileEndpoints.pairingExchange}',
@@ -226,7 +223,7 @@ void main() {
 
   test('HTTP surface keeps the published Flutter API coverage', () {
     final flutterEndpointPairs = _flutterFhdApiEndpointPairs();
-    expect(flutterEndpointPairs.length, 105);
+    expect(flutterEndpointPairs.length, 102);
     expect(flutterEndpointPairs, contains('GET api/mobile/v1/admin/home'));
     expect(flutterEndpointPairs, contains('POST api/mobile/v1/ai-groups'));
   });

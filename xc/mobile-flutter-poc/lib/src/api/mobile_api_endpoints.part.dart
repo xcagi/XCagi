@@ -130,11 +130,7 @@ class XcagiMobileEndpoints {
   static const conversationDeleteTemplate =
       '$base/conversations/{conversationId}';
   static const paymentQueryTemplate = '$base/payment/query/{outTradeNo}';
-  static const legacyServiceBridgeRequests = 'api/service-bridge/requests';
-  static const legacyServiceBridgeRequestsRespondTemplate =
-      'api/service-bridge/requests/{id}/respond';
   static const inventoryItems = 'api/inventory/items';
-  static const legacyModsList = 'api/mods/';
   static const imMessagesTemplate = '$base/im/conversations/{id}/messages';
   static const adminEmployeePendingQuestions =
       '$base/admin/employee-pending-questions';
@@ -331,13 +327,6 @@ class XcagiMobileEndpoints {
     return conversationDeleteTemplate.replaceFirst(
       '{conversationId}',
       Uri.encodeComponent(conversationId),
-    );
-  }
-
-  static String legacyServiceBridgeRespond(int id) {
-    return legacyServiceBridgeRequestsRespondTemplate.replaceFirst(
-      '{id}',
-      '$id',
     );
   }
 

@@ -31,7 +31,6 @@ import 'package:xcagi_flutter_poc/src/features/contacts/fixed_partner_profile_sc
 import 'package:xcagi_flutter_poc/src/features/cs/admin_cs_console_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/cs/cs_chat_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/discover/discover_screen.dart';
-import 'package:xcagi_flutter_poc/src/features/enterprise/enterprise_module_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/finance/longtail_screen.dart';
 import 'package:xcagi_flutter_poc/src/features/groups/ai_group_screens.dart';
 import 'package:xcagi_flutter_poc/src/features/im/im_messenger_screen.dart';
@@ -3615,62 +3614,20 @@ void main() {
     expect(voucherIcon.color, colors.success);
   });
 
-  testWidgets('enterprise module placeholders match Flutter branded entries', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: EnterpriseModuleScreen.brain(),
-      ),
-    );
-
-    expect(find.text('智脑集成'), findsWidgets);
-    expect(
-      find.byKey(const ValueKey('we_top_bar_divider_智脑集成')),
-      findsOneWidget,
-    );
-    expect(find.text('员工编排由企业端模块承载'), findsNothing);
-    expect(find.text('打开能力库'), findsOneWidget);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: EnterpriseModuleScreen.modStore(),
-      ),
-    );
-
-    expect(find.text('能力库'), findsWidgets);
-    expect(find.text('安装与授权由企业端和管理端统一管理'), findsNothing);
-    expect(find.text('查看企业模块'), findsOneWidget);
+  test('enterprise panel links use the installed and authorized ecosystem', () {
+    MobileNavMenuItem item(String key, String path) =>
+        MobileNavMenuItem.fromJson({'key': key, 'path': path});
+    expect(mobileEcosystemPanelPath([item('ai-ecosystem', '/ai-ecosystem')], analysis: true),
+        '/ai-ecosystem?panel=kitten');
+    const modPath = '/mod/xcagi-planner-bridge/ai-ecosystem';
+    expect(mobileEcosystemPanelPath([item('planner-ecosystem', modPath)], analysis: false),
+        '$modPath?panel=aiopen');
+    for (final menu in <List<MobileNavMenuItem>>[
+      [], [item('tasks', '/tasks')], [item('ai-ecosystem', 'https://example.com/ai-ecosystem')],
+    ]) {
+      expect(() => mobileEcosystemPanelPath(menu, analysis: true), throwsStateError);
+    }
   });
-
-  testWidgets(
-    'enterprise module placeholders follow Flutter dark theme tokens',
-    (WidgetTester tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: ThemeMode.dark,
-          home: EnterpriseModuleScreen.brain(),
-        ),
-      );
-
-      final colors = AppTheme.colors(
-        tester.element(find.byType(EnterpriseModuleScreen)),
-      );
-      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
-      final topBar = tester.widget<Container>(
-        find.byKey(const ValueKey('we_top_bar_surface_智脑集成')),
-      );
-      final title = tester.widget<Text>(find.text('智脑集成').last);
-
-      expect(scaffold.backgroundColor, colors.page);
-      expect(topBar.color, colors.surface);
-      expect(title.style?.color, colors.textPrimary);
-    },
-  );
 
   test('webview URL and token injection match Flutter policy', () {
     const config = MobileApiConfig(
@@ -5906,7 +5863,8 @@ class _SlowBusinessRepository extends MobileRepository {
   final shipments = Completer<List<BusinessListItem>>();
 
   @override
-  Future<List<BusinessListItem>> loadShipments() => shipments.future;
+  Future<BusinessListPage> loadShipmentsPage({int page = 1}) async =>
+      BusinessListPage(await shipments.future);
 }
 
 class _FakeBridgeRepository extends MobileRepository {
@@ -5917,12 +5875,13 @@ class _FakeBridgeRepository extends MobileRepository {
   final List<Map<String, Object?>> replies = [];
 
   @override
-  Future<List<BusinessListItem>> loadBridgeRequests({
+  Future<BusinessListPage> loadBridgeRequestsPage({
+    int page = 1,
     String? status,
     String? requestType,
   }) async {
     bridgeRequestTypes.add(requestType);
-    return items;
+    return BusinessListPage(items);
   }
 
   @override
@@ -6127,12 +6086,13 @@ class _FakeHomeShellRepository extends MobileRepository {
   }
 
   @override
-  Future<List<BusinessListItem>> loadBridgeRequests({
+  Future<BusinessListPage> loadBridgeRequestsPage({
+    int page = 1,
     String? status,
     String? requestType,
   }) async {
     bridgeRequestTypes.add(requestType);
-    return const [
+    return const BusinessListPage([
       BusinessListItem(
         id: '11',
         title: '需要客服跟进',
@@ -6143,7 +6103,7 @@ class _FakeHomeShellRepository extends MobileRepository {
           'status': 'pending',
         },
       ),
-    ];
+    ]);
   }
 
   @override

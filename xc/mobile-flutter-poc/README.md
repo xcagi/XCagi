@@ -22,6 +22,8 @@ flutter run
 
 鸿蒙端复用 `path_provider_ohos 2.2.1`、`shared_preferences_ohos 2.2.0`（BSD-3-Clause），`file_selector_ohos 0.5.0+2`、`url_launcher_ohos 6.3.0`（Apache-2.0），以及 `webview_flutter_harmonyos 4.14.1`、`image_picker_harmonyos 1.2.4`、`package_info_plus_harmonyos 0.0.1`（BSD-3-Clause）和 `flutter_tts_ohos 4.2.5`（MIT）。扫码、文件分享和凭证分别使用系统 Scan Kit、[Share Kit](https://developer.huawei.com/consumer/en/doc/harmonyos-references/share-system-share) 和 HUKS；支付回跳由 Stage Ability 转发给现有 Flutter 导航。离线聊天继续使用 Drift 和 SQLite，鸿蒙构建用 NDK 生成目标架构的 SQLite 库。[CPF 插件](https://gitcode.com/CPF-Flutter/flutter_packages) · [Harmony Flutter Packages](https://github.com/Wayaer/harmony_flutter_packages)
 
+鸿蒙语音输入和小 C 语音通话复用 Flutter 的语音通道。用户打开语音功能并授予麦克风权限后，通过系统 [Core Speech Kit](https://developer.huawei.com/consumer/en/doc/harmonyos-references/hms-ai-speechrecognizer/) 在设备上识别普通话。系统缺少离线识别资源时可返回文字输入，应用进入后台后取消录音。
+
 原生分享/回跳桥接回归：`node --experimental-vm-modules --test ohos/test/entry_ability.test.mjs`（Node 22.13+）。它执行实际 ArkTS 桥接与本地文件隔离，系统分享面板用替身；SDK 类型由 HAP 构建校验，真机分享和支付回跳仍需验收。
 
 用 CI 中的配置初始化 Flutter OHOS 与 DevEco 环境后，在本目录构建 ARM64 无签名候选包。

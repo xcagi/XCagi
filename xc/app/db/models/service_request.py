@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy import DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func as sql_func
 
@@ -28,6 +28,10 @@ class ServiceRequestPriority(str, Enum):
 class ServiceRequest(Base):
     __tablename__ = "service_requests"
 
+    __table_args__ = (Index("ix_service_request_owner", "owner_user_id", "owner_tenant_id"),)
+
+    owner_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    owner_tenant_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_instance_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     source_instance_name: Mapped[str] = mapped_column(String(128), nullable=False)

@@ -52,6 +52,7 @@ private val UpdateInProgress = AtomicBoolean()
 class MainActivity : FlutterFragmentActivity() {
     private var deepLinkChannel: MethodChannel? = null
     private var pendingDeepLinkRoute: String? = null
+    private var deepLinkReady = false
     private var pendingRecordAudioPermissionResult: MethodChannel.Result? = null
     private var pendingCameraPermissionResult: MethodChannel.Result? = null
     private val legacySessionDataStore: DataStore<Preferences> by lazy {
@@ -61,8 +62,15 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        pendingDeepLinkRoute = parseDeepLinkRoute(intent)
+        if (savedInstanceState?.getBoolean("xcagi.routeConsumed") != true) {
+            pendingDeepLinkRoute = parseDeepLinkRoute(intent)
+        }
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("xcagi.routeConsumed", pendingDeepLinkRoute == null)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -76,6 +84,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        deepLinkReady = false
+        deepLinkChannel?.setMethodCallHandler(null)
+        deepLinkChannel = null
         WorkerSessionFile.detach(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -119,7 +130,8 @@ class MainActivity : FlutterFragmentActivity() {
                 channel.setMethodCallHandler { call, result ->
                     when (call.method) {
                         "getInitialRoute" -> {
-                            val route = pendingDeepLinkRoute ?: parseDeepLinkRoute(intent)
+                            deepLinkReady = true
+                            val route = pendingDeepLinkRoute
                             pendingDeepLinkRoute = null
                             result.success(route)
                         }
@@ -270,7 +282,7 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         val route = parseDeepLinkRoute(intent) ?: return
         val channel = deepLinkChannel
-        if (channel == null) {
+        if (channel == null || !deepLinkReady) {
             pendingDeepLinkRoute = route
         } else {
             channel.invokeMethod("onRoute", route)
@@ -281,26 +293,16 @@ class MainActivity : FlutterFragmentActivity() {
         val route = intent?.getStringExtra("deep_link_route")?.trim().orEmpty()
         if (route.isNotBlank()) return route
         val data: Uri = intent?.data ?: return null
-        return when {
-            data.scheme == "xcagi" -> {
-                val host = data.host.orEmpty()
-                val path = data.path.orEmpty()
-                val base =
-                    when {
-                        path.isNotBlank() -> "$host$path"
-                        host.isNotBlank() -> host
-                        else -> ""
-                    }
-                val query = data.encodedQuery?.trim().orEmpty()
-                when {
-                    base.isBlank() -> null
-                    query.isNullOrBlank() -> base
-                    else -> "$base?$query"
-                }
-            }
-            data.host?.contains("xiu-ci.com") == true -> data.path ?: "chat"
-            else -> null
+        if (!data.isHierarchical || data.encodedUserInfo != null || data.port != -1) return null
+        val host = data.host?.takeIf { it.isNotBlank() } ?: return null
+        val path = data.encodedPath.orEmpty()
+        val base = when {
+            data.scheme.equals("xcagi", ignoreCase = true) -> host + path
+            data.scheme.equals("https", ignoreCase = true) && host.equals("xiu-ci.com", ignoreCase = true) &&
+                (path == "/app" || path.startsWith("/app/")) -> path
+            else -> return null
         }
+        return data.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "$base?$it" } ?: base
     }
 
     private fun canAuthenticate(): Boolean {

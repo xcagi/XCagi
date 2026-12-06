@@ -43,8 +43,10 @@ _ALL_ITEMS = {
     ]
 }
 _PATH_KEYS = {row["path"]: key for key, row in _ALL_ITEMS.items()}
-_CHILD_PARENT_KEYS = {
-    child["key"]: row["key"] for row in _CATALOG["core"] for child in row.get("children", [])
+_CHILD_ROUTES = {
+    child["key"]: (row["key"], child["path"])
+    for row in _CATALOG["core"]
+    for child in row.get("children", [])
 }
 
 
@@ -104,11 +106,12 @@ def resolve_mobile_navigation(
             raw_path = str(entry.get("path") or entry.get("url") or "").strip()
             key = (
                 raw_key
-                if raw_key in _ALL_ITEMS or raw_key in _CHILD_PARENT_KEYS
+                if raw_key in _ALL_ITEMS or raw_key in _CHILD_ROUTES
                 else _CATALOG["mod_aliases"].get(raw_key, "")
             )
             key = _PATH_KEYS.get(unquote(raw_path.split("?", 1)[0].split("#", 1)[0]), key)
-            key = _CHILD_PARENT_KEYS.get(key, key)
+            if key in _CHILD_ROUTES:
+                key, _ = _CHILD_ROUTES[key]
             canonical = _ALL_ITEMS.get(key)
             if host_slot and canonical is None:
                 continue
@@ -173,5 +176,12 @@ def resolve_mobile_navigation(
                     item["mobile_group"] = entry["mobile_group"]
                 item["requires_desktop"] = entry.get("requires_desktop") is True
             items[key] = item
+    # The enterprise graph belongs to the host's employee-workflow menu. A Mod
+    # with the same key on a restricted account cannot grant its child routes.
+    graph = _CHILD_ROUTES.get("workflow-employee-stitch-full")
+    if account_kind == "enterprise" and not tenant_member and graph:
+        parent_key, graph_path = graph
+        if parent_key in items:
+            items[parent_key]["employee_graph_path"] = graph_path
     # Different manifest ids may describe the same page; expose it only once.
     return list({item["path"]: item for item in items.values()}.values())

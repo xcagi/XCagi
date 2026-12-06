@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/mobile_repository.dart';
 import '../../data/mobile_repository_scope.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
+import '../../widgets/worklist_pager.dart';
 import '../../policy/mobile_error_policy.dart';
 import '../webview/desktop_tool_webview_screen.dart';
 
@@ -114,7 +117,9 @@ class BusinessListScaffold extends StatefulWidget {
 }
 
 class _BusinessListScaffoldState extends State<BusinessListScaffold> {
-  late final MobileRepository _repository;
+  late MobileRepository _repository;
+  StreamSubscription<void>? _scopeSubscription;
+  var _page = 1;
   late Future<_BusinessListResult> _future;
 
   @override
@@ -124,16 +129,39 @@ class _BusinessListScaffoldState extends State<BusinessListScaffold> {
       context,
       explicit: widget.repository,
     );
+    _watchScope();
     _future = _load();
+  }
+
+  void _watchScope() {
+    _scopeSubscription?.cancel();
+    final repository = _repository;
+    _scopeSubscription = repository.worklistScopeChanges.listen((_) {
+      if (!mounted || repository != _repository) return;
+      _page = 1;
+      _refresh();
+    });
   }
 
   @override
   void didUpdateWidget(covariant BusinessListScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.kind != widget.kind ||
+    if (oldWidget.repository != widget.repository ||
+        oldWidget.kind != widget.kind ||
         oldWidget.initialItems != widget.initialItems) {
+      if (oldWidget.repository != widget.repository) {
+        _repository = MobileRepositoryScope.resolve(context, explicit: widget.repository);
+        _watchScope();
+      }
+      _page = 1;
       _future = _load();
     }
+  }
+
+  @override
+  void dispose() {
+    _scopeSubscription?.cancel();
+    super.dispose();
   }
 
   @override
@@ -164,6 +192,7 @@ class _BusinessListScaffoldState extends State<BusinessListScaffold> {
             ),
             Expanded(
               child: FutureBuilder<_BusinessListResult>(
+                key: ObjectKey(_future),
                 future: _future,
                 builder: (context, snapshot) {
                   final result = snapshot.data;
@@ -209,6 +238,12 @@ class _BusinessListScaffoldState extends State<BusinessListScaffold> {
                                   ],
                                 ),
                             ],
+                            WorklistPager(
+                              page: _page,
+                              totalPages: result?.totalPages ?? 0,
+                              onPage: snapshot.connectionState == ConnectionState.done
+                                  ? _changePage : null,
+                            ),
                           ],
                         ),
                         if (snapshot.connectionState ==
@@ -254,18 +289,23 @@ class _BusinessListScaffoldState extends State<BusinessListScaffold> {
       return _BusinessListResult(items: widget.initialItems!);
     }
     try {
-      final items = switch (widget.kind) {
-        BusinessListKind.customers => await _repository.loadCustomers(),
-        BusinessListKind.shipments => await _repository.loadShipments(),
-        BusinessListKind.inventory => await _repository.loadInventory(),
+      final result = switch (widget.kind) {
+        BusinessListKind.customers => await _repository.loadCustomersPage(page: _page),
+        BusinessListKind.shipments => await _repository.loadShipmentsPage(page: _page),
+        BusinessListKind.inventory => BusinessListPage(await _repository.loadInventory()),
       };
-      return _BusinessListResult(items: items);
+      return _BusinessListResult(items: result.items, totalPages: result.totalPages);
     } catch (error) {
       return _BusinessListResult(
         items: const [],
         error: mobileErrorText(error),
       );
     }
+  }
+
+  void _changePage(int page) {
+    _page = page;
+    _refresh();
   }
 
   Future<void> _refresh() async {
@@ -278,9 +318,10 @@ class _BusinessListScaffoldState extends State<BusinessListScaffold> {
 }
 
 class _BusinessListResult {
-  const _BusinessListResult({required this.items, this.error});
+  const _BusinessListResult({required this.items, this.totalPages = 1, this.error});
 
   final List<BusinessListItem> items;
+  final int totalPages;
   final String? error;
 }
 
