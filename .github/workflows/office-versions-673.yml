@@ -1,0 +1,46 @@
+name: Original-run Office version receipts
+on:
+  push:
+    branches: [verify/673-run-document-versions-20261207]
+permissions:
+  contents: read
+jobs:
+  office:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SOURCE_SHA: 7d77ce7d66c21f5ff5914868cefbdede7640b27f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Read both original document versions and run the related suites
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/receipt.xml" \
+            tests/test_routes/test_agent_artifact_download.py tests/test_application/test_verification_readback.py \
+            tests/test_services/test_tools_workflow_registered.py tests/test_application/test_chat_trace.py
+          uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "receipt.xml").iter("testsuite")
+          assert suite.attrib["name"] == os.environ["SOURCE_SHA"]
+          assert int(suite.attrib["tests"]) == 207
+          assert all(int(suite.attrib[k]) == 0 for k in ("failures", "errors", "skipped"))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: office-versions-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/receipt.xml
+          if-no-files-found: error
+          retention-days: 7
