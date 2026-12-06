@@ -289,3 +289,97 @@ def test_signed_approval_waits_for_existing_worker_to_release_execution(tmp_path
             assert db.query(AgentApprovalConsumption).count() == 1
     finally:
         engine.dispose()
+
+def test_committed_approval_event_reads_original_sql_run_and_life(tmp_path, monkeypatch):
+    import json
+
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.application.workflow.approval_persistence import SNAPSHOT_KEY
+    from app.db.db_base import Base
+    from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRequest
+    from app.db.models.user import User
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'approval-observation.db'}")
+    factory = sessionmaker(bind=engine)
+    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+    life = "37bda0b4-23d0-4a72-90f1-e53b194c71c3"
+    run = AgentRun(
+        user_id="7",
+        message="employee task",
+        run_id="run-original",
+        steps=[AgentStep(node_id="node", tool_id="sales", action="create_order", params={})],
+        metadata={
+            "approval_request_id": "approval-original",
+            "approval_request_db_id": 23,
+            "task_context": {"task_id": "task-original"},
+            "runtime_context": {
+                "tenant_id": "1",
+                "source": "employee_trigger",
+                "life_id": "untrusted-outer",
+                "_employee_event_binding": {"life_id": life},
+            },
+        },
+    )
+    try:
+        repo.save(run)
+        Base.metadata.create_all(
+            engine,
+            tables=[m.__table__ for m in (User, ApprovalFlow, ApprovalFlowNode, ApprovalRequest)],
+        )
+        snapshot = {
+            "tenant_id": 1,
+            "agent_run_id": run.run_id,
+            "runtime_context": {},
+            "node": {"node_id": "node", "tool_id": "sales", "action": "create_order", "params": {}},
+        }
+        with factory.begin() as db:
+            db.add(User(id=7, username="fixture-owner", password="test"))
+            db.add(ApprovalFlow(id=2, flow_key="fixture", flow_name="Fixture"))
+            for row_id, number, status in (
+                (23, "approval-original", "approved"), (24, "other-approval", "rejected")
+            ):
+                db.add(
+                    ApprovalRequest(
+                        id=row_id,
+                        tenant_id=1,
+                        flow_id=2,
+                        applicant_id=7,
+                        request_no=number,
+                        title="Fixture",
+                        business_type="workflow_tool",
+                        status=status,
+                        business_data=json.dumps({SNAPSHOT_KEY: snapshot}),
+                    )
+                )
+        monkeypatch.setattr(
+            "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+            lambda: repo,
+        )
+        monkeypatch.setattr(bridge, "_stack_on", lambda: True)
+        events = []
+        monkeypatch.setattr(
+            bridge, "_publish", lambda event, payload, domain: events.append((event, payload, domain))
+        )
+        with factory() as db:
+            row = db.get(ApprovalRequest, 23)
+            bridge.notify_committed_approval(row, actor_id=7)
+            assert events[-1][0] == "application.approval.changed"
+            assert events[-1][2] == "safety"
+            payload = events[-1][1]
+            assert payload["action"] == "approved"
+            assert payload["approval_request_no"] == "approval-original"
+            assert payload["approval_row_id"] == "23"
+            assert payload["tenant_id"] == "1"
+            assert payload["task_id"] == "task-original"
+            assert payload["run_id"] == "run-original"
+            assert payload["life_id"] == life
+            assert payload["request_id"] == bridge.approval_event_identity(row)["request_id"]
+        with factory() as db:
+            bridge.notify_committed_approval(db.get(ApprovalRequest, 24), actor_id=7)
+            negative = events[-1][1]
+            assert negative["approval_request_no"] == "other-approval"
+            assert not {"run_id", "task_id", "life_id"}.intersection(negative)
+            assert negative["request_id"] != payload["request_id"]
+    finally:
+        engine.dispose()
