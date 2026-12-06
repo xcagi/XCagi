@@ -121,11 +121,28 @@ def _xiaox_execution_evidence(
     ):
         raise OutcomeEvidenceError("execution_not_verified")
     original = (run.metadata.get("runtime_context") or {}).get("enterprise_cognition") or {}
+    return result, _bound_outcome_calls(rows, original, bound_at, repository)
+
+
+def _bound_outcome_calls(
+    rows: list[dict[str, Any]], original: dict, bound_at: datetime, repository
+) -> list[dict[str, Any]]:
+    """Measure completed reviews as observations, never as successful writes.
+
+    A read-only goal has real child calls but no write receipt. Preserve the
+    existing write path when a goal changed data, and otherwise require an
+    original, contract-verified read child instead of an empty model answer.
+    """
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+
+    successful = [row for row in rows if (row.get("receipt") or {}).get("success") is True]
+    writes = [row for row in successful if row.get("read_only") is not True]
+    if writes and ((original.get("goal") or {}).get("source") or {}).get("operating_signal"):
+        raise OutcomeEvidenceError("operating_signal_review_is_read_only")
+    selected = writes or [row for row in successful if receipt_verified(row)]
     seen: set[str] = set()
     calls: list[dict[str, Any]] = []
-    for row in rows:
-        if row.get("read_only") is True or (row.get("receipt") or {}).get("success") is not True:
-            continue
+    for row in selected:
         child_id = str(row.get("child_run_id") or "")
         if child_id in seen:
             continue
@@ -142,10 +159,14 @@ def _xiaox_execution_evidence(
         ):
             raise OutcomeEvidenceError("action_entity_binding_missing")
         _child_result, child_calls = _execution_evidence(child, bound_at, repository=repository)
+        if row.get("read_only") is True and (
+            not child_calls or any(call.get("read_only") is not True for call in child_calls)
+        ):
+            raise OutcomeEvidenceError("read_only_review_action_mismatch")
         calls.extend({**call, "run_id": child.run_id} for call in child_calls)
     if not calls:
         raise OutcomeEvidenceError("action_receipt_or_approval_missing")
-    return result, calls
+    return calls
 
 
 def _execution_evidence(
@@ -184,8 +205,11 @@ def _execution_evidence(
         spec = get_tool_action_spec(step.tool_id, step.action)
         if spec is None:
             raise OutcomeEvidenceError("capability_contract_unavailable")
-        requires_approval = not spec.read_only or step.node_id in required or step.risk == "high"
-        if not spec.read_only:
+        read_only = spec.is_read_only_call(step.params)
+        requires_approval = not read_only or step.node_id in required or step.risk == "high"
+        if not read_only:
+            if (goal.get("source") or {}).get("operating_signal"):
+                raise OutcomeEvidenceError("operating_signal_review_is_read_only")
             action_binding = action_bindings.get(step.node_id) or {}
             if (
                 any(
@@ -247,6 +271,7 @@ def _execution_evidence(
                 "tool_id": step.tool_id,
                 "action": step.action,
                 "permission": call.permission,
+                "read_only": read_only,
                 "started_at": call.started_at,
                 "finished_at": call.finished_at,
                 "approval_result": "approved" if approval else "not_required_read_only",
@@ -302,6 +327,8 @@ def _observe(
     improvement = delta if direction == "increase" else -delta
     change = "improved" if improvement > 0 else "worsened" if improvement < 0 else "no_change"
     target = _number(goal.get("target"))
+    from app.application.agent_runtime.pipeline import memory_capture_enabled
+
     runtime = run.metadata["runtime_context"]
     observed = {
         "protocol": "xcagi.enterprise-outcome.v1",
@@ -320,6 +347,7 @@ def _observe(
         "observation_verified": True,
         "business_success": None,
         "attribution": "unproven",
+        "memory_capture_allowed": memory_capture_enabled(runtime),
         "target_met": after_value >= target if direction == "increase" else after_value <= target,
         "delta": str(delta),
         "before": baseline,
@@ -514,6 +542,26 @@ class OutcomeService:
                     return _unknown(str(exc))
                 if observation is None:
                     return _unknown("run_changed_during_observation")
+                run = winner
+        from app.application.agent_runtime.pipeline import memory_capture_enabled
+
+        recovery = run.metadata.get(_KEY) or {}
+        if (
+            observation.get("memory_capture_allowed") is False
+            or not memory_capture_enabled(runtime)
+            or (
+                recovery.get("observation_id") == observation["observation_id"]
+                and recovery.get("memory_status") == "skipped"
+                and recovery.get("reason_code") == "memory_capture_disabled"
+            )
+        ):
+            # Retain the business observation in its original task, not in
+            # long-term memory. A retry must not revive a captured opt-out.
+            return {
+                **copy.deepcopy(observation),
+                "memory_status": "skipped",
+                "reason_code": "memory_capture_disabled",
+            }
         try:
             memory = record_outcome_observation(
                 observation,
@@ -783,11 +831,20 @@ def recover_terminal_outcome(
         if current is None or (current.metadata.get(_KEY) or {}).get("lease_token") != token:
             return result
         previous = copy.deepcopy(current)
+        memory_skipped = (
+            result.get("memory_status") == "skipped"
+            and result.get("reason_code") == "memory_capture_disabled"
+        )
         recorded = bool(
             result.get("observation_verified") is True
             and result.get("observation_id")
-            and result.get("memory_id")
-            and result.get("memory_status") not in {None, "not_written", "retry_required"}
+            and (
+                memory_skipped
+                or (
+                    result.get("memory_id")
+                    and result.get("memory_status") not in {None, "not_written", "retry_required"}
+                )
+            )
             and result.get("chat_projection_status") != "retry_required"
         )
         current.metadata[_KEY] = {
@@ -795,7 +852,10 @@ def recover_terminal_outcome(
             "attempt": attempt,
             "lease_until": 0,
             "next_attempt_at": 0 if recorded else current_time + min(300, 5 * 2 ** min(attempt, 6)),
-            "reason_code": "" if recorded else str(result.get("reason_code") or "evidence_pending"),
+            "reason_code": (
+                "memory_capture_disabled" if memory_skipped
+                else "" if recorded else str(result.get("reason_code") or "evidence_pending")
+            ),
             "observation_id": str(result.get("observation_id") or ""),
             "memory_id": str(result.get("memory_id") or ""),
             "memory_status": str(result.get("memory_status") or "not_written"),
@@ -803,7 +863,11 @@ def recover_terminal_outcome(
         if recorded:
             current.add_event(
                 "enterprise.outcome_recorded",
-                "原经营结果已写入证据记忆；未重新执行任何业务动作",
+                (
+                    "原经营结果已保留；记忆采集已停用，未重新执行任何业务动作"
+                    if memory_skipped
+                    else "原经营结果已写入证据记忆；未重新执行任何业务动作"
+                ),
                 copy.deepcopy(current.metadata[_KEY]),
             )
         repository.save_if_unchanged(current, previous)
