@@ -445,7 +445,7 @@ def register_essential_routes(app: FastAPI) -> None:
         logger.warning("essential agent tool lifecycle skipped: %s", e)
 
     try:
-        import_and_mount(app, "app.legacy.routes.product.compat_routes", "router", "/api")
+        import_and_mount(app, "app.fastapi_routes.domains.product.catalog_routes", "router", "/api")
         logger.info("Registered product compat (essential, /api/products/*)")
     except RECOVERABLE_ERRORS as e:
         logger.warning("essential product compat skipped: %s", e)

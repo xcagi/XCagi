@@ -1,4 +1,4 @@
-"""product 业务域 — Phase 1 P0 落点（路由迁移目标目录）。"""
+"""商品域 HTTP 路由。"""
 
 from . import product_routes as routes
 

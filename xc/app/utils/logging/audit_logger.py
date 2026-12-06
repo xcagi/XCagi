@@ -28,8 +28,8 @@ def audit_log(
     ip: str | None = None,
     payload: dict[str, Any] | None = None,
     severity: str = "info",
-) -> int:
-    """Write one audit event and return its process-unique numeric identifier.
+) -> int | None:
+    """Return a numeric audit receipt only after the configured sink confirms persistence.
 
     The keyword aliases support newer compliance routes while preserving the
     original positional API used by authentication services.
@@ -48,10 +48,9 @@ def audit_log(
         "success": success,
         "severity": severity,
     }
-    _audit_logger.info(json.dumps(sanitize_audit_record(entry), ensure_ascii=False))
-    # 可选落盘（AUDIT_LOG_PATH 未配置即 no-op）；落盘失败绝不可中断主流程。
+    persisted = False
     try:
-        append_audit_event(
+        persisted = append_audit_event(
             {
                 "action": event_type,
                 "audit_id": audit_id,
@@ -61,7 +60,9 @@ def audit_log(
                 "success": success,
                 "severity": severity,
             }
-        )
+        ) is True
     except RECOVERABLE_ERRORS:
-        pass
-    return audit_id
+        persisted = False
+    entry["persistence_status"] = "persisted" if persisted else "unconfirmed"
+    _audit_logger.info(json.dumps(sanitize_audit_record(entry), ensure_ascii=False))
+    return audit_id if persisted else None

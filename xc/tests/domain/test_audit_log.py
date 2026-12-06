@@ -764,3 +764,105 @@ class TestDailyDigestHtml:
         html = autonomy_daily_digest_html(days=1)
         assert "边界复盘" in html
         assert "revision" in html
+
+
+
+def test_committed_audit_survives_mirror_failure_and_repair(tmp_path, monkeypatch):
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    good_path = _jsonl_path()
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(tmp_path))
+    result = append_autonomy_audit({"action_id": "mirror-fault", "action": "check"})
+    assert result["mirror_persisted"] is False
+    with closing(sqlite3.connect(_db_path())) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM autonomy_audit_log WHERE action_id = 'mirror-fault'"
+        ).fetchone()[0] == 1
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(good_path))
+    assert reconcile_autonomy_audit_mirror() >= 1
+    assert reconcile_autonomy_audit_mirror() == 0
+    matches = [
+        json.loads(line) for line in good_path.read_text().splitlines()
+        if json.loads(line).get("action_id") == "mirror-fault"
+    ]
+    assert len(matches) == 1 and matches[0]["id"] == result["id"]
+
+
+
+def test_mirror_repair_refuses_torn_history(tmp_path, monkeypatch):
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    path = tmp_path / "torn.jsonl"
+    path.write_bytes(b'{"id":')
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(path))
+    result = append_autonomy_audit({"action_id": "torn-mirror", "action": "check"})
+    assert result["mirror_persisted"] is False
+    assert path.read_bytes() == b'{"id":'
+    with pytest.raises(ValueError):
+        reconcile_autonomy_audit_mirror()
+    assert path.read_bytes() == b'{"id":'
+
+
+
+def test_multiprocess_append_and_repair_do_not_duplicate(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    with closing(sqlite3.connect(_db_path())) as conn:
+        baseline = conn.execute("SELECT COUNT(*) FROM autonomy_audit_log").fetchone()[0]
+    code = """
+import sys
+from app.domain.autonomy.audit_log import append_autonomy_audit, reconcile_autonomy_audit_mirror
+for i in range(4):
+    row = append_autonomy_audit({"action_id": f"process-{sys.argv[1]}-{i}"})
+    assert row["mirror_persisted"]
+    reconcile_autonomy_audit_mirror()
+"""
+    env = dict(os.environ)
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (root, env.get("PYTHONPATH", ""))))
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(index)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for index in range(4)
+    ]
+    try:
+        for child in children:
+            _, stderr = child.communicate(timeout=30)
+            assert child.returncode == 0, stderr.decode(errors="replace")
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+    assert reconcile_autonomy_audit_mirror() == 0
+    with closing(sqlite3.connect(_db_path())) as conn:
+        ids = {row[0] for row in conn.execute("SELECT id FROM autonomy_audit_log")}
+    mirror_ids = [json.loads(line)["id"] for line in _jsonl_path().read_text().splitlines()]
+    assert len(ids) == baseline + 16
+    assert len(mirror_ids) == len(set(mirror_ids)) == len(ids)
+    assert set(mirror_ids) == ids
+
+
+
+def test_projection_unlock_failure_cannot_revoke_committed_audit(monkeypatch):
+    from contextlib import contextmanager
+
+    from app.domain.autonomy import audit_log
+
+    @contextmanager
+    def failing_release():
+        yield
+        raise OSError("fixture unlock failure")
+
+    monkeypatch.setattr(audit_log, "_projection_lock", failing_release)
+    row = append_autonomy_audit({"action_id": "unlock-fault"})
+    assert row["mirror_persisted"] is False
+    assert list_autonomy_audit(action_id="unlock-fault")[0]["id"] == row["id"]

@@ -1106,7 +1106,7 @@ def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     from fastapi import FastAPI
 
-    from app.legacy.routes.product import compat_routes as product_compat_routes
+    from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "create").strip().lower()

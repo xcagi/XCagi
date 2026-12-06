@@ -271,23 +271,26 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.fastapi_routes.domains.shipment.shipment_orders",
         "orders_next_number_under_api",
     ),
-    "products_add": ("app.legacy.routes.product.compat_routes", "products_add"),
+    "products_add": ("app.fastapi_routes.domains.product.catalog_routes", "products_add"),
     "products_batch": ("app.fastapi_routes.domains.product.product_routes", "products_batch"),
     "products_batch_delete": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "products_batch_delete",
     ),
     "products_delete": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "products_delete",
     ),
     "products_export_xlsx": (
         "app.fastapi_routes.domains.product.product_routes",
         "products_export_xlsx",
     ),
-    "products_export_docx": ("app.legacy.routes.product.compat_routes", "products_export_docx"),
+    "products_export_docx": (
+        "app.fastapi_routes.domains.product.catalog_routes",
+        "products_export_docx",
+    ),
     "products_get_by_id": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "products_get_by_id",
     ),
     "products_product_names": (
@@ -299,7 +302,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "products_product_names_search",
     ),
     "products_update": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "products_update",
     ),
     "TRIGGER_KEY_EVENT_MAP": ("app.domain.employee.events", "TRIGGER_KEY_EVENT_MAP"),
@@ -324,7 +327,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "pull_external_crm_for_market_user",
     ),
     "purchase_units_list": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "purchase_units_list",
     ),
     "push_external_crm_for_market_user": (
@@ -394,7 +397,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "shipment_download",
     ),
     "shipment_records_units": (
-        "app.legacy.routes.product.compat_routes",
+        "app.fastapi_routes.domains.product.catalog_routes",
         "shipment_records_units",
     ),
     "status": ("app.fastapi_routes.lan_routes", "status"),

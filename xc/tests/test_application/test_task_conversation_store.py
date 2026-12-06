@@ -408,6 +408,20 @@ def test_chat_evidence_reads_only_current_owner_and_tenant(store, monkeypatch, t
     )
     assert combined.get("chat_knowledge_evidence")
     assert "蓝色油漆" in merge_system_prompt(None, combined)
+    assert service.ingest_document(
+        dataset_id="policy", text="报销审批流程需要凭证 POLICY-71", source="报销须知", tenant_id="2"
+    )["success"]
+    policy = prepare_chat_evidence(object(), context, "报销审批流程是什么？")
+    assert "POLICY-71" in str(policy["chat_knowledge_evidence"])
+    write = prepare_chat_evidence(
+        object(), context, "请审批这张报销单，然后告诉我报销审批流程是什么？"
+    )
+    assert not write.get("chat_knowledge_evidence")
+    with monkeypatch.context() as disabled:
+        disabled.setenv("XCAGI_RAG_ENABLED", "0")
+        assert not prepare_chat_evidence(object(), context, "报销审批流程是什么？").get(
+            "chat_knowledge_evidence"
+        )
     from app.application.ai_chat.dialogue_memory import enrich_model_messages
 
     enriched = enrich_model_messages(
@@ -701,7 +715,7 @@ def test_normal_chat_and_terminal_feedback_reopen_under_authenticated_owner(
 
     from app.application.ai_chat_app_service import AIChatApplicationService
     from app.domain.shared_services.conversation_service import ConversationService
-    from app.legacy.routes.conversation.compat_extra import conversations_get
+    from app.fastapi_routes.domains.conversation.history_routes import conversations_get
 
     conversation = ConversationService()
     monkeypatch.setattr("app.services.get_conversation_service", lambda: conversation)
@@ -832,7 +846,7 @@ def test_paged_history_and_retried_save_use_authenticated_owner(store, monkeypat
     import httpx
     from fastapi import FastAPI
 
-    from app.legacy.routes.conversation.compat_extra import router
+    from app.fastapi_routes.domains.conversation.history_routes import router
 
     for index in range(25):
         store.save_message(

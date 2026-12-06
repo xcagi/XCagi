@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.application.ai_chat.compat import entry as compat
 from app.application.ai_chat import dialogue_memory as memory
+from app.application.ai_chat.compat import entry as compat
 from app.application.ai_chat.conversation_history import persist_chat_turn, retry_stored_chat_turn
 from app.application.task_conversation_store import task_conversation_store as store
 from app.db.models import AIConversation, AIConversationSession
@@ -141,8 +141,8 @@ def test_personal_plan_basic_chat_uses_authenticated_actor(runtime, monkeypatch)
     from fastapi.testclient import TestClient
 
     from app.db.models.user import User
+    from app.fastapi_routes.domains.conversation.chat_routes import router
     from app.infrastructure.mods.mod_auth import ModContextMiddleware
-    from app.legacy.routes.conversation.compat_routes import router
 
     with runtime.actor.factory.begin() as db:
         db.get(User, runtime.actor.user_id).account_tier = "personal"

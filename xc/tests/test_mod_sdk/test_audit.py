@@ -26,7 +26,7 @@ def test_write_audit_event_inserts_row():
         yield db
 
     with patch("app.db.session.get_db", fake_get_db):
-        write_audit_event(actor="42", action="mod_test", payload={"k": "v"})
+        assert write_audit_event(actor="42", action="mod_test", payload={"k": "v"}) is True
     execute.assert_called_once()
     params = execute.call_args[0][1]
     assert params["actor"] == 42
@@ -51,4 +51,24 @@ def test_write_audit_event_invalid_actor_still_writes():
 
 def test_write_audit_event_swallows_db_errors():
     with patch("app.db.session.get_db", side_effect=sqlite3.OperationalError("no db")):
-        write_audit_event(actor=1, action="safe", payload={})
+        assert write_audit_event(actor=1, action="safe", payload={}) is False
+
+
+
+def test_write_audit_event_commit_failure_is_not_success():
+    @contextmanager
+    def failing_commit():
+        yield MagicMock()
+        raise sqlite3.OperationalError("fixture commit failure")
+
+    with patch("app.db.session.get_db", failing_commit):
+        assert write_audit_event(actor=1, action="safe", payload={}) is False
+
+
+def test_large_mod_audit_payload_stays_valid_json():
+    import json
+
+    execute = MagicMock()
+    with patch("app.db.session.get_db", lambda: _fake_db(execute)):
+        assert write_audit_event(actor=1, action="safe", payload={"value": "x" * 5000})
+    assert json.loads(execute.call_args[0][1]["payload"])["_audit_truncated"] is True

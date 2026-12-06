@@ -300,7 +300,7 @@ _OPTIONAL_MOUNTS = [
     ("essential", "app.fastapi_routes.system_routes", "router", ""),
     ("essential", "app.fastapi_routes.tools_execute", "router", ""),
     ("essential", "app.fastapi_routes.agent_tool_lifecycle", "router", ""),
-    ("essential", "app.legacy.routes.product.compat_routes", "router", "/api"),
+    ("essential", "app.fastapi_routes.domains.product.catalog_routes", "router", "/api"),
     ("lan", "app.fastapi_routes.lan_routes", "router", ""),
     ("lan", "app.fastapi_routes.lan_admin_routes", "router", ""),
     ("approval", "app.fastapi_routes.service_bridge", "router", ""),

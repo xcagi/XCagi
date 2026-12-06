@@ -160,6 +160,35 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify the original Retort comparison in Docker
+        run: |
+          set -euo pipefail
+          docker pull postgres:16-alpine
+          retort_image=$(docker image inspect postgres:16-alpine --format '{{index .RepoDigests 0}}')
+          [[ "$retort_image" =~ @sha256:[0-9a-f]{64}$ ]]
+          echo "Retort comparison image: $retort_image"
+          printf 'commit=%s\nimage=%s\n' "$GITHUB_SHA" "$retort_image" > "$RUNNER_TEMP/retort-container-inputs.txt"
+          RETORT_TEST_CONTAINER_IMAGE="$retort_image" uv run --no-sync pytest -q -o addopts= \
+            --junitxml="$RUNNER_TEMP/retort-container.xml" \
+            packages/retort_engine/tests/test_persistent_evolution.py::test_real_docker_comparison_cannot_write_project_or_read_host_credentials
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "retort-container.xml"
+          suite = next(ElementTree.parse(report).iter("testsuite"))
+          assert [int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")] == [1, 0, 0, 0]
+          PYTHON
+      - name: Retain the Retort Docker comparison receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retort-container-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/retort-container-inputs.txt
+            ${{ runner.temp }}/retort-container.xml
+          if-no-files-found: warn
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify signed order intake and reconciliation
@@ -242,6 +271,7 @@ jobs:
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential
           uv run --no-sync pytest -q \
+            tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
             tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
