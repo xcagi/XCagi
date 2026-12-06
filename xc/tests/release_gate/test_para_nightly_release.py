@@ -308,8 +308,7 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
     before = json.loads(release.CATALOG.read_bytes())
     build_info = (product / "desktop/resources/build-info.json").read_bytes()
     prior = anchors.canonical_version()
-    prefix, patch = prior.rsplit(".", 1)
-    expected = f"{prefix}.{int(patch) + 1}"
+    expected = release.next_daily_version(prior)
     assert release.prepare_candidate(head, "2026-12-05") == expected
     assert anchors.verify() == []
     after = json.loads(release.CATALOG.read_bytes())
@@ -337,6 +336,41 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
     assert mirror.read_bytes() == b"untouched"
     with pytest.raises(ValueError, match="awaiting completion"):
         release.prepare_candidate(head, "2026-12-05")
+
+
+@pytest.mark.parametrize(
+    ("current", "expected"),
+    [
+        ("1.0.0.8", "1.0.0.9"),
+        ("1.0.0.9", "1.0.1.0"),
+        ("1.0.9.9", "1.1.0.0"),
+        ("1.9.9.9", "2.0.0.0"),
+        ("9.9.9.9", "10.0.0.0"),
+    ],
+)
+def test_daily_version_decimal_carry(current, expected):
+    assert release.next_daily_version(current) == expected
+
+
+@pytest.mark.parametrize("current", ["1.0.0.10", "1.00.0.1", "01.0.0.1", "1.0.0", "1.0.0.-1"])
+def test_daily_version_rejects_noncanonical_sequence(current):
+    with pytest.raises(ValueError, match="canonical four-part"):
+        release.next_daily_version(current)
+
+
+@pytest.mark.parametrize("state", ["accepted", "published", "withdrawn"])
+def test_same_day_cannot_allocate_again_after_candidate_finishes(candidate_checkout, state):
+    product, _, head = candidate_checkout
+    day = "2026-12-05"
+    release.prepare_candidate(head, day)
+    catalog = json.loads(release.CATALOG.read_bytes())
+    catalog["release_history"][0]["publication_state"] = state
+    release.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    paths = (product / "VERSION.md", product / "CHANGELOG.md", release.CATALOG)
+    before = {path: path.read_bytes() for path in paths}
+    with pytest.raises(ValueError, match="already allocated"):
+        release.prepare_candidate(head, day)
+    assert all(path.read_bytes() == raw for path, raw in before.items())
 
 
 def test_failed_candidate_is_retryable_and_does_not_invent_provenance(
