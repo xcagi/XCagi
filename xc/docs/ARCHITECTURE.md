@@ -1,7 +1,7 @@
 # XCAGI 架构设计文档
 
 > Neuro-DDD（分层 + AI 用例编排）架构详解  
-> 稳定产品版本：1.0.0.0
+> 当前产品版本以 [`VERSION.md`](../VERSION.md) 为准。本页为架构说明与历史示例，不是产品定义、业务流程或数据库配置的第二权威来源。现行契约见[根产品宪章](../../README.md)，运行路径见[业务流程与交付流程 SSOT](architecture/PROCESS_FLOW_SSOT.md)。
 
 ---
 
@@ -45,7 +45,9 @@ v7.0: 桌面版 + Web 版并行交付
 - ✅ AI 用例编排（NeuroBus 事件总线）
 - ✅ 技术栈可替换
 
-### 1.3 整体架构图
+### 1.3 整体架构图（分层示意）
+
+下图说明 Neuro-DDD 的静态分层，不能视为现行全部生产调用图。宪章 P051/I008 规定 Life Runtime 负责生命连续性、Agent Runtime 为统一任务执行入口。通用聊天适配器见 [`chat.py`](../app/application/agent_runtime/chat.py)，执行准入见 [`gateway.py`](../app/application/agent_runtime/gateway.py)，动作编排及原任务持久化见 [`orchestrator.py`](../app/application/agent_orchestrator/orchestrator.py) 与 [`run_sql_repository.py`](../app/application/agent_orchestrator/run_sql_repository.py)。小X/小C共用这一核心；专业执行器并非另一套生产运行时。实际入口、审批、恢复、回执与待验证边界沿用 [PROCESS_FLOW_SSOT §2](architecture/PROCESS_FLOW_SSOT.md#2-基础设施盘点基线可定位的实现)，不凭本图宣称全入口已核销。
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -545,23 +547,11 @@ def save(self, product: Product) -> Product:
 
 ## 🎯 五、关键设计决策
 
-### 5.1 为什么使用多数据库文件？
+### 5.1 企业数据库与领域所有权
 
-**决策**: 使用多个 SQLite 数据库文件（products.db, customers.db, users.db）
+现行设计以根产品宪章 P031/P063/I005–I007 为准：所有 Mod 共用企业数据库，领域所有权、统一实体 ID、权限和事务仍按各自权威业务服务治理，不以独立物理分库实现领域边界。默认本地 SQLite，可经用户确认迁移至客户自管 PostgreSQL；存储模式配置及生效策略见 [`database_storage_modes.yaml`](../config/database_storage_modes.yaml)。
 
-**理由**:
-- ✅ 职责分离，每个数据库负责特定领域
-- ✅ 备份和恢复更简单
-- ✅ 性能优化，减少单文件锁竞争
-- ✅ 安全隔离，敏感数据独立存储
-
-**权衡**:
-- ⚠️ 跨数据库查询复杂
-- ⚠️ 事务管理困难
-
-**解决方案**:
-- 使用应用层协调多个数据库
-- 关键操作使用最终一致性
+历史 `products.db`、`customers.db`、`users.db` 多文件方案不是现行新增业务或 Mod 的设计依据。若仍有真实历史数据，须先备份保全、人工核对、受控迁移与回退验证；不能核对则阻断删除或切换。上述为现行设计契约，不代表历史数据迁移、所有跨域写入和生产部署均已验收。
 
 ### 5.2 为什么选择 SQLAlchemy ORM？
 
@@ -847,21 +837,9 @@ class SkillRegistry:
         return self.skills.get(name)
 ```
 
-### 9.2 多数据库支持
+### 9.2 存储适配与迁移
 
-**当前**: SQLite  
-**未来**: PostgreSQL, MySQL
-
-```python
-# 数据库无关设计
-class Base:
-    pass
-
-# 只需修改配置即可切换数据库
-DATABASE_URL = "postgresql://..."
-# 或
-DATABASE_URL = "mysql://..."
-```
+当前产品存储模式由 [`database_storage_modes.yaml`](../config/database_storage_modes.yaml) 管理，支持的设计范围为本地 SQLite 与客户自管 PostgreSQL。数据库迁移须按现行配置及迁移协议执行，不能将修改连接字符串视为完整迁移，也不将 MySQL 示例视为受支持的产品模式。实际部署及数据完整性需要独立回读和恢复证据。
 
 ---
 
@@ -874,4 +852,4 @@ DATABASE_URL = "mysql://..."
 
 ---
 
-*最后更新：2026-07-12 - 稳定产品版本对齐 1.0.0.0*
+*本页保留历史 Neuro-DDD 分层示意；现行产品版本、执行链和存储契约分别引用上述权威来源。*
