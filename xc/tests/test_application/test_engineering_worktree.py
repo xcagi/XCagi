@@ -323,6 +323,13 @@ def test_native_patch_invalid_and_failed_checks_never_publish(project, monkeypat
         **args, request_id="invalid-patch", patch=_NATIVE_PATCH.replace("-value = 0", "-value = 9")
     )
     assert not invalid["success"] and invalid["error_code"] == "engineering_coding_failed"
+    outside = (
+        "diff --git a/../outside b/../outside\n"
+        "new file mode 100644\n--- /dev/null\n+++ b/../outside\n@@ -0,0 +1 @@\n+bad\n"
+    )
+    escaped = engineering.run_engineering(**args, request_id="escape-patch", patch=outside)
+    assert not escaped["success"] and escaped["error_code"] == "engineering_coding_failed"
+    assert not (root.parent / ".xcmax-worktrees" / "outside").exists()
     failed = engineering.run_engineering(
         **args, request_id="failed-patch", patch=_NATIVE_PATCH.replace("+value = 1", "+value = 2")
     )
