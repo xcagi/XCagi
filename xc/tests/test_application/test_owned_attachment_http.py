@@ -195,7 +195,7 @@ def test_real_chat_routes_resolve_owned_attachment_before_model(
     owned_runtime, monkeypatch, endpoint
 ):
     from app.application.ai_chat_app_service import AIChatApplicationService
-    from app.fastapi_routes.domains.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.chat_routes import router
 
     state = owned_runtime
     state.source = "Summarize the attached file."

@@ -141,7 +141,7 @@ def test_personal_plan_basic_chat_uses_authenticated_actor(runtime, monkeypatch)
     from fastapi.testclient import TestClient
 
     from app.db.models.user import User
-    from app.fastapi_routes.domains.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.chat_routes import router
     from app.infrastructure.mods.mod_auth import ModContextMiddleware
 
     with runtime.actor.factory.begin() as db:

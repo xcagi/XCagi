@@ -52,7 +52,7 @@ def test_registered_intake_uses_dynamic_xiaox_and_truthful_original_receipt(
     restart,
     dynamic_chat_runtime,
 ):
-    from app.fastapi_routes.domains.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.chat_routes import router
     from app.infrastructure.auth.dependencies import session_id_from_request
 
     state = dynamic_chat_runtime

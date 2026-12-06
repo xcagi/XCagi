@@ -23,7 +23,7 @@ MOD = "app.application.ai_chat.compat.entry"
 
 
 def test_http_chat_formats_plain_replies_and_preserves_terminal_failure(monkeypatch, tmp_path):
-    from app.fastapi_routes.domains.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.chat_routes import router
 
     monkeypatch.setenv("XCAGI_DIALOGUE_MEMORY_DIR", str(tmp_path / "memory"))
     service = MagicMock()

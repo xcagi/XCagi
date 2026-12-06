@@ -271,7 +271,7 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
 ):
     from app.application.elt.service_uploads import UploadServiceMixin
     from app.db.models.elt import EltUpload
-    from app.fastapi_routes.domains.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.chat_routes import router
     from app.infrastructure.tenant_scope import tenant_scope
 
     actor = authenticated_stream

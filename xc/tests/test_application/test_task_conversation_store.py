@@ -701,7 +701,7 @@ def test_normal_chat_and_terminal_feedback_reopen_under_authenticated_owner(
 
     from app.application.ai_chat_app_service import AIChatApplicationService
     from app.domain.shared_services.conversation_service import ConversationService
-    from app.fastapi_routes.domains.conversation.compat_extra import conversations_get
+    from app.fastapi_routes.domains.conversation.history_routes import conversations_get
 
     conversation = ConversationService()
     monkeypatch.setattr("app.services.get_conversation_service", lambda: conversation)
@@ -832,7 +832,7 @@ def test_paged_history_and_retried_save_use_authenticated_owner(store, monkeypat
     import httpx
     from fastapi import FastAPI
 
-    from app.fastapi_routes.domains.conversation.compat_extra import router
+    from app.fastapi_routes.domains.conversation.history_routes import router
 
     for index in range(25):
         store.save_message(

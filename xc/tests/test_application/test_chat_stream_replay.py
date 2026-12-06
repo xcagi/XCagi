@@ -14,7 +14,7 @@ from redis.exceptions import LockError
 from starlette.requests import Request
 
 from app.application import chat_stream_replay as replay
-from app.fastapi_routes.domains.conversation import compat_routes
+from app.fastapi_routes.domains.conversation import chat_routes
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.utils.performance import redis_cache as rc_mod
 from app.utils.performance.redis_cache import RedisCache
@@ -401,7 +401,7 @@ def _start_scoped_replay(actor, turn, session_id="auth-session"):
 
 async def test_resume_endpoint_rejects_anonymous_callers():
     with pytest.raises(HTTPException) as exc_info:
-        await compat_routes.ai_chat_stream_resume(_http_request(), turn_id="turn-1", after="0")
+        await chat_routes.ai_chat_stream_resume(_http_request(), turn_id="turn-1", after="0")
 
     assert exc_info.value.status_code == 401
 
@@ -414,7 +414,7 @@ async def test_resume_endpoint_hides_another_owners_turn(monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await compat_routes.ai_chat_stream_resume(_http_request(), turn_id="turn-10", after="0")
+        await chat_routes.ai_chat_stream_resume(_http_request(), turn_id="turn-10", after="0")
 
     assert exc_info.value.status_code == 404
 
@@ -474,15 +474,15 @@ async def test_producer_cancels_and_joins_heartbeat_after_losing_lease(monkeypat
         finally:
             closed.set()
 
-    monkeypatch.setattr(compat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
     monkeypatch.setattr(
         "app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: released.append(True)
     )
     monkeypatch.setattr(replay, "LEASE_TTL_SECONDS", 1)
     task = asyncio.create_task(
-        compat_routes._produce_replay(
+        chat_routes._produce_replay(
             _http_request(),
-            compat_routes.XcagiCompatChatBody(message="hello"),
+            chat_routes.XcagiCompatChatBody(message="hello"),
             ai_tier="p1",
             turn_id="cancel",
             owner="7",
@@ -518,14 +518,14 @@ async def test_producer_completion_joins_heartbeat_and_releases_lease(monkeypatc
         finally:
             closed.set()
 
-    monkeypatch.setattr(compat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
     monkeypatch.setattr(
         "app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: slots.append(True)
     )
     task = asyncio.create_task(
-        compat_routes._produce_replay(
+        chat_routes._produce_replay(
             _http_request(),
-            compat_routes.XcagiCompatChatBody(message="hello"),
+            chat_routes.XcagiCompatChatBody(message="hello"),
             ai_tier="p1",
             turn_id="exit",
             owner="7",
@@ -594,11 +594,11 @@ async def test_heartbeat_does_not_renew_completed_producer(monkeypatch, mocker, 
         release.set()
         await producer
 
-    monkeypatch.setattr(compat_routes.asyncio, "sleep", finish_during_sleep)
+    monkeypatch.setattr(chat_routes.asyncio, "sleep", finish_during_sleep)
     if already_done:
         release.set()
         await producer
-    await asyncio.wait_for(compat_routes._renew_replay_lease(runner, producer), timeout=2)
+    await asyncio.wait_for(chat_routes._renew_replay_lease(runner, producer), timeout=2)
     runner.reacquire.assert_not_called()
     assert producer.done() and not producer.cancelled()
 
@@ -608,7 +608,7 @@ async def test_replay_idle_timeout_measures_time_since_last_event(monkeypatch, m
     turn, owner, tenant = "long-running", "7", "2"
     clock = 0.0
     scope = {"owner": owner, "tenant": tenant}
-    mocker.patch.object(compat_routes, "time").monotonic.side_effect = lambda: clock
+    mocker.patch.object(chat_routes, "time").monotonic.side_effect = lambda: clock
     if mode != "interrupted":
         assert replay.claim_runner(turn, **scope)
 
@@ -621,10 +621,10 @@ async def test_replay_idle_timeout_measures_time_since_last_event(monkeypatch, m
             if clock == 1000:
                 replay.mark_finished(turn, **scope)
 
-    monkeypatch.setattr(compat_routes.asyncio, "sleep", advance_clock)
+    monkeypatch.setattr(chat_routes.asyncio, "sleep", advance_clock)
     chunks = [
         chunk
-        async for chunk in compat_routes._follow_replay(
+        async for chunk in chat_routes._follow_replay(
             turn, **scope, authorize=AsyncMock(return_value=True)
         )
     ]
@@ -632,7 +632,7 @@ async def test_replay_idle_timeout_measures_time_since_last_event(monkeypatch, m
     if mode == "progress":
         rows = replay.events_after(turn, **scope)
         assert clock == 1000 and len(rows) == 4
-        assert chunks == [compat_routes._replay_line(row) for row in rows]
+        assert chunks == [chat_routes._replay_line(row) for row in rows]
     elif mode == "idle":
         assert clock == 750
         assert chunks == [b": replay idle timeout\n\n"]
@@ -667,7 +667,7 @@ async def test_redis_response_modes_preserve_replay_payload_cursor_and_done(deco
     async def follow():
         return [
             chunk
-            async for chunk in compat_routes._follow_replay(
+            async for chunk in chat_routes._follow_replay(
                 turn,
                 cursors[0],
                 owner=owner,
@@ -677,7 +677,7 @@ async def test_redis_response_modes_preserve_replay_payload_cursor_and_done(deco
         ]
 
     chunks = await asyncio.wait_for(follow(), timeout=2)
-    assert chunks == [compat_routes._replay_line(row) for row in expected[1:]]
+    assert chunks == [chat_routes._replay_line(row) for row in expected[1:]]
 
 
 @pytest.mark.parametrize("surface", ["live", "resume"])
@@ -702,21 +702,21 @@ async def test_chat_stream_rechecks_real_session_before_each_event(
         for payload in payloads:
             replay.append(turn, payload, **scope)
         replay.mark_finished(turn, **scope)
-        response = await compat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after="0")
+        response = await chat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after="0")
     else:
 
         async def upstream(*args, **kwargs):
             for payload in payloads:
-                yield compat_routes._replay_line({"seq": 0, "payload": payload}).split(b"\n", 1)[1]
+                yield chat_routes._replay_line({"seq": 0, "payload": payload}).split(b"\n", 1)[1]
 
-        monkeypatch.setattr(compat_routes, "compat_chat_stream_async", upstream)
+        monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
         monkeypatch.setattr(
-            compat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None
+            chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None
         )
-        monkeypatch.setattr(compat_routes, "resolve_ai_tier", lambda request: "p1")
-        response = await compat_routes.ai_unified_chat_stream(
+        monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+        response = await chat_routes.ai_unified_chat_stream(
             actor.request,
-            compat_routes.XcagiCompatChatBody(
+            chat_routes.XcagiCompatChatBody(
                 message="observe", context={"turn_id": turn, "conversation_id": "auth-session"}
             ),
         )
@@ -750,12 +750,12 @@ async def test_closing_live_subscription_does_not_cancel_background_producer(
         finally:
             closed.set()
 
-    monkeypatch.setattr(compat_routes, "compat_chat_stream_async", upstream)
-    monkeypatch.setattr(compat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
-    monkeypatch.setattr(compat_routes, "resolve_ai_tier", lambda request: "p1")
-    response = await compat_routes.ai_unified_chat_stream(
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr(chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+    response = await chat_routes.ai_unified_chat_stream(
         actor.request,
-        compat_routes.XcagiCompatChatBody(
+        chat_routes.XcagiCompatChatBody(
             message="observe",
             context={"turn_id": "detached-stream", "conversation_id": "detach-session"},
         ),
@@ -784,17 +784,17 @@ async def test_replay_remains_bound_to_original_mod_when_same_owner_reconnects(
     scope = {"owner": str(original.user_id), "tenant": str(original.tenant_id)}
     replay.append(turn, {"type": "token", "text": "source Mod business result"}, **scope)
     if surface == "resume":
-        response = await compat_routes.ai_chat_stream_resume(
+        response = await chat_routes.ai_chat_stream_resume(
             requester.request, turn_id=turn, after="0"
         )
     else:
         monkeypatch.setattr(
-            compat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None
+            chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None
         )
-        monkeypatch.setattr(compat_routes, "resolve_ai_tier", lambda request: "p1")
-        response = await compat_routes.ai_unified_chat_stream(
+        monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+        response = await chat_routes.ai_unified_chat_stream(
             requester.request,
-            compat_routes.XcagiCompatChatBody(
+            chat_routes.XcagiCompatChatBody(
                 message="observe", context={"turn_id": turn, "conversation_id": "auth-session"}
             ),
         )
@@ -823,7 +823,7 @@ async def test_resume_rechecks_original_sql_conversation_revision(trusted_actor,
         replay.append(turn, {"type": "token", "text": text}, **scope)
     replay.mark_finished(turn, **scope)
     marker_cursor = replay.events_after(turn, **scope)[0]["seq"]
-    response = await compat_routes.ai_chat_stream_resume(
+    response = await chat_routes.ai_chat_stream_resume(
         actor.request, turn_id=turn, after=str(marker_cursor)
     )
     first = await anext(response.body_iterator)
@@ -857,7 +857,7 @@ async def test_legacy_or_trimmed_scope_cannot_release_a_replay_tail(
     after = replay.append(turn, {"type": "token", "text": "earlier"}, **scope)
     replay.append(turn, {"type": "token", "text": "unbound private result"}, **scope)
     replay.mark_finished(turn, **scope)
-    response = await compat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after=after)
+    response = await chat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after=after)
     chunks = b"".join([chunk async for chunk in response.body_iterator])
     assert b"unbound private result" not in chunks
     assert b"REPLAY_SCOPE_UNAVAILABLE" in chunks
@@ -871,11 +871,11 @@ async def test_duplicate_turn_in_another_conversation_cannot_follow_original(
     _start_scoped_replay(actor, turn)
     scope = {"owner": str(actor.user_id), "tenant": str(actor.tenant_id)}
     replay.append(turn, {"type": "token", "text": "original private result"}, **scope)
-    monkeypatch.setattr(compat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
-    monkeypatch.setattr(compat_routes, "resolve_ai_tier", lambda request: "p1")
-    response = await compat_routes.ai_unified_chat_stream(
+    monkeypatch.setattr(chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
+    response = await chat_routes.ai_unified_chat_stream(
         actor.request,
-        compat_routes.XcagiCompatChatBody(
+        chat_routes.XcagiCompatChatBody(
             message="observe", context={"turn_id": turn, "conversation_id": "different-session"}
         ),
     )
@@ -892,7 +892,7 @@ async def test_running_subscriber_cannot_borrow_a_replacement_producer(trusted_a
     scope = {"owner": str(actor.user_id), "tenant": str(actor.tenant_id)}
     marker_cursor = replay.events_after(turn, **scope)[0]["seq"]
     replay.append(turn, {"type": "token", "text": "original prefix"}, **scope)
-    response = await compat_routes.ai_chat_stream_resume(
+    response = await chat_routes.ai_chat_stream_resume(
         actor.request, turn_id=turn, after=str(marker_cursor)
     )
     assert b"original prefix" in await anext(response.body_iterator)
@@ -931,7 +931,7 @@ async def test_scope_is_rechecked_after_awaiting_sql_before_releasing_an_event(
         return saved
 
     monkeypatch.setattr(store, "memory_snapshot", replace_while_sql_returns)
-    response = await compat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after="0")
+    response = await chat_routes.ai_chat_stream_resume(actor.request, turn_id=turn, after="0")
     chunks = b"".join([chunk async for chunk in response.body_iterator])
     assert reads == 2
     assert b"stale producer result" not in chunks
@@ -953,16 +953,16 @@ async def test_scope_publication_failure_releases_slot_without_starting_business
         yield b'data: {"type": "done"}\n\n'
 
     monkeypatch.setattr(replay, "append", failed_append)
-    monkeypatch.setattr(compat_routes, "compat_chat_stream_async", upstream)
-    monkeypatch.setattr(compat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
-    monkeypatch.setattr(compat_routes, "resolve_ai_tier", lambda request: "p1")
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr(chat_routes, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(chat_routes, "resolve_ai_tier", lambda request: "p1")
     monkeypatch.setattr("app.middleware.chat_stream_limit.acquire_chat_stream_slot", lambda: True)
     monkeypatch.setattr(
         "app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: releases.append(True)
     )
-    response = await compat_routes.ai_unified_chat_stream(
+    response = await chat_routes.ai_unified_chat_stream(
         actor.request,
-        compat_routes.XcagiCompatChatBody(
+        chat_routes.XcagiCompatChatBody(
             message="observe",
             context={"turn_id": "scope-failed", "conversation_id": "auth-session"},
         ),

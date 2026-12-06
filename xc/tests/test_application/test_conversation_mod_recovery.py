@@ -23,7 +23,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 def mod_histories(trusted_actor, tmp_path, monkeypatch, request):
     from app import db as db_module
     from app.db.models.user import User
-    from app.fastapi_routes.domains.conversation.compat_extra import router as compat_router
+    from app.fastapi_routes.domains.conversation.history_routes import router as compat_router
 
     owner = trusted_actor(role="admin")
     actors = {"": owner}
