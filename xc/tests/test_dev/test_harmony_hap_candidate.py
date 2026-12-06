@@ -58,9 +58,13 @@ def test_harmony_candidate_is_registered_without_claiming_artifact_acceptance():
     ]
     assert len(candidates) == 1
     candidate = candidates[0]
-    assert candidate["publication_scope"] == "harmonyos-arm64-unsigned-candidate"
+    if candidate["publication_scope"] == "para-nightly":
+        assert "HarmonyOS" in candidate["platforms"]
+        assert candidate["provenance"]["repository"] == "xcagi/XCagi"
+    else:
+        assert candidate["publication_scope"] == "harmonyos-arm64-unsigned-candidate"
+        assert candidate["provenance"]["artifact_reconciliation"] == "pending"
     assert candidate["publication_state"] == "candidate"
-    assert candidate["provenance"]["artifact_reconciliation"] == "pending"
     assert not candidate.get("deliveries")
     assert not catalog["release_ready"]
     assert "harmonyos" not in catalog["artifacts"]["enterprise"]
@@ -97,6 +101,46 @@ def project(tmp_path, monkeypatch):
         target.write_bytes((ROOT / path).read_bytes())
     monkeypatch.setattr(builder, "PROJECT", project)
     return project
+
+
+@pytest.mark.parametrize("change", [None, "foreign_repo", "missing_source", "not_listed",
+                                    "wrong_platform_type", "duplicate", "unknown_scope", "not_release"])
+def test_daily_harmony_registration_requires_platform_and_source(project, change):
+    path = project.parent / "config/download_release.json"
+    catalog = json.loads(path.read_text())
+    row = {"version": canonical_version(), "kind": "release", "publication_scope": "para-nightly",
+           "publication_state": "candidate", "platforms": ["Android", "HarmonyOS"],
+           "provenance": {"repository": "xcagi/XCagi", "integrated_main": "a" * 40}}
+    catalog["release_history"] = [row]
+    if change == "foreign_repo":
+        row["provenance"]["repository"] = "example/other"
+    elif change == "missing_source":
+        del row["provenance"]["integrated_main"]
+    elif change == "not_listed":
+        row["platforms"] = ["Android"]
+    elif change == "wrong_platform_type":
+        row["platforms"] = "HarmonyOS"
+    elif change == "duplicate":
+        catalog["release_history"].append(row.copy())
+    elif change == "unknown_scope":
+        row["publication_scope"] = "other"
+    elif change == "not_release":
+        row["kind"] = "note"
+    path.write_text(json.dumps(catalog))
+    if change is None:
+        assert builder.candidate_identity()["version_name"] == row["version"]
+    else:
+        with pytest.raises(ValueError, match="candidate"):
+            builder.candidate_identity()
+
+
+def test_standalone_harmony_registration_remains_supported(project):
+    path = project.parent / "config/download_release.json"
+    catalog = json.loads(path.read_text())
+    catalog["release_history"] = [{"version": canonical_version(), "publication_state": "candidate",
+                                   "publication_scope": "harmonyos-arm64-unsigned-candidate"}]
+    path.write_text(json.dumps(catalog))
+    assert builder.candidate_identity()["version_name"] == canonical_version()
 
 
 @pytest.mark.parametrize(
