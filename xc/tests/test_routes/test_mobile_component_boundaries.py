@@ -823,28 +823,60 @@ async def test_contact_background_task_awaits_injected_async_processor():
 
 @pytest.mark.parametrize("first", ["mobile_api", "mobile_api_extensions"])
 def test_either_cold_import_order_registers_complete_api_once(first):
-    code = f"""
+    code = """
+import importlib
+import json
+import sys
+from collections import Counter
 from fastapi import FastAPI
-from app.fastapi_routes import {first}
+from app.http.route_inventory import iter_effective_routes
+
+importlib.import_module("app.fastapi_routes." + sys.argv[1])
 from app.fastapi_routes import mobile_api, mobile_api_extensions
+
 app = FastAPI()
 app.include_router(mobile_api.router)
-schema = app.openapi()
-operations = [op for path in schema["paths"].values() for verb, op in path.items() if verb in {{"get", "post", "put", "delete", "patch"}}]
-assert len(operations) == 125
-assert len({{op["operationId"] for op in operations}}) == 125
-assert set(schema["paths"]["/api/mobile/v1/notifications/inbox"]) == {{"get"}}
-assert set(schema["paths"]["/api/mobile/v1/notifications/{{notification_id}}/read"]) == {{"post"}}
-workspace = {{path: set(methods) for path, methods in schema["paths"].items() if "/workspace/" in path}}
+paths = app.openapi()["paths"]
+operations = {
+    (method.upper(), path): operation["operationId"]
+    for path, entry in paths.items()
+    for method, operation in entry.items()
+    if method in {"get", "post", "put", "delete", "patch", "head", "options", "trace"}
+}
+registered = Counter(
+    (method, route.path)
+    for route in iter_effective_routes(mobile_api.router.routes)
+    for method in route.methods or ()
+)
+assert registered == Counter(operations.keys()), registered - Counter(operations.keys())
+assert len(operations) == len(set(operations.values())) == 126
+assert set(paths["/api/mobile/v1/conversations/states"]) == {"get"}
+assert set(paths["/api/mobile/v1/notifications/inbox"]) == {"get"}
+assert set(paths["/api/mobile/v1/notifications/{notification_id}/read"]) == {"post"}
+workspace = {path: set(methods) for path, methods in paths.items() if "/workspace/" in path}
 assert sum(len(methods) for methods in workspace.values()) == 18
-assert workspace["/api/mobile/v1/workspace/shipment/shipment-records/record"] == {{"post", "patch", "delete"}}
-assert workspace["/api/mobile/v1/workspace/agent/runs/{{run_id}}/continue"] == {{"post"}}
+assert workspace["/api/mobile/v1/workspace/shipment/shipment-records/record"] == {"post", "patch", "delete"}
+assert workspace["/api/mobile/v1/workspace/agent/runs/{run_id}/continue"] == {"post"}
 assert mobile_api_extensions.get_mobile_user is mobile_api.get_mobile_user
+print(json.dumps(sorted(paths)))
 """
     result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=45
+        [sys.executable, "-c", code, first], capture_output=True, text=True, timeout=45
     )
     assert result.returncode == 0, result.stderr
+
+    # The host mounts the internal IM router separately from mobile_api.router.
+    from app.fastapi_routes import internal_im
+    from app.http.route_inventory import iter_effective_routes
+
+    im_paths = {route.path for route in iter_effective_routes(internal_im.router.routes)}
+    golden = Path(__file__).with_name("route_golden_essential.json")
+    expected_paths = {
+        path
+        for path in json.loads(golden.read_text(encoding="utf-8"))
+        if path.startswith("/api/mobile/v1/") and path not in im_paths
+    }
+    assert set(json.loads(result.stdout)) == expected_paths
 
 
 def test_components_import_without_loading_http_composition_root():
