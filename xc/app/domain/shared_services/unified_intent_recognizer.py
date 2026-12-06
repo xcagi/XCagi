@@ -168,7 +168,34 @@ class UnifiedIntentRecognizer:
         context_used = False
 
         try:
-            from app.domain.shared_services.intent_service import quick_recognize
+            from app.domain.shared_services.intent_service import (
+                _reflex_basic_intents,
+                quick_recognize,
+            )
+
+            # A current explicit refusal must not be replaced by an inherited
+            # pending business intent. Use the same reflex facts as the rule
+            # pipeline, before the quick path can erase the control flags.
+            if context_data and context_data.get("pending_confirmation"):
+                control = _reflex_basic_intents(message)
+                if control["is_negation_intent"]:
+                    return RecognizerResult(
+                        primary_intent="unk",
+                        tool_key=None,
+                        intent_hints=[],
+                        is_negated=True,
+                        is_greeting=False,
+                        is_goodbye=False,
+                        is_help=False,
+                        is_confirmation=False,
+                        is_negation_intent=True,
+                        is_likely_unclear=False,
+                        all_matched_tools=[],
+                        slots={},
+                        confidence=0.0,
+                        sources_used=["rule"],
+                        raw_results={"reflex": control},
+                    )
 
             if context_data:
                 quick_result = quick_recognize(message, context_data)

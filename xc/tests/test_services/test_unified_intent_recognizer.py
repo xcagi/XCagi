@@ -330,3 +330,52 @@ def test_status_observes_independently_loaded_engines_without_creating_duplicate
         )
         assert result.sources_used and result.raw_results
         assert not ({"rasa", "hybrid"} & (set(result.sources_used) | set(result.raw_results)))
+
+
+class TestPendingDenialPriority:
+    @pytest.mark.parametrize("message", ["取消", "不要确认", "no"])
+    def test_current_denial_overrides_pending_write(self, message):
+        recognizer = object.__new__(UnifiedIntentRecognizer)
+        recognizer._distilled_recognizer = None
+        recognizer._bert_recognizer = None
+        recognizer._deepseek_recognizer = None
+        context = {
+            "pending_confirmation": {
+                "intent": "shipment_generate",
+                "tool_key": "shipment_generate",
+                "slots": {"unit_name": "测试"},
+            }
+        }
+
+        from app.domain.shared_services.intent_service import quick_recognize
+
+        with patch(
+            "app.domain.shared_services.intent_service.quick_recognize",
+            wraps=quick_recognize,
+        ) as quick:
+            result = recognizer.recognize(message, context_data=context)
+
+        assert result.is_negation_intent
+        assert result.is_negated
+        assert not result.is_confirmation
+        assert result.tool_key is None
+        assert result.slots == {}
+        quick.assert_not_called()
+
+    def test_explicit_append_keeps_existing_pending_intent(self):
+        recognizer = object.__new__(UnifiedIntentRecognizer)
+        recognizer._distilled_recognizer = None
+        recognizer._bert_recognizer = None
+        recognizer._deepseek_recognizer = None
+        context = {
+            "pending_confirmation": {
+                "intent": "shipment_generate",
+                "tool_key": "shipment_generate",
+                "slots": {"unit_name": "测试"},
+            }
+        }
+        result = recognizer.recognize("再加", context_data=context)
+        assert result.tool_key == "shipment_generate"
+        assert not result.is_negation_intent
+        assert result.slots == {"unit_name": "测试"}
+
