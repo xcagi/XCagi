@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+
+
+def embedding_fingerprint(embedder: Callable[[str], list[float]] | None) -> str:
+    owner = getattr(embedder, "__self__", embedder)
+    identity = getattr(owner, "embedding_fingerprint", "")
+    return identity if isinstance(identity, str) else ""
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

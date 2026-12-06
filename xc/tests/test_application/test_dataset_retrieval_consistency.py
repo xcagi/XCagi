@@ -11,10 +11,11 @@ from app.infrastructure.llm.embedding_service import EmbeddingService
 from app.infrastructure.rag.dataset_vector_index import DatasetVectorPgIndex
 
 
-def _service(tmp_path, embedder):
+def _service(tmp_path, embedder, *, backend_name=None):
     return DatasetRagApplicationService(
         storage_path=tmp_path / "documents.json",
         vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name=backend_name,
         embedder=embedder,
         rebuild_workers_enabled=False,
     )
@@ -115,28 +116,68 @@ def test_embedding_identity_tracks_model_revision_not_credentials(monkeypatch):
     assert EmbeddingService(mode="remote").embedding_fingerprint != changed.embedding_fingerprint
 
 
-def test_queued_rebuild_invalidates_old_model_without_loading_new_model(tmp_path):
-    service = _service(tmp_path, _Embedding("synthetic-model-v1", [1.0, 0.0]))
-    service.ingest_document(
-        dataset_id="catalog", source="fruit", text="apple description", chunk_strategy="fixed"
-    )
+@pytest.mark.parametrize("backend_name", ["sqlite", "memory"])
+def test_queued_rebuild_invalidates_old_model_without_loading_new_model(tmp_path, backend_name):
+    query = "look up catalogue item"
+
+    class Projection:
+        def __init__(self, revision):
+            self.embedding_fingerprint = revision
+            self.calls = []
+
+        def __call__(self, text):
+            self.calls.append(text)
+            fruit = "orchard" in text or text == query
+            return [1.0, 0.0] if fruit == (self.embedding_fingerprint == "v1") else [0.0, 1.0]
+
+    def documents(service, text=query, mode="vector", **filters):
+        result = service.query(
+            dataset_id="catalog", query=text, retrieval_mode=mode, top_k=10, **filters
+        )
+        assert result["success"]
+        return [chunk["text"] for chunk in result["chunks"]]
+
+    orchard = "catalogue product orchard citrus"
+    bolt = "catalogue product steel bolt"
+    fresh = "new orchard pears"
+    original = _service(tmp_path, Projection("v1"), backend_name=backend_name)
+    for text in (orchard, bolt):
+        assert original.ingest_document(
+            dataset_id="catalog", source=text, text=text, chunk_strategy="fixed"
+        )["success"]
+    assert documents(original) == [orchard]
     assert (
-        service.start_rebuild_index(dataset_id="catalog", background=True)["job"]["status"]
+        original.start_rebuild_index(dataset_id="catalog", background=True)["job"]["status"]
         == "queued"
     )
-    changed = _Embedding("synthetic-model-v2", [0.0, 1.0])
-    reloaded = _service(tmp_path, changed)
+    changed = Projection("v2")
+    reloaded = _service(tmp_path, changed, backend_name=backend_name)
     assert changed.calls == []
+    assert documents(reloaded) == []
+    assert documents(reloaded, "bolt", "keyword") == [bolt]
+    assert documents(reloaded, "citrus", "hybrid") == [orchard]
+    assert not {orchard, bolt}.intersection(changed.calls)
     assert all(
-        "_embedding" not in chunk.metadata
+        chunk.metadata["_embedding_fingerprint"] == "v1" and chunk.metadata["_embedding"]
         for chunk in reloaded._repository.datasets["catalog"].chunks
     )
+    assert reloaded.ingest_document(
+        dataset_id="catalog", source=fresh, text=fresh, chunk_strategy="fixed"
+    )["success"]
+    assert documents(reloaded) == [fresh]
+    assert documents(reloaded, metadata_filter={"_embedding_fingerprint": ["v1", "v2"]}) == [fresh]
+    assert documents(reloaded, metadata_filter={"_embedding_fingerprint": "v1"}) == []
     assert reloaded.drain_rebuild_queue()["drained_count"] == 1
-    assert "apple description" in changed.calls
+    assert {orchard, bolt}.issubset(changed.calls)
     assert all(
-        chunk.metadata["_embedding_fingerprint"] == "synthetic-model-v2"
+        chunk.metadata["_embedding_fingerprint"] == "v2"
         for chunk in reloaded._repository.datasets["catalog"].chunks
     )
+    assert set(documents(reloaded)) == {orchard, fresh}
+    assert set(documents(_service(tmp_path, changed, backend_name=backend_name))) == {
+        orchard,
+        fresh,
+    }
 
 
 def test_pg_latest_is_selected_before_dense_top_k():
