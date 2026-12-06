@@ -1,0 +1,129 @@
+name: Pinned rag-model-revision regression
+on:
+  push:
+    branches: [verification/rag-model-revision-e063a62f]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: isolated_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e063a62f2b8a46beecb49c9038020684b3ce6077
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        env:
+          DATASET_RAG_PGVECTOR_DIMENSION: '2'
+          DATASET_RAG_PGVECTOR_DATABASE_URL: postgresql+psycopg://xcagi_ci:isolated_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e063a62f2b8a46beecb49c9038020684b3ce6077
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_application/{test_dataset_retrieval_consistency,test_knowledge_mmr,test_rag_retrieval_policy}.py tests/test_infrastructure/{test_rag_numeric_boundaries,test_dataset_vector_streaming,test_dataset_vector_index_cov}.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/receipt/physical.py" <<'PY'
+          """Read the originals on an isolated, disposable store at each model transition."""
+          import json
+          import os
+          import sqlite3
+          import sys
+          import tempfile
+          from pathlib import Path
+          
+          from sqlalchemy import create_engine, text
+          from app.application.dataset_rag_app_service import DatasetRagApplicationService
+          
+          backend = sys.argv[1]
+          qid = "item matched by vector"
+          fruit, bolt, added = "orange orchard crate", "steel bolt kit", "green orchard box"
+          catalogue = "single-use-rag-199"
+          engine = create_engine(os.environ["DATASET_RAG_PGVECTOR_DATABASE_URL"]) if backend == "pgvector" else None
+          
+          class Coordinates:
+              def __init__(self, revision):
+                  self.embedding_fingerprint = revision
+                  self.calls = []
+          
+              def __call__(self, value):
+                  self.calls.append(value)
+                  left = value == qid or "orchard" in value
+                  return [1.0, 0.0] if left == (self.embedding_fingerprint == "old") else [0.0, 1.0]
+          
+          with tempfile.TemporaryDirectory() as root:
+              path = Path(root)
+              def start(model):
+                  return DatasetRagApplicationService(storage_path=path/"data.json", vector_index_path=path/"real.sqlite", embedder=model, vector_index_backend_name=backend, rebuild_workers_enabled=False)
+          
+              def read_source():
+                  rows = json.loads((path/"data.json").read_text())["datasets"][catalogue]["chunks"]
+                  snapshots = sorted((x["text"],x["metadata"]["_embedding_fingerprint"]) for x in rows)
+                  if engine is not None:
+                      with engine.connect() as db:
+                          persisted = db.execute(text("SELECT content, metadata ->> '_embedding_fingerprint' FROM dataset_vector_chunks WHERE dataset_id=:id ORDER BY content"), {"id":catalogue}).all()
+                  elif backend == "sqlite":
+                      with sqlite3.connect(path/"real.sqlite") as db:
+                          persisted = db.execute("SELECT content,json_extract(metadata, '$._embedding_fingerprint') FROM dataset_vector_chunks WHERE dataset_id=? ORDER BY content",(catalogue,)).fetchall()
+                  else:
+                      return snapshots
+                  assert sorted(map(tuple,persisted)) == snapshots, (persisted, snapshots)
+                  return snapshots
+          
+              def ingest(svc, item):
+                  assert svc.ingest_document(dataset_id=catalogue, source=item, text=item, chunk_strategy="fixed")["success"]
+          
+              def query(svc, phrase=qid, mode="vector"):
+                  result = svc.query(dataset_id=catalogue,query=phrase,retrieval_mode=mode,top_k=10)
+                  assert result["success"]
+                  if mode == "vector":
+                      assert result["vector_backend_used"] == (backend!="memory"), result["index"]["query_backend"]
+                  return sorted(x["text"] for x in result["chunks"])
+          
+              original = start(Coordinates("old"))
+              for item in (fruit,bolt): ingest(original,item)
+              assert query(original)==[fruit]
+              assert original.start_rebuild_index(dataset_id=catalogue,background=True)["job"]["status"]=="queued"
+              model = Coordinates("new")
+              live = start(model)
+              assert not model.calls
+              print("initial",backend,read_source())
+              assert query(live)==[]
+              assert query(live,"bolt","keyword")==[bolt] and query(live,"orange","hybrid")==[fruit]
+              assert not {bolt,fruit}.intersection(model.calls)
+              ingest(live,added)
+              assert query(live)==[added] and {v for _,v in read_source()}=={"old","new"}
+              print("mixed",backend,read_source(),query(live))
+              assert live.drain_rebuild_queue()["drained_count"]==1
+              assert {bolt,fruit}.issubset(model.calls)
+              after=start(model)
+              assert query(after)==sorted([fruit,added])
+              assert {v for _,v in read_source()}=={"new"}
+              print("reopened",backend,read_source(),query(after))
+          if engine is not None: engine.dispose()
+          PY
+          for backend in sqlite memory pgvector; do
+            PYTHONPATH="$PWD" uv run --no-sync python "$RUNNER_TEMP/receipt/physical.py" "$backend" | tee "$RUNNER_TEMP/receipt/$backend.txt"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: rag-model-revision-e063a62f
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
