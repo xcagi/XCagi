@@ -630,7 +630,21 @@ class TestCreateRemediationIssue:
             "auto-incident",
         ]
 
-    def test_dispatches_issue_implementation_explicitly(self) -> None:
+    def test_unprotected_ref_refuses_dispatch_before_any_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "false")
+        client = MagicMock()
+
+        assert not heal.dispatch_issue_implementation(
+            "https://github.com/a/b/issues/1", token="tok", repo="a/b", client=client
+        )
+        assert client.mock_calls == []
+
+    def test_dispatches_issue_implementation_explicitly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
         client = MagicMock()
         response = MagicMock()
         response.status_code = 200
@@ -665,7 +679,10 @@ class TestCreateRemediationIssue:
         assert '"dispatch_run_id": 404' in client.patch.call_args.kwargs["json"]["body"]
         assert client.post.call_args.kwargs["headers"]["X-GitHub-Api-Version"] == "2022-11-28"
 
-    def test_dispatch_timeout_keeps_durable_unknown_intent_without_retry(self) -> None:
+    def test_dispatch_timeout_keeps_durable_unknown_intent_without_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
         client = MagicMock()
         intent = MagicMock(status_code=201)
         intent.json.return_value = {"id": 303}
@@ -677,7 +694,10 @@ class TestCreateRemediationIssue:
         assert client.post.call_count == 2
         assert '"status": "unknown"' in client.patch.call_args.kwargs["json"]["body"]
 
-    def test_intent_failure_prevents_untracked_dispatch(self) -> None:
+    def test_intent_failure_prevents_untracked_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
         client = MagicMock()
         client.post.return_value.status_code = 403
         assert not heal.dispatch_issue_implementation(
