@@ -61,6 +61,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.domain.shared_services.user_cs_pipeline",
         "analyze_customer_pipeline",
     ),
+    "apply_pipeline_stage": ("app.domain.shared_services.user_cs_pipeline", "apply_pipeline_stage"),
     "apply_contract_snapshot_to_doc": (
         "app.domain.shared_services.user_cs_delivery",
         "apply_contract_snapshot_to_doc",
@@ -261,6 +262,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.application.user_cs_demand_intake_bridge",
         "normalize_demand_intake_result",
     ),
+    "mutate_pipeline": ("app.domain.shared_services.user_cs_pipeline", "mutate_pipeline"),
     "notify_software_delivery": (
         "app.domain.shared_services.user_cs_software_delivery",
         "notify_software_delivery",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Branch-coverage tests for app.mod_sdk.erp_domain_compat."""
 
+import importlib
 import json
 import os
 from pathlib import Path
@@ -15,47 +16,47 @@ from app.mod_sdk.erp_domain_compat import (
     _mod_handler_domains,
     _read_manifest,
     _resolve_mod_dir,
-    _truthy_env,
     is_erp_domain_mod_installed,
     is_erp_domain_via_mod_enabled,
     list_erp_domains_registry,
     load_erp_domains_config,
     resolve_host_api_path,
 )
+from app.utils.deployment import env_flag
 
 # ---------------------------------------------------------------------------
-# _truthy_env
+# env_flag
 # ---------------------------------------------------------------------------
 
 
 class TestTruthyEnv:
     def test_value_1(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "1")
-        assert _truthy_env("_TEST_FLAG") is True
+        assert env_flag("_TEST_FLAG") is True
 
     def test_value_true(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "true")
-        assert _truthy_env("_TEST_FLAG") is True
+        assert env_flag("_TEST_FLAG") is True
 
     def test_value_yes(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "yes")
-        assert _truthy_env("_TEST_FLAG") is True
+        assert env_flag("_TEST_FLAG") is True
 
     def test_value_on(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "on")
-        assert _truthy_env("_TEST_FLAG") is True
+        assert env_flag("_TEST_FLAG") is True
 
     def test_value_0(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "0")
-        assert _truthy_env("_TEST_FLAG") is False
+        assert env_flag("_TEST_FLAG") is False
 
     def test_value_false(self, monkeypatch):
         monkeypatch.setenv("_TEST_FLAG", "false")
-        assert _truthy_env("_TEST_FLAG") is False
+        assert env_flag("_TEST_FLAG") is False
 
     def test_missing(self, monkeypatch):
         monkeypatch.delenv("_TEST_FLAG", raising=False)
-        assert _truthy_env("_TEST_FLAG") is False
+        assert env_flag("_TEST_FLAG") is False
 
 
 # ---------------------------------------------------------------------------
@@ -345,3 +346,40 @@ class TestResolveHostApiPath:
     def test_non_facade_path_unchanged(self):
         path = "/api/orders/123"
         assert resolve_host_api_path(path) == path
+
+
+@pytest.mark.parametrize(
+    ("module_name", "gate_name", "disable_key", "enable_key"),
+    [
+        ("erp_domain_compat", "is_erp_domain_via_mod_enabled",
+         "XCAGI_DISABLE_ERP_DOMAIN_MOD", "XCAGI_ERP_DOMAIN_VIA_MOD"),
+        ("erp_domain_dispatch", "is_erp_domain_handlers_enabled",
+         "XCAGI_DISABLE_ERP_DOMAIN_HANDLERS", "XCAGI_ERP_DOMAIN_HANDLERS"),
+        ("erp_customers_facade", "is_erp_customers_via_service_enabled",
+         "XCAGI_DISABLE_ERP_CUSTOMERS_VIA_SERVICE", "XCAGI_ERP_CUSTOMERS_VIA_SERVICE"),
+        ("erp_products_facade", "is_erp_products_via_service_enabled",
+         "XCAGI_DISABLE_ERP_PRODUCTS_VIA_SERVICE", "XCAGI_ERP_PRODUCTS_VIA_SERVICE"),
+        ("erp_repository_registry", "is_erp_repository_via_mod_enabled",
+         "XCAGI_DISABLE_ERP_REPOSITORY_MOD", "XCAGI_ERP_REPOSITORY_VIA_MOD"),
+    ],
+)
+def test_erp_facade_environment_switch_priority(
+    monkeypatch: pytest.MonkeyPatch,
+    module_name: str,
+    gate_name: str,
+    disable_key: str,
+    enable_key: str,
+) -> None:
+    gate = getattr(importlib.import_module(f"app.mod_sdk.{module_name}"), gate_name)
+    monkeypatch.delenv(disable_key, raising=False)
+    for enabled in ("1", " TRUE ", "yes", "On"):
+        monkeypatch.setenv(enable_key, enabled)
+        assert gate() is True
+    for disabled in ("", "  ", "0", "no", "off", "false", "unknown"):
+        monkeypatch.setenv(disable_key, disabled)
+        assert gate() is True
+    for disabled in ("1", " TRUE ", "yes", "On"):
+        monkeypatch.setenv(disable_key, disabled)
+        assert gate() is False
+    monkeypatch.delenv(enable_key, raising=False)
+    assert gate() is False

@@ -47,5 +47,13 @@ async def modstore_payment_webhook(
     )
     logger.info("MODstore webhook 处理结果 %s", result)
     if not result.get("accepted"):
-        return JSONResponse({"success": False, "reason": result.get("reason")}, status_code=400)
+        reason = result.get("reason")
+        status = {"bus_unavailable": 503, "delivery_unknown": 409, "event_identity_conflict": 409}
+        return JSONResponse(
+            {
+                "success": False,
+                **{key: value for key, value in result.items() if key != "accepted"},
+            },
+            status_code=status.get(reason, 400),
+        )
     return JSONResponse({"success": True, "data": result})

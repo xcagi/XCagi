@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,25 +35,48 @@ _ENVELOPE = {
 }
 
 
-def _clear_dedup():
-    from app.services import order_event_bridge as m
-
-    m._seen_dedup().clear()
-
-
 @pytest.fixture(autouse=True)
-def _reset_dedup():
-    _clear_dedup()
-    yield
-    _clear_dedup()
+def _isolated_receipts(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
 
 
+@pytest.mark.usefixtures("running_order_bus")
 class TestParsePaidEnvelope:
     def test_parses_valid(self):
         data = parse_paid_envelope(_ENVELOPE)
         assert data is not None
         assert data["out_trade_no"] == "MOD123"
         assert data["user_id"] == 42
+
+    @pytest.mark.parametrize(
+        "amount,expected", [(0, "0"), (0.0, "0.0"), ("0.00", "0.00"), ("12.50", "12.50")]
+    )
+    def test_keeps_paid_amount_in_customer_receipt(self, monkeypatch, tmp_path, amount, expected):
+        from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+        data = dict(_ENVELOPE["data"], total_amount=amount)
+        assert ingest_paid_event(dict(_ENVELOPE, data=data))["accepted"]
+        receipt = json.loads(_pipeline_file(data["user_id"]).read_bytes())["reconciliation"]
+        assert (receipt["order_ref"], receipt["amount_yuan"]) == (data["out_trade_no"], expected)
+
+    @pytest.mark.parametrize("amount", [None, "", " ", True, {}, "-1", "NaN", "Infinity"])
+    def test_invalid_amount_leaves_no_receipt_and_same_event_can_retry(
+        self, monkeypatch, tmp_path, amount
+    ):
+        from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+        data = dict(_ENVELOPE["data"], total_amount=amount)
+        assert ingest_paid_event(dict(_ENVELOPE, data=data)) == {
+            "accepted": False,
+            "reason": "invalid_envelope",
+        }
+        assert not _pipeline_file(data["user_id"]).exists()
+        response = ingest_paid_event(_ENVELOPE)
+        assert response["accepted"] and not response["deduped"]
+        receipt = json.loads(_pipeline_file(data["user_id"]).read_bytes())["reconciliation"]
+        assert receipt["amount_yuan"] == "99.00"
 
     def test_rejects_wrong_type(self):
         env = dict(_ENVELOPE, type="refund.approved")
@@ -85,9 +109,19 @@ class TestEventDedupKey:
 
 
 class TestVerifySignature:
-    def test_returns_true_when_no_secret(self):
+    def test_fails_closed_when_no_secret(self):
         with patch("app.domain.shared_services.order_event_bridge.bridge_secret", return_value=""):
-            assert verify_signature(b"{}", "sha256=abc") is True
+            assert verify_signature(b"{}", "sha256=abc") is False
+
+    @pytest.mark.parametrize("signature", [None, "", "签名"])
+    def test_transport_rejects_unsigned_or_invalid_input_before_parsing(
+        self, monkeypatch, signature
+    ):
+        monkeypatch.setenv("MODSTORE_ORDER_WEBHOOK_SECRET", "temporary-test-key")
+        with patch("app.domain.shared_services.order_event_bridge.parse_paid_envelope") as parse:
+            result = ingest_paid_event({}, raw=b"{}", hmac_signature=signature)
+        assert result == {"accepted": False, "reason": "invalid_signature"}
+        parse.assert_not_called()
 
     def test_valid_signature(self):
         secret = "s3cret"
@@ -117,6 +151,20 @@ class TestVerifySignature:
             assert verify_signature(b"{}", None) is False
 
 
+@pytest.fixture
+async def running_order_bus(monkeypatch):
+    from app.neuro_bus import bus as bus_module
+
+    bus = bus_module.NeuroBus()
+    monkeypatch.setattr(bus_module, "_neuro_bus", bus)
+    await bus.start()
+    try:
+        yield bus
+    finally:
+        await bus.stop()
+
+
+@pytest.mark.usefixtures("running_order_bus")
 class TestIngestPaidEvent:
     def test_accepts_and_dedups(self):
         with (
@@ -255,3 +303,27 @@ class TestRecordReconciliation:
             side_effect=PermissionError("reconciliation file is not writable"),
         ):
             _record_reconciliation_if_user(_ENVELOPE["data"])  # 不应抛异常
+
+
+async def test_unconfirmed_reconciliation_survives_reopen_without_republishing(running_order_bus):
+    import asyncio
+
+    from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+    seen = []
+    delivered = asyncio.Event()
+
+    async def receive(event):
+        seen.append(event.payload["out_trade_no"])
+        delivered.set()
+
+    running_order_bus.subscribe("order.paid", receive)
+    destination = _pipeline_file(42)
+    destination.mkdir()
+    first = ingest_paid_event(_ENVELOPE)
+    assert not first["accepted"] and first["emitted"] and first["reconciliation_required"]
+    await asyncio.wait_for(delivered.wait(), 5)
+    destination.rmdir()
+    retry = ingest_paid_event(_ENVELOPE)
+    assert retry["reason"] == "delivery_unknown" and retry["reconciliation_required"]
+    assert not destination.exists() and seen == ["MOD123"]

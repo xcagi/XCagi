@@ -231,3 +231,64 @@ def test_replay_without_publisher_preserves_original_for_later_delivery(tmp_path
             ]
     finally:
         dlq.close()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize(
+    ("method", "kwargs", "message"),
+    [
+        ("replay_all", {"batch_size": 0}, "batch_size"),
+        ("replay_with_progress", {"batch_size": 0}, "batch_size"),
+        ("replay_all", {"batch_size": -1}, "batch_size"),
+        ("replay_gradual", {"stages": [-0.25]}, "stages"),
+        ("replay_gradual", {"stages": [0.5, float("nan")]}, "stages"),
+        ("replay_gradual", {"stages": [0.5, 0.25, 1.0]}, "stages"),
+        ("replay_gradual", {"stages": [0.5, 1.0], "stage_interval": -1}, "stage_interval"),
+        (
+            "replay_gradual",
+            {"stages": [0.5, 1.0], "stage_interval": float("inf")},
+            "stage_interval",
+        ),
+    ],
+)
+def test_invalid_schedule_rejected_before_any_publication(
+    tmp_path, persistent, method, kwargs, message
+):
+    path = str(tmp_path / "schedule.sqlite3") if persistent else None
+    dlq = DeadLetterQueue(storage_path=path)
+    seen = []
+    events = {}
+    try:
+        for _ in range(4):
+            event = NeuroEvent(event_type="test.invalid_schedule", payload={})
+            entry_id = dlq.enqueue(event, DeadLetterReason.TIMEOUT, "failure", 0)
+            events[entry_id] = event.metadata.event_id
+
+        dlq.on_replay(lambda incoming: seen.append(incoming.metadata.event_id))
+        with pytest.raises(ValueError, match=message):
+            result = getattr(dlq, method)(**kwargs)
+            if method == "replay_with_progress":
+                list(result)
+        assert seen == []
+        assert dlq.get_stats()["replayed"] == 0
+
+        if persistent:
+            dlq.close()
+            dlq = DeadLetterQueue(storage_path=path)
+            dlq.on_replay(lambda incoming: seen.append(incoming.metadata.event_id))
+
+        for entry_id, event_id in events.items():
+            entry = dlq.dequeue(entry_id)
+            assert entry is not None
+            assert entry.original_event.metadata.event_id == event_id
+            assert not dlq._deduplicator.is_replayed(entry_id, entry.retry_count)
+            if persistent:
+                assert [row["action"] for row in dlq.get_audit_history(entry_id)] == ["enqueued"]
+
+        assert dlq.replay_all(rate_limit_qps=0, batch_size=2) == 4
+        assert sorted(seen) == sorted(events.values())
+        assert dlq.get_stats()["replayed"] == 4
+        for entry_id in events:
+            assert dlq.replay(entry_id) == (False, "already_replayed")
+    finally:
+        dlq.close()

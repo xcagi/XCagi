@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import os
 import shutil
 from pathlib import Path
 from typing import Any, cast
 
+from app.mod_sdk import aux_employee_store
+from app.mod_sdk.aux_employee_store import (
+    AUX_EMPLOYEE_PACK_MOD_IDS,
+    STORE_COLLECTION_WORKFLOW_EMPLOYEE,
+    _mod_seed_bases,
+    is_aux_employee_pack_mod_id,
+)
+from app.mod_sdk.aux_employee_store import (
+    MOD_SOURCE_LAYERS as MOD_SOURCE_LAYERS,
+)
 from app.mod_sdk.platform_shell import GENERIC_HOST_MOD_IDS, MINIMAL_HOST_MOD_IDS
-
-logger = logging.getLogger(__name__)
 
 HOST_FOUNDATION_EMPLOYEE_PACK_ID = "xcagi-host-foundation-employee"
 HOST_FOUNDATION_EMPLOYEE_ID = "host_foundation"
 HOST_FOUNDATION_BUNDLE_MOD_ID = "xcagi-generic-host-bundle"
 
 STORE_COLLECTION_HOST_FOUNDATION = "host_foundation"
-STORE_COLLECTION_WORKFLOW_EMPLOYEE = "workflow_employee"
 STORE_COLLECTION_INDUSTRY_MOD = "industry_mod"
 
 _INFRASTRUCTURE_PREFIXES = (
@@ -69,92 +74,22 @@ def is_host_foundation_employee_pack(pack_id: str) -> bool:
     return str(pack_id or "").strip() == HOST_FOUNDATION_EMPLOYEE_PACK_ID
 
 
-AUX_EMPLOYEE_PACK_MOD_IDS: tuple[str, ...] = ("lan-gate-ai-employee",)
-
-
-def is_aux_employee_pack_mod_id(mod_id: str) -> bool:
-    return str(mod_id or "").strip() in AUX_EMPLOYEE_PACK_MOD_IDS
-
-
 def _repo_mod_seed_dirs() -> list[Path]:
-    here = Path(__file__).resolve()
-    repo = here.parents[2]
-    roots: list[Path] = []
-    for base in (repo / "mods", repo / "XCAGI" / "mods"):
-        if base.is_dir():
-            roots.append(base)
-    raw = os.environ.get("XCAGI_ROOT", "").strip()
-    if raw:
-        p = Path(raw).expanduser() / "mods"
-        if p.is_dir():
-            roots.append(p)
-    seen: set[str] = set()
-    out: list[Path] = []
-    for p in roots:
-        key = str(p.resolve())
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(p)
-    return out
-
-
-MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
-
-
-def _mod_seed_bases(root: Path) -> list[Path]:
-    """平铺 mods 根 + 一层分层容器（industry/bridge/employees/tools）。"""
-    bases = [root]
-    for layer in MOD_SOURCE_LAYERS:
-        sub = root / layer
-        if sub.is_dir():
-            bases.append(sub)
-    return bases
+    return aux_employee_store._repo_mod_seed_dirs(include_mods_root=False)
 
 
 def read_aux_employee_pack_manifest(pack_id: str) -> dict[str, Any] | None:
-    pid = str(pack_id or "").strip()
-    if not pid or not is_aux_employee_pack_mod_id(pid):
-        return None
-    for root in _repo_mod_seed_dirs():
-        for base in _mod_seed_bases(root):
-            mf = base / pid / "manifest.json"
-            if not mf.is_file():
-                continue
-            try:
-                raw = json.loads(mf.read_text(encoding="utf-8"))
-                return raw if isinstance(raw, dict) else None
-            except (OSError, json.JSONDecodeError) as e:
-                logger.warning("read_aux_employee_pack_manifest %s: %s", mf, e)
-    return None
+    return aux_employee_store.read_aux_employee_pack_manifest(
+        pack_id, seed_dirs=_repo_mod_seed_dirs
+    )
 
 
 def aux_employee_pack_catalog_row(*, pack_id: str, installed: bool) -> dict[str, Any]:
-    manifest = read_aux_employee_pack_manifest(pack_id) or {}
-    mid = str(manifest.get("id") or pack_id).strip() or pack_id
-    ver = str(manifest.get("version") or "1.0.0").strip() or "1.0.0"
-    return {
-        "id": mid,
-        "pkg_id": mid,
-        "name": str(manifest.get("name") or mid),
-        "version": ver,
-        "author": str(manifest.get("author") or "成都修茈科技有限公司"),
-        "description": str(manifest.get("description") or "").strip(),
-        "artifact": "employee_pack",
-        "store_collection": STORE_COLLECTION_WORKFLOW_EMPLOYEE,
-        "is_installed": installed,
-        "source": "local",
-        "package_file": f"{mid}:{ver}",
-        "download_count": 0,
-        "total_downloads": 0,
-        "avg_rating": 0.0,
-        "rating_count": 0,
-        "dependencies": (
-            manifest.get("dependencies") if isinstance(manifest.get("dependencies"), dict) else {}
-        ),
-        "catalog_base_url": "",
-        "commerce": {"price_label": "免费", "collection": STORE_COLLECTION_WORKFLOW_EMPLOYEE},
-    }
+    return aux_employee_store.catalog_row_from_manifest(
+        pack_id=pack_id,
+        installed=installed,
+        manifest=read_aux_employee_pack_manifest(pack_id) or {},
+    )
 
 
 def inject_aux_employee_pack_rows(available: list[dict[str, Any]], installed_ids: set[str]) -> None:
@@ -163,10 +98,13 @@ def inject_aux_employee_pack_rows(available: list[dict[str, Any]], installed_ids
     for pack_id in AUX_EMPLOYEE_PACK_MOD_IDS:
         if pack_id in seen:
             continue
-        if not read_aux_employee_pack_manifest(pack_id):
+        manifest = read_aux_employee_pack_manifest(pack_id)
+        if not manifest:
             continue
         available.append(
-            aux_employee_pack_catalog_row(pack_id=pack_id, installed=pack_id in installed_ids)
+            aux_employee_store.catalog_row_from_manifest(
+                pack_id=pack_id, installed=pack_id in installed_ids, manifest=manifest
+            )
         )
 
 

@@ -170,11 +170,11 @@ def conversation_storage(tmp_path, monkeypatch):
     from sqlalchemy.orm import sessionmaker
 
     from app.db import session as db_session
-    from app.db.models import AIConversation, AIConversationSession, User
+    from app.db.models import AIConversation, AIConversationSession, User, UserPreference
     from app.domain.shared_services import conversation_service
 
     engine = create_engine(f"sqlite:///{tmp_path / 'conversations.sqlite'}")
-    for model in (User, AIConversationSession, AIConversation):
+    for model in (User, AIConversationSession, AIConversation, UserPreference):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     with factory.begin() as db:

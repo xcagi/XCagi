@@ -752,6 +752,38 @@ def test_axes_round_trip_does_not_reapply_legacy_preset(client, tmp_path, monkey
     }
 
 
+@pytest.mark.parametrize(
+    "patch", [{"mode": "safe"}, {"mode": "safe", "performanceProfile": "balanced"}]
+)
+def test_same_preset_replay_preserves_explicit_axes(client, tmp_path, monkeypatch, patch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    axes = {"networkScope": "lan", "aiMode": "offline", "performanceProfile": "performance"}
+    assert client.put("/api/desktop/deployment", json={"mode": "safe", **axes}).status_code == 200
+    db = tmp_path / "config" / "database.json"
+    original_db = db.read_bytes()
+    response = client.put("/api/desktop/deployment", json=patch)
+    assert response.status_code == 200
+    expected = {**axes, **{key: value for key, value in patch.items() if key in axes}}
+    assert response.json()["effective"] == {**expected, "databaseMode": "local_sqlite"}
+    assert client.get("/api/desktop/deployment").json()["effective"].items() >= expected.items()
+    assert db.read_bytes() == original_db
+
+
+def test_different_preset_applies_defaults_without_overriding_explicit_axis(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    assert client.put("/api/desktop/deployment", json={"mode": "safe", "networkScope": "lan"}).status_code == 200
+    response = client.put("/api/desktop/deployment", json={"mode": "performance", "aiMode": "offline"})
+    assert response.status_code == 200
+    expected = {
+        "networkScope": "public", "aiMode": "offline",
+        "performanceProfile": "performance", "databaseMode": "local_sqlite",
+    }
+    assert response.json()["effective"] == expected
+    assert client.get("/api/desktop/deployment").json()["effective"].items() >= expected.items()
+
+
 def test_legacy_mode_profile_is_read_without_rewrite(client, tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")

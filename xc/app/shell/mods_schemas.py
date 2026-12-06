@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ModItem(BaseModel):
@@ -22,6 +22,7 @@ class ModItem(BaseModel):
     #: 磁盘扩展 manifest 常见字段（XCAGI 前端侧栏 / 工作流用）
     version: str | None = None
     author: str | None = None
+    dependencies: dict[str, Any] = Field(default_factory=dict)
     primary: bool | None = None
     menu: list[dict[str, Any]] | None = None
     #: manifest.workflow_employees；副窗「工作流员工」与任务面板依赖此字段
@@ -36,6 +37,12 @@ class ModItem(BaseModel):
     database_seed_files: list[str] | None = None
     #: manifest.database.notes_zh / database_notes：说明本 Mod 期望的库形态、与宿主 core 表关系等（仅展示）
     database_notes: str | None = None
+
+    @field_validator("dependencies", mode="before")
+    @classmethod
+    def _dependency_mapping(cls, value: Any) -> dict[str, Any]:
+        # Older shell catalog entries may omit the version mapping or use a list.
+        return value if isinstance(value, dict) else {}
 
 
 class ModsListResponse(BaseModel):

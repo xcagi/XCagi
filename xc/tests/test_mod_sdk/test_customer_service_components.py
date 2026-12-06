@@ -302,9 +302,12 @@ async def test_crm_component_runs_with_independent_explicit_dependencies():
         def load_pipeline(self, market_user_id: int, username: str = "") -> Payload:
             return {"market_user_id": market_user_id, "username": username}
 
-        def save_pipeline(self, doc: Payload, **kwargs) -> Payload:
-            calls.append(("save", doc["market_user_id"], doc["username"]))
-            return doc
+        def mutate_pipeline(self, market_user_id: int, change, *, username: str = ""):
+            doc = self.load_pipeline(market_user_id, username)
+            changed = change(doc)
+            if changed:
+                calls.append(("save", doc["market_user_id"], doc["username"]))
+            return doc, changed
 
     handler = CrmHandlers(Connector(), Records())
     body = PipelineBody(market_user_id=7420, username="Synthetic owner")
@@ -459,3 +462,86 @@ def test_contract_download_keeps_regular_files_available(bridge, monkeypatch, tm
     assert response.status_code == 200
     assert response.content == b"synthetic permitted bytes"
     assert "attachment" in response.headers["content-disposition"]
+
+
+@pytest.mark.parametrize(
+    "route,method,fields",
+    [
+        (
+            "contract/fields",
+            "apply_contract_snapshot_to_doc",
+            {"values": {"party_a_name": "local"}},
+        ),
+        ("delivery/plan", "update_delivery_plan", {"expected_delivery_at": "2026-12-30"}),
+    ],
+)
+def test_customer_edits_preserve_a_concurrent_payment(bridge, monkeypatch, route, method, fields):
+    import json
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    uid = 7460
+    pipelines.load_pipeline(uid)
+    observed, release, started = Event(), Event(), Event()
+    transform = getattr(host, method)
+
+    def pause(*args, **kwargs):
+        observed.set()
+        assert release.wait(10)
+        return transform(*args, **kwargs)
+
+    def reconcile():
+        started.set()
+        return pipelines.record_reconciliation(uid, amount_yuan="6.50", order_ref="ORDER-7460")
+
+    monkeypatch.setattr(host, method, pause)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        response = workers.submit(
+            bridge.client.put, f"{PREFIX}/user-cs/{route}", json={"market_user_id": uid, **fields}
+        )
+        try:
+            assert observed.wait(5)
+            payment = workers.submit(reconcile)
+            assert started.wait(5)
+            wait([payment], timeout=1)
+        finally:
+            release.set()
+        confirmed = payment.result(timeout=5)["reconciliation"]
+        outcome = response.result(timeout=5)
+    assert outcome.status_code == 200 and outcome.json()["success"]
+    doc = json.loads(pipelines._pipeline_file(uid).read_bytes())
+    assert doc["reconciliation"] == confirmed and doc["stage"] == "reconciled"
+    if route == "contract/fields":
+        assert doc["contract_fields"]["party_a_name"] == "local"
+    else:
+        assert doc["delivery"]["expected_delivery_at"] == "2026-12-30"
+
+
+@pytest.mark.parametrize(
+    "amount,cents", [("0.29", 29), ("1,024.39", 102439), (0, 0), ("1.239", 123), ("bad", 765)]
+)
+def test_contract_amount_persists_exact_cents(bridge, amount, cents):
+    import json
+
+    uid = 7461
+    pipelines.save_pipeline({"market_user_id": uid, "payment": {"contract_amount_cents": 765}})
+    response = bridge.client.put(
+        f"{PREFIX}/user-cs/contract/fields",
+        json={"market_user_id": uid, "values": {"total_amount_number": amount}},
+    )
+    assert response.status_code == 200 and response.json()["success"]
+    record = json.loads(pipelines._pipeline_file(uid).read_bytes())
+    assert record["payment"]["contract_amount_cents"] == cents
+
+
+def test_starting_a_plan_after_payment_keeps_the_confirmed_stage(bridge):
+    uid = 7462
+    receipt = pipelines.record_reconciliation(uid, amount_yuan="7.25", order_ref="ORDER-7462")
+    response = bridge.client.put(
+        f"{PREFIX}/user-cs/delivery/plan",
+        json={"market_user_id": uid, "start_delivery": True, "expected_delivery_at": "2026-12-30"},
+    )
+    assert response.status_code == 200 and response.json()["success"]
+    stored = pipelines.load_pipeline(uid)
+    assert stored["reconciliation"] == receipt["reconciliation"] and stored["stage"] == "reconciled"
+    assert stored["delivery"]["expected_delivery_at"] == "2026-12-30"

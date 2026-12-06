@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numbers
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any, cast
 
 import pandas as pd
@@ -83,10 +83,12 @@ def first_date(
                 int(iso_match.group("day")),
             )
             clock = _LOCAL_CLOCK.fullmatch(text, iso_match.end())
+            if clock and re.fullmatch(r"24:00(?::00(?:[.,]0+)?)?", clock[1]):
+                return datetime.combine(calendar_date, time.min) + timedelta(days=1)
             return datetime.combine(
                 calendar_date, time.fromisoformat(clock[1]) if clock else time()
             )
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
     if match:
         month = int(match.group("month"))

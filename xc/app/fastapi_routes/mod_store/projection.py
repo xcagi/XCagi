@@ -5,6 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from app.infrastructure.mods.artifact_constants import ARTIFACT_EMPLOYEE_PACK
+from app.mod_sdk.aux_employee_store import (
+    STORE_COLLECTION_WORKFLOW_EMPLOYEE,
+    is_aux_employee_pack_mod_id,
+)
+
 
 def is_extension_row(d: dict[str, Any]) -> bool:
     mid = str(d.get("id") or "").strip()
@@ -66,7 +72,7 @@ def item_to_mod_info(
     author = str(d.get("author") or "—").strip() or "—"
     desc = str(d.get("description") or "").strip()
     installed = is_extension(d)
-    return {
+    row = {
         "id": mid,
         "name": name,
         "version": ver,
@@ -79,10 +85,14 @@ def item_to_mod_info(
         "avg_rating": 0.0,
         "rating_count": 0,
         "created_at": None,
-        "dependencies": {},
+        "dependencies": d.get("dependencies") if isinstance(d.get("dependencies"), dict) else {},
         "source": "local",
         "catalog_base_url": base_url(),
     }
+    if installed and is_aux_employee_pack_mod_id(mid):
+        row["artifact"] = ARTIFACT_EMPLOYEE_PACK
+        row["store_collection"] = STORE_COLLECTION_WORKFLOW_EMPLOYEE
+    return row
 
 
 def remote_to_mod_info(

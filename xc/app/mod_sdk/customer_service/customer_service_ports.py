@@ -28,6 +28,9 @@ class MessageSender(Protocol):
 class PipelineRepository(Protocol):
     def load_pipeline(self, market_user_id: int, username: str = "") -> Payload: ...
     def save_pipeline(self, doc: Payload, **kwargs: Any) -> Payload: ...
+    def mutate_pipeline(
+        self, market_user_id: int, change: Callable[[Payload], bool], *, username: str = ""
+    ) -> tuple[Payload, bool]: ...
 
 
 class PipelineServices(Protocol):
@@ -203,15 +206,7 @@ class DeliveryServices(Protocol):
     def notify_software_delivery(
         self, market_user_id: int, *, username: str = "", force: bool = False
     ) -> dict[str, Any]: ...
-    def set_pipeline_stage(
-        self,
-        market_user_id: int,
-        stage: str,
-        *,
-        username: str = "",
-        source: str = "manual",
-        note: str = "",
-    ) -> dict[str, Any]: ...
+    def apply_pipeline_stage(self, doc: Payload, stage: str, source: str, note: str) -> bool: ...
     def try_confirm_payment_and_invoice(
         self,
         market_user_id: int,
@@ -267,4 +262,5 @@ class MessagingServices(Protocol):
         contact_name: str = "",
         brief: str = "",
         force: bool = False,
+        finalizing_submission_at: str | None = None,
     ) -> dict[str, Any]: ...

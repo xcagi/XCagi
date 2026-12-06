@@ -71,3 +71,56 @@ def test_full_cycle_persists_last_run_and_next_cycle_starts_from_it(store) -> No
     assert scheduler.get_reconciliation_status()["last_run"]["period_end"] == first["period_end"]
     second = scheduler.run_reconciliation_full_cycle()
     assert second["period_start"] == first["period_end"] and second["order_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"last_run":',
+        b'[]',
+        b'{}',
+        b'{"last_run":{"period_end":"invalid"}}',
+        b'{"last_run":{"period_end":123}}',
+        b'{"last_run":"bad"}',
+        json.dumps({"last_run": {"period_end": (NOW + timedelta(days=1)).isoformat()}}).encode(),
+    ],
+    ids=["truncated", "array", "empty", "invalid-date", "wrong-type", "bad-run", "future"],
+)
+def test_invalid_checkpoint_is_not_reset_or_overwritten(store, tmp_path, monkeypatch, raw):
+    path = tmp_path / "reconciliation_state.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: path)
+    path.write_bytes(raw)
+
+    status = scheduler.get_reconciliation_status()
+    preview = scheduler.run_reconciliation_preview_cycle()
+    full = scheduler.run_reconciliation_full_cycle()
+    for receipt in (status, preview, full):
+        assert receipt["success"] is False
+        assert receipt["error"] == "reconciliation_state_unreadable"
+    assert path.read_bytes() == raw
+    assert not path.with_suffix(".json.tmp").exists()
+
+    path.unlink()
+    first = scheduler.run_reconciliation_full_cycle()
+    assert first["success"] is True and first["order_count"] == 3
+    assert json.loads(path.read_text(encoding="utf-8"))["last_run"]["period_end"] == first["period_end"]
+    second = scheduler.run_reconciliation_full_cycle()
+    assert second["period_start"] == first["period_end"] and second["order_count"] == 0
+
+
+def test_unreadable_checkpoint_preserves_original(store, tmp_path, monkeypatch):
+    path = tmp_path / "reconciliation_state.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: path)
+    assert scheduler.run_reconciliation_full_cycle()["success"] is True
+    raw = path.read_bytes()
+    read_text = type(path).read_text
+
+    def deny_checkpoint(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("isolated checkpoint read denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", deny_checkpoint)
+    assert scheduler.get_reconciliation_status()["success"] is False
+    assert scheduler.run_reconciliation_full_cycle()["success"] is False
+    assert path.read_bytes() == raw

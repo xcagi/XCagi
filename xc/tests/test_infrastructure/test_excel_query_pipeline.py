@@ -374,6 +374,29 @@ def test_query_date_conversion_preserves_time_of_day_for_text_and_native_cells()
     ]
 
 
+def test_query_date_conversion_recognizes_only_valid_end_of_day_clocks() -> None:
+    values = [
+        "2026-09-30 24:00",
+        "2026-09-30T24:00:00.000",
+        "2026-09-30T24:00:00,00",
+        "2026-10-01 00:00:00",
+        "2026-09-30 24:01",
+        "2026-09-30T24:00:00.0000001",
+        "9999-12-31T24:00",
+    ]
+    result = _execute(
+        json.dumps(
+            {
+                "conversions": [{"column": "下单时间", "kind": "date"}],
+                "query_expression": 'c0 == "2026-10-01 00:00:00"',
+            }
+        ),
+        pd.DataFrame({"下单时间": values, "原值": values}),
+    )
+    assert result["原值"].tolist() == values[:4]
+    assert cn_date(pd.Series(values[4:])).isna().all()
+
+
 @pytest.mark.parametrize("outlier", [0, 20260930, float("inf")])
 def test_normalize_excel_dates_masks_out_of_range_serials(outlier) -> None:
     frame = pd.DataFrame({"日期": [20000, 80000] + [46292.5] * 97 + [outlier, None]})
