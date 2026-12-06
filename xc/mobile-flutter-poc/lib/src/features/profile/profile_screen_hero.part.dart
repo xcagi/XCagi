@@ -34,8 +34,9 @@ class _ProfileHeroCard extends StatelessWidget {
     final solidHero = page?.heroVariant.toLowerCase() == 'solid';
     final headline = page?.headline.trim() ?? '';
     final subtitle = page?.subtitle.trim() ?? '';
-    final readyStatus = page?.statusReady.trim() ?? '';
-    final syncingStatus = page?.statusSyncing.trim() ?? '';
+    final foregroundOnly = Theme.of(context).platform == TargetPlatform.iOS;
+    final readyStatus = foregroundOnly ? '在前台点「同步」核对数据' : page?.statusReady.trim() ?? '';
+    final syncingStatus = foregroundOnly ? '正在与服务端同步' : page?.statusSyncing.trim() ?? '';
     final primaryChip = (page?.primaryChip ?? '').ifEmpty(accountKindLabel);
     final secondaryChip = (page?.secondaryChip ?? '').ifEmpty(serverModeLabel);
     final titleColor =

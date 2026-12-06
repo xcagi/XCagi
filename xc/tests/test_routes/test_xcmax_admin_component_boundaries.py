@@ -17,6 +17,7 @@ from app.db.db_base import Base
 from app.db.models.user import Session, User
 from app.fastapi_routes import xcmax_admin
 from app.utils.time import utc_now_naive
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
@@ -90,25 +91,30 @@ def test_valid_profile_commits_one_authoritative_market_identity(profiles_client
 
 
 @pytest.mark.asyncio
-async def test_sse_resumes_from_last_delivered_cursor_after_store_failure(monkeypatch):
+async def test_sse_resumes_from_last_delivered_cursor_after_store_failure(
+    monkeypatch, sync_stream_request
+):
     from app.db import xcmax_sync
 
     calls = []
     attempts = 0
 
-    class Store:
-        def get_changes(self, *, since_cursor, limit):
-            nonlocal attempts
-            calls.append((since_cursor, limit))
-            attempts += 1
-            if attempts == 2:
-                raise OSError("temporary read failure")
-            return [{"id": 17 if attempts == 1 else 19, "entity_type": "synthetic"}]
+    def scoped_changes(db, user_id, tenant_id, *, since):
+        nonlocal attempts
+        calls.append((since, user_id, tenant_id))
+        attempts += 1
+        if attempts == 2:
+            raise OSError("temporary read failure")
+        cursor = 17 if attempts == 1 else 19
+        return [{"id": cursor, "entity_type": "im_message"}], cursor
 
-    monkeypatch.setattr(xcmax_sync, "SyncDb", Store)
+    monkeypatch.setattr(xcmax_sync, "SyncDb", object)
+    monkeypatch.setattr(
+        "app.domain.shared_services.xcmax_sync_service.mobile_im_events", scoped_changes
+    )
     sleep = AsyncMock()
     monkeypatch.setattr(xcmax_admin.asyncio, "sleep", sleep)
-    request = AsyncMock()
+    request = sync_stream_request()
     request.is_disconnected.side_effect = [False, False, False, True]
     events = [item async for item in xcmax_admin._sync_sse_generator(request, 12)]
     assert len(events) == 4
@@ -118,12 +124,14 @@ async def test_sse_resumes_from_last_delivered_cursor_after_store_failure(monkey
     assert payloads[2] == {"type": "error", "message": "同步数据暂时不可用"}
     assert "temporary read failure" not in "".join(events)
     assert payloads[3]["cursor"] == 19
-    assert calls == [(12, 50), (17, 50), (17, 50)]
+    assert calls == [(12, 7, 11), (17, 7, 11), (17, 7, 11)]
     assert sleep.await_count == 3
 
 
 @pytest.mark.asyncio
-async def test_sse_closes_sqlite_connections_before_yield_and_cancellation(tmp_path, monkeypatch):
+async def test_sse_closes_sqlite_connections_before_yield_and_cancellation(
+    tmp_path, monkeypatch, sync_stream_request
+):
     from app.db import xcmax_sync
 
     monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "sync.sqlite3")
@@ -147,7 +155,7 @@ async def test_sse_closes_sqlite_connections_before_yield_and_cancellation(tmp_p
         await release.wait()
 
     monkeypatch.setattr(xcmax_admin.asyncio, "sleep", pause)
-    request = AsyncMock()
+    request = sync_stream_request(status_only=True)
     request.is_disconnected.return_value = False
     stream = xcmax_admin._sync_sse_generator(request, 0)
     assert '"connected"' in await anext(stream)
@@ -163,6 +171,60 @@ async def test_sse_closes_sqlite_connections_before_yield_and_cancellation(tmp_p
     for connection in opened:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")
+
+
+@pytest.mark.asyncio
+async def test_owned_im_subscription_replays_confirmed_messages_and_stops_after_logout(
+    trusted_actor, tmp_path, monkeypatch
+):
+    from starlette.requests import Request
+
+    from app.application.im_app_service import ImApplicationService
+    from app.db import xcmax_sync
+
+    owner = trusted_actor(tenant_id=11)
+    peer = trusted_actor(tenant_id=11)
+    monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "im-sync.sqlite3")
+    monkeypatch.setattr(xcmax_admin, "SYNC_POLL_INTERVAL_S", 0)
+    with owner.factory() as session:
+        im = ImApplicationService(session)
+        conversation = im.get_or_create_direct(owner.user_id, peer.user_id)["id"]
+        im.send_message(conversation, owner.user_id, "own confirmed message")
+    xcmax_sync.SyncDb().append_change("product", "own-item", "insert", {"note": "node-only sample"})
+
+    request = Request({**owner.request.scope, "query_string": b""})
+    request.is_disconnected = AsyncMock(return_value=False)
+    response = await xcmax_admin._synchronization.sync_stream(request, since_cursor=0)
+    stream = response.body_iterator
+    assert json.loads((await anext(stream))[6:])["type"] == "connected"
+    page = json.loads((await anext(stream))[6:])
+    assert [event["payload"]["body"] for event in page["changes"]] == ["own confirmed message"]
+    assert "node-only sample" not in str(page)
+    assert json.loads((await anext(stream))[6:]) == {"type": "heartbeat", "cursor": page["cursor"]}
+    with owner.factory.begin() as session:
+        session.delete(session.get(Session, owner.session_row_id))
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+async def test_admin_subscription_yields_only_health_counters(sync_stream_request, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.db import xcmax_sync
+
+    status = {"healthy": True, "outbox_count": 2, "sample": "node-only sample"}
+    monkeypatch.setattr(xcmax_sync, "SyncDb", lambda: SimpleNamespace(get_status=lambda: status))
+    request = sync_stream_request(status_only=True)
+    response = await xcmax_admin._synchronization.sync_stream(request, since_cursor=4)
+    stream = response.body_iterator
+    await anext(stream)
+    assert json.loads((await anext(stream))[6:]) == {
+        "type": "heartbeat",
+        "cursor": 4,
+        "status": {"healthy": True, "outbox_count": 2},
+    }
+    await stream.aclose()
 
 
 @pytest.fixture

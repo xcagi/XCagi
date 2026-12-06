@@ -15,6 +15,9 @@
  * 遵循铁律3：happy path + 空值/None + 边界值 + 异常路径。
  * Mock 最小化：仅 mock 外部边界（EventSource、localStorage）。
  */
+import { apiUrl } from '@/utils/apiBase'
+import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   useXcmaxSync,
@@ -53,7 +56,9 @@ describe('useXcmaxSync - coverage ramp', () => {
   let sync: ReturnType<typeof useXcmaxSync>
   let originalEventSource: typeof globalThis.EventSource
 
+  const storedCursorKey = `xcmax_sync_cursor:${JSON.stringify([new URL(apiUrl('/api/xcmax/sync/stream'), window.location.href).href, 7, 11, null, null])}`
   beforeEach(() => {
+    setRuntimeTenantStorageScopeInput({ localUserId: 7, tenantId: 11 })
     vi.clearAllMocks()
     localStorage.clear()
     TestEventSource.instances = []
@@ -107,32 +112,32 @@ describe('useXcmaxSync - coverage ramp', () => {
     })
 
     it('有效数字字符串时返回对应数值', () => {
-      localStorage.setItem('xcmax_sync_cursor', '42')
+      localStorage.setItem(storedCursorKey, '42')
       expect(sync.readCursor()).toBe(42)
     })
 
     it('非数字字符串时返回 0', () => {
-      localStorage.setItem('xcmax_sync_cursor', 'invalid')
+      localStorage.setItem(storedCursorKey, 'invalid')
       expect(sync.readCursor()).toBe(0)
     })
 
     it('负值时返回 0', () => {
-      localStorage.setItem('xcmax_sync_cursor', '-5')
+      localStorage.setItem(storedCursorKey, '-5')
       expect(sync.readCursor()).toBe(0)
     })
 
     it('NaN 时返回 0', () => {
-      localStorage.setItem('xcmax_sync_cursor', 'NaN')
+      localStorage.setItem(storedCursorKey, 'NaN')
       expect(sync.readCursor()).toBe(0)
     })
 
     it('Infinity 时返回 0', () => {
-      localStorage.setItem('xcmax_sync_cursor', 'Infinity')
+      localStorage.setItem(storedCursorKey, 'Infinity')
       expect(sync.readCursor()).toBe(0)
     })
 
     it('0 是有效值', () => {
-      localStorage.setItem('xcmax_sync_cursor', '0')
+      localStorage.setItem(storedCursorKey, '0')
       expect(sync.readCursor()).toBe(0)
     })
 
@@ -155,16 +160,16 @@ describe('useXcmaxSync - coverage ramp', () => {
       const es = TestEventSource.instances[0]
       es.onmessage!({ data: JSON.stringify({ type: 'heartbeat', cursor: 99 }) } as MessageEvent)
 
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('99')
+      expect(localStorage.getItem(storedCursorKey)).toBe('99')
     })
 
     it('heartbeat 不带 cursor 时不写入', () => {
-      localStorage.setItem('xcmax_sync_cursor', '50')
+      localStorage.setItem(storedCursorKey, '50')
       sync.start()
       const es = TestEventSource.instances[0]
       es.onmessage!({ data: JSON.stringify({ type: 'heartbeat' }) } as MessageEvent)
 
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('50')
+      expect(localStorage.getItem(storedCursorKey)).toBe('50')
     })
 
     it('changes 带 cursor 时写入 cursor', () => {
@@ -177,7 +182,7 @@ describe('useXcmaxSync - coverage ramp', () => {
         }),
       } as MessageEvent)
 
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('200')
+      expect(localStorage.getItem(storedCursorKey)).toBe('200')
     })
 
     it('changes 不带 cursor 时写入最后一个 change 的 id', () => {
@@ -192,11 +197,11 @@ describe('useXcmaxSync - coverage ramp', () => {
         }),
       } as MessageEvent)
 
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('20')
+      expect(localStorage.getItem(storedCursorKey)).toBe('20')
     })
 
     it('changes 不带 cursor 且最后一个 change 无 id 时不写入', () => {
-      localStorage.setItem('xcmax_sync_cursor', '30')
+      localStorage.setItem(storedCursorKey, '30')
       sync.start()
       const es = TestEventSource.instances[0]
       es.onmessage!({
@@ -206,11 +211,11 @@ describe('useXcmaxSync - coverage ramp', () => {
       } as MessageEvent)
 
       // 最后一个 change 没有 id 字段，不写入
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('30')
+      expect(localStorage.getItem(storedCursorKey)).toBe('30')
     })
 
     it('cursor 为负值时回退到最后一个 change 的 id', () => {
-      localStorage.setItem('xcmax_sync_cursor', '30')
+      localStorage.setItem(storedCursorKey, '30')
       sync.start()
       const es = TestEventSource.instances[0]
       es.onmessage!({
@@ -221,7 +226,7 @@ describe('useXcmaxSync - coverage ramp', () => {
       } as MessageEvent)
 
       // cursor 为负值，回退到最后一个 change 的 id（10）
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('10')
+      expect(localStorage.getItem(storedCursorKey)).toBe('10')
     })
 
     it('localStorage.setItem 抛异常时静默忽略', () => {
@@ -732,13 +737,13 @@ describe('useXcmaxSync - coverage ramp', () => {
     })
 
     it('type=heartbeat 且 cursor 非数字：不写入', () => {
-      localStorage.setItem('xcmax_sync_cursor', '30')
+      localStorage.setItem(storedCursorKey, '30')
       sync.start()
       const es = TestEventSource.instances[0]
       es.onmessage!({
         data: JSON.stringify({ type: 'heartbeat', cursor: 'abc' }),
       } as MessageEvent)
-      expect(localStorage.getItem('xcmax_sync_cursor')).toBe('30')
+      expect(localStorage.getItem(storedCursorKey)).toBe('30')
     })
 
     it('changes 为空数组：不分发事件', () => {
@@ -919,7 +924,7 @@ describe('useXcmaxSync - coverage ramp', () => {
 
   describe('openEventSource 边界', () => {
     it('start 后创建 EventSource，URL 包含 cursor', () => {
-      localStorage.setItem('xcmax_sync_cursor', '42')
+      localStorage.setItem(storedCursorKey, '42')
       sync.start()
       const es = TestEventSource.instances[0]
       expect(es.url).toContain('since_cursor=42')

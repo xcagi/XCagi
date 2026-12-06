@@ -4,6 +4,9 @@ import { useXcmaxSync } from '../../../admin-console/src/views/xcmaxAdmin/useXcm
 import { useXcmaxOverview } from '../../../admin-console/src/views/xcmaxAdmin/useXcmaxOverview'
 import { useXcmaxAutonomyHealth } from '../../../admin-console/src/views/xcmaxAdmin/useXcmaxAutonomyHealth'
 const mocks = vi.hoisted(() => ({ get: vi.fn(), health: vi.fn(), runtime: vi.fn(), closure: vi.fn() }))
+vi.mock('@/utils/authenticatedEventStream', () => ({
+  AuthenticatedEventStream: class { constructor(url) { return new EventSource(url) } },
+}))
 vi.mock('@/constants/personnelModApi', () => ({ getPersonnelModApiBase: () => '/api/personnel' }))
 vi.mock('@/api', () => ({ api: { get: mocks.get } }))
 vi.mock('@/api/xcmaxAdmin', () => ({ xcmaxAdminApi: { fetchAutonomyHealth: mocks.health } }))
@@ -20,6 +23,7 @@ const snapshot = {
 }
 const eventSource = vi.fn(function () {
   this.close = vi.fn()
+  this.addEventListener = (type, listener) => { this[`on${type}`] = listener }
 })
 beforeEach(() => {
   vi.resetAllMocks()
@@ -58,6 +62,7 @@ describe('admin status observations', () => {
     }))
     const pending = sync.loadSyncStatus()
     sync.startSyncStream()
+    expect(eventSource).toHaveBeenCalledWith('/api/xcmax/sync/stream?view=status&since_cursor=0')
     const source = eventSource.mock.instances[0]
     const heartbeat = status => source.onmessage({ data: JSON.stringify({ type: 'heartbeat', status }) })
     heartbeat({ ...snapshot, note: 'uninitialized' })
@@ -66,6 +71,9 @@ describe('admin status observations', () => {
     reject(new Error('late'))
     await pending
     expect(sync.syncStatus.value.state).toBe('ready')
+    source.onmessage({ data: JSON.stringify({ type: 'error', message: '同步数据暂时不可用' }) })
+    expect(sync.syncStatus.value).toMatchObject({ state: 'error', outboxCount: undefined })
+    heartbeat(snapshot)
     source.onerror()
     expect(sync.syncStatus.value.state).toBe('error')
     expect(sync.syncStatus.value.outboxCount).toBeUndefined()

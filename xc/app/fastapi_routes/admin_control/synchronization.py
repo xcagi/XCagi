@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable
 
-from fastapi import Body, Query, Request
+from fastapi import Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.application.admin_control.protocols import AdminGate, ErrorPolicy, SyncStore
@@ -31,39 +32,70 @@ class Synchronization:
         self._remote_port = remote_port
         self._stream = stream
 
-    async def _sync_sse_generator(self, request: Request, since_cursor: int):
-        """持续产生 SSE 事件：每隔 SYNC_POLL_INTERVAL_S 秒检查一次本地变更日志。"""
-        import json as _json
+    def _stream_subscriber(self, request: Request) -> tuple[int, int | None, bool]:
+        from app.infrastructure.auth.client_shell_session import client_shell_from_request
+        from app.infrastructure.auth.dependencies import get_logged_in_user
 
+        user = get_logged_in_user(request)
+        uid, tenant = user.id, user.tenant_id
+        if (
+            type(uid) is not int
+            or uid <= 0
+            or (tenant is not None and (type(tenant) is not int or tenant <= 0))
+        ):
+            raise HTTPException(403, "账号身份尚未绑定")
+        view = request.query_params.get("view")
+        status_only = view == "status" or (
+            view is None and client_shell_from_request(request) == "admin"
+        )
+        if status_only:
+            denied = self._gate(request)
+            if denied is not None:
+                raise HTTPException(denied.status_code, "需要管理员会话")
+        return uid, tenant, status_only
+
+    def _stream_page(self, subscriber: tuple[int, int | None, bool], cursor: int):
+        from app.domain.shared_services.xcmax_sync_service import mobile_im_events
+
+        uid, tenant, status_only = subscriber
+        db = self._store()
+        if status_only:
+            status = db.get_status()
+            fields = (
+                "healthy",
+                "local_cursor",
+                "remote_cursor",
+                "outbox_count",
+                "last_sync_at",
+                "conflict_count",
+            )
+            return {
+                "type": "heartbeat",
+                "cursor": cursor,
+                "status": {key: status[key] for key in fields if key in status},
+            }
+        rows, cursor = mobile_im_events(db, uid, tenant, since=cursor)
+        if rows:
+            return {"cursor": cursor, "changes": rows}
+        return {"type": "heartbeat", "cursor": cursor}
+
+    async def _sync_sse_generator(self, request: Request, since_cursor: int):
+        """Resume a verified subscription and recheck the same session on every poll."""
+        subscriber = request.state.sync_subscriber
         cursor = since_cursor
-        connected = _json.dumps({"type": "connected", "cursor": since_cursor}, ensure_ascii=False)
-        yield f"data: {connected}\n\n"
-        while True:
-            if await request.is_disconnected():
-                break
+        yield f"data: {json.dumps({'type': 'connected', 'cursor': cursor})}\n\n"
+        while not await request.is_disconnected():
             try:
-                db = self._store()
-                rows = db.get_changes(since_cursor=cursor, limit=50)
-                if rows:
-                    cursor = rows[-1]["id"]
-                    data = _json.dumps(
-                        {"cursor": cursor, "changes": rows}, ensure_ascii=False, default=str
-                    )
-                    yield f"data: {data}\n\n"
-                else:
-                    status = db.get_status()
-                    heartbeat = _json.dumps(
-                        {"type": "heartbeat", "cursor": cursor, "status": status},
-                        ensure_ascii=False,
-                        default=str,
-                    )
-                    yield f"data: {heartbeat}\n\n"
+                if self._stream_subscriber(request) != subscriber:
+                    return
+                frame = self._stream_page(subscriber, cursor)
+                cursor = frame["cursor"]
+            except HTTPException:
+                return
             except self._errors.recoverable() as exc:
                 self._errors.logger.warning("sync stream read failed: %s", exc)
-                err = _json.dumps(
-                    {"type": "error", "message": "同步数据暂时不可用"}, ensure_ascii=False
-                )
-                yield f"data: {err}\n\n"
+                frame = {"type": "error", "message": "同步数据暂时不可用"}
+            yield f"data: {json.dumps(frame, ensure_ascii=False, default=str)}\n\n"
             await asyncio.sleep(self._poll_interval())
 
     async def sync_status(self):
@@ -212,6 +244,10 @@ class Synchronization:
             const es = new EventSource('/api/xcmax/sync/stream?since_cursor=0')
             es.onmessage = e => { const d = JSON.parse(e.data); console.log(d) }
         """
+        try:
+            request.state.sync_subscriber = self._stream_subscriber(request)
+        except self._errors.recoverable() as exc:
+            raise HTTPException(503, "同步服务暂不可用") from exc
         return StreamingResponse(
             self._stream(request, since_cursor),
             media_type="text/event-stream",

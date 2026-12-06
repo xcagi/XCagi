@@ -1311,16 +1311,22 @@ class TestXcmaxMarketProxyImpl:
 
 class TestSyncSseGenerator:
     @pytest.mark.asyncio
-    async def test_generator_with_changes(self):
-        req = MagicMock(spec=Request)
+    async def test_generator_with_changes(self, sync_stream_request):
+        req = sync_stream_request()
         req.is_disconnected = AsyncMock(return_value=False)
 
         mock_db = MagicMock()
-        mock_db.get_changes.return_value = [{"id": 1, "entity_type": "product"}]
+        rows = [{"id": 1, "entity_type": "im_message"}]
         mock_db.get_status.return_value = {"healthy": True}
 
         # Generator yields connected event, then changes, then we break by disconnecting
-        with patch("app.db.xcmax_sync.SyncDb", return_value=mock_db):
+        with (
+            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
+            patch(
+                "app.domain.shared_services.xcmax_sync_service.mobile_im_events",
+                return_value=(rows, 1),
+            ),
+        ):
             gen = admin_routes._sync_sse_generator(req, since_cursor=0)
             # Consume first event (connected)
             first = await gen.__anext__()
@@ -1335,12 +1341,11 @@ class TestSyncSseGenerator:
                 await gen.__anext__()
 
     @pytest.mark.asyncio
-    async def test_generator_with_heartbeat(self):
-        req = MagicMock(spec=Request)
+    async def test_generator_with_heartbeat(self, sync_stream_request):
+        req = sync_stream_request(status_only=True)
         req.is_disconnected = AsyncMock(return_value=False)
 
         mock_db = MagicMock()
-        mock_db.get_changes.return_value = []  # No changes
         mock_db.get_status.return_value = {"healthy": True}
 
         with patch("app.db.xcmax_sync.SyncDb", return_value=mock_db):
@@ -1354,8 +1359,8 @@ class TestSyncSseGenerator:
                 await gen.__anext__()
 
     @pytest.mark.asyncio
-    async def test_generator_with_error(self):
-        req = MagicMock(spec=Request)
+    async def test_generator_with_error(self, sync_stream_request):
+        req = sync_stream_request()
         req.is_disconnected = AsyncMock(return_value=False)
 
         with (
