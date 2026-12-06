@@ -1,0 +1,45 @@
+name: Pinned customer status and authenticated employee workspace receipts
+on:
+  push:
+    branches: [verification/customer-status-workspace-27722047]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: 2772204700c037f4f8d611b0af444d054d4baeef
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2772204700c037f4f8d611b0af444d054d4baeef
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run complete customer service bridge and employee admission modules
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/workspace-status"
+          git rev-parse HEAD > "$RUNNER_TEMP/workspace-status/tested-commit.txt"
+          status=0
+          for module in test_mod_sdk/test_customer_service_bridge_routes test_application/test_employee_pack_http_admission
+          do
+            uv run --no-sync pytest -q "tests/$module.py" --junitxml="$RUNNER_TEMP/workspace-status/${module##*/}.xml" || status=1
+          done
+          exit "$status"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: workspace-status-27722047
+          path: ${{ runner.temp }}/workspace-status
+          if-no-files-found: error
+          retention-days: 14
