@@ -261,6 +261,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.application.user_cs_demand_intake_bridge",
         "normalize_demand_intake_result",
     ),
+    "mutate_pipeline": ("app.domain.shared_services.user_cs_pipeline", "mutate_pipeline"),
     "notify_software_delivery": (
         "app.domain.shared_services.user_cs_software_delivery",
         "notify_software_delivery",

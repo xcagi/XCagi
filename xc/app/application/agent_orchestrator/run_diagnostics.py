@@ -24,15 +24,15 @@ from app.application.agent_orchestrator.run_diagnostic_evidence import (
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_results import runtime_failure_diagnostics
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 logger = logging.getLogger(__name__)
 _WAITING = {"waiting_user", "waiting_input", "waiting_approval", "waiting_auth", "paused"}
 _ACTIVE = {"queued", "claimed", "planning", "running", "retrying", "submitted", "accepted"}
-_TERMINAL = {"completed", "succeeded", "failed", "timed_out", "cancelled", "rejected"}
 # Explicit human/control waits always return None and need no payload hydration.
-_CANDIDATES = _ACTIVE | {"blocked", "unknown"} | _TERMINAL
+_CANDIDATES = _ACTIVE | {"blocked", "unknown"} | AGENT_TERMINAL_STATES
 _LAYERS = {
     "model": "model",
     "planning": "planning",
@@ -102,7 +102,7 @@ def diagnose_run(
 ) -> dict[str, Any] | None:
     """Classify structured evidence; a timeout finding is suspicion, not a verdict."""
     queue_state = str(getattr(execution, "state", ""))
-    if run.status in _TERMINAL and queue_state in _TERMINAL:
+    if run.status in AGENT_TERMINAL_STATES and queue_state in AGENT_TERMINAL_STATES:
         from app.domain.task_lifecycle.adapters import canonical_execution_state
 
         updated = normalize_diagnostic_timestamp(run.updated_at)
@@ -209,8 +209,8 @@ def _eligible(record, cutoff):
     from sqlalchemy import and_, or_
 
     return or_(
-        record.status.in_(_CANDIDATES - _TERMINAL),
-        and_(record.status.in_(_TERMINAL), record.updated_at >= cutoff),
+        record.status.in_(_CANDIDATES - AGENT_TERMINAL_STATES),
+        and_(record.status.in_(AGENT_TERMINAL_STATES), record.updated_at >= cutoff),
     )
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.shared_services.fhd_payment_reconciliation import (
+    _aware,
     _parse_dt,
     compute_fhd_period_snapshot,
 )
@@ -20,17 +21,32 @@ def _state_path() -> Path:
     return Path(get_data_dir()) / "reconciliation_state.json"
 
 
-def _read_state() -> dict[str, Any]:
+def _read_checkpoint(end: datetime) -> tuple[dict[str, Any], datetime | None]:
     try:
         data = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}, None
+    if not isinstance(data, dict) or not isinstance(data.get("last_run"), dict):
+        raise ValueError("invalid reconciliation state")
+    value = data["last_run"].get("period_end")
+    last_end = _parse_dt(value) if isinstance(value, str) else None
+    if last_end is None or _aware(last_end) > end:
+        raise ValueError("invalid reconciliation checkpoint")
+    return data, _aware(last_end)
 
 
 def _cycle(*, persist: bool) -> dict[str, Any]:
     end = datetime.now(UTC)
-    last_end = _parse_dt((_read_state().get("last_run") or {}).get("period_end"))
+    try:
+        _, last_end = _read_checkpoint(end)
+    except (OSError, ValueError):
+        # Only a genuinely absent state is a first run. Never overwrite
+        # existing unreadable evidence or move an invalid checkpoint.
+        return {
+            "success": False,
+            "dry_run": not persist,
+            "error": "reconciliation_state_unreadable",
+        }
     snap = compute_fhd_period_snapshot(last_end or end - timedelta(days=1), end)
     run = {
         "ran_at": end.isoformat(),
@@ -52,8 +68,17 @@ def _cycle(*, persist: bool) -> dict[str, Any]:
 
 
 def get_reconciliation_status() -> dict[str, Any]:
+    try:
+        state, _ = _read_checkpoint(datetime.now(UTC))
+    except (OSError, ValueError):
+        return {
+            "last_run": None,
+            "auto_confirm_enabled": False,
+            "success": False,
+            "error": "reconciliation_state_unreadable",
+        }
     return {
-        "last_run": _read_state().get("last_run"),
+        "last_run": state.get("last_run"),
         "auto_confirm_enabled": False,
         "success": True,
     }

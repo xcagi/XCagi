@@ -534,3 +534,70 @@ def test_host_failures_keep_the_pack_delivery_unsuccessful(host, state, code):
     }
     response = _pack_response(receipt)
     assert response.status_code == code and json.loads(response.body)["success"] is False
+
+
+def _run_csv_employee(kind, source, destination, **payload):
+    import asyncio
+    from importlib import import_module
+
+    pack = f"csv-{kind}-employee"
+    module = import_module(f"mods._employees.{pack}.backend.employees.{pack.replace('-', '_')}")
+    return asyncio.run(
+        module.run(
+            {"file_path": str(source), "output_relpath": str(destination), **payload},
+            {"workspace_root": str(destination.parent)},
+        )
+    )
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("invalid", ["row", "delimiter", "encoding"])
+def test_csv_employee_failed_export_preserves_destination(tmp_path, existing, invalid):
+    import json
+
+    source = tmp_path / "data.json"
+    target = tmp_path / "output.csv"
+    original = b"sku\r\nold\r\n"
+    if existing:
+        target.write_bytes(original)
+    rows = [{"sku": "0012"}, {"sku": "new"}]
+    payload = {}
+    if invalid == "row":
+        rows.append(["invalid"])
+    elif invalid == "encoding":
+        rows.append({"sku": "\ud800"})
+    else:
+        payload["delimiter"] = "||"
+    source.write_text(json.dumps({"columns": ["sku"], "rows": rows}), encoding="utf-8")
+    receipt = _run_csv_employee("generate", source, target, **payload)
+    assert receipt["ok"] is False and receipt["error"] and not receipt["items"]
+    if existing:
+        assert target.read_bytes() == original
+    else:
+        assert not target.exists()
+    assert not list(tmp_path.glob(".csv-*"))
+
+
+def test_csv_employee_full_read_roundtrip_preserves_columns_and_record_widths(tmp_path):
+    import csv
+
+    source = tmp_path / "original.csv"
+    facts = tmp_path / "facts.json"
+    target = tmp_path / "output.csv"
+    target.write_bytes(b"previous")
+    records = [
+        ["sku", "sku", "", "price"],
+        ["0012", "1002", "unit", "13.00"],
+        ["short", ""],
+        [],
+        ["wide", "x", "quoted, text", "3", "extra"],
+    ]
+    with source.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(records)
+    assert _run_csv_employee("full-read", source, facts)["ok"] is True
+    receipt = _run_csv_employee("generate", facts, target)
+    assert receipt["ok"] is True, receipt
+    with target.open(encoding="utf-8-sig", newline="") as handle:
+        readback = list(csv.reader(handle))
+    assert readback == records
+    assert receipt["items"][0]["row_count"] == len(readback) - 1

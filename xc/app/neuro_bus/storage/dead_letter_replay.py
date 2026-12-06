@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -109,6 +110,8 @@ class ReplaySchedule:
     def _iterate(
         self, entries: list[str], rate_limit_qps: float, batch_size: int
     ) -> Iterator[tuple[int, int, str]]:
+        if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size <= 0:
+            raise ValueError("batch_size must be a positive integer")
         replayed = 0
         total = len(entries)
         delay = batch_size / rate_limit_qps if rate_limit_qps > 0 else 0.0
@@ -157,6 +160,13 @@ class ReplaySchedule:
         error_threshold: int,
     ) -> dict[str, Any]:
         stages = [0.01, 0.1, 0.5, 1.0] if stages is None else stages
+        stages = list(stages)
+        if any(not 0.0 <= fraction <= 1.0 for fraction in stages) or any(
+            earlier > later for earlier, later in zip(stages, stages[1:], strict=False)
+        ):
+            raise ValueError("stages must be nondecreasing fractions between 0 and 1")
+        if not math.isfinite(stage_interval) or stage_interval < 0:
+            raise ValueError("stage_interval must be finite and nonnegative")
         entries = self.ports.candidates(event_type, None)
         total = len(entries)
         report: dict[str, Any] = {

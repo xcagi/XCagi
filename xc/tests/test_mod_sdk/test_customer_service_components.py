@@ -302,9 +302,12 @@ async def test_crm_component_runs_with_independent_explicit_dependencies():
         def load_pipeline(self, market_user_id: int, username: str = "") -> Payload:
             return {"market_user_id": market_user_id, "username": username}
 
-        def save_pipeline(self, doc: Payload, **kwargs) -> Payload:
-            calls.append(("save", doc["market_user_id"], doc["username"]))
-            return doc
+        def mutate_pipeline(self, market_user_id: int, change, *, username: str = ""):
+            doc = self.load_pipeline(market_user_id, username)
+            changed = change(doc)
+            if changed:
+                calls.append(("save", doc["market_user_id"], doc["username"]))
+            return doc, changed
 
     handler = CrmHandlers(Connector(), Records())
     body = PipelineBody(market_user_id=7420, username="Synthetic owner")

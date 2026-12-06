@@ -5,7 +5,7 @@ Windows 没有 ``fcntl``；历史实现在 ``fcntl is None`` 时直接跳过加�
 本模块在 Windows 走 ``msvcrt.locking``，POSIX 走 ``fcntl.flock``，
 两者都是进程级强制锁。
 
-同一线程可重入（按锁文件路径判定），避免调用方嵌套加锁自死锁。
+同一进程内同一线程可重入（按锁文件路径判定），避免调用方嵌套加锁自死锁。
 """
 
 from __future__ import annotations
@@ -25,9 +25,12 @@ _held: threading.local = threading.local()
 
 def _held_paths() -> set[str]:
     paths = getattr(_held, "paths", None)
-    if paths is None:
+    pid = os.getpid()
+    if paths is None or getattr(_held, "pid", None) != pid:
+        # fork copies thread-local state, but not ownership of the parent lock.
         paths = set()
         _held.paths = paths
+        _held.pid = pid
     return paths
 
 
@@ -68,6 +71,7 @@ def exclusive_file_lock(
     ``blocking=False``（默认）时锁被占用立即抛 ``OSError``；
     ``blocking=True`` 时轮询等待，超过 ``timeout`` 秒抛 ``TimeoutError``。
     """
+    owner_pid = os.getpid()
     lock_path = Path(path)
     key = os.path.abspath(str(lock_path))
     if key in _held_paths():  # 同线程重入：避免自死锁
@@ -96,5 +100,8 @@ def exclusive_file_lock(
         try:
             yield
         finally:
-            _held_paths().discard(key)
-            _unlock(handle)
+            # A forked child may unwind the inherited context. Only the
+            # acquiring process may unlock the shared open file description.
+            if os.getpid() == owner_pid:
+                _held_paths().discard(key)
+                _unlock(handle)

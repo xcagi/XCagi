@@ -20,6 +20,7 @@ import json
 import logging
 import os
 from contextlib import closing
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -92,6 +93,12 @@ def parse_paid_envelope(envelope: dict[str, Any]) -> dict[str, Any] | None:
         if field not in data:
             logger.warning("payment.paid 缺必填字段 %s (id=%s)", field, envelope.get("id"))
             return None
+    try:
+        amount = Decimal(str(data["total_amount"]))
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
     logger.info(
         "modstore webhook 解析成功 type=%s id=%s out_trade_no=%s",
         PAID_EVENT_TYPE,
@@ -146,7 +153,7 @@ def _record_reconciliation_if_user(data: dict[str, Any]) -> bool:
 
         record_reconciliation(
             uid,
-            amount_yuan=str(data.get("total_amount") or ""),
+            amount_yuan=str(data["total_amount"]),
             order_ref=str(data["out_trade_no"]),
             source="order_bridge:payment.paid",
         )
