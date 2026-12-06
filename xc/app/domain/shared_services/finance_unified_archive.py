@@ -121,6 +121,13 @@ def _items_from_pipeline(market_user_ids: set[int], *, limit: int) -> list[dict[
     return items[:limit]
 
 
+def _ledger_track_expression(transaction_type):
+    """Canonical SQL track, shared by ledger filtering, projection and totals."""
+    from sqlalchemy import func
+
+    return func.coalesce(func.nullif(transaction_type, ""), "manual")
+
+
 def _items_from_db(
     market_user_id: int | None, *, tenant_id: int, track: str | None, limit: int
 ) -> list[dict[str, Any]]:
@@ -128,23 +135,24 @@ def _items_from_db(
     from app.db.models.finance import FinancialTransaction
 
     items: list[dict[str, Any]] = []
+    ledger_track = _ledger_track_expression(FinancialTransaction.transaction_type)
     with SessionLocal() as db:
         q = (
-            db.query(FinancialTransaction)
+            db.query(FinancialTransaction, ledger_track)
             .filter(FinancialTransaction.tenant_id == tenant_id)
             .order_by(FinancialTransaction.transaction_date.desc())
         )
         if market_user_id is not None:
             q = q.filter(FinancialTransaction.counterparty_id == int(market_user_id))
         if track:
-            q = q.filter(FinancialTransaction.transaction_type == track)
+            q = q.filter(ledger_track == track)
         rows = q.limit(limit).all()
-        for row in rows:
+        for row, normalized_track in rows:
             cents = int(Decimal(str(row.amount or 0)) * 100)
             entry = {
                 "source_type": "financial_transaction",
                 "source_id": row.id,
-                "track": str(row.transaction_type or "manual"),
+                "track": normalized_track,
                 "amount_cents": cents,
                 "status": str(row.status or ""),
                 "invoice_no": "",
@@ -155,8 +163,6 @@ def _items_from_db(
                 "document_only": row.reference_type == "crm_invoice",
                 "settlement_verified": False,
             }
-            if track and entry["track"] != track:
-                continue
             items.append(entry)
     return items
 
@@ -204,7 +210,7 @@ def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
     tenant_id = _ledger_tenant_id()
 
     txn = FinancialTransaction
-    track = func.coalesce(func.nullif(txn.transaction_type, ""), "manual")
+    track = _ledger_track_expression(txn.transaction_type)
     # Sum integer cents, including refunds. SQLite stores NUMERIC values as
     # binary numbers, so round at the declared two-decimal row scale first.
     cents = cast(func.round(txn.amount * 100), BigInteger)
