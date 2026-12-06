@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile
 
-from app.application.mod_store.http_port_contracts import (
+from app.application.mod_store.protocols import (
     CatalogDownload,
     EmployeePackWriter,
     FoundationInstall,
