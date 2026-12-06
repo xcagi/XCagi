@@ -75,8 +75,9 @@ def test_analyze_route_runs_without_retired_wechat_services(client):
     assert body["data"]["message_count"] == 0
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_status_uses_writable_workspace(client, monkeypatch, tmp_path, override):
+@pytest.mark.parametrize("override", [False, True], ids=["default", "configured"])
+@pytest.mark.parametrize("existing", [False, True], ids=["absent", "existing"])
+def test_status_preserves_host_workspace(client, monkeypatch, tmp_path, override, existing):
     data_dir = tmp_path / "runtime-data"
     monkeypatch.setenv("XCAGI_DATA_DIR", str(data_dir))
     root = data_dir / ("custom-workspace" if override else "mods/_employees/workspace")
@@ -84,12 +85,26 @@ def test_status_uses_writable_workspace(client, monkeypatch, tmp_path, override)
         monkeypatch.setenv("EMPLOYEE_WORKSPACE_ROOT", str(root))
     else:
         monkeypatch.delenv("EMPLOYEE_WORKSPACE_ROOT", raising=False)
+    marker = root / "existing.txt"
+    if existing:
+        root.mkdir(parents=True)
+        marker.write_bytes(b"original workspace bytes")
+        before = (root.stat().st_mtime_ns, marker.stat().st_mtime_ns)
+    assert root.exists() is existing
+
     response = client.get(f"/api/mod/{MOD_ID}/user-cs/status")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["success"] is True, body
     assert body["data"]["status"] == "ready"
-    assert root.is_dir()
+    assert body["data"]["read_only"] is True
+    assert body["data"]["side_effects"] == []
+    if existing:
+        assert list(root.iterdir()) == [marker]
+        assert marker.read_bytes() == b"original workspace bytes"
+        assert (root.stat().st_mtime_ns, marker.stat().st_mtime_ns) == before
+    else:
+        assert not root.exists()
 
 
 def test_check_payment_route_runs_without_retired_wechat_services(client):

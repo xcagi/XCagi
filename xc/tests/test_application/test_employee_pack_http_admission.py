@@ -381,6 +381,8 @@ def test_unkeyed_office_read_cannot_switch_source_after_admission(entry, monkeyp
 def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monkeypatch, configured):
     import json
 
+    from app.application.agent_orchestrator.artifact_files import read_verified_run_file
+
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     platform = trusted_actor(role="admin", tier="admin", tenant_id=None)
     historical = entry.root / "mods" / "_employees" / "workspace"
@@ -389,7 +391,18 @@ def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monk
         monkeypatch.setenv("EMPLOYEE_WORKSPACE_ROOT", str(historical))
     else:
         monkeypatch.delenv("EMPLOYEE_WORKSPACE_ROOT", raising=False)
-    historical.mkdir(parents=True)
+    assert not historical.exists()
+    provision = {"action": "convert", "user_request": "开通工作区验收"}
+    assert entry.client.post(entry.write, json=provision).status_code == 401
+    assert not historical.exists()
+    created = entry.client.post(entry.write, headers=platform.headers, json=provision)
+    assert created.status_code == 200, created.text
+    first = created.json()
+    assert first["success"] and first["data"]["ok"], first
+    assert historical.is_dir()
+    [artifact] = first["artifacts"]
+    assert "开通工作区验收" in read_verified_run_file(first["run_id"], artifact).decode("utf-8-sig")
+
     source = historical / "existing-order.json"
     source.write_text(json.dumps({"columns": ["order"], "rows": [{"order": "old-470"}]}))
     payload = {"action": "convert", "file_path": source.name, "output_relpath": "saved.csv"}
