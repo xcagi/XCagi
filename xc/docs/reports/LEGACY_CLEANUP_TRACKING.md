@@ -1,6 +1,21 @@
 # Legacy 与 Archive 代码清理追踪
 
-本文档是 `app/legacy/*` 与 `app/fastapi_routes/archive_*`、`app/services/archive_*` 的清理进度看板，由 Phase 0 建立，在每期完成后更新。
+## 当前状态
+
+按提交 `40840387` 的代码树核对，`app/fastapi_routes/`、`app/routes/`、`app/services/` 下的 `archive_*.py` 已清退。`app/legacy/` 仍有 20 个 Python 模块（不含 `__init__.py`）。
+
+| 目录 | 模块数 | 当前调用或用途 |
+| --- | ---: | --- |
+| `routes/` | 17 | FastAPI 的 `register_deferred_routes` 默认注册兼容路由，Mod 宿主服务也引用其中的商品接口。 |
+| `lan/` | 2 | 提供 LAN 授权 API 和页面登记。Mod 宿主服务通过模块名加载 `list_lan_facade_registry`。 |
+| `documents/` | 1 | 发货单生成器调用 `load_legacy_shipment_document_generator` 加载旧版生成器。 |
+| `chat/`、`workflow/` | 0 | 两个目录均只含包初始化文件。 |
+
+退役时按[兼容模块登记表](../../app/legacy/README.md)核对相应退出条件。静态检查需覆盖直接导入和按模块名加载的调用，例如 [Mod 宿主服务](../../app/mod_sdk/host_services.py)。
+
+## 历史清理计划
+
+以下保留各阶段制定时的候选项、验收规则和执行记录。文中的“待删除”“进行中”和路由数均对应当时的版本。
 
 **决策依据**：
 - 静态引用：`rg "from app\.legacy\." app scripts tests MODstore` 等
@@ -11,7 +26,7 @@
 
 ---
 
-## `app/legacy/` 文件清单
+## 历史 `app/legacy/` 文件清单
 
 ### Phase 1 — 零引用，立即删除（low 难度）
 
@@ -52,7 +67,7 @@
 
 ---
 
-## `archive_*` 路由/服务清单
+## 历史 `archive_*` 路由/服务清单
 
 ### Phase 2 — 按域拆分
 
@@ -64,7 +79,7 @@
 
 ---
 
-## 进度记录
+## 历史进度记录
 
 ### Phase 0 — 已完成
 
@@ -163,8 +178,7 @@
 
 ### 终态吸收（Phase 3B/4B/5B 一次性落地）— 已完成
 
-所有 legacy 枢纽与基础设施实现已从 `app/legacy/` **真正搬到目标层**，
-`app/legacy/` 目录 **整个删除**，`tests/backend_legacy/` 目录也一并删除。
+这一轮将下列旧枢纽与基础设施实现迁入目标层，清退了当时的转发模块和 `tests/backend_legacy/`。
 
 **新目标层模块**（实现主体,非 re-export）：
 
@@ -211,7 +225,7 @@
 
 **已删除**：
 
-- `app/legacy/` 整个目录（**24 个 shim + `__init__.py` + `_deprecation.py`**）
+- 当时的 `app/legacy/` 下 **24 个 shim、包初始化文件和 `_deprecation.py`**
 - `tests/backend_legacy/` 整个目录（**35 个文件**）
 - `app/fastapi_routes/xcagi_compat.py` 中原对 `app.legacy.planner.get_last_tool_result` /
   `app.legacy.tools.flatten_tool_result_dict_for_client` /

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastapi
 import pytest
+from fastapi.testclient import TestClient
 
 from app.application.ai_chat.compat import entry as _pcs
 
@@ -19,6 +20,38 @@ execute_compat_chat_batch = _pcs.execute_compat_chat_batch
 compat_chat_stream_async = _pcs.compat_chat_stream_async
 
 MOD = "app.application.ai_chat.compat.entry"
+
+
+def test_http_chat_formats_plain_replies_and_preserves_terminal_failure(monkeypatch, tmp_path):
+    from app.legacy.routes.conversation.compat_routes import router
+
+    monkeypatch.setenv("XCAGI_DIALOGUE_MEMORY_DIR", str(tmp_path / "memory"))
+    service = MagicMock()
+    service.process_chat.side_effect = [
+        "plain reply",
+        {
+            "success": False,
+            "response": "planner stopped",
+            "error": "planner_failed",
+            "data": {"retryable": False},
+        },
+    ]
+    monkeypatch.setattr("app.application.get_ai_chat_app_service", lambda: service)
+    app = fastapi.FastAPI()
+    app.include_router(router, prefix="/api")
+    with TestClient(app) as client:
+        plain = client.post("/api/ai/chat", json={"message": "hello", "mode": "online"})
+        failed = client.post("/api/ai/chat", json={"message": "continue", "mode": "online"})
+
+    assert plain.status_code == failed.status_code == 200
+    assert plain.json()["success"] is True
+    assert plain.json()["data"]["text"] == "plain reply"
+    result = failed.json()
+    assert result["success"] is False
+    assert result["response"] == "planner stopped"
+    assert result["error"] == "planner_failed"
+    assert result["data"]["retryable"] is False
+    assert service.process_chat.call_count == 2
 
 
 # Test helpers

@@ -1,9 +1,75 @@
-"""Excel-specific detection and template argument enrichment."""
+"""Excel paths, header detection and template argument enrichment for session context."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
+
+_EXCEL_PATH_PATTERN = re.compile(
+    r"@?([^\s'\"<>、，,;；:：]+?\.(?:xlsx|xlsm|xls))(?=$|[\s,，。.!！?？、;；])",
+    re.IGNORECASE,
+)
+
+
+def extract_excel_paths_from_message(message: str | None) -> list[str]:
+    paths: list[str] = []
+    for match in _EXCEL_PATH_PATTERN.finditer(message or ""):
+        path = match.group(1).strip().strip("`\"'[](){}<>")
+        if not path:
+            continue
+        path = path.replace("\\", "/")
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
+def extract_excel_paths_from_context(runtime_context: Mapping[str, Any]) -> list[str]:
+    paths: list[str] = []
+
+    def add_path(raw: object) -> None:
+        path = str(raw or "").strip().replace("\\", "/")
+        if not path:
+            return
+        if not re.search(r"\.(xlsx|xlsm|xls)$", path, re.IGNORECASE):
+            return
+        if path not in paths:
+            paths.append(path)
+
+    existing_single = runtime_context.get("excel_file_path")
+    if isinstance(existing_single, str):
+        add_path(existing_single)
+    existing_multi = runtime_context.get("excel_file_paths")
+    if isinstance(existing_multi, (list, tuple)):
+        for path in existing_multi:
+            add_path(path)
+    excel_analysis = runtime_context.get("excel_analysis")
+    if isinstance(excel_analysis, dict):
+        add_path(excel_analysis.get("file_path"))
+        preview = excel_analysis.get("preview_data")
+        if isinstance(preview, dict):
+            add_path(preview.get("file_path"))
+    return paths
+
+
+def merge_runtime_context_with_message_paths(
+    runtime_context: Mapping[str, Any] | None,
+    message: str | None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Prefer attachment paths matching a mentioned filename and preserve discovery order."""
+    merged_context = dict(runtime_context or {})
+    message_paths = extract_excel_paths_from_message(message)
+    context_paths = extract_excel_paths_from_context(merged_context)
+    message_basenames = {Path(path).name.lower() for path in message_paths}
+    matching_paths = [
+        path for path in context_paths if Path(path).name.lower() in message_basenames
+    ]
+    all_paths = list(dict.fromkeys([*matching_paths, *message_paths, *context_paths]))
+    if all_paths:
+        merged_context["excel_file_path"] = all_paths[0]
+        merged_context["excel_file_paths"] = all_paths
+    return merged_context, message_paths
 
 
 def detected_excel_header_row_1based(

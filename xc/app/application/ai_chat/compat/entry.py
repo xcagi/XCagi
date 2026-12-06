@@ -55,23 +55,25 @@ from app.domain.context.session_context import (
     planner_workflow_interrupt_reply,
     runtime_context_after_workflow_interrupt,
 )
+from app.domain.context.session_excel_context import (
+    merge_runtime_context_with_message_paths as _merge_runtime_context_with_message_paths,
+)
 from app.domain.shared_services.conversation.modstore_adapter import (
     create_modstore_openai_client_from_request,
     request_route_metadata,
 )
+from app.fastapi_routes.domains.conversation.reply_helpers import _xcagi_compat_reply_payload
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
     _ensure_chat_db_read_authorized,
-    _merge_runtime_context_with_message_paths,
     _message_requires_db_read_token,
     _runtime_context_with_authenticated_actor,
-    _xcagi_chat_http_exc,
     _xcagi_chat_timeout_error_payload,
     _xcagi_chat_timeout_seconds,
-    _xcagi_compat_reply_payload,
     _xcagi_planner_stream_bytes_async,
 )
+from app.fastapi_routes.xcagi_compat_chat_models import _xcagi_chat_http_exc
 from app.infrastructure.llm.client import llm_client_factory_scope, request_llm_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS as BOUNDARY_ERRORS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -267,8 +269,8 @@ async def _execute_compat_chat_batch_impl(
 
 
 def _prepare_compat_chat_body(request: Request, body: XcagiCompatChatBody) -> XcagiCompatChatBody:
-    from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
     from app.application.agent_runtime.chat import resolve_chat_mode
+    from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
 
     incoming = dict(body.context or {})
     for key in ("_conversation_revision", "_conversation_input_fingerprint"):
