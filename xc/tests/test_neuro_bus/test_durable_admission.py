@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from app.neuro_bus.bus import NeuroBus
+from app.neuro_bus.deduplicator import EventDeduplicator
 from app.neuro_bus.event_store import EventStore, EventStoreMode, InvalidEventError
 from app.neuro_bus.events.events_base import NeuroEvent
 
@@ -216,3 +217,52 @@ async def test_full_local_queue_does_not_erase_durable_admission(bus, tmp_path):
     finally:
         await limited.stop()
         store.close()
+
+
+def test_legacy_intent_receipt_round_trip_keeps_record_and_isolates_requests(tmp_path):
+    path = str(tmp_path / "legacy-intent.sqlite")
+    events = [
+        NeuroEvent(
+            "intent.process",
+            {"text": "same", "user_id": "u1", "context": {"tenant_id": tenant}},
+        )
+        for tenant in ("tenant-a", "tenant-b")
+    ]
+    # Emulate records written before request-specific intent deduplication.
+    for event in events:
+        event.metadata.dedup_key = "historical-collision"
+    snapshots = [event.to_dict() for event in events]
+    writer = EventStore(EventStoreMode.SQLITE, path)
+    try:
+        receipts = [writer.admit(event) for event in events]
+    finally:
+        writer.close()
+
+    reader = EventStore(EventStoreMode.SQLITE, path)
+    try:
+        restored = [reader.get_admitted_event(receipt.event_id) for receipt in receipts]
+        assert all(event is not None for event in restored)
+        dedup = EventDeduplicator()
+        for event, snapshot, receipt in zip(restored, snapshots, receipts, strict=True):
+            assert event is not None
+            assert event.to_dict() == snapshot
+            duplicate = reader.admit(event)
+            assert not duplicate.newly_admitted
+            assert duplicate.event_sha256 == receipt.event_sha256
+            assert duplicate.admitted_at == receipt.admitted_at
+            assert dedup.mark_processing(event)
+            dedup.mark_processed(event, result=receipt.event_id)
+            replayed = NeuroEvent.from_dict(snapshot, preserve_queue_identity=True)
+            assert not dedup.mark_processing(replayed)
+            assert dedup.get_result(replayed) == receipt.event_id
+
+        first, second = restored
+        assert first is not None and second is not None
+        assert first.get_dedup_key() != second.get_dedup_key()
+        key = first.get_dedup_key()
+        first.payload["text"] = "handler-local mutation"
+        assert first.get_dedup_key() == key
+        first.remint_queue_identity()
+        assert first.get_dedup_key() == first.metadata.dedup_key != key
+    finally:
+        reader.close()

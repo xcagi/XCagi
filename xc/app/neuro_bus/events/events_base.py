@@ -110,7 +110,15 @@ class NeuroEvent:
         if not preserve_queue_identity and not self.metadata.correlation_id:
             self.metadata.correlation_id = self.metadata.event_id
 
-        if self.event_type == "intent.process" or not self.metadata.dedup_key:
+        self._intent_dedup_key: str | None = None
+        if self.event_type == "intent.process":
+            # A legacy stored key may collide across requests. Use the current
+            # request-specific key for processing, but do not rewrite an original
+            # durable envelope merely by reading it.
+            self._intent_dedup_key = self._generate_dedup_key()
+            if not preserve_queue_identity or not self.metadata.dedup_key:
+                self.metadata.dedup_key = self._intent_dedup_key
+        elif not self.metadata.dedup_key:
             self.metadata.dedup_key = self._generate_dedup_key()
 
     def remint_queue_identity(self) -> None:
@@ -122,6 +130,8 @@ class NeuroEvent:
             dedup_key=None,
         )
         self.metadata.dedup_key = self._generate_dedup_key()
+        if self.event_type == "intent.process":
+            self._intent_dedup_key = self.metadata.dedup_key
 
     def _generate_dedup_key(self) -> str:
         """默认按独立事件身份去重；业务关联和时间不是事件身份。"""
@@ -148,7 +158,7 @@ class NeuroEvent:
 
     def get_dedup_key(self) -> str:
         """获取去重键"""
-        return self.metadata.dedup_key or self._generate_dedup_key()
+        return self._intent_dedup_key or self.metadata.dedup_key or self._generate_dedup_key()
 
     def with_trace(self, trace_id: str, span_id: str | None = None) -> "NeuroEvent":
         """添加链路追踪信息"""
