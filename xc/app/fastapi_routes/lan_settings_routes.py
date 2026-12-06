@@ -19,17 +19,17 @@ from __future__ import annotations
 
 import logging
 import time
-from ipaddress import ip_address, ip_network
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.fastapi_routes.lan_admin_routes import _normalize_cidrs
 from app.security.lan_config import (
     LAN_LICENSE_SECRET_MIN_LENGTH,
     get_lan_config,
     reset_lan_config_cache,
 )
-from app.security.lan_ip import get_client_ip
+from app.security.lan_ip import get_client_ip, ip_in_admin_hosts
 from app.security.lan_settings_store import LanSettingsOverride, load_overrides, save_overrides
 from app.security.license_store import write_audit
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -40,23 +40,7 @@ router = APIRouter(prefix="/api/lan/admin", tags=["lan-admin"])
 
 
 def _is_admin_host_ip(ip: str | None) -> bool:
-    if not ip:
-        return False
-    cfg = get_lan_config()
-    try:
-        addr = ip_address(ip)
-    except ValueError:
-        return False
-    for entry in cfg.admin_host_ips:
-        e = (entry or "").strip()
-        if not e:
-            continue
-        try:
-            if addr == ip_address(e):
-                return True
-        except ValueError:
-            continue
-    return False
+    return bool(ip) and ip_in_admin_hosts(ip, get_lan_config().admin_host_ips)
 
 
 def _authorize(request: Request) -> dict:
@@ -125,26 +109,6 @@ class LanSettingsUpdate(BaseModel):
         default=None,
         description="CIDR 白名单；传空数组会被拒绝",
     )
-
-
-def _normalize_cidrs(values: list[str]) -> list[str]:
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for raw in values:
-        item = str(raw or "").strip()
-        if not item:
-            continue
-        try:
-            cidr = str(ip_network(item, strict=False))
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"invalid_cidr:{item}")
-        if cidr in seen:
-            continue
-        seen.add(cidr)
-        normalized.append(cidr)
-    if not normalized:
-        raise HTTPException(status_code=400, detail="allowed_cidrs_empty")
-    return normalized
 
 
 def _describe_sources() -> dict:

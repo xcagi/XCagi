@@ -14,8 +14,8 @@
       type="button"
       :aria-expanded="isOpen ? 'true' : 'false'"
       aria-controls="floating-chat-panel"
-      aria-label="小C助理"
-      title="小C助理"
+      :aria-label="assistantName"
+      :title="assistantName"
       @pointerdown="onDragStart"
       @click="toggleOpen"
     >
@@ -64,7 +64,7 @@
           <i class="fa fa-phone" aria-hidden="true"></i>
         </span>
       </span>
-      <span v-else class="floating-chat-toggle-label">小C助理</span>
+      <span v-else class="floating-chat-toggle-label">{{ assistantName }}</span>
     </button>
     <button
       v-if="props.desktopWindow && !isOpen"
@@ -87,7 +87,7 @@
     >
       <div class="floating-chat-header" @pointerdown="onDragStart">
         <div class="floating-chat-title-wrap">
-          <div id="floating-chat-title" class="floating-chat-title">{{ callOpen ? '语音通话' : '小C助理' }}</div>
+          <div id="floating-chat-title" class="floating-chat-title">{{ callOpen ? '语音通话' : assistantName }}</div>
           <div v-if="callOpen" class="floating-chat-call-meta">{{ callDurationText }} · {{ callStatusText }}</div>
         </div>
         <button
@@ -230,6 +230,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useChatView } from '@/composables/useChatView'
+import { assistants } from '../../../config/ai_workforce.json'
+import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import type { ChatMessage } from '@/composables/useChatMessages'
 import { useVoiceCall } from '@/composables/useVoiceCall'
 import { requestVoiceCallStart, voiceCallActive, voiceChatBridge } from '@/composables/voiceCallHost'
@@ -258,6 +260,10 @@ const props = defineProps({
     default: true,
   },
 })
+
+const assistantName = isAdminConsoleSpa()
+  ? assistants.xiaoc.management_display.display_name
+  : assistants.xiaoc.display_name
 
 const avatarUrl = computed(() =>
   publicAssetUrl(props.maleAvatar ? 'ai-butler-male-avatar-v1.jpg' : 'ai-butler-female-avatar-v1.png'),
@@ -344,7 +350,7 @@ const {
 } = useVoiceCall({
   sendMessage: sendVoiceMessage,
   messages: voiceBridgeMessages,
-  title: '小C助理',
+  title: assistantName,
   // 语音轮失败时先回读服务端会话，确认是否其实已经成功。
   refreshMessages: async () => { await syncSessionMessages() },
 })

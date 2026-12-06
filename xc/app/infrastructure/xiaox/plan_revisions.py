@@ -147,7 +147,7 @@ def preflight_revision(
         safe_read = spec.is_read_only_call(parameters)
         if not safe_read and binding.run.metadata.get("runtime_completion_mode") == "reply":
             raise XiaoxBindingError("goal_mismatch", "回复任务不能申请业务写入")
-        if not safe_read and workspace_execution_level(binding.context) in {1, 2}:
+        if not safe_read and workspace_execution_level(binding.context, business_write=True) in {1, 2}:
             raise XiaoxBindingError(
                 "autonomy_level_denied", "当前自治等级不允许自动扩展业务写入计划"
             )

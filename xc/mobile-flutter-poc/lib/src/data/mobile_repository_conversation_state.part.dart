@@ -29,10 +29,7 @@ _EmployeeConversationRef? _employeeConversationRef(String raw) {
 }
 
 List<ConversationItem> _fixedConversationItems({
-  required bool showCodex,
-  required bool showCursor,
-  required bool showClaude,
-  required bool showTrae,
+  required bool adminMode,
   required bool showCustomerService,
   required Map<String, _ConversationListState> states,
 }) {
@@ -40,7 +37,7 @@ List<ConversationItem> _fixedConversationItems({
     ConversationItem(
       id: PinnedIds.assistant,
       type: ConversationType.pinnedAssistant,
-      title: '小C助理',
+      title: MobileConversationRuntimePolicy.assistantDisplayName(adminMode),
       subtitle: states[PinnedIds.assistant]?.preview ?? '',
       timestampText: states[PinnedIds.assistant]?.timestampText ?? '',
       timestampMs: states[PinnedIds.assistant]?.timestampMs ?? 0,
@@ -48,7 +45,7 @@ List<ConversationItem> _fixedConversationItems({
     ),
   ];
 
-  if (showCodex) {
+  if (adminMode) {
     final state = states[PinnedIds.codex];
     items.add(
       ConversationItem(
@@ -63,7 +60,7 @@ List<ConversationItem> _fixedConversationItems({
       ),
     );
   }
-  if (showCursor) {
+  if (adminMode) {
     final state = states[PinnedIds.cursor];
     items.add(
       ConversationItem(
@@ -78,7 +75,7 @@ List<ConversationItem> _fixedConversationItems({
       ),
     );
   }
-  if (showClaude) {
+  if (adminMode) {
     final state = states[PinnedIds.claude];
     items.add(
       ConversationItem(
@@ -93,7 +90,7 @@ List<ConversationItem> _fixedConversationItems({
       ),
     );
   }
-  if (showTrae) {
+  if (adminMode) {
     final state = states[PinnedIds.trae];
     items.add(
       ConversationItem(

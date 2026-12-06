@@ -75,6 +75,7 @@ abstract class _ApiRootBase {
       StreamController<MobileSessionData>.broadcast();
   MobileSessionData _lastSession = MobileSessionData.empty;
   int _authGeneration = 0;
+  int _lastSessionGeneration = 0;
   Future<void> _sessionWrites = Future<void>.value();
   Future<bool>? _refreshInFlight;
   DateTime? _authRefreshBlockedUntil;
@@ -83,6 +84,12 @@ abstract class _ApiRootBase {
 
   String get configuredRelayId => _config.relayId.trim();
   String get localAvatarSource => _config.localAvatarSource.trim();
+  /// For display on an already loaded screen. Pending account changes use the customer name.
+  String get authenticatedAccountKind =>
+      _lastSessionGeneration == _authGeneration && _lastSession.hasAuth
+          ? _lastSession.accountKind
+          : '';
+
   MobileSessionStore get sessionStore => _sessionStore;
   Stream<MobileSessionData> get sessionChanges async* {
     yield _lastSession;

@@ -212,10 +212,13 @@ def test_add_and_remove_member(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_post_message_defaults_to_xiaoc_reception(tmp_path: Path):
+@pytest.mark.parametrize(("mode", "name"), [("admin", "小X"), ("enterprise", "小C")])
+async def test_post_message_defaults_to_xiaoc_reception(tmp_path: Path, mode, name):
     seen: list[dict] = []
-    svc = make_service(tmp_path, seen)
-    gid = svc.list_groups(user_id=1)[0]["id"]
+    svc = make_service(tmp_path, seen, mode=mode)
+    group = svc.list_groups(user_id=1)[0]
+    assert group["members"][0]["name"] == name
+    gid = group["id"]
     svc.add_member(user_id=1, group_id=gid, member={"employee_id": "e1", "name": "小销"})
     svc.add_member(user_id=1, group_id=gid, member={"employee_id": "e2", "name": "小服"})
 
@@ -225,7 +228,7 @@ async def test_post_message_defaults_to_xiaoc_reception(tmp_path: Path):
     roles = [m["role"] for m in result["messages"]]
     assert roles == ["user", "ai"]
     senders = [m["sender_name"] for m in result["messages"] if m["role"] == "ai"]
-    assert senders == ["小C助理"]
+    assert senders == [name]
     # 历史落盘
     msgs = svc.get_messages(user_id=1, group_id=gid)
     assert len(msgs) == 2
@@ -243,7 +246,7 @@ async def test_post_message_broadcast_mention_reaches_group_members(tmp_path: Pa
     roles = [m["role"] for m in result["messages"]]
     assert roles == ["user", "ai", "ai", "ai"]
     senders = [m["sender_name"] for m in result["messages"] if m["role"] == "ai"]
-    assert set(senders) == {"小C助理", "小销", "小服"}
+    assert set(senders) == {"小X", "小销", "小服"}
 
 
 @pytest.mark.asyncio

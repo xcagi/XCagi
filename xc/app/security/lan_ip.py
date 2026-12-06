@@ -16,6 +16,25 @@ from starlette.types import Scope
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def ip_in_admin_hosts(ip: str | None, admin_hosts: tuple[str, ...]) -> bool:
+    if not ip:
+        return False
+    try:
+        addr = ip_address(ip)
+    except ValueError:
+        return False
+    for entry in admin_hosts:
+        e = (entry or "").strip()
+        if not e:
+            continue
+        try:
+            if addr == ip_address(e):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def ip_in_cidrs(ip: str | None, cidrs) -> bool:
     if not ip:
         return False
