@@ -29,6 +29,25 @@ _WAITING = _APPROVAL | {"waiting_user", "waiting_input", "waiting_auth"}
 _ACTIVE = {"running", "processing", "accepted", "submitted", "retrying", "pending"}
 
 
+def assert_no_active_success(run: AgentRun) -> None:
+    """A successful run cannot retain an unsettled local execution attempt.
+
+    A remote child task may continue after its parent's admission receipt;
+    that is a separate run. Superseded plan steps remain historical evidence,
+    but an actual open tool call still needs settlement before success.
+    """
+    from app.application.agent_orchestrator.run_models import active_plan_steps
+    from app.domain.task_lifecycle.adapters import LegacyTransitionError, SUCCEEDED_STATES
+
+    if run.status not in SUCCEEDED_STATES:
+        return
+    active_steps = active_plan_steps(run, include_compensations=True)
+    if any(step.status in {"running", "retrying"} for step in active_steps) or any(
+        call.status == "running" for call in run.tool_calls
+    ):
+        raise LegacyTransitionError("成功终态不能包含仍在执行的步骤或工具调用")
+
+
 def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
