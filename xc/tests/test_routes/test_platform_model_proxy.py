@@ -36,15 +36,15 @@ def platform_client(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "HostSessionLocal", sessions)
     with sessions.begin() as db:
         for uid, kind in enumerate(
-            ("admin", "enterprise", "expired", "disabled", "impersonating"), 1
+            ("admin", "enterprise", "expired", "disabled", "impersonating", "demoted"), 1
         ):
             db.add(
                 User(
                     id=uid,
                     username=kind,
                     password="unused",
-                    role="admin",
-                    tier="admin",
+                    role="user" if kind == "demoted" else "admin",
+                    tier="personal" if kind == "demoted" else "admin",
                     is_active=kind != "disabled",
                 )
             )
@@ -221,15 +221,41 @@ def test_dashboard_reaches_fixed_downstream_as_bound_admin(platform_client, meth
 
 
 @pytest.mark.parametrize(
-    "session,status", [(None, 401), ("expired", 401), ("impersonating", 403), ("enterprise", 403)]
+    "session,status",
+    [
+        (None, 401),
+        ("expired", 401),
+        ("disabled", 403),
+        ("demoted", 403),
+        ("impersonating", 403),
+        ("enterprise", 403),
+    ],
 )
 def test_dashboard_outbox_rejects_before_dispatch(platform_client, session, status):
-    client, upstream, bound, _, _ = platform_client
+    client, upstream, bound, fallback, transport = platform_client
     headers = {"Cookie": f"session_id={session}"} if session else {}
-    result = client.post("/api/admin/production-line/webhook-outbox/process?limit=20", headers=headers)
+    result = client.post(
+        "/api/admin/production-line/webhook-outbox/process?limit=20", headers=headers
+    )
     assert result.status_code == status
+    transport.assert_not_called()
     upstream.assert_not_awaited()
     bound.assert_not_awaited()
+    fallback.assert_not_awaited()
+
+
+def test_desktop_outbox_is_forbidden_even_with_expired_session(platform_client, monkeypatch):
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    client, upstream, bound, fallback, transport = platform_client
+    result = client.post(
+        "/api/admin/production-line/webhook-outbox/process",
+        headers={"Cookie": "session_id=expired"},
+    )
+    assert result.status_code == 403
+    transport.assert_not_called()
+    upstream.assert_not_awaited()
+    bound.assert_not_awaited()
+    fallback.assert_not_awaited()
 
 
 def test_dashboard_unbound_admin_cannot_send_or_report_outbox_success(platform_client):

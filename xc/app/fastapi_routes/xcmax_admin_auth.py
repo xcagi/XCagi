@@ -81,12 +81,12 @@ def admin_approver_from_session(request: Request) -> str:
 
 def require_live_market_admin_session(request: Request) -> JSONResponse | None:
     """Bind privileged market operations to a live, non-impersonating administrator."""
+    from app.application.desktop_admin_gate import forbidden_payload, is_desktop_runtime
     from app.application.session_account_meta import load_session_account_meta
     from app.infrastructure.auth.dependencies import get_logged_in_user, session_id_from_request
 
-    denied = require_market_admin_session(request)
-    if denied is not None:
-        return denied
+    if is_desktop_runtime():
+        return JSONResponse(forbidden_payload(), status_code=403)
     try:
         user = get_logged_in_user(request)
     except HTTPException as exc:
@@ -94,6 +94,9 @@ def require_live_market_admin_session(request: Request) -> JSONResponse | None:
             {"success": False, "message": "管理员登录已失效，请重新登录"},
             status_code=exc.status_code,
         )
+    denied = require_market_admin_session(request)
+    if denied is not None:
+        return denied
     meta = load_session_account_meta(session_id_from_request(request)) or {}
     if meta.get("local_user_id") != user.id:
         return JSONResponse({"success": False, "message": "登录身份不一致"}, status_code=401)
