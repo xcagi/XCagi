@@ -19,6 +19,9 @@ def checkout(tmp_path, monkeypatch):
     scripts = project / "scripts/dev"
     scripts.mkdir(parents=True)
     (project / "config").mkdir()
+    manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"app": {"versionName": "1.0.0.9", "versionCode": 100011}}))
     (project / "config/download_release.json").write_text('{"release_history": [], "release_ready": true}\n')
     (project / "VERSION.md").write_text("| **XCAGI 稳定产品版本** | `1.0.0.9` |\n")
     (project / "CHANGELOG.md").write_text("## Unreleased\n")
@@ -44,11 +47,29 @@ def test_daily_candidate_applies_verified_projection_once(checkout):
     changes = git(root, "diff", "--binary")
     assert "1.0.1.0" in (project / "VERSION.md").read_text()
     assert (project / "projection.txt").read_text() == "after\n"
+    manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
+    assert json.loads(manifest.read_bytes())["app"]["versionCode"] == 100012
     rows = json.loads((project / "config/download_release.json").read_text())["release_history"]
     assert len(rows) == 1 and rows[0]["provenance"]["integrated_main"] == head
     nightly.prepare("2026-12-08", head)
     assert git(root, "diff", "--binary") == changes
+    assert json.loads(manifest.read_bytes())["app"]["versionCode"] == 100012
     assert len(git(root, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize("name,code", [("1.0.0.9", True), ("1.0.0.9", 0),
+                                       ("1.0.0.9", 2**31 - 1), ("1.0.0.8", 100011)])
+def test_bad_harmony_identity_preserves_entire_checkout(checkout, name, code):
+    root, project = checkout
+    manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
+    manifest.write_text(json.dumps({"app": {"versionName": name, "versionCode": code}}))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "invalid Harmony identity")
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "update-ref", "refs/remotes/origin/main", head)
+    with pytest.raises(ValueError, match="HarmonyOS"):
+        nightly.prepare("2026-12-08", head)
+    assert git(root, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("failure", ["missing_heading", "late_gate", "wrong_source", "stale_main", "overlap"])
