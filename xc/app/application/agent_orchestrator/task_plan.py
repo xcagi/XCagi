@@ -99,6 +99,7 @@ class UnifiedTaskPlanMixin:
         user_id: str,
         task_id: str,
         tenant_id: str | None = None,
+        expected_task: AgentTask | None = None,
     ) -> AgentTask | None:
         from app.application.agent_orchestrator.run_models import utc_now_iso
 
@@ -108,6 +109,7 @@ class UnifiedTaskPlanMixin:
                 user_id=user_id,
                 task_id=task_id,
                 archived_at=utc_now_iso(),
+                expected_task=expected_task,
                 tenant_id=tenant_id,
             ),
         )

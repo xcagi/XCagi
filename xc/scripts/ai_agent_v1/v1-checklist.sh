@@ -6,8 +6,6 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EVIDENCE="${ROOT}/docs/evidence/ai-agent-v1"
-RUN_DEMO="${ROOT}/scripts/ai_agent_v1/run_demo_create_order.py"
-RUN_V1="${ROOT}/scripts/ai_agent_v1/run_demo_v1.py"
 
 if [[ -x "${ROOT}/.venv/bin/python" ]]; then
   PYTHON="${ROOT}/.venv/bin/python"
@@ -74,13 +72,6 @@ PY
 case "$mode" in
   --check-only)
     check_paths
-    for f in "$RUN_DEMO" "$RUN_V1"; do
-      if [[ -f "$f" ]]; then
-        echo "OK  $f (present)"
-      else
-        echo "PENDING  $f (待补)"
-      fi
-    done
     echo "check-only passed"
     ;;
   --verify)
@@ -103,8 +94,6 @@ case "$mode" in
     ;;
   --paths)
     echo "EVIDENCE=$EVIDENCE"
-    echo "RUN_DEMO=$RUN_DEMO"
-    echo "RUN_V1=$RUN_V1"
     ;;
   *)
     echo "Usage: $0 [--check-only|--verify|--paths]" >&2

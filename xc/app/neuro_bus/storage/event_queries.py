@@ -29,7 +29,12 @@ class EventQueries:
         return self.codec.upcast(stored) if stored is not None else None
 
     def all(
-        self, start_time: datetime | None, end_time: datetime | None, event_type: str | None
+        self,
+        start_time: datetime | None,
+        end_time: datetime | None,
+        event_type: str | None,
+        *,
+        stream_id: str | None = None,
     ) -> list[StoredEvent]:
         if self.storage.connection is not None:
             sql = "SELECT * FROM neuro_events WHERE is_deleted = 0"
@@ -41,6 +46,9 @@ class EventQueries:
                 if value is not None:
                     sql += clause
                     params.append(value.isoformat())
+            if stream_id is not None:
+                sql += " AND stream_id = ?"
+                params.append(stream_id)
             if event_type is not None:
                 sql += " AND event_type = ?"
                 params.append(event_type)
@@ -49,7 +57,16 @@ class EventQueries:
                 for row in self.storage.rows(sql + " ORDER BY sequence_number ASC", params)
             ]
         with self.storage.lock:
-            records = sorted(self.state.events.values(), key=lambda stored: stored.sequence_number)
+            candidates = (
+                self.state.events.values()
+                if stream_id is None
+                else (
+                    self.state.events[key]
+                    for key in self.state.streams.get(stream_id, [])
+                    if key in self.state.events
+                )
+            )
+            records = sorted(candidates, key=lambda stored: stored.sequence_number)
         return [
             self.codec.upcast(stored)
             for stored in records

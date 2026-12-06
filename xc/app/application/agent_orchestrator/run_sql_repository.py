@@ -1735,6 +1735,7 @@ class SQLAlchemyAgentRunRepository:
         task_id: str,
         archived_at: str,
         tenant_id: str | None = None,
+        expected_task: AgentTask | None = None,
     ) -> AgentTask | None:
         self._ensure_schema()
         with self._session_scope() as db:
@@ -1744,15 +1745,33 @@ class SQLAlchemyAgentRunRepository:
                 AgentTaskRecord.user_id == str(user_id or ""),
                 AgentTaskRecord.task_id == str(task_id or ""),
             )
-            if tenant_id is not None:
-                query = query.filter(AgentTaskRecord.tenant_id == str(tenant_id))
-            records = query.limit(2).all()
-            if len(records) != 1:
+            if tenant_id is None:
+                scopes = query.with_entities(AgentTaskRecord.tenant_id).limit(2).all()
+                if len(scopes) != 1:
+                    return None
+                tenant_id = scopes[0][0]
+            scoped = query.filter(AgentTaskRecord.tenant_id == tenant_id)
+            target = scoped
+            if expected_task is not None:
+                target = target.filter(
+                    func.coalesce(AgentTaskRecord.active_run_id, "") == expected_task.active_run_id,
+                    AgentTaskRecord.attempt == expected_task.attempt,
+                    AgentTaskRecord.status == expected_task.status,
+                    AgentTaskRecord.updated_at == expected_task.updated_at,
+                )
+            # Compare and write together so a retry cannot replace the run between checks.
+            updated = target.update(
+                {
+                    AgentTaskRecord.archived_at: str(archived_at or "") or None,
+                    AgentTaskRecord.updated_at: str(archived_at)
+                    if archived_at
+                    else AgentTaskRecord.updated_at,
+                },
+                synchronize_session=False,
+            )
+            if updated != 1:
                 return None
-            record = records[0]
-            record.archived_at = str(archived_at or "") or None
-            record.updated_at = str(archived_at or record.updated_at)
-        return self.get_task(user_id=user_id, task_id=task_id, tenant_id=tenant_id)
+            return self._task_record_to_model(scoped.populate_existing().one())
 
     def request_task_control(
         self, run_id: str, action: str, *, requested_by: str = ""

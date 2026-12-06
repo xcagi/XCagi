@@ -496,3 +496,50 @@ def test_complete_task_dimensions_do_not_add_run_reads(admission_sessions):
         event.remove(engine, "before_cursor_execute", record_query)
     assert task.metadata["state_dimensions"] == listed[0].metadata["state_dimensions"]
     assert not any("from agent_runs" in statement for statement in statements)
+
+
+@pytest.mark.parametrize("new_status", ["running", "completed"])
+def test_task_archive_applies_only_to_the_observed_attempt(
+    admission_sessions, monkeypatch, new_status
+):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.fastapi_routes.domains.agent import task_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    task_id = "retry-before-archive"
+    principal = AgentPrincipal(user_id="owner", tenant_id="tenant")
+    scope = {"user_id": principal.user_id, "tenant_id": principal.tenant_id, "task_id": task_id}
+
+    def attempt(number, status):
+        return AgentRun(
+            user_id=principal.user_id,
+            message=task_id,
+            status=status,
+            metadata={
+                "runtime_context": {"tenant_id": principal.tenant_id},
+                "task_context": {"task_id": task_id, "attempt": number},
+            },
+        )
+
+    runs.save(attempt(1, "completed"))
+    retried = attempt(2, new_status)
+    orchestrator = AgentOrchestrator(repository=runs)
+    archive = orchestrator.archive_task
+
+    def retry_then_archive(**kwargs):
+        runs.save(retried)
+        return archive(**kwargs)
+
+    monkeypatch.setattr(task_routes, "AgentOrchestrator", lambda: orchestrator)
+    monkeypatch.setattr(orchestrator, "archive_task", retry_then_archive)
+    response = task_routes.archive_agent_task(task_id, principal=principal)
+    current = runs.get_task(**scope)
+    assert (current.active_run_id, current.attempt, current.archived_at) == (retried.run_id, 2, "")
+    assert response.status_code == 409
+
+    if new_status == "completed":
+        monkeypatch.setattr(orchestrator, "archive_task", archive)
+        fresh = task_routes.archive_agent_task(task_id, principal=principal)
+        assert fresh["data"]["archived_at"] == runs.get_task(**scope).archived_at
+        assert fresh["data"]["archived_at"]

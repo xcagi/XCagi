@@ -23,6 +23,8 @@ class EventReader(Protocol):
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         event_type: str | None = None,
+        *,
+        stream_id: str | None = None,
     ) -> Iterator[StoredEvent]: ...
 
 
@@ -104,10 +106,7 @@ class EventRecovery:
     ) -> int:
         """重播事件。"""
         count = 0
-        if stream_id:
-            events = self.read_stream(stream_id)
-        else:
-            events = list(self.read_all(start_time, end_time))
+        events = self.read_all(start_time, end_time, stream_id=stream_id or None)
         for stored in events:
             if event_types and stored.event.event_type not in event_types:
                 continue
@@ -182,10 +181,7 @@ class EventRecovery:
         end_time: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """获取审计日志"""
-        if stream_id:
-            events = self.read_stream(stream_id)
-        else:
-            events = list(self.read_all(start_time, end_time))
+        events = self.read_all(start_time, end_time, stream_id=stream_id or None)
         return [
             {
                 "timestamp": e.stored_at.isoformat(),

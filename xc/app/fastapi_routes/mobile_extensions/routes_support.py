@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import Table
 
+from app.application.customer_service.service_request_response import (
+    record_service_request_response,
+)
 from app.application.mobile_extensions.protocols import (
     DatabaseCall,
     ImServiceCall,
@@ -162,21 +165,20 @@ class SupportRoutes:
 
             try:
                 with ports.database() as db:
-                    from app.db.models.service_request import ServiceRequest
-
-                    req = db.query(ServiceRequest).filter(ServiceRequest.id == request_id).first()
-                    if not req:
+                    result = record_service_request_response(
+                        db,
+                        request_id,
+                        response=body.response,
+                        responded_by=body.responded_by,
+                        responded_at=ports.now(),
+                        status=body.status,
+                    )
+                    if result is None:
                         return JSONResponse(
                             format_mobile_response(None, "请求不存在", success=False, code=404),
                             status_code=404,
                         )
-                    req.response = body.response
-                    req.responded_by = body.responded_by
-
-                    req.responded_at = ports.now()
-                    req.status = body.status
-                    db.flush()
-                return format_mobile_response(data=req.to_dict())
+                return format_mobile_response(data=result)
             except HTTPException:
                 raise
             except BOUNDARY_ERRORS as exc:
