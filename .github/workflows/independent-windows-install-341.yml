@@ -1,0 +1,100 @@
+name: Independently install the original Windows candidate for 341
+on:
+  push:
+    branches: [verification/windows-installed-341-1090cece]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  wait-for-original-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    outputs:
+      artifact: ${{ steps.original.outputs.artifact }}
+      digest: ${{ steps.original.outputs.digest }}
+    steps:
+      - name: Bind the exact candidate, upstream run, and archived bytes
+        id: original
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 160); do
+            run=$(gh api repos/xcagi/XCagi/actions/runs/47616187675)
+            jq -e '.head_sha == "1090cece69428e6767e7ac2d625456a14805e7b8" and .event == "pull_request" and .head_repository.id == 1484367460 and .path == ".github/workflows/fhd-windows-backend-runtime.yml"' <<<"$run" >/dev/null
+            if [[ $(jq -r .status <<<"$run") == completed ]]; then
+              if [[ $(jq -r .conclusion <<<"$run") != success ]]; then echo 'Original Windows build did not pass'; exit 1; fi
+              break
+            fi
+            sleep 30
+          done
+          meta=$(gh api repos/xcagi/XCagi/actions/runs/47616187675/artifacts | jq -e '.artifacts | map(select(.name == "windows-installer-unsigned-candidate-55d85e1d975de463813882eee63609094f57cc20" and .expired == false)) | select(length==1) | first')
+          id=$(jq -er '.id' <<<"$meta")
+          digest=$(jq -er '.digest | capture("^sha256:(?<h>[0-9a-f]{64})$").h' <<<"$meta")
+          echo "artifact=$id" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Original candidate artifact $id SHA256=$digest"
+  install-and-read-back:
+    name: Install, launch, exercise business readiness and uninstall the exact EXE
+    needs: wait-for-original-build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 55d85e1d975de463813882eee63609094f57cc20
+          persist-credentials: false
+      - name: Download and independently verify the original ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_ID: ${{ needs.wait-for-original-build.outputs.artifact }}
+          INPUT_DIGEST: ${{ needs.wait-for-original-build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "55d85e1d975de463813882eee63609094f57cc20"
+          gh api "repos/xcagi/XCagi/actions/artifacts/$INPUT_ID/zip" > candidate.zip
+          echo "$INPUT_DIGEST  candidate.zip" | sha256sum -c -
+          unzip -tq candidate.zip
+          unzip -q candidate.zip -d installer
+      - name: Run the official installed-runtime checks and keep the measured outcome
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $r = Get-Content installer/build-receipt.json -Raw | ConvertFrom-Json
+          if ($r.source_sha -cne '55d85e1d975de463813882eee63609094f57cc20' -or $r.run_id -ne '47616187675' -or $r.signature_status -ne 'NotSigned') { throw 'Wrong original run or signed status' }
+          if ($r.filename -notmatch '^XCAGI-Enterprise-Setup-[0-9.]+-x64\.exe$') { throw 'Unexpected installer filename' }
+          $exe = Get-Item (Join-Path 'installer' $r.filename)
+          $digest = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $r.sha256 -or $exe.Length -ne $r.size) { throw 'Wrong installer size or SHA' }
+          Write-Host "Installing SHA256=$digest size=$($exe.Length), version=$($r.version)"
+          $receipt=[ordered]@{source_sha=$r.source_sha; builder=$r.run_id; exe_sha256=$digest; size=$exe.Length; published=$false; result='failed'}
+          try {
+            & ./xc/scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $exe.FullName -AllowUnsigned -ExpectedBuildSha $r.source_sha -ExpectedProductVersion $r.version *>&1 | ForEach-Object { "$_" -replace '(?i)(pairingCode=)[^;\s]+','$1[redacted]' }
+            $receipt.result='passed'
+          } finally {
+            $receipt | ConvertTo-Json | Set-Content -Encoding utf8 'windows-independent-install.json'
+          }
+      - name: Preserve bounded startup causes after failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $path=Join-Path $env:APPDATA 'XCAGI/logs/electron-backend.log'
+          if (Test-Path $path) {
+            foreach ($line in (Get-Content $path -Tail 650)) {
+              if ($line -match '(?<kind>[A-Za-z.]+(?:Error|Exception)):\s*(?<message>.+)$') {
+                $kind=$Matches.kind; $message=$Matches.message
+                $files=[regex]::Matches($message,'[a-zA-Z0-9_.-]+\.(?:lark|grammar|json|toml|txt|py|dll)\b') | ForEach-Object { $_.Value }
+                $module=if($message -match "No module named '([\w.]+)'"){$Matches[1]}else{''}
+                Write-Host "Startup exception type=$kind module=$module resource=$($files -join ',')"
+              }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-independent-341-receipt
+          path: windows-independent-install.json
+          if-no-files-found: warn
+          retention-days: 30
