@@ -185,3 +185,32 @@ def test_installation_resolves_replaced_builders_after_composition(
     assert bundle["methods"]["url"]["config"] is url_config
     assert bundle["mcp_config_template"]["mcpServers"][service.MCP_SERVER_NAME] is url_config
     assert bundle["methods"]["stdio"]["config"]["args"] == ["/tmp/local-bridge.py"]
+
+
+def test_key_registry_requires_its_configured_store(tmp_path, monkeypatch):
+    storage = tmp_path / "keys.json"
+    available = True
+
+    def path():
+        if not available:
+            raise OSError("offline")
+        return storage
+
+    def registry():
+        return ApiKeyRegistry(RuntimeState({}), lambda: "", lambda _: "fixture", lambda: 1, path)
+
+    issuer = registry()
+    verifier = registry()
+    key = issuer.generate()["key"]
+    assert verifier.authorize(key)["ok"]
+    assert issuer.revoke(key)
+    available = False
+    for action in (lambda: verifier.authorize(key), verifier.generate, lambda: verifier.revoke(key)):
+        with pytest.raises(OSError, match="offline"):
+            action()
+    available = True
+    assert not verifier.authorize(key)["ok"]
+    monkeypatch.setattr(verifier, "_persist", lambda: False)
+    with pytest.raises(OSError, match="persist"):
+        verifier.generate()
+    assert not registry().authorize(key)["ok"]

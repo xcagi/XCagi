@@ -58,6 +58,21 @@ def list_audit_log_entries(*, limit: int = 50, offset: int = 0) -> dict[str, Any
     }
 
 
+def read_audit_receipt(audit_id: int) -> dict[str, Any] | None:
+    """Resolve a receipt only if the complete source identifies exactly one row."""
+    records, status = _load_records()
+    if status != "ready":
+        raise AuditSourceUnavailable(status)
+    found = None
+    for row in records:
+        stored_id = row.get("audit_id")
+        if type(stored_id) is int and stored_id == audit_id:
+            if found is not None:
+                raise AuditSourceUnavailable("ambiguous_receipt")
+            found = row
+    return found
+
+
 def export_audit_log_csv(*, limit: int = 500) -> str:
     """Export only from a readable, complete source."""
     records, source_status = _load_records()

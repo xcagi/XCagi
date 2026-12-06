@@ -902,3 +902,134 @@ class TestGenerateInboundNo:
     def test_generates_pi_prefix(self, svc):
         result = svc._generate_inbound_no()
         assert result.startswith("PI")
+
+
+def _crash_before_inbound_publication(url, envelope):
+    import asyncio
+    import os
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.domain.context.current_request import tenant_scope
+    from app.neuro_bus.domains.inventory_domain_handlers import handle_auto_inbound_requested
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    engine = create_engine(url)
+
+    @contextlib.contextmanager
+    def database():
+        with Session(engine) as session:
+            yield session
+
+    class BeforeEnqueue:
+        def publish(self, event):
+            assert event.event_type == "inventory.inbound_created"
+            os._exit(47)
+
+    with (
+        tenant_scope(1),
+        patch("app.domain.shared_services.purchase_service.get_db", database),
+        patch("app.domain.shared_services.inventory_service.get_db", database),
+    ):
+        event = NeuroEvent.from_dict(envelope, preserve_queue_identity=True)
+        asyncio.run(handle_auto_inbound_requested(event, bus=BeforeEnqueue()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash_before_publish", [False, True])
+async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
+    tmp_path, monkeypatch, crash_before_publish
+):
+    import multiprocessing
+    from copy import deepcopy
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.db.db_base import Base
+    from app.db.models import InventoryLedger, InventoryTransaction, Product, Supplier, Warehouse
+    from app.db.models.purchase import PurchaseInbound
+    from app.neuro_bus.domains.inventory_domain_handlers import handle_auto_inbound_requested
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    from app.domain.context.current_request import tenant_scope
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'auto-receipt.db'}")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            db.add_all([
+                Product(id=1, name="test", unit="个"),
+                Warehouse(id=1, code="W", name="warehouse", status="active"),
+                Supplier(id=1, code="S", name="supplier"),
+            ])
+            db.commit()
+
+        @contextlib.contextmanager
+        def database():
+            with Session(engine) as session:
+                yield session
+
+        monkeypatch.setattr("app.domain.shared_services.purchase_service.get_db", database)
+        monkeypatch.setattr("app.domain.shared_services.inventory_service.get_db", database)
+        bus = MagicMock()
+        root = NeuroEvent("inventory.auto_inbound_requested", {
+            "supplier_id": 1, "warehouse_id": 1, "task_id": "task-stock-9",
+            "items": [{"product_id": 1, "quantity": 3, "unit_price": 0}],
+        })
+        root.metadata.source = "OCRServiceDomain"
+        root.metadata.causation_id = "original-ocr-completion"
+        if crash_before_publish:
+            writer = multiprocessing.get_context("spawn").Process(
+                target=_crash_before_inbound_publication, args=(str(engine.url), root.to_dict())
+            )
+            writer.start()
+            try:
+                writer.join(30)
+                assert writer.exitcode == 47
+            finally:
+                if writer.is_alive():
+                    writer.kill()
+                    writer.join(5)
+        else:
+            assert (await handle_auto_inbound_requested(root, bus=bus))["success"] is True
+        # The same OCR completion can emit a fresh downstream child on redelivery.
+        reopened = NeuroEvent.from_dict(deepcopy(root.to_dict()))
+        result = await handle_auto_inbound_requested(reopened, bus=bus)
+        assert result["reconciliation_required"] is True
+        assert result["reason"] == "followup_unconfirmed"
+        reopened.payload["items"][0]["quantity"] = 4
+        conflict = await handle_auto_inbound_requested(reopened, bus=bus)
+        assert conflict["reason"] == "event_receipt_conflict"
+        events = [call.args[0] for call in bus.publish.call_args_list]
+        expected = [] if crash_before_publish else [
+            "inventory.inbound_created", "finance.approval_requested"
+        ]
+        assert [item.event_type for item in events] == expected
+        assert all(item.metadata.causation_id == root.metadata.event_id for item in events)
+        assert all(item.payload["task_id"] == "task-stock-9" for item in events)
+        with Session(engine) as reader:
+            assert reader.query(PurchaseInbound).count() == 1
+            assert reader.query(InventoryTransaction).count() == 1
+            assert reader.query(InventoryLedger).one().quantity == 3
+            first_number = reader.query(PurchaseInbound).one().inbound_no
+
+        with tenant_scope(2):
+            with Session(engine) as db:
+                db.add_all([
+                    Product(id=2, name="second", unit="个"),
+                    Warehouse(id=2, code="W2", name="warehouse", status="active"),
+                    Supplier(id=2, code="S2", name="supplier"),
+                ])
+                db.commit()
+            root.payload.update(supplier_id=2, warehouse_id=2)
+            root.payload["items"][0]["product_id"] = 2
+            assert (await handle_auto_inbound_requested(root, bus=bus))["success"] is True
+            with Session(engine) as reader:
+                second = reader.query(PurchaseInbound).one()
+                assert second.tenant_id == 2
+                assert second.inbound_no != first_number
+
+    finally:
+        engine.dispose()

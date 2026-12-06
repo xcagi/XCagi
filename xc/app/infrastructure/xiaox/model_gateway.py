@@ -27,6 +27,7 @@ from httpx_sse import EventSource
 from sqlalchemy.exc import DBAPIError
 from starlette.types import Receive, Scope, Send
 
+from app.application.agent_orchestrator.task_models import usage_scope_of_run
 from app.application.agent_runtime.verification_budget import (
     JOB_HEADER,
     JOB_KEY,
@@ -830,6 +831,7 @@ def _finish(
                 run_id=run_id,
                 user_id=binding.run.user_id,
                 request_id=request_id,
+                usage_scope=usage_scope_of_run(binding.run),
                 route=market_route,
                 usage=usage,
                 receipt=platform_receipt,
@@ -1556,6 +1558,7 @@ async def forward_responses(request: Request):
                         provider_id=route.provider_id,
                         model=route.model,
                         token_ceiling=route.context_window,
+                        usage_scope=usage_scope_of_run(binding.run),
                     )
                 )
             # The platform reserves and settles its wallet. _claim still checks

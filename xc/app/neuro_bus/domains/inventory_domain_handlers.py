@@ -32,6 +32,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "InventoryServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -44,6 +45,7 @@ def _publish_event(
         bus_factory=neuro_bus.get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -74,7 +76,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
     try:
         service_cls = _resolve_purchase_service_cls()
         svc = service_cls()
-        result = svc.create_purchase_inbound(inbound_data)
+        result = svc.create_purchase_inbound(inbound_data, parent_event=event, event_bus=bus)
     except RECOVERABLE_ERRORS as exc:
         logger.exception("[InventoryServiceDomain] create_purchase_inbound 失败: %s", exc)
         _publish_event(
@@ -85,6 +87,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
                 "error": str(exc),
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -94,6 +97,8 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
             "stage": "create_purchase_inbound",
         }
 
+    if result.get("reconciliation_required") is True:
+        return result
     if not result.get("success"):
         message = result.get("message") or "create_purchase_inbound failed"
         _publish_event(
@@ -104,6 +109,7 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
                 "error": message,
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -133,21 +139,9 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
             "ocr_request_id": payload.get("ocr_request_id"),
         },
         bus=bus,
+        parent=event,
         priority=EventPriority.HIGH,
     )
-    _publish_event(
-        "inventory.inbound_created",
-        {
-            "inbound_id": inbound_id,
-            "inbound_no": inbound_no,
-            "supplier_id": payload.get("supplier_id"),
-            "warehouse_id": payload.get("warehouse_id"),
-            "total_amount": _coerce_float(total_amount),
-            "items": payload.get("items", []),
-        },
-        bus=bus,
-    )
-
     return {
         "success": True,
         "inbound_id": inbound_id,

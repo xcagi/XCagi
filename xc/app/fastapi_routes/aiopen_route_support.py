@@ -17,6 +17,7 @@ from app.application.aiopen.definitions import (
 from app.application.aiopen.runtime import ClientKeyLimitReached
 from app.application.aiopen.service import (
     AIOPEN_STATE,
+    authorize_api_key,
     has_active_client_key,
     issue_client_key,
     revoke_client_key,
@@ -43,8 +44,33 @@ _TRACE_FLAGS = (
 _TRACE_TOOL_NAMES = frozenset(item["name"] for item in TOOL_DEFINITIONS)
 
 
-def retired_openclaw_chat_response() -> JSONResponse:
-    """Legacy raw gateway URLs must not dispatch outside the approved task runtime."""
+DENY_STATUS = {
+    "AIOPEN_KEY_INVALID": 401,
+    "AIOPEN_KEY_EXPIRED": 401,
+    "AIOPEN_SCOPE_DENIED": 403,
+    "AIOPEN_RATE_LIMITED": 429,
+    "AIOPEN_QUOTA_EXCEEDED": 429,
+}
+
+
+def denied_response(decision: dict[str, Any]) -> JSONResponse:
+    return JSONResponse(
+        {
+            "success": False,
+            "message": decision.get("message") or "AIOPEN Key 不可用",
+            "code": decision.get("code"),
+        },
+        status_code=DENY_STATUS.get(str(decision.get("code")), 403),
+    )
+
+
+def retired_openclaw_chat_response(key: str | None, body: dict) -> JSONResponse:
+    """Both retired URLs return the live credential decision before the retirement receipt."""
+    decision = authorize_api_key(key)
+    if not decision.get("ok"):
+        return denied_response(decision)
+    if not str(body.get("message") or "").strip():
+        return JSONResponse({"success": False, "message": "message 不能为空"}, status_code=400)
     return JSONResponse(
         {
             "success": False,

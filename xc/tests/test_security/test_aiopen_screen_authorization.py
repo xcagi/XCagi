@@ -361,10 +361,9 @@ def test_client_key_copy_prunes_only_expired_keys_for_owner(tmp_path):
         RuntimeState({}), lambda: "", secrets.token_urlsafe, lambda: now, lambda: storage
     )
     assert restarted.resolve_principal(expired) is None
-    for key, owner in (
-        (active, ALICE),
-        (copied, ALICE),
-        (other, OTHER_TENANT),
-        (service_key, ALICE),
-    ):
-        assert restarted.resolve_principal(key) == owner
+    for key in (active, copied):
+        assert restarted.resolve_principal(key) == ALICE
+    # Their rows remain (expired, not deleted), but cannot bind a live principal.
+    for key in (other, service_key):
+        assert restarted.authorize(key)["code"] == "AIOPEN_KEY_EXPIRED"
+        assert restarted.resolve_principal(key) is None

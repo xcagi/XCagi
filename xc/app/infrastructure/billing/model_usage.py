@@ -576,9 +576,19 @@ def _record_usage_entry(
         with _usage_db(write=True) as db:
             existing, state = _read_entry(db, key)
             if existing is not None and validate_existing is not None:
-                # Validate the persisted request under its writer lock before a
-                # pending entry can resume any external wallet operation.
+                # A specialized reservation/settlement contract includes its
+                # original scope and must run before recovery of a pending debit.
                 validate_existing(existing)
+            elif existing is not None:
+                original_scope = (existing.get("metadata") or {}).get("usage_scope")
+                scope = (entry.get("metadata") or {}).get("usage_scope")
+                if original_scope is not None and original_scope != scope:
+                    raise ValueError("Usage receipt belongs to a different billing scope")
+                if scope is not None and any(
+                    existing.get(field) != entry.get(field)
+                    for field in ("entry_type", "run_id", "user_id", "provider_id", "model")
+                ):
+                    raise ValueError("Usage receipt belongs to a different billing request")
             if state == "complete":
                 return dict(existing)
             # A crash-recovered market request must reuse the persisted owner,

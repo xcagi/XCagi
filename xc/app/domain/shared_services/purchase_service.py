@@ -9,7 +9,7 @@ import json
 import logging
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +25,7 @@ from app.db.models import (
     Supplier,
 )
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id
 from app.domain.shared_services.inventory_service import InventoryService
 from app.domain.shared_services.purchase_service_supplier_mixin import (
     DATE_FIELDS,
@@ -35,6 +36,10 @@ from app.domain.shared_services.purchase_service_supplier_mixin import (
 )
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.neuro_bus.bus import NeuroBus
+    from app.neuro_bus.events.events_base import NeuroEvent
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,38 @@ def purchase_execution_number(action: str, run_id: str, step_id: str, tenant_id:
         json.dumps([action, run_id, step_id, str(tenant_id)], separators=(",", ":")).encode()
     ).hexdigest()[:36]
     return ("AGPI-" if action == "create_inbound" else "AGPO-") + digest
+
+
+def _existing_auto_inbound(db, numbers, data):
+    """Compare only original accounting fields retained in the tenant's receipt."""
+    receipts = db.query(PurchaseInbound).filter(PurchaseInbound.inbound_no.in_(numbers)).all()
+    if not receipts:
+        return None
+    matches = False
+    if len(receipts) == 1:
+        receipt = receipts[0]
+        fields = ("product_id", "order_item_id", "batch_no", "location_id", "remark")
+        rows = sorted(receipt.items, key=lambda item: item.id)
+        items = data.get("items") or []
+        matches = (
+            all(
+                getattr(receipt, key) == data.get(key)
+                for key in ("supplier_id", "warehouse_id", "order_id")
+            )
+            and len(rows) == len(items)
+            and all(
+                all(getattr(row, key) == item.get(key) for key in fields)
+                and row.unit == item.get("unit", "个")
+                and (row.quantity, row.unit_price) == _line_values(item)
+                for row, item in zip(rows, items, strict=True)
+            )
+        )
+    return {
+        "success": False,
+        "reconciliation_required": True,
+        "reason": "followup_unconfirmed" if matches else "event_receipt_conflict",
+        "message": "原事件入库单已存在，后续审批投递结果待核对" if matches else "原事件与持久入库单不一致",
+    }
 
 
 class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
@@ -425,14 +462,48 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 logger.error("取消采购订单失败: %s", e)
                 return {"success": False, "message": str(e)}
 
-    def create_purchase_inbound(self, data: dict[str, Any]) -> dict[str, Any]:
+    def create_purchase_inbound(
+        self,
+        data: dict[str, Any],
+        *,
+        event_bus: "NeuroBus | None" = None,
+        parent_event: "NeuroEvent | None" = None,
+    ) -> dict[str, Any]:
         if invalid := items_without_product(data.get("items") or []):
             return invalid
+        event_numbers = ()
         with get_db() as db:
             try:
                 _write_lock(db)
+                if parent_event is not None:
+                    # The sender's original event ID identifies one stock movement.
+                    # The existing unique document number is committed with its
+                    # stock, AP and line items, including during concurrent retries.
+                    event_id = parent_event.metadata.event_id
+                    if not isinstance(event_id, str) or not event_id.strip():
+                        raise ValueError("自动入库缺少原事件身份")
+                    tenant_id = current_tenant_id()
+                    if tenant_id is None:
+                        raise ValueError("自动入库缺少当前租户")
+                    original_id = event_id
+                    if (
+                        parent_event.metadata.source == "OCRServiceDomain"
+                        and isinstance(parent_event.metadata.causation_id, str)
+                        and parent_event.metadata.causation_id
+                    ):
+                        # A redelivered invoice may produce a fresh child envelope.
+                        # Each OCR completion requests at most one inbound document.
+                        original_id = parent_event.metadata.causation_id
+                    origin = json.dumps([tenant_id, original_id], separators=(",", ":"))
+                    inbound_no = "NBPI-" + hashlib.sha256(origin.encode()).hexdigest()[:40]
+                    legacy_no = "NBPI-" + hashlib.sha256(event_id.encode()).hexdigest()[:40]
+                    event_numbers = (inbound_no, legacy_no)
+                    previous = _existing_auto_inbound(db, event_numbers, data)
+                    if previous is not None:
+                        return previous
+                else:
+                    inbound_no = data.get("inbound_no") or self._generate_inbound_no()
                 self._validate_receiving_order(db, data)
-                inbound_no = data.get("inbound_no") or self._generate_inbound_no()
                 total_amount = Decimal(0)
                 inventory_service = InventoryService()
 
@@ -550,6 +621,10 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 db.commit()
             except IntegrityError:
                 db.rollback()
+                if event_numbers:
+                    previous = _existing_auto_inbound(db, event_numbers, data)
+                    if previous is not None:
+                        return previous
                 return {"success": False, "message": "采购入库身份冲突，未重复入库"}
             except RECOVERABLE_ERRORS as e:
                 db.rollback()
@@ -560,7 +635,12 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
         # misreport a committed receipt if the bus is unavailable. Queued is
         # not a durable-delivery or downstream-consumption acknowledgement.
         try:
-            event_id = self._publish_event("inventory.inbound_created", event_payload)
+            if parent_event is None and event_bus is None:
+                event_id = self._publish_event("inventory.inbound_created", event_payload)
+            else:
+                event_id = self._publish_event(
+                    "inventory.inbound_created", event_payload, bus=event_bus, parent=parent_event
+                )
         except RECOVERABLE_ERRORS:
             logger.warning("采购入库已提交，事件发布未确认", exc_info=True)
             event_id = ""

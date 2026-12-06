@@ -69,15 +69,17 @@ def _make_event(payload: dict | None = None) -> NeuroEvent:
 class TestPublishEvent:
     def test_returns_event_id_on_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bus = MagicMock()
-        captured: list[NeuroEvent] = []
-        bus.publish = lambda evt: captured.append(evt)
+        bus.publish.return_value = True
         monkeypatch.setattr(idh.neuro_bus, "get_neuro_bus", lambda: bus)
 
         event_id = _publish_event("inventory.test", {"k": "v"}, source="UnitTest")
 
-        assert event_id
-        assert captured[0].event_type == "inventory.test"
-        assert captured[0].payload.get("source") == "UnitTest"
+        bus.publish.assert_called_once()
+        event = bus.publish.call_args.args[0]
+        assert event_id == event.metadata.event_id
+        assert event.metadata.source == "UnitTest"
+        assert event.event_type == "inventory.test"
+        assert event.payload.get("source") == "UnitTest"
 
     def test_returns_empty_string_on_recoverable_error(
         self, monkeypatch: pytest.MonkeyPatch
@@ -151,7 +153,7 @@ class TestCoerceFloat:
 
 class TestHandleAutoInboundRequested:
     @pytest.mark.asyncio
-    async def test_happy_path_publishes_creation_and_finance_approval(
+    async def test_happy_path_delegates_creation_and_publishes_finance_approval(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         svc_instance = MagicMock()
@@ -178,19 +180,13 @@ class TestHandleAutoInboundRequested:
         assert result["success"] is True
         assert result["inbound_id"] == 100
         assert result["inbound_no"] == "IN-100"
-        # Verify both events were published
-        event_types = [e[0] for e in published]
-        assert "finance.approval_requested" in event_types
-        assert "inventory.inbound_created" in event_types
+        # The committed purchase service owns the creation notification.
+        assert [et for et, _ in published] == ["finance.approval_requested"]
         # Check finance payload
         fin_payload = next(p for et, p in published if et == "finance.approval_requested")
         assert fin_payload["business_type"] == "purchase_inbound"
         assert fin_payload["business_id"] == 100
         assert fin_payload["amount"] == 200.0
-        # Check inbound_created payload
-        inb_payload = next(p for et, p in published if et == "inventory.inbound_created")
-        assert inb_payload["inbound_id"] == 100
-        assert inb_payload["inbound_no"] == "IN-100"
 
     @pytest.mark.asyncio
     async def test_business_failure_publishes_inbound_failed(

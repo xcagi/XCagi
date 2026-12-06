@@ -63,7 +63,7 @@ def customer_ticket_identity(monkeypatch):
     monkeypatch.setattr(
         session_account_meta,
         "load_session_account_meta",
-        lambda _sid: {"account_kind": "admin", "market_is_admin": True},
+        lambda _sid, **_: {"account_kind": "admin", "market_is_admin": True},
     )
     monkeypatch.setattr(desktop_admin_gate, "is_desktop_runtime", lambda: False)
     monkeypatch.setattr(

@@ -72,6 +72,8 @@ from app.fastapi_routes.aiopen_access_dependency import bind_aiopen_principal
 from app.fastapi_routes.aiopen_route_support import (
     create_client_router,
     handle_mcp_message,
+    DENY_STATUS as _DENY_STATUS,
+    denied_response as _denied_response,
     retired_openclaw_chat_response,
     safe_control_payload,
     trace_control_result,
@@ -102,33 +104,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["aiopen"], dependencies=[Depends(bind_aiopen_principal)])
 
 AiOpenKeyHeader = Annotated[str | None, Header(alias="X-AIOPEN-Key")]
-
-
-def _unauthorized() -> JSONResponse:
-    return JSONResponse(
-        {"success": False, "message": "invalid X-AIOPEN-Key", "code": "AIOPEN_KEY_INVALID"},
-        status_code=401,
-    )
-
-
-_DENY_STATUS = {
-    "AIOPEN_KEY_INVALID": 401,
-    "AIOPEN_KEY_EXPIRED": 401,
-    "AIOPEN_SCOPE_DENIED": 403,
-    "AIOPEN_RATE_LIMITED": 429,
-    "AIOPEN_QUOTA_EXCEEDED": 429,
-}
-
-
-def _denied_response(decision: dict[str, Any]) -> JSONResponse:
-    return JSONResponse(
-        {
-            "success": False,
-            "message": decision.get("message") or "AIOPEN Key 不可用",
-            "code": decision.get("code"),
-        },
-        status_code=_DENY_STATUS.get(str(decision.get("code")), 403),
-    )
 
 
 def _trace_aiopen_tool_call(
@@ -789,12 +764,7 @@ def aiopen_openclaw_chat(
     body: dict = Body(default_factory=dict),
     x_aiopen_key: AiOpenKeyHeader = None,
 ):
-    if not authorize_api_key(x_aiopen_key):
-        return _unauthorized()
-    message = str(body.get("message") or "").strip()
-    if not message:
-        return JSONResponse({"success": False, "message": "message 不能为空"}, status_code=400)
-    return retired_openclaw_chat_response()
+    return retired_openclaw_chat_response(x_aiopen_key, body)
 
 
 # ---------------------------------------------------------------------------

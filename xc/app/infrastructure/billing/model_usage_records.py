@@ -29,6 +29,7 @@ def record_model_usage(
     source: str = "",
     usage_key: str = "",
     metadata: dict[str, Any] | None = None,
+    audit_only: bool = False,
     validate_existing: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Persist one model usage record for audit and future wallet debit reconciliation."""
@@ -61,7 +62,7 @@ def record_model_usage(
         "billing_source": str(billing_source or "model_usage_ledger"),
         "source": str(source or ""),
         "metadata": _facade()._safe_metadata(metadata or {}),
-        "wallet_backend": _facade().model_usage_wallet_backend(),
+        "wallet_backend": "audit" if audit_only else _facade().model_usage_wallet_backend(),
         "created_at": now,
     }
     return cast(

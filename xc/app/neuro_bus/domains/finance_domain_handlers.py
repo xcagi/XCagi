@@ -73,6 +73,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "FinanceServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -88,6 +89,7 @@ def _publish_event(
         bus_factory=get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -166,6 +168,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "create_approval_request",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -194,6 +197,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
             "status": status_value or "pending",
         },
         bus=bus,
+        parent=event,
     )
 
     logger.info(
@@ -252,6 +256,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "validate_decision",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -274,6 +279,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "import",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -298,6 +304,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "update_inbound",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -323,6 +330,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
                 "stage": "business",
             },
             bus=bus,
+            parent=event,
             priority=EventPriority.HIGH,
         )
         return {
@@ -344,6 +352,7 @@ async def handle_approval_completed(event: NeuroEvent, *, bus=None) -> dict[str,
             "status": result.get("status", decision),
         },
         bus=bus,
+        parent=event,
     )
 
     logger.info(

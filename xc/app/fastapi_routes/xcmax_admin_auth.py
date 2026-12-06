@@ -15,7 +15,7 @@ def require_admin_account_session(request: Request) -> JSONResponse | None:
     sid = _session_id_from_request(request)
     if not sid:
         return JSONResponse({"success": False, "message": "请先登录"}, status_code=401)
-    meta = load_session_account_meta(sid) or {}
+    meta = load_session_account_meta(sid, require_current_admin=True) or {}
     if meta.get("account_kind") != "admin":
         return JSONResponse(
             {"success": False, "message": "需要管理员账号登录后访问"},
@@ -42,7 +42,7 @@ def require_market_admin_session(request: Request) -> JSONResponse | None:
             {"success": False, "message": "请先登录"},
             status_code=401,
         )
-    meta = load_session_account_meta(sid) or {}
+    meta = load_session_account_meta(sid, require_current_admin=True) or {}
     denied = assert_desktop_allows_session(meta, session_id=sid)
     if denied is not None:
         return JSONResponse(denied, status_code=403)

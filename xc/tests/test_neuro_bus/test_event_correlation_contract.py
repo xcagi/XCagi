@@ -177,3 +177,33 @@ def test_scoped_replay_and_audit_respect_stored_time(mode, tmp_path, monkeypatch
         ] == [event.metadata.event_id for event in events[1:4]]
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_ocr_invoice_child_preserves_task_causation_and_durable_source(tmp_path):
+    from app.neuro_bus.domains.ocr_domain_handlers import handle_ocr_completed
+
+    root = NeuroEvent("ocr.completed", {"doc_type": "invoice", "request_id": "ocr-7", "task_id": "task-7"})
+    root.with_trace("request-trace")
+    bus = Mock()
+    await handle_ocr_completed(root, bus=bus)
+    child = bus.publish.call_args.args[0]
+    path = str(tmp_path / "business-events.sqlite3")
+    store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+    try:
+        receipt = store.admit(child)
+    finally:
+        store.close()
+    store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+    try:
+        saved = store.get_admitted_event(receipt.event_id)
+        assert saved.metadata.event_id != root.metadata.event_id
+        assert saved.metadata.causation_id == root.metadata.event_id
+        assert saved.metadata.correlation_id == root.metadata.correlation_id
+        assert saved.metadata.parent_span_id == root.metadata.span_id
+        assert saved.metadata.trace_id == "request-trace"
+        assert saved.metadata.source == saved.payload["source"] == "OCRServiceDomain"
+        assert saved.payload["task_id"] == "task-7"
+        assert saved.payload["ocr_request_id"] == "ocr-7"
+    finally:
+        store.close()

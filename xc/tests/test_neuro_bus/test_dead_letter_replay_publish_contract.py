@@ -292,3 +292,37 @@ def test_invalid_schedule_rejected_before_any_publication(
             assert dlq.replay(entry_id) == (False, "already_replayed")
     finally:
         dlq.close()
+
+
+def test_replay_reads_durable_receipt_after_cache_expiry_and_restart(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "retained.sqlite3")
+    event = NeuroEvent("test.retained", {"task_id": "task-81"})
+    calls = []
+    first = DeadLetterQueue(storage_path=path)
+    try:
+        entry_id = first.enqueue(event, DeadLetterReason.TIMEOUT, "error", 0)
+        first.on_replay(lambda item: calls.append(item.metadata.event_id))
+        assert first.replay(entry_id) == (True, "")
+    finally:
+        first.close()
+
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE neuro_dlq_replay_log SET expires_at = '2000-01-01'")
+    queue = DeadLetterQueue(storage_path=path)
+    try:
+        assert queue._deduplicator.cleanup_expired() == 1
+    finally:
+        queue.close()
+    queue = DeadLetterQueue(storage_path=path)
+    try:
+        queue.on_replay(lambda item: calls.append(item.metadata.event_id))
+        assert queue.replay(entry_id) == (False, "already_replayed")
+        assert calls == [event.metadata.event_id]
+        assert queue.dequeue(entry_id).original_event.to_dict() == event.to_dict()
+        assert [row["action"] for row in queue.get_audit_history(entry_id)] == [
+            "enqueued", "replay_recorded",
+        ]
+    finally:
+        queue.close()

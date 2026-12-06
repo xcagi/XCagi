@@ -105,10 +105,10 @@ class ApiKeyRegistry:
         self._lock = RLock()
 
     @contextmanager
-    def _shared_scope(self, *, strict_storage: bool = False) -> Iterator[None]:
+    def _shared_scope(self) -> Iterator[None]:
         """Hold the existing registry lock across the caller's operation."""
         with self._lock:
-            path = self._storage() if strict_storage and self._storage is not None else self._path()
+            path = self._path()
             if path is None:
                 yield
                 return
@@ -122,10 +122,7 @@ class ApiKeyRegistry:
     def _path(self) -> Path | None:
         if self._storage is None:
             return None
-        try:
-            return self._storage()
-        except OSError:
-            return None
+        return self._storage()
 
     def _entries(self) -> dict[str, dict[str, Any]]:
         # 始终拿到可写引用：持久化加载必须挂回共享状态，否则重启后 Key 不可见。
@@ -203,7 +200,14 @@ class ApiKeyRegistry:
         if env_key and compare_digest(got.encode("utf-8"), env_key.encode("utf-8")):
             return True
         # Compatibility endpoints verify a service key without a per-tool scope.
-        return got in entries and not got.startswith(_CLIENT_DIGEST_PREFIX)
+        entry = entries.get(got)
+        return (
+            entry is not None
+            and not got.startswith((_CLIENT_PREFIX, _CLIENT_DIGEST_PREFIX))
+            and (
+                entry.get("expires_at") is None or not self._key_expired(entry, self._clock())
+            )
+        )
 
     @_shared_keys
     def generate(
@@ -263,9 +267,9 @@ class ApiKeyRegistry:
         with self._lock:
             entries = self._entries()
             removed = {}
+            if stored in entries:
+                raise OSError("API key generation collided with an existing key")
             if client_key and principal is not None:
-                if stored in entries:
-                    raise OSError("client key generation collided with an existing key")
                 owned = self._owned_client_keys(entries, principal)
                 removed = owned
                 if keep_existing:
@@ -273,7 +277,7 @@ class ApiKeyRegistry:
                     removed = {
                         key: meta
                         for key, meta in owned.items()
-                        if self._client_key_expired(meta, now)
+                        if self._key_expired(meta, now)
                     }
                     if len(owned) - len(removed) >= _MAX_ACTIVE_CLIENT_KEYS:
                         raise ClientKeyLimitReached(
@@ -283,10 +287,10 @@ class ApiKeyRegistry:
                     del entries[previous]
                 entry["key_preview"] = "客户端 · " + stored[-8:]
             entries[stored] = entry
-            if not self._persist() and (client_key or execution_context):
+            if not self._persist():
                 del entries[stored]
                 entries.update(removed)
-                raise OSError("could not persist client key")
+                raise OSError("could not persist API key")
             for previous in removed:
                 self._rpm.pop(previous, None)
         return {
@@ -302,7 +306,9 @@ class ApiKeyRegistry:
         if env_key and compare_digest(key.encode("utf-8"), env_key.encode("utf-8")):
             return None
         entry = self._entries().get(_storage_key(key))
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or (
+            entry.get("expires_at") is not None and self._key_expired(entry, self._clock())
+        ):
             return None
         return ScreenPrincipal.from_ids(entry.get("principal_id"), entry.get("tenant_id"))
 
@@ -339,7 +345,7 @@ class ApiKeyRegistry:
         with self._lock:
             now = self._clock()
             return any(
-                not self._client_key_expired(meta, now)
+                not self._key_expired(meta, now)
                 for meta in self._owned_client_keys(self._entries(), principal).values()
             )
 
@@ -354,7 +360,7 @@ class ApiKeyRegistry:
         }
 
     @staticmethod
-    def _client_key_expired(meta: dict[str, Any], now: float) -> bool:
+    def _key_expired(meta: dict[str, Any], now: float) -> bool:
         expires_at = meta.get("expires_at")
         if isinstance(expires_at, bool) or not isinstance(expires_at, (str, int, float)):
             return True
@@ -395,7 +401,7 @@ class ApiKeyRegistry:
     def _execution_context_snapshot(self, entry: dict[str, Any]) -> dict[str, Any] | None:
         """Read credential facts only; live actor authority belongs to its SQL guard."""
         expires = entry.get("expires_at")
-        if expires is not None and self._client_key_expired(entry, self._clock()):
+        if expires is not None and self._key_expired(entry, self._clock()):
             return None
         context = deepcopy(entry.get("execution_context"))
         if not isinstance(context, dict) or not entry.get("credential_id"):
@@ -420,7 +426,7 @@ class ApiKeyRegistry:
         from app.utils.operational_errors import RECOVERABLE_ERRORS
 
         expires = entry.get("expires_at")
-        if expires is not None and self._client_key_expired(entry, self._clock()):
+        if expires is not None and self._key_expired(entry, self._clock()):
             return None
         try:
             context = deepcopy(entry.get("execution_context"))
@@ -483,7 +489,7 @@ class ApiKeyRegistry:
             return
         with ExitStack() as stack:
             try:
-                stack.enter_context(self._shared_scope(strict_storage=True))
+                stack.enter_context(self._shared_scope())
                 current = self._matching_execution_context(context, check_actor=False) is not None
             except (OSError, Timeout):
                 current = False
@@ -524,14 +530,8 @@ class ApiKeyRegistry:
             return self._deny(_KEY_INVALID, "X-AIOPEN-Key 无效")
         current = float(now if now is not None else self._clock())
         preview = str(entry.get("key_preview") or got[:12] + "…")
-        expires_at = entry.get("expires_at")
-        if expires_at is not None:
-            try:
-                expired = current >= float(expires_at)
-            except (TypeError, ValueError):
-                expired = False
-            if expired:
-                return self._deny(_KEY_EXPIRED, "Key 已过期", preview)
+        if entry.get("expires_at") is not None and self._key_expired(entry, current):
+            return self._deny(_KEY_EXPIRED, "Key 已过期", preview)
         scopes = entry.get("scopes")
         if tool and isinstance(scopes, list) and scopes and "*" not in scopes:
             if tool not in scopes:

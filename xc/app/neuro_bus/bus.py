@@ -462,15 +462,15 @@ class NeuroBus(NeuroBusSubscriptionsMixin):
 
         sync_future: Future | None = None
 
-        async def _invoke() -> None:
+        async def _invoke() -> Any:
             nonlocal sync_future
             if subscription.is_async:
-                await subscription.handler(event)
+                return await subscription.handler(event)
             else:
                 sync_future = self._executor.submit(copy_context().run, subscription.handler, event)
                 self._sync_futures.add(sync_future)
                 sync_future.add_done_callback(self._sync_futures.discard)
-                await asyncio.shield(asyncio.wrap_future(sync_future))
+                return await asyncio.shield(asyncio.wrap_future(sync_future))
 
         # Convert the event's remaining lifetime to a monotonic deadline once.
         # Queue age, all attempts and backoff consume the same bounded budget.
@@ -489,7 +489,7 @@ class NeuroBus(NeuroBusSubscriptionsMixin):
                 retry_context = retry_handler.new_context(
                     operation_name, retry_timeouts=subscription.is_async
                 )
-                await retry_handler.execute(
+                result = await retry_handler.execute(
                     _invoke,
                     operation_name=operation_name,
                     retry_context=retry_context,
@@ -499,9 +499,13 @@ class NeuroBus(NeuroBusSubscriptionsMixin):
                 async with asyncio.timeout_at(deadline):
                     if loop.time() >= deadline:
                         raise TimeoutError("Handler execution budget exhausted")
-                    await _invoke()
+                    result = await _invoke()
                     if loop.time() >= deadline:
                         raise TimeoutError("Handler execution budget exhausted")
+            if isinstance(result, dict) and result.get("reconciliation_required") is True:
+                # A committed effect with uncertain follow-up needs inspection.
+                # Route it through terminal failure handling, outside the retry loop.
+                raise RuntimeError("NeuroBus business outcome requires reconciliation")
             subscription.record_call(success=True)
             if self._rel_circuit is not None:
                 self._rel_circuit.record_success()
@@ -699,7 +703,7 @@ class NeuroBus(NeuroBusSubscriptionsMixin):
         if not self._preflight_publish(event):
             record_delivery_metric(self._enable_metrics, "lost")
             return False
-        success = self._event_queue.put(event, preserve_identity=id(event) in self._stream_waiters)
+        success = self._event_queue.put(event, preserve_identity=True)
         if success:
             if id(event) not in self._stream_waiters:
                 # Stream source already recorded admission at XADD. Do not

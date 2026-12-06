@@ -262,6 +262,9 @@ def test_account_gateway_uses_platform_settlement_once_and_preserves_task_budget
     assert store.run.metadata["reserved_cost_units"] == 0
     entries = ledger.list_model_usage_entries(run_id=store.run.run_id)
     assert len(entries) == 1 and entries[0]["wallet_backend"] == "audit"
+    assert entries[0]["metadata"]["usage_scope"] == {
+        "tenant_id": "1", "employee_id": "", "task_id": store.run.run_id
+    }
     assert store.run.llm_calls[0].total_tokens == 2000
 
 

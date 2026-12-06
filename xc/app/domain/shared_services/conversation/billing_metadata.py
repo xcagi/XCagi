@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+
+class AuthenticatedPlatformCompletion(dict):
+    """Live response from the configured account platform, marked by its host adapter."""
+
+
 _HEADER_MAP = {
     "x-xiuci-request-id": "request_id",
     "x-xiuci-provider": "provider",

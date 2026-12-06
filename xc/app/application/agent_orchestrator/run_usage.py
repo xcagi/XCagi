@@ -12,6 +12,7 @@ from typing import Any
 
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.runtime_dependencies import RuntimeDependencies
+from app.application.agent_orchestrator.task_models import usage_scope_of_run
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -47,6 +48,7 @@ class RunUsageLedger:
                 source="agent_orchestrator.tool_call",
                 usage_key=usage_key,
                 metadata={
+                    "usage_scope": usage_scope_of_run(run),
                     "step_id": tool_call.step_id,
                     "node_id": tool_call.node_id,
                     "attempt_count": tool_call.metadata.get("attempt_count"),

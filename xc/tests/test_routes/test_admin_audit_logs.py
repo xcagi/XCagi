@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.infrastructure.auth.dependencies import get_logged_in_user
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +42,7 @@ def test_admin_audit_logs_csv_export(
     monkeypatch.setenv("AUDIT_LOG_PATH", str(log_file))
 
     def _fake_admin(_request=None):
-        return SimpleNamespace(id=1, username="admin", role="admin")
+        return SimpleNamespace(id=1, username="admin", role="admin", tier="admin", tenant_id=None)
 
     client.app.dependency_overrides[get_logged_in_user] = _fake_admin
     try:
@@ -64,7 +65,7 @@ def test_admin_audit_logs_returns_items(
     monkeypatch.setenv("AUDIT_LOG_PATH", str(log_file))
 
     def _fake_admin(_request=None):
-        return SimpleNamespace(id=1, username="admin", role="admin")
+        return SimpleNamespace(id=1, username="admin", role="admin", tier="admin", tenant_id=None)
 
     client.app.dependency_overrides[get_logged_in_user] = _fake_admin
     try:
@@ -103,7 +104,7 @@ def test_admin_audit_csv_refuses_incomplete_source(client, tmp_path, monkeypatch
     path.write_text('{"action":"valid"}\n{broken', encoding="utf-8")
     monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
     client.app.dependency_overrides[get_logged_in_user] = lambda: SimpleNamespace(
-        id=1, username="admin", role="admin"
+        id=1, username="admin", role="admin", tier="admin", tenant_id=None
     )
     try:
         listed = client.get("/api/admin/audit-logs")
@@ -112,3 +113,68 @@ def test_admin_audit_csv_refuses_incomplete_source(client, tmp_path, monkeypatch
         assert exported.status_code == 503
     finally:
         client.app.dependency_overrides.pop(get_logged_in_user, None)
+
+
+def test_read_persisted_receipt_by_id(tmp_path, monkeypatch, isolated_login_host_db):
+    from fastapi import FastAPI
+
+    from app.db.models.user import User
+    from app.db.session import get_host_db
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+    from app.infrastructure.session.session_manager import SessionManager
+    from app.utils.logging.audit_logger import audit_log
+
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    receipt = audit_log("tool.revoked", actor_id="operator")
+    assert isinstance(receipt, int)
+    app = FastAPI()
+    app.include_router(router)
+    manager = SessionManager()
+    monkeypatch.setattr("app.application.facades.session_facade.get_session_service", lambda: manager)
+    with get_host_db() as db:
+        account = User(username="audit-admin", password="unused", role="admin", tier="admin")
+        db.add(account)
+        db.flush()
+        user_id = account.id
+        session_id = manager.create_session_with_db(db, user_id)["session_id"]
+    with TestClient(app, headers={"X-Session-ID": session_id}) as client:
+        url = f"/api/admin/audit-logs/{receipt}"
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.json()["audit_id"] == str(receipt)
+        assert response.json()["data"] == json.loads(path.read_bytes())
+        assert client.get("/api/admin/audit-logs/0").status_code == 404
+
+        record = path.read_bytes()
+        path.write_bytes(record * 2)
+        response = client.get(url)
+        assert response.status_code == 503
+        assert response.json()["source_status"] == "ambiguous_receipt"
+        path.write_bytes(record + b"{")
+        response = client.get(url)
+        assert response.status_code == 503
+        assert response.json()["source_status"] == "partial"
+        path.unlink()
+        assert client.get(url).status_code == 503
+        path.write_bytes(record)
+        with get_host_db() as db:
+            db.get(User, user_id).tier = "enterprise"
+        assert client.get(url).status_code == 403
+        assert manager.delete_session(session_id)
+        assert client.get(url).status_code == 401
+
+
+@pytest.mark.parametrize("suffix", ["", "?format=csv", "/1"])
+def test_global_audit_requires_platform_scope(suffix, tmp_path, monkeypatch):
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    app = FastAPI()
+    app.include_router(router)
+    actor = SimpleNamespace(role="admin", tier="enterprise", tenant_id=17)
+    app.dependency_overrides[get_logged_in_user] = lambda: actor
+    with TestClient(app) as client:
+        assert client.get("/api/admin/audit-logs" + suffix).status_code == 403

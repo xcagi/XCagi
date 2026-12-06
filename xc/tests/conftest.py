@@ -595,5 +595,5 @@ def sync_admin_session(monkeypatch):
     )
     monkeypatch.setattr(
         "app.application.session_account_meta.load_session_account_meta",
-        lambda sid: {"account_kind": "admin", "market_is_admin": True},
+        lambda sid, **_: {"account_kind": "admin", "market_is_admin": True},
     )

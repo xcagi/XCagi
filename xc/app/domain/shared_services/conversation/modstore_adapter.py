@@ -88,6 +88,14 @@ async def _aiter_market_sse_data_payloads(response: httpx.Response) -> AsyncIter
         yield data
 
 
+def configured_platform_url() -> str:
+    return (
+        os.environ.get("XCAGI_MARKET_BASE_URL", "").strip()
+        or os.environ.get("MODSTORE_PLATFORM_URL", "").strip()
+        or "https://xiu-ci.com"
+    ).rstrip("/")
+
+
 class ModstorePlatformAdapter:
     def __init__(
         self,
@@ -98,12 +106,7 @@ class ModstorePlatformAdapter:
         default_model: str = "mimo-v2.6-flash",
         timeout: float = 150.0,
     ):
-        self.platform_url = (
-            platform_url
-            or os.environ.get("XCAGI_MARKET_BASE_URL", "").strip()
-            or os.environ.get("MODSTORE_PLATFORM_URL", "").strip()
-            or "https://xiu-ci.com"
-        ).rstrip("/")
+        self.platform_url = (platform_url or configured_platform_url()).rstrip("/")
         # None → env fallback; explicit "" means "no token" (session-bound isolation).
         self.auth_token = _strip_bearer_prefix(
             os.environ.get("MODSTORE_AUTH_TOKEN", "") if auth_token is None else auth_token

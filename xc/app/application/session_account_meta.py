@@ -154,7 +154,9 @@ def persist_session_membership_tier(session_id: str, membership_tier: str | None
         logger.exception("persist_session_membership_tier failed")
 
 
-def load_session_account_meta(session_id: str) -> dict[str, Any] | None:
+def load_session_account_meta(
+    session_id: str, *, require_current_admin: bool = False
+) -> dict[str, Any] | None:
     sid = (session_id or "").strip()
     if not sid:
         return None
@@ -163,6 +165,25 @@ def load_session_account_meta(session_id: str) -> dict[str, Any] | None:
             row = db.query(UserSession).filter(UserSession.session_id == sid).first()
             if row is None:
                 return None
+            if require_current_admin:
+                from app.infrastructure.session.session_manager import session_has_expired
+
+                user = row.user
+                if user is None or not user.is_active or session_has_expired(db, row):
+                    return None
+                # Local emergency logins have no bound marketplace identity. A
+                # marketplace login can elevate the session without changing RBAC.
+                bound_market_admin = bool(
+                    row.market_is_admin
+                    and row.market_user_id is not None
+                    and row.market_user_id > 0
+                    and row.market_access_token
+                    and user.market_user_id in (None, row.market_user_id)
+                )
+                if derive_account_kind_from_user(
+                    tier=user.tier, market_is_admin=bound_market_admin
+                ) != "admin":
+                    return None
             return session_row_to_meta_dict(row)
     except RECOVERABLE_ERRORS:
         logger.exception("load_session_account_meta failed")
@@ -302,7 +323,7 @@ def clear_impersonation(session_id: str) -> None:
 
 
 def is_session_market_admin(session_id: str) -> bool:
-    meta = load_session_account_meta(session_id)
+    meta = load_session_account_meta(session_id, require_current_admin=True)
     if not meta:
         return False
     return meta.get("account_kind") == "admin" and bool(meta.get("market_is_admin"))

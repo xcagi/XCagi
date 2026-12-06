@@ -139,6 +139,8 @@ def post(client, **body):
 @pytest.mark.parametrize("stream", [False, True])
 def test_wallet_reserved_before_io_and_actual_usage_settles_once(gateway, stream):
     client, store, calls, _, _ = gateway
+    store.binding.context["employee_id"] = "procurement"
+    store.run.metadata["task_context"] = {"task_id": "purchase-order"}
     response = post(client, stream=stream)
     assert response.status_code == 200
     assert len(calls) == 1
@@ -147,7 +149,11 @@ def test_wallet_reserved_before_io_and_actual_usage_settles_once(gateway, stream
     row = next(iter(store.binding.metadata["model_requests"].values()))
     settle_model_usage(row["usage_key"], row["usage"])
     assert ledger.get_model_wallet("71")["balance_units"] == 98
-    assert ledger.list_model_usage_entries(run_id=store.run.run_id)[0]["cost_units"] == 2
+    [entry] = ledger.list_model_usage_entries(run_id=store.run.run_id)
+    assert entry["cost_units"] == 2
+    assert entry["metadata"]["usage_scope"] == {
+        "tenant_id": "1", "employee_id": "procurement", "task_id": "purchase-order"
+    }
 
 
 def test_event_budget_caps_wire_output_and_rejects_an_oversized_followup(gateway):

@@ -52,15 +52,17 @@ def _make_event(payload: dict | None = None) -> NeuroEvent:
 class TestPublishEvent:
     def test_returns_event_id_on_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bus = MagicMock()
-        captured: list[NeuroEvent] = []
-        bus.publish = lambda evt: captured.append(evt)
+        bus.publish.return_value = True
         monkeypatch.setattr(odh.neuro_bus, "get_neuro_bus", lambda: bus)
 
         event_id = _publish_event("ocr.test", {"k": "v"}, source="UnitTest")
 
-        assert event_id
-        assert captured[0].event_type == "ocr.test"
-        assert captured[0].payload.get("source") == "UnitTest"
+        bus.publish.assert_called_once()
+        event = bus.publish.call_args.args[0]
+        assert event_id == event.metadata.event_id
+        assert event.metadata.source == "UnitTest"
+        assert event.event_type == "ocr.test"
+        assert event.payload.get("source") == "UnitTest"
 
     def test_returns_empty_string_on_recoverable_error(
         self, monkeypatch: pytest.MonkeyPatch

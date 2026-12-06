@@ -3,7 +3,8 @@
  * 审计只记 谁/何时/哪个任务/什么用途/哪个后端/结果，永远不记凭据值。
  * 后端：env、file（目录内一个凭据一个文件，权限须 0600）；vault/kms 只预留接口。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -89,18 +90,19 @@ export function defaultBackends(env = process.env) {
 export function parseCredentialGrant(text) {
   const line = String(text || '').split(/\r?\n/).reverse().find((l) => l.startsWith(`${GRANT_PROMPT_KEY}=`));
   if (!line) return null;
+  let raw;
   try {
-    const raw = JSON.parse(line.slice(GRANT_PROMPT_KEY.length + 1));
-    if (!raw || typeof raw.grant_id !== 'string' || !Number.isFinite(raw.expires_at)) return null;
-    return {
-      grant_id: raw.grant_id,
-      task_id: String(raw.task_id || ''),
-      scopes: Array.isArray(raw.scopes) ? raw.scopes.filter((s) => NAME_RE.test(String(s))) : [],
-      expires_at: Number(raw.expires_at),
-    };
+    raw = JSON.parse(line.slice(GRANT_PROMPT_KEY.length + 1));
   } catch {
-    return null;
+    throw new Error('invalid_credential_grant');
   }
+  if (!raw || typeof raw.grant_id !== 'string' || !raw.grant_id.trim()
+      || !['string', 'number'].includes(typeof raw.task_id) || !String(raw.task_id).trim()
+      || !Number.isFinite(raw.expires_at) || !Array.isArray(raw.scopes)
+      || !raw.scopes.every(scope => typeof scope === 'string' && NAME_RE.test(scope))) {
+    throw new Error('invalid_credential_grant');
+  }
+  return { grant_id: raw.grant_id, task_id: String(raw.task_id), scopes: raw.scopes, expires_at: raw.expires_at };
 }
 
 export function envSecretValues(env = process.env) {
@@ -134,7 +136,9 @@ export function createCredentialVault({
   now = () => Date.now(),
 } = {}) {
   const known = new Set();
-  const revoked = new Map();
+  const revoked = new Set();
+  const revocationPath = taskId => join(`${auditPath}.revoked`,
+    createHash('sha256').update(String(taskId)).digest('hex'));
 
   function audit(event, fields = {}) {
     const record = { ts: new Date(now()).toISOString(), event, actor, pid: process.pid };
@@ -146,14 +150,16 @@ export function createCredentialVault({
       mkdirSync(dirname(auditPath), { recursive: true });
       appendFileSync(auditPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
     } catch {
-      // 审计落盘失败不影响执行，但绝不把值写到别处。
+      throw new Error('credential_audit_unavailable');
     }
     return record;
   }
 
-  function grantStatus(grant) {
+  function grantStatus(grant, taskId) {
+    if (taskId && (revoked.has(String(taskId))
+        || statSync(revocationPath(taskId), { throwIfNoEntry: false }))) return 'revoked';
     if (!grant) return 'none';
-    if (revoked.has(grant.task_id) || revoked.has(grant.grant_id)) return 'revoked';
+    if (!taskId || grant.task_id !== String(taskId)) return 'task_mismatch';
     return now() >= grant.expires_at * 1000 ? 'expired' : 'active';
   }
 
@@ -162,16 +168,20 @@ export function createCredentialVault({
     if (!String(taskId || '').trim() || !String(purpose || '').trim()) {
       throw new Error('getCredential 需要 taskId 与 purpose 用于审计');
     }
-    const base = { credential: name, task_id: taskId, purpose };
-    if (grant) {
-      const status = grantStatus(grant);
-      const reason = status !== 'active' ? status : (grant.scopes.includes(name) ? '' : 'out_of_scope');
-      if (reason) {
-        audit('access', { ...base, outcome: 'denied', reason, grant_id: grant.grant_id });
-        throw new Error(`任务授权不允许读取 ${name}：${reason}`);
-      }
+    if (!aliases.every(alias => typeof alias === 'string' && NAME_RE.test(alias))) {
+      throw new Error('invalid_credential_alias');
+    }
+    const base = { credential: name, task_id: taskId, purpose, grant_id: grant?.grant_id };
+    const status = grantStatus(grant, taskId);
+    let reason = '';
+    if (status !== 'none' && status !== 'active') reason = status;
+    else if (grant && !grant.scopes.includes(name)) reason = 'out_of_scope';
+    if (reason) {
+      audit('access', { ...base, outcome: 'denied', reason });
+      throw new Error(`任务授权不允许读取 ${name}：${reason}`);
     }
     for (const candidate of [name, ...aliases]) {
+      if (grant && !grant.scopes.includes(candidate)) continue;
       for (const backend of backends || defaultBackends(env)) {
         const value = backend.fetch(candidate);
         if (value) {
@@ -181,7 +191,7 @@ export function createCredentialVault({
         }
       }
     }
-    if (typeof fallback === 'function') {
+    if (!grant && typeof fallback === 'function') {
       const value = fallback();
       if (value) {
         if (String(value).length >= 6) known.add(String(value));
@@ -196,7 +206,7 @@ export function createCredentialVault({
 
   /** Model auth only by default; grants narrow, never add publisher/admin credentials. */
   function childEnv(baseEnv, grant, { taskId = '', tool = '' } = {}) {
-    const status = grantStatus(grant);
+    const status = grantStatus(grant, taskId);
     const scopes = !grant ? null : (status === 'active' ? grant.scopes : []);
     const out = modelChildEnv(baseEnv, { tool, scopes });
     audit('child_env', {
@@ -204,13 +214,22 @@ export function createCredentialVault({
       mode: 'model_allowlist', grant_id: grant?.grant_id, grant_status: status,
       stripped_count: Object.keys(baseEnv).length - Object.keys(out).length,
     });
+    if (status !== 'active' && status !== 'none') throw new Error(`credential_grant_${status}`);
+    if (grant && MODEL_AUTH[tool] && !MODEL_AUTH[tool].some(name => out[name])) {
+      throw new Error('model_credential_not_granted');
+    }
     return out;
   }
 
   function revokeTask(taskId, reason = 'task_finished') {
     const key = String(taskId || '').trim();
     if (!key) return;
-    revoked.set(key, now());
+    revoked.add(key);
+    // The task ID in the dispatch envelope is stable across restarts. A marker
+    // blocks later use even if the original grant is omitted on redelivery.
+    const marker = revocationPath(key);
+    mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+    writeFileSync(marker, '', { mode: 0o600 });
     audit('grant_revoke', { task_id: key, reason });
   }
 

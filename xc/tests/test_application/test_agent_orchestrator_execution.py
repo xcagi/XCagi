@@ -1063,3 +1063,32 @@ def test_cached_failed_usage_is_not_billing_authority():
         ledger = AgentOrchestrator(repository=InMemoryAgentRunRepository())._usage
         assert not ledger.record_tool_usage_entry(run, call)
     assert charge.call_args.kwargs["usage_key"] == key
+
+
+
+def test_employee_tool_charge_is_scoped_to_the_original_task(tmp_path, monkeypatch):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.infrastructure.billing import model_usage
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    model_usage.set_model_wallet_balance("u1", 10)
+    run = AgentRun(user_id="u1", message="procurement")
+    run.metadata["runtime_context"] = {"tenant_id": 25, "employee_id": "buyer"}
+    run.metadata["task_context"] = {"task_id": "purchase-order"}
+    call = ToolCall(step_id="s", node_id="n", tool_id="business_db", action="read", cost_units=2)
+    usage = AgentOrchestrator(repository=InMemoryAgentRunRepository())._usage
+
+    assert usage.record_tool_usage_entry(run, call)
+    assert usage.record_tool_usage_entry(run, call)
+    run.metadata["runtime_context"]["employee_id"] = "other"
+    assert not usage.record_tool_usage_entry(run, call)
+    [entry] = model_usage.list_model_usage_entries(run_id=run.run_id)
+    assert entry["metadata"]["usage_scope"] == {
+        "task_id": "purchase-order",
+        "tenant_id": "25",
+        "employee_id": "buyer",
+    }
+    assert model_usage.get_model_wallet("u1")["balance_units"] == 8

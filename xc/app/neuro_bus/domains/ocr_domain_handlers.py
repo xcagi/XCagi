@@ -25,6 +25,7 @@ def _publish_event(
     payload: dict[str, Any],
     *,
     bus=None,
+    parent: NeuroEvent | None = None,
     source: str = "OCRServiceDomain",
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
@@ -37,6 +38,7 @@ def _publish_event(
         bus_factory=neuro_bus.get_neuro_bus,
         event_logger=logger,
         bus=bus,
+        parent=parent,
     )
 
 
@@ -69,6 +71,7 @@ async def handle_ocr_completed(event: NeuroEvent, *, bus=None) -> dict[str, Any]
             "inventory.auto_inbound_requested",
             inbound_event,
             bus=bus,
+            parent=event,
         )
         return {"success": True, "event_type": "inventory.auto_inbound_requested"}
 

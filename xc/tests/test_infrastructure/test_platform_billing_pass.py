@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
+import pytest
+
 
 def test_billing_meta_from_headers_and_body():
     from app.infrastructure.llm.platform_billing_pass import (
@@ -40,28 +44,63 @@ def test_billing_meta_from_headers_and_body():
     assert billing_meta_from_response(result)["resolved_model"] == "deepseek/deepseek-chat"
 
 
-def test_record_platform_billing(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["local", "market"])
+@pytest.mark.parametrize("billed", [True, False])
+async def test_record_platform_billing(tmp_path, monkeypatch, backend, billed):
+    from app.domain.shared_services.conversation.modstore_adapter import ModstorePlatformAdapter
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.llm.providers.modstore_provider import ModstoreProvider
+
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", backend)
+    monkeypatch.setattr(
+        ledger, "_apply_market_wallet_debit", lambda **kw: pytest.fail("duplicate debit")
+    )
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "ledger.json"))
     from app.infrastructure.llm.platform_billing_pass import record_platform_billing
 
-    entry = record_platform_billing(
-        {
+    ledger.set_model_wallet_balance("u1", 10)
+    adapter = ModstorePlatformAdapter(auth_token="test-only")
+    adapter.chat_completion = AsyncMock(
+        return_value={
             "model": "deepseek/deepseek-chat",
             "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
             "_xcagi_billing": {
                 "provider": "deepseek",
                 "model": "deepseek-chat",
                 "resolved_model": "deepseek/deepseek-chat",
-                "billed": True,
-                "charge_amount_cny": 0.12,
+                "billed": billed,
+                "key_source": "platform" if billed else "user_override",
+                "charge_amount_cny": 0.12 if billed else 0,
                 "request_id": "abc",
                 "category": "llm",
             },
-        },
-        source="test",
-        user_id="u1",
+        }
     )
+    response = await ModstoreProvider(adapter).chat_completion([])
+    entry = record_platform_billing(response, source="test", user_id="u1")
     assert entry is not None
     assert entry["model"] == "deepseek/deepseek-chat"
-    assert entry["billing_source"] == "platform_xcagi"
-    assert entry["metadata"]["charge_amount_cny"] == 0.12
+    assert entry["billing_source"] == ("platform_xcagi" if billed else "estimated_token_units")
+    assert entry["metadata"]["charge_amount_cny"] == (0.12 if billed else 0)
+    assert entry["wallet_backend"] == "audit"
+    assert ledger.get_model_wallet("u1")["balance_units"] == 10
+
+
+@pytest.mark.parametrize("claim", [{"billed": True}, {"billed": False, "key_source": "byok"}])
+def test_provider_metadata_cannot_disable_wallet_debit(tmp_path, monkeypatch, claim):
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.llm.platform_billing_pass import record_platform_billing
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    ledger.set_model_wallet_balance("u1", 10)
+    result = {
+        "usage": {"total_tokens": 3000},
+        "xcagi": {"request_id": "receipt", "model": "test", **claim},
+    }
+    entry = record_platform_billing(result, user_id="u1")
+    assert entry["billing_status"] == "debited"
+    assert entry["usage_key"] != "receipt"
+    assert record_platform_billing(result, user_id="u1")["usage_id"] == entry["usage_id"]
+    assert ledger.get_model_wallet("u1")["balance_units"] == 7

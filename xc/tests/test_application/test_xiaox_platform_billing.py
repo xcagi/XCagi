@@ -132,6 +132,8 @@ def test_existing_request_cannot_be_rebound_to_different_account(account_usage):
         {"provider_id": "other"},
         {"model": "other"},
         {"token_ceiling": 9000},
+        {"usage_scope": {"tenant_id": "other", "employee_id": "buyer", "task_id": "task-1"}},
+        {"usage_scope": None},
     ],
 )
 def test_reservation_replay_cannot_rebind_its_original_owner_route_or_budget(
@@ -143,6 +145,7 @@ def test_reservation_replay_cannot_rebind_its_original_owner_route_or_budget(
     ledger.set_model_wallet_balance("72", 100)
     arguments = {
         "usage_key": "reserved-request",
+        "usage_scope": {"tenant_id": "1", "employee_id": "buyer", "task_id": "task-1"},
         "run_id": "run-1",
         "user_id": "71",
         "provider_id": "litellm",

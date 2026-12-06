@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from app.application.agent_orchestrator.chat_trace import create_chat_trace_run
-from app.application.aiopen.service import AIOPEN_STATE, verify_api_key
+from app.application.aiopen.service import AIOPEN_STATE
 from app.fastapi_routes.aiopen_route_support import retired_openclaw_chat_response
 from app.infrastructure.auth.dependencies import require_admin_user
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -218,9 +218,4 @@ def ai_qclaw_openclaw_chat(
     body: dict = Body(default_factory=dict),
     x_aiopen_key: Annotated[str | None, Header(alias="X-AIOPEN-Key")] = None,
 ):
-    if not verify_api_key(x_aiopen_key):
-        return JSONResponse({"success": False, "code": "AIOPEN_KEY_INVALID"}, status_code=401)
-    message = str(body.get("message") or "").strip()
-    if not message:
-        return JSONResponse({"success": False, "message": "message 不能为空"}, status_code=400)
-    return retired_openclaw_chat_response()
+    return retired_openclaw_chat_response(x_aiopen_key, body)

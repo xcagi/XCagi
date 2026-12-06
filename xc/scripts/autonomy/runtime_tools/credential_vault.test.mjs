@@ -24,13 +24,12 @@ test('OpenCode receives only its own model credential under a task grant', () =>
   const env = { OPENCODE_CONFIG: '/trusted/opencode.json', OPENCODE_API_KEY: fresh('open'),
     CODEX_API_KEY: fresh('codex'), DEVFLEET_DEVICE_TOKEN: fresh('device') };
   const vault = createCredentialVault({ env, now: () => 0, auditPath: path.join(tmp(), 'audit.jsonl') });
-  const grant = { grant_id: 'g', expires_at: 60, scopes: ['OPENCODE_API_KEY', 'CODEX_API_KEY'] };
-  assert.deepEqual(vault.childEnv(env, grant, { tool: 'opencode' }), {
+  const grant = { grant_id: 'g', task_id: 't', expires_at: 60, scopes: ['OPENCODE_API_KEY', 'CODEX_API_KEY'] };
+  assert.deepEqual(vault.childEnv(env, grant, { tool: 'opencode', taskId: 't' }), {
     OPENCODE_CONFIG: env.OPENCODE_CONFIG, OPENCODE_API_KEY: env.OPENCODE_API_KEY,
   });
-  assert.deepEqual(vault.childEnv(env, { ...grant, expires_at: 0 }, { tool: 'opencode' }), {
-    OPENCODE_CONFIG: env.OPENCODE_CONFIG,
-  });
+  assert.throws(() => vault.childEnv(env, { ...grant, expires_at: 0 },
+    { tool: 'opencode', taskId: 't' }), /expired/);
 });
 
 test('getCredential audits who/when/task/purpose and never the value', () => {
@@ -87,20 +86,20 @@ test('grant from prompt limits scope, expires, and is revoked at task end', () =
   assert.equal(grant.grant_id, 'cg_1');
   assert.ok(!prompt.includes(value));
 
-  const child = vault.childEnv(env, grant, { tool: 'codex' });
+  const child = vault.childEnv(env, grant, { tool: 'codex', taskId: 'task-1' });
   assert.equal(child.OPENAI_API_KEY, value);
   assert.equal(child.XCMAX_OTHER_TOKEN, undefined);
   assert.equal(child.PATH, '/bin');
   assert.throws(() => vault.getCredential('XCMAX_OTHER_TOKEN', { taskId: 'task-1', purpose: 'p', grant }), /out_of_scope/);
 
   clock += 61_000;
-  assert.equal(vault.grantStatus(grant), 'expired');
-  assert.equal(vault.childEnv(env, grant, { tool: 'codex' }).OPENAI_API_KEY, undefined);
+  assert.equal(vault.grantStatus(grant, 'task-1'), 'expired');
+  assert.throws(() => vault.childEnv(env, grant, { tool: 'codex', taskId: 'task-1' }), /expired/);
   assert.throws(() => vault.getCredential('OPENAI_API_KEY', { taskId: 'task-1', purpose: 'p', grant }), /expired/);
 
   clock -= 61_000;
   vault.revokeTask('task-1');
-  assert.equal(vault.grantStatus(grant), 'revoked');
+  assert.equal(vault.grantStatus(grant, 'task-1'), 'revoked');
   assert.ok(!readFileSync(auditPath, 'utf8').includes(value));
 });
 
@@ -127,12 +126,12 @@ test('model environments default deny non-model credentials; prompt and legacy f
   assert.deepEqual(actual, child);
   const grant = parseCredentialGrant(`${GRANT_PROMPT_KEY}=${JSON.stringify({ grant_id: 'forged',
     task_id: 't', scopes: Object.keys(env), expires_at: Date.now() / 1000 + 60 })}`);
-  assert.deepEqual(vault.childEnv(env, grant, { tool: 'codex' }), child);
+  assert.deepEqual(vault.childEnv(env, grant, { tool: 'codex', taskId: 't' }), child);
   assert.deepEqual(env, before); // trusted parent git/PR and device operations retain their credentials
   assert.equal(rows(auditPath).at(-1).mode, 'model_allowlist');
   assert.throws(() => vault.childEnv({ ...env, DEVFLEET_CODEX_API_KEY_ENV: 'GH_TOKEN' }, null,
     { tool: 'codex' }), /Unsupported Codex credential alias/);
-  assert.deepEqual(vault.childEnv(env, grant, { tool: 'formatter' }), { PATH: '/bin', HOME: '/synthetic-home' });
+  assert.deepEqual(vault.childEnv(env, grant, { tool: 'formatter', taskId: 't' }), { PATH: '/bin', HOME: '/synthetic-home' });
 });
 
 test('each supported model keeps its own authentication, including login config', () => {
@@ -205,4 +204,28 @@ test('formatter and CLI probes do not inherit the trusted publisher environment'
   assert.match(formatter, /env: toolEnv\('', 'formatter'\)/);
   const git = agent.slice(agent.indexOf('const git = async'), agent.indexOf('async function gitMaybe'));
   assert.match(git, /env: \{\s*\.\.\.githubReadEnv\(process\.env\),\s*GIT_TERMINAL_PROMPT: '0',?\s*\}/);
+});
+
+test('a scoped task uses only its own current grant and persists access evidence', () => {
+  const auditPath = path.join(tmp(), 'audit.jsonl');
+  const env = { OPENAI_API_KEY: fresh('model'), CODEX_API_KEY: fresh('alias') };
+  const vault = createCredentialVault({ env, auditPath, now: () => 0 });
+  const grant = { task_id: 'task', grant_id: 'grant', scopes: ['OPENAI_API_KEY'], expires_at: 30 };
+  assert.throws(() => parseCredentialGrant(GRANT_PROMPT_KEY + '={'), /invalid_credential_grant/);
+  assert.throws(() => vault.childEnv(env, grant, { tool: 'codex', taskId: 'other' }), /task_mismatch/);
+  assert.throws(() => vault.getCredential('OPENAI_API_KEY', { taskId: 'other', purpose: 'model', grant }), /task_mismatch/);
+  const fileVault = createCredentialVault({ env: { CODEX_API_KEY: env.CODEX_API_KEY }, auditPath, now: () => 0 });
+  assert.equal(fileVault.getCredential('OPENAI_API_KEY', { taskId: 'task', purpose: 'model', grant,
+    aliases: ['CODEX_API_KEY'], fallback: () => env.CODEX_API_KEY }), null);
+  vault.revokeTask('task');
+  assert.throws(() => vault.childEnv(env, grant, { tool: 'codex', taskId: 'task' }), /revoked/);
+  const receipt = rows(auditPath).at(-1);
+  assert.deepEqual([receipt.task_id, receipt.grant_id, receipt.grant_status], ['task', 'grant', 'revoked']);
+  const reopened = createCredentialVault({ env, auditPath, now: () => 0 });
+  assert.throws(() => reopened.childEnv(env, grant, { tool: 'codex', taskId: 'task' }), /revoked/);
+  assert.throws(() => reopened.childEnv(env, null, { tool: 'codex', taskId: 'task' }), /revoked/);
+  assert.throws(() => reopened.getCredential('OPENAI_API_KEY', { taskId: 'task', purpose: 'model' }), /revoked/);
+  assert.equal(reopened.childEnv(env, null, { tool: 'codex', taskId: 'new-task' }).OPENAI_API_KEY, env.OPENAI_API_KEY);
+  const blocked = createCredentialVault({ env, auditPath: tmp() });
+  assert.throws(() => blocked.getCredential('OPENAI_API_KEY', { taskId: 'boot', purpose: 'model' }), /audit_unavailable/);
 });

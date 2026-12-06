@@ -40,8 +40,7 @@ def list_genai_traces(
 
     tenant = tenant_id_for_user(_admin)
     # Only platform administrators can read traces without a tenant filter.
-    role = str(getattr(_admin, "role", "")).lower()
-    if tenant is None and role != "superadmin" and not is_platform_admin(_admin):
+    if tenant is None and not is_platform_admin(_admin):
         return JSONResponse({"success": True, "data": {"items": [], "total": 0}})
     items = get_trace_store().query(
         trace_id=trace_id,

@@ -40,9 +40,25 @@ class ModstoreProvider:
     ) -> dict[str, Any] | None:
         if self._adapter is None:
             return None
+        from app.domain.shared_services.conversation.billing_metadata import (
+            AuthenticatedPlatformCompletion,
+        )
+        from app.domain.shared_services.conversation.modstore_adapter import (
+            ModstorePlatformAdapter,
+            configured_platform_url,
+        )
+
+        adapter = self._adapter
+        connection = (
+            adapter._connection()
+            if isinstance(adapter, ModstorePlatformAdapter)
+            and adapter.auth_token
+            and adapter.platform_url == configured_platform_url()
+            else None
+        )
         t0 = time.perf_counter()
         try:
-            result = await self._adapter.chat_completion(
+            result = await adapter.chat_completion(
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
@@ -51,6 +67,8 @@ class ModstoreProvider:
             record_ai_call(self.provider_id, "chat", "success", time.perf_counter() - t0)
             if isinstance(result, dict):
                 publish_reasoning(reasoning_from_message(result))
+                if connection is not None and adapter._connection() == connection:
+                    return AuthenticatedPlatformCompletion(result)
             return cast("dict[str, Any] | None", result)
         except RECOVERABLE_ERRORS:
             record_ai_call(self.provider_id, "chat", "error", time.perf_counter() - t0)

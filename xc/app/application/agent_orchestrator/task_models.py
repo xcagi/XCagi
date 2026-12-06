@@ -66,6 +66,17 @@ def tenant_id_of_run(run: AgentRun) -> str:
     return str(runtime.get("tenant_id") or "")
 
 
+def usage_scope_of_run(run: AgentRun) -> dict[str, str]:
+    """Attribute charges to the persisted task and its admitted execution context."""
+    runtime = run.metadata.get("runtime_context")
+    runtime = runtime if isinstance(runtime, dict) else {}
+    return {
+        "task_id": task_id_of_run(run),
+        "tenant_id": tenant_id_of_run(run),
+        "employee_id": str(runtime.get("employee_id") or ""),
+    }
+
+
 @dataclass
 class AgentTask:
     task_id: str
