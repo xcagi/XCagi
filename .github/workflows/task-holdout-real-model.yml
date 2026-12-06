@@ -175,7 +175,7 @@ jobs:
           import shutil
           from pathlib import Path
 
-          from app.application.agent_runtime.configuration import get_deployment_runtime_settings
+          from app.application.agent_runtime.configuration import RuntimeSetupError, get_deployment_runtime_settings
           from app.infrastructure.xiaox.policy import ModelRoute, RuntimePolicyError
 
           reports = Path("test_reports")
@@ -187,10 +187,11 @@ jobs:
           )
           qualification = root / "qualification.json"
 
-          def record(reason, *, status="BLOCKED"):
+          def record(reason, *, status="BLOCKED", failed_model_route=None):
               marker.write_text(json.dumps({
                   "status": status, "reason": reason,
-                  "source_sha": os.environ["GITHUB_SHA"],
+                  "source_sha": os.environ["GITHUB_SHA"], "ci_run_id": os.environ["GITHUB_RUN_ID"],
+                  "ci_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "failed_model_route": failed_model_route,
               }) + "\n")
               print(status + ": " + reason)
 
@@ -213,7 +214,8 @@ jobs:
                   "api_key_env": "OPENAI_API_KEY",
                   "failover_policy": "disabled",
               }
-              ModelRoute(**route).token()
+              model_route = ModelRoute(**route)
+              model_route.token()
           except (KeyError, TypeError, ValueError):
               record("explicit_deployment_route_configuration_missing_or_invalid")
               raise SystemExit(1) from None
@@ -229,8 +231,10 @@ jobs:
           try:
               settings = get_deployment_runtime_settings()
               settings.require_qualified().token()
-          except (RuntimePolicyError, OSError, RuntimeError):
-              record("independent_deployment_qualification_failed")
+          except (RuntimePolicyError, OSError, RuntimeError) as exc:
+              probe_failed = isinstance(exc, RuntimeSetupError) and exc.code == "runtime_model_probe_failed"
+              record("independent_deployment_qualification_failed",
+                     failed_model_route=model_route.identity if probe_failed else None)
               raise SystemExit(1) from None
           finally:
               # Preserve only original non-secret qualification evidence, never
@@ -282,6 +286,38 @@ jobs:
           import os
           from pathlib import Path
 
+          def terminal_auth_rejection(setup):
+              route = setup.get("failed_model_route")
+              if (not route or os.environ["QUALIFICATION"] != "failure"
+                      or setup.get("ci_run_id") != os.environ["GITHUB_RUN_ID"]
+                      or setup.get("ci_run_attempt") != os.environ["GITHUB_RUN_ATTEMPT"]):
+                  return False
+              root = Path(os.environ["RUNNER_TEMP"]) / (
+                  "xcagi-holdout-runtime-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+              )
+              # This step creates a fresh root and runs a single qualification without retry.
+              attempts = list(root.glob("attempt-*"))
+              if root.is_symlink() or len(attempts) != 1 or attempts[0].is_symlink():
+                  return False
+              path = attempts[0] / "evidence.json"
+              if path.is_symlink() or not path.is_file():
+                  return False
+              evidence = json.loads(path.read_text())
+              if (not isinstance(evidence, dict) or evidence.get("ok") is not False
+                      or evidence.get("schema") != "xcmax.runtime-qualification-evidence.v1"
+                      or evidence.get("error_code") != "runtime_model_probe_failed"
+                      or evidence.get("route_identity") != route
+                      or not isinstance(evidence.get("host_identity"), dict)
+                      or evidence["host_identity"].get("git_sha") != setup["source_sha"]):
+                  return False
+              models = evidence.get("models")
+              if not isinstance(models, list) or not models or not isinstance(models[-1], dict):
+                  return False
+              last = models[-1]
+              code = last.get("gateway_http_status")
+              return (last.get("completed") is False and last.get("error_type") == "HTTPStatusError"
+                      and last.get("error_code") == evidence["error_code"] and type(code) is int and code == 401)
+
           directory = Path("test_reports")
           directory.mkdir(exist_ok=True)
           sha = os.environ["GITHUB_SHA"]
@@ -294,6 +330,8 @@ jobs:
                       setup = json.loads(preflight.read_text())
                       if setup["source_sha"] == sha and setup["status"] == "BLOCKED":
                           reason = setup["reason"]
+                          if reason == "independent_deployment_qualification_failed" and terminal_auth_rejection(setup):
+                              status, reason = "AUTH_BLOCKED", "provider_or_runtime_authorization_rejected"
               else:
                   report = json.loads((directory / "task_holdout_report.json").read_text())
                   if (report["source_sha"] != sha or report["ci_run_id"] != os.environ["GITHUB_RUN_ID"]

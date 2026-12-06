@@ -10,7 +10,7 @@ from typing import Literal, cast
 
 from fastapi import HTTPException
 
-from app.application.mod_store.http_port_contracts import FoundationInstall
+from app.application.mod_store.protocols import FoundationInstall
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .schemas import ModStoreInstallResult, ModStoreSimpleResponse

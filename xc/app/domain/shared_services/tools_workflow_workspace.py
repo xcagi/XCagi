@@ -90,7 +90,7 @@ def _registered_router_template_preview(
         from datetime import datetime
 
         from app.application.template_app_service import persist_workflow_preview_template
-        from app.domain.shared_services.document_templates_service import (
+        from app.domain.shared_services.document_templates import (
             _ensure_template_tables_ready,
             _infer_business_scope,
             _validate_required_terms,

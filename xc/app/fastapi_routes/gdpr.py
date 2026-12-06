@@ -198,16 +198,14 @@ def _do_export_task(task_id: str, user_id: int, request: GdprExportRequest) -> N
 def _do_erase_task(
     task_id: str,
     user_id: int,
-    reason: str,
     anonymize_only: bool,
 ) -> None:
     """异步擦除任务（占位）。"""
     logger.info(
-        "GDPR erase task %s started for user %s (anonymize=%s, reason=%s)",
+        "GDPR erase task %s started for user %s (anonymize=%s)",
         task_id,
         user_id,
         anonymize_only,
-        reason,
     )
 
 
@@ -317,7 +315,6 @@ async def gdpr_erase(
         _do_erase_task,
         task_id,
         current_user.id,
-        body.reason,
         body.anonymize_only,
     )
 

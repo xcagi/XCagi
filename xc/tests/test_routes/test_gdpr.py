@@ -2,101 +2,18 @@
 
 from __future__ import annotations
 
-import sys
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-# ---------------------------------------------------------------------------
-# Mock missing modules before importing gdpr
-# ---------------------------------------------------------------------------
-
-# Mock app.exceptions
-_mock_exceptions = type(sys)("app.exceptions")
-
-
-class _PermissionDeniedError(Exception):
-    pass
-
-
-class _AuthenticationError(Exception):
-    pass
-
-
-class _NotFoundError(Exception):
-    pass
-
-
-class _ValidationError(Exception):
-    pass
-
-
-_mock_exceptions.PermissionDeniedError = _PermissionDeniedError
-_mock_exceptions.AuthenticationError = _AuthenticationError
-_mock_exceptions.NotFoundError = _NotFoundError
-_mock_exceptions.ValidationError = _ValidationError
-sys.modules.setdefault("app.exceptions", _mock_exceptions)
-
-# Mock app.services.feature_flag
-_mock_feature_flag = type(sys)("app.services.feature_flag")
-_mock_feature_flag.FeatureFlagName = MagicMock()
-_mock_feature_flag.FeatureFlagName.EXPERIMENTAL_GDPR_API = "experimental.gdpr_api"
-_mock_feature_flag.is_enabled = MagicMock(return_value=True)
-sys.modules.setdefault("app.services.feature_flag", _mock_feature_flag)
-
-# Mock app.utils.logging.audit_logger
-_mock_audit = type(sys)("app.utils.logging.audit_logger")
-_mock_audit.audit_log = MagicMock(return_value=1)
-sys.modules.setdefault("app.utils.logging.audit_logger", _mock_audit)
-
-# Mock app.infrastructure.auth.dependencies
-_mock_auth_deps = type(sys)("app.infrastructure.auth.dependencies")
-_mock_auth_deps.get_current_user = MagicMock()
-sys.modules.setdefault("app.infrastructure.auth.dependencies", _mock_auth_deps)
-
-# Mock app.infrastructure.persistence.sqlalchemy_uow
-_mock_uow = type(sys)("app.infrastructure.persistence.sqlalchemy_uow")
-_mock_uow.SqlAlchemyUnitOfWork = MagicMock()
-sys.modules.setdefault("app.infrastructure.persistence.sqlalchemy_uow", _mock_uow)
-
-# Mock ErrorCode.FEATURE_DISABLED since it doesn't exist in the real enum.
-# gdpr.py does `from app.errors import ErrorCode` at import time, so by the time
-# this test module runs, gdpr.py already holds a direct reference to the real
-# ErrorCode enum (which lacks FEATURE_DISABLED). We therefore patch the
-# `ErrorCode` symbol inside gdpr.py itself via patch at test time.
-from app.errors import ErrorCode as _RealErrorCode
-
-
-class _MockErrorCodeValue:
-    """Enum-member-like object that supports .value."""
-
-    def __init__(self, val: str):
-        self.value = val
-
-    def __str__(self) -> str:
-        return self.value
-
-    def __repr__(self) -> str:
-        return f"ErrorCode.{self.value}"
-
-
-class _MockErrorCode:
-    FEATURE_DISABLED = _MockErrorCodeValue("FEATURE_DISABLED")
-
-    def __getattr__(self, name: str):
-        # Delegate to the real enum for any other members used by gdpr code paths.
-        return getattr(_RealErrorCode, name)
-
-
-# Keep the legacy sys.modules mock for environments where app.errors hasn't been
-# imported yet (e.g. running this test file in isolation before app bootstrap).
-_mock_errors = type(sys)("app.errors")
-_mock_errors.ErrorCode = _MockErrorCode()
-sys.modules.setdefault("app.errors", _mock_errors)
-
+from app.exceptions import (
+    AuthenticationError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from app.fastapi_routes.gdpr import (
     ALLOWED_RECTIFY_FIELDS,
     ERASE_CONFIRMATION_PHRASE,
@@ -109,22 +26,6 @@ from app.fastapi_routes.gdpr import (
     get_current_user,
     router,
 )
-
-
-@pytest.fixture(autouse=True)
-def _patch_gdpr_error_code():
-    """Patch ``app.fastapi_routes.gdpr.ErrorCode`` with a mock that exposes
-    ``FEATURE_DISABLED`` (absent from the real enum). gdpr.py imported the real
-    ErrorCode at module load time, so we must patch the symbol in-place.
-    """
-    import app.fastapi_routes.gdpr as _gdpr_mod
-
-    original = _gdpr_mod.ErrorCode
-    _gdpr_mod.ErrorCode = _MockErrorCode()
-    try:
-        yield
-    finally:
-        _gdpr_mod.ErrorCode = original
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +69,7 @@ class TestRequireSelfOrAdmin:
         user = MagicMock()
         user.id = 1
         user.role = "user"
-        with pytest.raises(_PermissionDeniedError):
+        with pytest.raises(PermissionDeniedError):
             _require_self_or_admin(42, user)
 
 
@@ -264,19 +165,19 @@ def _make_app() -> TestClient:
     app = FastAPI()
     # Register exception handlers so custom exceptions are converted to HTTP responses
     app.add_exception_handler(
-        _ValidationError,
+        ValidationError,
         lambda req, exc: JSONResponse(status_code=400, content={"detail": str(exc)}),
     )
     app.add_exception_handler(
-        _PermissionDeniedError,
+        PermissionDeniedError,
         lambda req, exc: JSONResponse(status_code=403, content={"detail": str(exc)}),
     )
     app.add_exception_handler(
-        _AuthenticationError,
+        AuthenticationError,
         lambda req, exc: JSONResponse(status_code=401, content={"detail": str(exc)}),
     )
     app.add_exception_handler(
-        _NotFoundError,
+        NotFoundError,
         lambda req, exc: JSONResponse(status_code=404, content={"detail": str(exc)}),
     )
     app.include_router(router)
@@ -367,7 +268,7 @@ class TestGdprRectifyEndpoint:
             "/api/gdpr/rectify",
             json={"fields": {"password": "hacked"}, "reason": "attack"},
         )
-        # _ValidationError is caught by our exception handler → 400
+        # ValidationError is caught by our exception handler → 400
         assert resp.status_code == 400
 
 

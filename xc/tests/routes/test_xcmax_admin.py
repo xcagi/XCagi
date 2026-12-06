@@ -128,55 +128,57 @@ class TestRequireMarketAdminSession:
 
 
 class TestReleaseTrainSnapshot:
-    def test_modstore_path_used(self) -> None:
-        with patch.dict(
-            "sys.modules",
-            {
-                "modstore_server.release_train": MagicMock(
-                    snapshot_public=MagicMock(return_value={"current": "1.0.0.0"})
-                )
-            },
+    def test_snapshot_uses_shipped_file_with_retired_sources_present(self, tmp_path: Path) -> None:
+        path = admin_routes._catalog._config_root() / "config" / "release_train.json"
+        expected = json.loads(path.read_text(encoding="utf-8"))
+        external = tmp_path / "xc" / "config"
+        external.mkdir(parents=True)
+        (external / "release_train.json").write_text('{"current":"old-checkout"}', encoding="utf-8")
+        store = MagicMock()
+        store.snapshot_public.return_value = {"current": "old-store"}
+        with (
+            patch.dict("sys.modules", {"modstore_server.release_train": store}),
+            patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}),
         ):
-            out = admin_routes._release_train_snapshot()
-        assert out["current"] == "1.0.0.0"
+            assert admin_routes._release_train_snapshot() == expected
+        store.snapshot_public.assert_not_called()
 
-    def test_fallback_to_file(self, tmp_path: Path) -> None:
-        cfg_dir = tmp_path / "xc" / "config"
+    def test_reads_product_file(self, tmp_path: Path) -> None:
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "release_train.json").write_text(
             json.dumps({"current": "9.9.9.9", "epoch": "9.9.0.0"})
         )
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             out = admin_routes._release_train_snapshot()
         assert out["current"] == "9.9.9.9"
 
     def test_file_missing_returns_default(self, tmp_path: Path) -> None:
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             out = admin_routes._release_train_snapshot()
         assert out["current"] == "1.0.0.1"
         assert out.get("note") == "ssot missing"
 
     def test_bad_json_returns_default(self, tmp_path: Path) -> None:
-        cfg_dir = tmp_path / "xc" / "config"
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "release_train.json").write_text("not json")
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             out = admin_routes._release_train_snapshot()
         assert out["current"] == "1.0.0.1"
 
     def test_file_returns_non_dict_returns_default(self, tmp_path: Path) -> None:
-        cfg_dir = tmp_path / "xc" / "config"
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "release_train.json").write_text(json.dumps([1, 2, 3]))
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             out = admin_routes._release_train_snapshot()
         assert out["current"] == "1.0.0.1"
 
-    def test_no_monorepo_root_uses_path_relative(self, tmp_path: Path) -> None:
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": ""}, clear=False):
-            out = admin_routes._release_train_snapshot()
-        # Either gets a real file or returns default — just ensure no crash
-        assert "current" in out
+    def test_shipped_release_train(self) -> None:
+        path = Path(__file__).resolve().parents[2] / "config" / "release_train.json"
+        expected = json.loads(path.read_text(encoding="utf-8"))
+        assert admin_routes._release_train_snapshot() == expected
 
 
 # ---------------------------------------------------------------------------

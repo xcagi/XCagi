@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from app.application.admin_control.protocols import ErrorPolicy, JsonObject
 
@@ -30,8 +29,7 @@ class ModuleCatalog:
         self._config_root = config_root
 
     def _release_train_snapshot(self) -> dict[str, Any]:
-        """读取 release_train SSOT；优先 modstore 模块，回退 xc/config JSON。"""
-        from pathlib import Path
+        """读取当前宿主随附的发布列车快照。"""
 
         def _default_snapshot(*, note: str | None = None) -> dict[str, Any]:
             data: dict[str, Any] = {
@@ -44,29 +42,16 @@ class ModuleCatalog:
                 data["note"] = note
             return data
 
-        def _from_file(path: Path) -> dict[str, Any]:
-            if not path.is_file():
-                return _default_snapshot(note="ssot missing")
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    return raw
-            except self._errors.recoverable() as exc:
-                self._errors.logger.warning("release-train json read failed: %s", exc)
-            return _default_snapshot()
-
-        mono = (os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-        if mono:
-            path = Path(mono).expanduser().resolve() / "xc" / "config" / "release_train.json"
-            return _from_file(path)
-        try:
-            from modstore_server.release_train import snapshot_public
-
-            return cast("dict[str, Any]", snapshot_public())
-        except self._errors.recoverable():
-            pass
         path = self._config_root() / "config" / "release_train.json"
-        return _from_file(path)
+        if not path.is_file():
+            return _default_snapshot(note="ssot missing")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except self._errors.recoverable() as exc:
+            self._errors.logger.warning("release-train json read failed: %s", exc)
+        return _default_snapshot()
 
     async def get_release_train(self):
         """release_train 四段 SSOT 快照（全景页 live 刷新，无需登录）。"""

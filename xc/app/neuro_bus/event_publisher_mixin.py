@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from app.neuro_bus.bus import get_neuro_bus
@@ -10,6 +11,33 @@ from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def publish_domain_event(
+    event_type: str,
+    payload: dict[str, Any],
+    *,
+    source: str,
+    priority: EventPriority,
+    bus_factory: Callable[[], Any],
+    event_logger: logging.Logger,
+    bus=None,
+) -> str:
+    """Publish through the existing bus; preserve the caller's source and failure policy."""
+    try:
+        if bus is None:
+            bus = bus_factory()
+        event = NeuroEvent(
+            event_type=event_type,
+            payload=payload,
+            source=source,
+            priority=priority,
+        )
+        bus.publish(event)
+        return event.metadata.event_id
+    except RECOVERABLE_ERRORS as exc:
+        event_logger.warning("发布事件失败 %s: %s", event_type, exc)
+        return ""
 
 
 class NeuroEventPublisherMixin:
@@ -23,16 +51,11 @@ class NeuroEventPublisherMixin:
     ) -> str:
         if priority is None:
             priority = EventPriority.NORMAL
-        try:
-            bus = get_neuro_bus()
-            event = NeuroEvent(
-                event_type=event_type,
-                payload=payload,
-                source=self.__class__.__name__,
-                priority=priority,
-            )
-            bus.publish(event)
-            return event.metadata.event_id
-        except RECOVERABLE_ERRORS as e:
-            logger.warning("发布事件失败 %s: %s", event_type, e)
-            return ""
+        return publish_domain_event(
+            event_type,
+            payload,
+            source=self.__class__.__name__,
+            priority=priority,
+            bus_factory=get_neuro_bus,
+            event_logger=logger,
+        )
