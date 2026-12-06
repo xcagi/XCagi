@@ -10,6 +10,7 @@ from app.application.enterprise_cognition.service import (
     cognition_result_verified,
     get_cognition_service,
 )
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -54,7 +55,7 @@ def execute_enterprise_cognition(action: str, params: dict, context: dict) -> di
             "error_code": "enterprise_contract_rejected",
             "message": "企业实体、目标或请求与已有证据不一致；本次未派发新业务动作。",
         }
-    except RECOVERABLE_ERRORS:
+    except (GoalDispatchReceiptError, *RECOVERABLE_ERRORS):
         logger.exception("enterprise cognition receipt unavailable")
         return {
             "success": False,
