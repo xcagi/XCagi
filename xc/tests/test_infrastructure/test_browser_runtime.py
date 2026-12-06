@@ -83,9 +83,16 @@ def website():
                     "", status=302, headers={"Location": state["other"] + "/forbidden"}
                 )
             if self.path == "/tab-parent":
-                return self.send('<a target="_blank" href="/tab-child">Open child</a>')
+                return self.send(
+                    '<a target="_blank" rel="opener" href="/tab-child">Open child</a>',
+                    headers={"Set-Cookie": "tenant=alice; Path=/"},
+                )
             if self.path == "/tab-child":
-                return self.send('<p id="child">child tab</p>')
+                return self.send(
+                    '<p id="child">child tab</p><p id="session">'
+                    + self.headers.get("Cookie", "empty")
+                    + '</p><label>Child value <input id="value"></label>'
+                )
             if self.path == "/redirect-chain":
                 return self.send("", status=302, headers={"Location": "/redirect"})
             if self.path == "/external":
@@ -714,10 +721,25 @@ def test_explicit_popup_tab_and_original_tab_are_verified(website, browser_execu
                     "action": "click",
                     "locator": {"role": "link", "name": "Open child"},
                     "open_tab": "child",
-                    "verify": [{**text_check("#child", "child tab"), "tab": "child"}],
+                    "verify": [
+                        {**text_check("#child", "child tab"), "tab": "child"},
+                        {**text_check("#session", "tenant=alice"), "tab": "child"},
+                    ],
+                },
+                {
+                    "action": "fill",
+                    "tab": "child",
+                    "locator": {"label": "Child value"},
+                    "value": "verified",
                 },
             ],
             "verify": [
+                {
+                    "kind": "value",
+                    "tab": "child",
+                    "locator": {"label": "Child value"},
+                    "expected": "verified",
+                },
                 {**text_check("#child", "child tab"), "tab": "child"},
                 {"kind": "url", "expected": origin + "/tab-parent", "tab": "main"},
             ],

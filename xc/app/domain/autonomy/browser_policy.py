@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+
 from app.domain.browser_policy import canonical_origin
 
 BROWSER_ACTIONS = frozenset(

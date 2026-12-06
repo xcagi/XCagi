@@ -36,8 +36,12 @@ class BrowserUpload(BrowserInput):
 class BrowserStep(BrowserInput):
     action: Literal["click", "fill", "select", "check", "press", "upload", "download"]
     locator: BrowserLocator
-    tab: BrowserTab | None = None
-    open_tab: BrowserTab | None = None
+    tab: BrowserTab | None = Field(
+        default=None, description="Previously opened tab; defaults to main"
+    )
+    open_tab: BrowserTab | None = Field(
+        default=None, description="Click opens a new popup under this unique tab name"
+    )
     frame: str | None = Field(default=None, min_length=1, max_length=1000)
     value: str | list[str] | bool | None = None
     files: list[BrowserUpload] = Field(default_factory=list, max_length=5)

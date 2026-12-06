@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.domain.browser_policy import canonical_origin as _origin
 from app.domain.browser_policy import css_selector, locator_strategy, receipt_url
-from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.infrastructure.browser.locators import resolve_locator
 from app.infrastructure.browser.snapshot import (
     SCREENSHOT_MASK_SELECTOR,
