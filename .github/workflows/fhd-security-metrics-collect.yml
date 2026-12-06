@@ -1,0 +1,83 @@
+name: Daily security metrics
+
+on:
+  schedule:
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-metrics-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pinned scanners and fresh report directories
+        id: install
+        run: |
+          set -euo pipefail
+          base="$(mktemp -d "$RUNNER_TEMP/security-daily.XXXXXX")"
+          mkdir -m 700 "$base/private" "$base/public"
+          printf 'SCAN_DIR=%s\nSCAN_DATE=%s\n' "$base" "$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
+          cd "$base"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz -o gitleaks.tar.gz
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz -o trivy.tar.gz
+          sha256sum --check <<'HASHES'
+          ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d  gitleaks.tar.gz
+          c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0  trivy.tar.gz
+          HASHES
+          tar -xzf gitleaks.tar.gz gitleaks
+          tar -xzf trivy.tar.gz trivy
+
+      - name: Collect Gitleaks counts
+        id: gitleaks
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          status=0
+          "$SCAN_DIR/gitleaks" detect --source . --log-opts=HEAD --config .github/gitleaks-config.toml \
+            --redact --no-banner --exit-code 10 --report-format sarif \
+            --report-path "$SCAN_DIR/private/gitleaks.json" >"$SCAN_DIR/private/gitleaks.log" 2>&1 || status=$?
+          python3 xc/scripts/security/daily_scan_counts.py gitleaks "$status"
+
+      - name: Collect Trivy counts
+        id: trivy
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          status=0
+          "$SCAN_DIR/trivy" fs --quiet --scanners vuln,secret --severity CRITICAL,HIGH,MEDIUM \
+            --exit-code 10 --format json --output "$SCAN_DIR/private/trivy.json" . \
+            >"$SCAN_DIR/private/trivy.log" 2>&1 || status=$?
+          python3 xc/scripts/security/daily_scan_counts.py trivy "$status"
+
+      - name: Upload public counts
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xcagi-security-metrics-${{ env.SCAN_DATE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.SCAN_DIR }}/public/gitleaks-${{ env.SCAN_DATE }}.json
+            ${{ env.SCAN_DIR }}/public/trivy-${{ env.SCAN_DATE }}.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Enforce scanner outcomes after preserving valid counts
+        if: always() && (steps.gitleaks.outcome != 'success' || steps.trivy.outcome != 'success')
+        run: exit 1
+
+      - name: Remove local scanner output
+        if: always() && steps.install.outcome == 'success'
+        run: rm -rf -- "$SCAN_DIR/private"
