@@ -170,6 +170,28 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify pinned Xiaox Event Pump pressure and cancellation
+        run: |
+          set -euo pipefail
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/xiaox-event-pump-pressure.xml" \
+            tests/test_infrastructure/test_xiaox_event_pump_pressure.py
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "xiaox-event-pump-pressure.xml"
+          suite = next(ElementTree.parse(report).iter("testsuite"))
+          assert [int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")] == [2, 0, 0, 0]
+          PYTHON
+      - name: Retain Xiaox Event Pump pressure receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: xiaox-event-pump-pressure-${{ github.sha }}
+          path: ${{ runner.temp }}/xiaox-event-pump-pressure.xml
+          if-no-files-found: warn
       - name: Verify the original Retort comparison in Docker
         run: |
           set -euo pipefail
