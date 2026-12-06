@@ -372,3 +372,102 @@ def test_mcp_session_survives_concurrent_posts_and_rejects_foreign_session(bridg
         assert ping(10).status_code == 200
         assert headers["Mcp-Session-Id"] == session_id
     assert app.state.xiaox_mcp_manager is None
+
+
+def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bridge_setup):
+    """Exercise the production ASGI route, real SDK sessions and authorized tools."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+
+    setup = bridge_setup
+    app = FastAPI()
+    app.state.xiaox_binding_store = setup.store
+    app.state.xiaox_tool_bridge = setup.bridge
+    app.state.xiaox_run_id = setup.run.run_id
+    setup.bridge.run_id = setup.run.run_id
+    app.include_router(router)
+    base_headers = {
+        "Authorization": f"Bearer {setup.grant.mcp_token}",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    with TestClient(app) as client:
+        manager = app.state.xiaox_mcp_manager
+        original = dict(base_headers)
+        original_id = _initialize_mcp(client, MCP_PATH, original)
+
+        def describe(headers, request_id):
+            response = client.post(
+                MCP_PATH,
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "capability_describe",
+                        "arguments": {"tool_id": "customers", "action": "query"},
+                    },
+                },
+            )
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            assert payload["id"] == request_id
+            result = payload["result"]["structuredContent"]
+            assert result["success"] is True
+            assert result["capability"]["schema_digest"]
+            return result["capability"]["schema_digest"]
+
+        expected_digest = describe(original, 1)
+        start = Barrier(4)
+
+        def initialize():
+            headers = dict(base_headers)
+            start.wait(timeout=15)
+            _initialize_mcp(client, MCP_PATH, headers)
+            return headers
+
+        def existing_call(request_id):
+            start.wait(timeout=15)
+            return describe(original, request_id)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            new_sessions = [pool.submit(initialize) for _ in range(2)]
+            original_calls = [pool.submit(existing_call, n) for n in (2, 3)]
+            second, third = [future.result(timeout=60) for future in new_sessions]
+            assert all(
+                future.result(timeout=60) == expected_digest for future in original_calls
+            )
+
+        session_ids = [headers["Mcp-Session-Id"] for headers in (original, second, third)]
+        assert len(set(session_ids)) == 3
+        assert session_ids[0] == original_id
+        assert app.state.xiaox_mcp_manager is manager
+
+        # The same JSON-RPC ID is legal in different protocol sessions. It must
+        # not collide with the other session or with the original session.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            calls = [pool.submit(describe, headers, 10) for headers in (original, second, third)]
+            assert all(future.result(timeout=60) == expected_digest for future in calls)
+
+        closed = client.delete(MCP_PATH, headers=second)
+        assert closed.status_code in {200, 204}, closed.text
+        stale = client.post(
+            MCP_PATH,
+            headers=second,
+            json={"jsonrpc": "2.0", "id": 11, "method": "ping"},
+        )
+        assert stale.status_code == 404
+        assert describe(original, 11) == expected_digest
+        assert describe(third, 11) == expected_digest
+        assert app.state.xiaox_mcp_manager is manager
+
+    assert app.state.xiaox_mcp_manager is None
+    assert app.state.xiaox_mcp_token is None
+    # Read-only discovery must never accidentally dispatch a business action.
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
