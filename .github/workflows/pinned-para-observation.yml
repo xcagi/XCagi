@@ -1,0 +1,62 @@
+name: Verify merged employee failure, durable receipt and redacted host diagnostics
+on:
+  push:
+    branches: [verification/main-aggregate-log-privacy-97b99eef]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 97b99eef9302bb6e6bea3e5be75ad9f1ba36c074
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 97b99eef9302bb6e6bea3e5be75ad9f1ba36c074
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_core_workflow_mod.py --junitxml="$RUNNER_TEMP/receipts/aggregate-regression.xml"
+          cat > tests/test_current_employee_diagnostic_tmp.py <<'PY'
+          import json
+          import logging
+          import os
+          from pathlib import Path
+          from tests.test_core_workflow_mod import trusted_actor, workflow_api
+          
+          
+          def test_local_employee_fault_omits_diagnostic_from_log(workflow_api, monkeypatch, caplog):
+              from app.mod_sdk import mods_bus
+          
+              env = workflow_api
+              marker = "fixture-local-diagnostic-814"
+              employee_path = Path("mods/employees/xcagi-core-workflow-employees").resolve()
+              member = mods_bus.import_mod_backend_py(str(employee_path), employee_path.name, "employees/label_print")
+              async def local_failure(*args, **kwargs):
+                  raise RuntimeError(marker)
+              monkeypatch.setattr(member, "run", local_failure)
+              caplog.set_level(logging.ERROR)
+              result = env.client.post(env.base+"/label_print/run", headers=env.actor.headers,
+                  json={"action":"signal_ack","line":"fixture"}).json()
+              assert result["execution_state"] == "failed"
+              assert marker not in json.dumps(result)
+              record={"business_state": result["execution_state"], "marker_in_public": marker in json.dumps(result),
+                      "marker_in_diagnostic_log": marker in caplog.text,
+                      "matching_logger_count":len([r for r in caplog.records if r.msg=="workflow employee run failed"])}
+              Path(os.environ["RUNNER_TEMP"],"receipts","employee-error-log.json").write_text(json.dumps(record))
+              assert not record["marker_in_diagnostic_log"]
+          PY
+          uv run --no-sync pytest -q tests/test_current_employee_diagnostic_tmp.py --junitxml="$RUNNER_TEMP/receipts/employee-log.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
