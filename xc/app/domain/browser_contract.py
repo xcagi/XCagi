@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.browser_policy import locator_strategy
+
+BrowserTab = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")]
 
 
 class BrowserInput(BaseModel):
@@ -34,6 +36,12 @@ class BrowserUpload(BrowserInput):
 class BrowserStep(BrowserInput):
     action: Literal["click", "fill", "select", "check", "press", "upload", "download"]
     locator: BrowserLocator
+    tab: BrowserTab | None = Field(
+        default=None, description="Previously opened tab; defaults to main"
+    )
+    open_tab: BrowserTab | None = Field(
+        default=None, description="Click opens a new popup under this unique tab name"
+    )
     frame: str | None = Field(default=None, min_length=1, max_length=1000)
     value: str | list[str] | bool | None = None
     files: list[BrowserUpload] = Field(default_factory=list, max_length=5)
@@ -41,6 +49,8 @@ class BrowserStep(BrowserInput):
 
     @model_validator(mode="after")
     def action_arguments(self):
+        if self.open_tab is not None and (self.action != "click" or self.open_tab == "main"):
+            raise ValueError("only click can open a named non-main tab")
         if self.action in {"fill", "press"} and not isinstance(self.value, str):
             raise ValueError("fill/press require a string value")
         if self.action == "select" and not isinstance(self.value, (str, list)):
@@ -63,6 +73,7 @@ class BrowserStep(BrowserInput):
 class BrowserCheck(BrowserInput):
     kind: Literal["text", "value", "visible", "url"]
     locator: BrowserLocator | None = None
+    tab: BrowserTab | None = None
     frame: str | None = Field(default=None, min_length=1, max_length=1000)
     expected: str = Field(default="", max_length=4000)
 

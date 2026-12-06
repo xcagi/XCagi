@@ -297,12 +297,12 @@ def _independently_verified_child(
         verified_step_output,
         verify_step_result,
     )
-    from app.application.agent_orchestrator.run_models import active_plan_steps
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
     from app.application.agent_orchestrator.task_background import task_execution_context
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 
-    # Superseded failures stay on the ledger; only the active graph can settle.
-    planned = active_plan_steps(child, include_compensations=True)
+    # Superseded failures stay on the ledger; unresolved effects still block completion.
+    planned = effect_safe_completion_steps(child)
     if not planned or not summarize_verification(child)["accepted"]:
         return False
     revision = child.metadata.get("plan_revision") or {}

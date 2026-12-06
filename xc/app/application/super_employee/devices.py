@@ -36,26 +36,28 @@ class DeviceSelection:
             return False
         return True
 
-    def select_para_devices(
-        self, devices: list[Any], request: dict[str, Any]
-    ) -> list[dict[str, Any]]:
+    @staticmethod
+    def _target_matches(item: dict[str, Any], request: dict[str, Any]) -> bool:
         target_devices = request.get("target_devices")
         targets = (
-            {str(item).strip() for item in target_devices if str(item).strip()}
+            {str(value).strip() for value in target_devices if str(value).strip()}
             if isinstance(target_devices, list)
             else {"all"}
         )
-        candidates: list[dict[str, Any]] = []
-        for item in devices:
-            if not self.device_eligible(item):
-                continue
-            if (
-                "all" not in targets
-                and str(item.get("id") or "") not in targets
-                and (str(item.get("name") or "") not in targets)
-            ):
-                continue
-            candidates.append(item)
+        return (
+            "all" in targets
+            or str(item.get("id") or "") in targets
+            or str(item.get("name") or "") in targets
+        )
+
+    def select_para_devices(
+        self, devices: list[Any], request: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        candidates = [
+            item
+            for item in devices
+            if self.device_eligible(item) and self._target_matches(item, request)
+        ]
         workers = [item for item in candidates if not item.get("isPrimary")]
         selected = workers or candidates
         max_devices = self.max_para_devices(request)
@@ -121,21 +123,25 @@ class DeviceSelection:
 
         本机识别优先级：① 配置的本机 device_id；② is_primary 主设备；③ 都无从
         识别时退而取首台合格设备(单设备派工)。识别到的本机若不合格(离线/工具未装/
-        占用)则返回空，由上层 _select_devices_by_tier 升二级到其它设备——这正是
-        「本机无 CLI → 升二级」的语义所在。
+        占用)或不在请求目标范围内则返回空，由上层仅在同一目标范围内升二级。
         """
+        def allowed(item: Any) -> bool:
+            return self.device_eligible(item) and self._target_matches(item, request)
+
         local_id = self.local_device_id()
         if local_id:
             for item in devices:
                 if isinstance(item, dict) and str(item.get("id") or "") == local_id:
-                    return [item] if self.device_eligible(item) else []
+                    return [item] if allowed(item) else []
             return []
         for item in devices:
             if isinstance(item, dict) and item.get("isPrimary"):
-                return [item] if self.device_eligible(item) else []
+                return [item] if allowed(item) else []
         for item in devices:
             if self.device_eligible(item):
-                return [item]
+                # Preserve the legacy local fallback identity. A different explicit
+                # target must use the remote tier, not be relabelled as the local host.
+                return [item] if allowed(item) else []
         return []
 
     def select_devices_by_tier(

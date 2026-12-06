@@ -871,3 +871,22 @@ it('uses the same tool indicator for a qualified loading label before the chat s
   await wrapper.setProps({ loadingProgressText: 'thinking' })
   expect(wrapper.get('.chat-loading-row').find('.tool-status-icon').exists()).toBe(false)
 })
+
+it('offers explicit feedback only on an identified queued receipt in the current conversation', () => {
+  const row: ChatMessage = {
+    role: 'ai', content: '已排队', time: '', turnId: 'turn-1', workflowAction: 'queued',
+    runtimeContinuation: { runId: 'parent', sessionId: 'room', status: 'queued' },
+  }
+  const wrapper = mount(ChatMessageList, { props: {
+    ...defaultProps, sessionId: 'room', sessionKey: 'scoped-room', messages: [
+      row,
+      { ...row, turnId: 'turn-2', runtimeContinuation: { ...row.runtimeContinuation!, sessionId: 'other' } },
+      { ...row, turnId: 'turn-3', workflowAction: 'reply_completed' },
+      { ...row, turnId: undefined },
+      { role: 'user', content: '一条普通消息', time: '' },
+    ],
+  } })
+  const controls = wrapper.findAll('button').filter(button => button.text() === '补充排队任务')
+  expect(controls).toHaveLength(1)
+  expect(controls[0].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('0')
+})

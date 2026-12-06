@@ -15,10 +15,9 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
 from uuid import uuid4
 
-from app.domain.browser_policy import canonical_origin, locator_strategy
+from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.infrastructure.browser.locators import resolve_locator as _locator
 from app.infrastructure.browser.snapshot import SCREENSHOT_MASK_SELECTOR, redacted_page_snapshot
@@ -49,7 +48,9 @@ def _timeout(deadline: float) -> float:
     return max(1, remaining * 1000)
 
 
-def _validate_checks(checks: Any, *, required: bool = False) -> None:
+def _validate_checks(
+    checks: Any, *, required: bool = False, tabs: set[str] | None = None
+) -> None:
     if not isinstance(checks, list) or not int(required) <= len(checks) <= 30:
         raise ValueError("browser_verification_required")
     for check in checks:
@@ -60,6 +61,12 @@ def _validate_checks(checks: Any, *, required: bool = False) -> None:
             "url",
         }:
             raise ValueError("invalid_browser_verification")
+        if tabs is not None and check.get("tab", "main") not in tabs:
+            raise ValueError("browser_tab_not_declared")
+        if check.get("frame") is not None:
+            if check["kind"] == "url":
+                raise ValueError("url_check_cannot_select_frame")
+            css_selector(check["frame"])
         if check["kind"] != "url" and not isinstance(check.get("locator"), dict):
             raise ValueError("browser_verification_locator_required")
         if check["kind"] != "url":
@@ -78,8 +85,7 @@ def _validate(plan: dict[str, Any]) -> None:
     if plan.get("observe"):
         if steps:
             raise ValueError("observation_cannot_execute_steps")
-    else:
-        _validate_checks(plan.get("verify"), required=True)
+    tabs = {"main"}
     for step in steps:
         if (
             not isinstance(step, dict)
@@ -88,7 +94,22 @@ def _validate(plan: dict[str, Any]) -> None:
         ):
             raise ValueError("invalid_browser_action")
         locator_strategy(step["locator"])
-        _validate_checks(step.get("verify", []))
+        if step.get("frame") is not None:
+            css_selector(step["frame"])
+        if step.get("tab", "main") not in tabs:
+            raise ValueError("browser_tab_not_declared")
+        opened = step.get("open_tab")
+        if opened is not None:
+            if (
+                step["action"] != "click"
+                or not isinstance(opened, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", opened)
+                or opened in tabs
+                or len(tabs) >= 8
+            ):
+                raise ValueError("invalid_browser_popup_tab")
+            tabs.add(opened)
+        _validate_checks(step.get("verify", []), tabs=tabs)
         if step["action"] == "upload":
             files = step.get("files", [])
             if not isinstance(files, list) or not files:
@@ -101,6 +122,8 @@ def _validate(plan: dict[str, Any]) -> None:
                     raise ValueError("invalid_upload_name")
             if sum(len(file["buffer"]) for file in files) > MAX_ARTIFACT_BYTES:
                 raise ValueError("upload_too_large")
+    if not plan.get("observe"):
+        _validate_checks(plan.get("verify"), required=True, tabs=tabs)
 
 
 def _artifact(path: Path, artifacts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -155,25 +178,29 @@ async def execute_browser_plan(
     context: BrowserContext | None = None
     page: Page | None = None
     blocked: set[str] = set()
+    tabs: dict[str, Page] = {}
+    opening_tab: str | None = "main"
+    crashed = False
 
     def require_allowed(url: str) -> None:
         if _origin(url) not in allowed:
             raise BrowserPolicyError("browser_origin_not_allowed")
 
-    def check_network() -> Page:
+    def check_network(tab: str | None = None) -> Page:
         if blocked:
             raise BrowserPolicyError("browser_network_blocked")
-        if page is None:
+        active = page if tab is None else tabs.get(tab)
+        if crashed or active is None or active.is_closed():
             raise RuntimeError("browser_page_unavailable")
-        require_allowed(page.url)
-        return page
+        require_allowed(active.url)
+        return active
 
     async def verify(checks: list[dict[str, Any]]) -> list[dict[str, str]]:
         from app.domain.browser_receipt import observed_assertion
 
         receipts = []
         for check in checks:
-            active_page = check_network()
+            active_page = check_network(check.get("tab", "main"))
             timeout = _timeout(deadline_monotonic)
             kind = check["kind"]
             if kind == "url":
@@ -205,6 +232,8 @@ async def execute_browser_plan(
         nonlocal attempted
         response = None
         try:
+            if blocked or crashed:
+                raise BrowserPolicyError("browser_network_blocked")
             require_allowed(route.request.url)
             if plan.get("observe") and route.request.method not in {"GET", "HEAD"}:
                 raise BrowserPolicyError("observation_cannot_write")
@@ -212,11 +241,14 @@ async def execute_browser_plan(
                 if before_action is not None:
                     before_action()
                 attempted = True
-            # Fulfil one hop so a redirect is a new browser request and rechecked.
-            response = await route.fetch(max_redirects=0, timeout=_timeout(deadline_monotonic))
-            location = response.headers.get("location")
-            if 300 <= response.status < 400 and location:
-                require_allowed(urljoin(route.request.url, location))
+            # Playwright routing does not guarantee interception of redirect hops.
+            # Match the desktop adapter: reject redirects until a transport can
+            # enforce every destination before sending the request.
+            response = await route.fetch(
+                max_redirects=0, max_retries=0, timeout=_timeout(deadline_monotonic)
+            )
+            if 300 <= response.status < 400 and response.headers.get("location"):
+                raise BrowserPolicyError("browser_redirect_blocked")
             size = response.headers.get("content-length", "")
             if size.isdecimal() and int(size) > MAX_ARTIFACT_BYTES:
                 raise BrowserPolicyError("browser_response_size_limit")
@@ -242,6 +274,19 @@ async def execute_browser_plan(
         await socket.close(code=1008, reason="browser_policy")
 
     def watch_page(new_page: Any) -> None:
+        nonlocal opening_tab
+        if opening_tab is None:
+            blocked.add("unexpected_browser_tab")
+        else:
+            tabs[opening_tab] = new_page
+            opening_tab = None
+
+        def on_crash(*_args: Any) -> None:
+            nonlocal crashed
+            crashed = True
+
+        new_page.on("crash", on_crash)
+
         async def navigated(frame: Any) -> None:
             if frame == new_page.main_frame and frame.url != "about:blank":
                 try:
@@ -275,6 +320,8 @@ async def execute_browser_plan(
                     await context.route_web_socket("**/*", block_websocket)
                     context.on("page", watch_page)
                     page = await context.new_page()
+                    if tabs.get("main") is not page:
+                        raise RuntimeError("browser_main_tab_unavailable")
                     response = await page.goto(
                         plan["url"],
                         wait_until="domcontentloaded",
@@ -295,11 +342,13 @@ async def execute_browser_plan(
                         )
                     else:
                         for index, step in enumerate(plan.get("steps", [])):
-                            check_network()
+                            page = check_network(step.get("tab", "main"))
                             timeout = _timeout(deadline_monotonic)
                             action = step["action"]
                             locator = _locator(page, step["locator"], step.get("frame"))
                             receipt = {"index": index, "action": action, "status": "running"}
+                            if "tab" in step:
+                                receipt["tab"] = step["tab"]
                             result["steps"].append(receipt)
                             if before_action is not None:
                                 before_action()
@@ -331,6 +380,22 @@ async def execute_browser_plan(
                                     ],
                                     timeout=timeout,
                                 )
+                            elif action == "click" and step.get("open_tab") is not None:
+                                alias = step["open_tab"]
+                                opening_tab = alias
+                                try:
+                                    async with page.expect_popup(timeout=timeout) as pending:
+                                        await locator.click(timeout=timeout)
+                                    popup = await pending.value
+                                    if tabs.get(alias) is not popup:
+                                        raise RuntimeError("browser_popup_identity_mismatch")
+                                    await popup.wait_for_load_state(
+                                        "domcontentloaded", timeout=_timeout(deadline_monotonic)
+                                    )
+                                    page = check_network(alias)
+                                    receipt["opened_tab"] = alias
+                                finally:
+                                    opening_tab = None
                             elif action == "click":
                                 await locator.click(timeout=timeout)
                             elif action == "select":
@@ -345,29 +410,39 @@ async def execute_browser_plan(
                         result["verification"] = await verify(plan["verify"])
                         result["verified"] = True
                     check_network()
+                    title = await page.title()
+                    check_network()
                     result.update(
                         success=True,
                         outcome="observed" if plan.get("observe") else "succeeded",
                         url=_receipt_url(page.url),
-                        title=await page.title(),
+                        title=title,
                     )
             finally:
-                if page is not None and not page.is_closed() and plan.get("screenshot"):
-                    with suppress(PlaywrightError, TimeoutError, ValueError, OSError):
+                if result["success"] and plan.get("screenshot"):
+                    try:
+                        active = check_network()
                         path = artifact_dir / f"screenshot-{uuid4().hex}.png"
-                        await page.screenshot(
+                        await active.screenshot(
                             path=path,
                             full_page=False,
-                            mask=[page.locator(SCREENSHOT_MASK_SELECTOR)],
+                            mask=[active.locator(SCREENSHOT_MASK_SELECTOR)],
                             timeout=min(_timeout(deadline_monotonic), 2000),
                         )
+                        check_network()
                         result["artifacts"].append(_artifact(path, result["artifacts"]))
+                    except (PlaywrightError, TimeoutError, ValueError, OSError, RuntimeError):
+                        from app.domain.browser_receipt import mark_delivery_incomplete
+
+                        mark_delivery_incomplete(result, "browser_screenshot_unavailable")
                 for owned in (context, browser):
                     if owned is not None:
                         with suppress(PlaywrightError, TimeoutError):
                             await asyncio.wait_for(owned.close(), timeout=2)
             if blocked:
                 raise BrowserPolicyError("browser_network_blocked")
+            if crashed:
+                raise RuntimeError("browser_page_unavailable")
     except (
         BrowserPolicyError,
         ValueError,

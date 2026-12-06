@@ -166,13 +166,16 @@ class ExecutionServiceMixin(RollbackServiceMixin):
                 )
             get_adapter(run.target_type)
             verify_preview(db, run, preview_revision)
-            self._execution_upload(db, run, owner_user_id)
+            upload = self._execution_upload(db, run, owner_user_id)
             draft = load_json(run.draft_json, {})
             if run.target_type == "webhook":
                 self._owned_target_config(
                     db, str(draft.get("target_config_id") or ""), owner_user_id
                 )
             if run.target_type == "attendance":
+                AttendanceAdapter().require_verified_skips(
+                    db, run, self._row_context(run, upload, 0)
+                )
                 AttendanceAdapter.require_complete_selection(
                     run.new_rows + run.update_rows,
                     run.total_rows,
@@ -300,6 +303,9 @@ class ExecutionServiceMixin(RollbackServiceMixin):
             )
             eligible_count = db.query(EltRunRow).filter(*eligible_filters).count()
             if run.target_type == "attendance":
+                AttendanceAdapter().require_verified_skips(
+                    db, run, self._row_context(run, upload, 0)
+                )
                 AttendanceAdapter.require_complete_selection(
                     eligible_count, run.total_rows, skip_rows=int(run.skip_rows or 0)
                 )

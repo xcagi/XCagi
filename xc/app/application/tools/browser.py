@@ -102,6 +102,7 @@ def _persist_artifacts(
         return artifact
 
     unsaved = []
+    total_bytes = 0
     for item in result.pop("artifacts", []):
         evidence: dict = {"name": Path(item["name"]).name, "status": "not_saved"}
         error_code = "browser_artifact_invalid"
@@ -109,11 +110,19 @@ def _persist_artifacts(
             path = Path(item["path"])
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError("browser artifact is outside its task directory")
-            if not path.is_file() or path.stat().st_size > MAX_ARTIFACT_BYTES:
-                raise ValueError("browser artifact size is invalid")
+            size = item.get("size")
+            if (
+                type(size) is not int
+                or not 0 < size <= MAX_ARTIFACT_BYTES - total_bytes
+                or not path.is_file()
+                or path.stat().st_size != size
+                or path.name != item["name"]
+            ):
+                raise ValueError("browser artifact size or name is invalid")
             content = path.read_bytes()
-            if hashlib.sha256(content).hexdigest() != item["sha256"]:
+            if len(content) != size or hashlib.sha256(content).hexdigest() != item["sha256"]:
                 raise ValueError("browser artifact checksum mismatch")
+            total_bytes += size
             evidence.update(sha256=item["sha256"], size_bytes=len(content))
             if Path(item["name"]).suffix.lower() not in RUN_FILE_MIME_TYPES:
                 error_code = "browser_artifact_format_unsupported"

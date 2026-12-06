@@ -159,6 +159,13 @@
             <i class="fa fa-paperclip" aria-hidden="true"></i> {{ file.name }}
           </li>
         </ul>
+        <QueuedTaskFeedback
+          v-if="sessionId && sessionKey && msg.role === 'ai' && !msg.streamingShell && msg.turnId
+            && msg.runtimeContinuation?.sessionId === sessionId && msg.runtimeContinuation.status === 'queued'
+            && msg.runtimeContinuation.runId && (!msg.workflowAction || msg.workflowAction === 'queued')"
+          :key="JSON.stringify([sessionKey, msg.turnId, msg.runtimeContinuation.runId])"
+          :run-id="msg.runtimeContinuation.runId" :turn-id="msg.turnId" :scope-key="sessionKey"
+        />
         <template v-if="msg.role === 'ai' && msg.intermediateArtifacts?.some(file => !msg.outputArtifacts?.some(final => final.uri === file.uri))">
           <p>已核验中间成果（不代表整项任务已完成）</p>
           <AgentArtifactDownloadList
@@ -311,6 +318,7 @@ import type { ChatMessage } from '@/composables/useChatMessages'
 import { sanitizeChatBubbleHtml, sanitizeChatBubbleMarkdown, plainTextFromChatHtml } from '@/utils/sanitizeHtml'
 import { aiMarkdownSourceFromContent, stripPlannerDisplayMarkers, stripToolInvocationLeaks } from '@/utils/chatBubbleDisplay'
 import ChatApprovalInlineCard from '@/components/chat/ChatApprovalInlineCard.vue'
+import QueuedTaskFeedback from '@/components/chat/QueuedTaskFeedback.vue'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
 import ChatTypingIndicator from '@/components/chat/ChatTypingIndicator.vue'
 import ToolStatusIcon from '@/components/chat/ToolStatusIcon.vue'
@@ -341,6 +349,7 @@ const saveLabels = { local: '本机副本 · 服务端未核实', saving: '正�
 const props = defineProps<{
   messages: ChatMessage[]
   sessionKey?: string
+  sessionId?: string
   hasEarlier?: boolean
   loadingEarlier?: boolean
   earlierError?: string
