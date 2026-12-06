@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.domain.shared_services.wechat_delivery import message_was_sent
+
 from .customer_service_ports import Environment, MessagingServices, Payload, PipelineRepository
 from .models import (
     ConnectedWelcomeBody,
@@ -29,9 +31,7 @@ class MessagingHandlers:
             return {"success": False, "error": "请填写消息内容"}
         svc = get_desktop_automation_service()
         result = svc.send_wechat_message(contact, message)
-        sent = bool(result.get("success")) and bool(
-            result.get("message_sent", result.get("success"))
-        )
+        sent = message_was_sent(result)
         if sent:
             try:
                 load_pipeline = self.records.load_pipeline

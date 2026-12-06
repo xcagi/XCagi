@@ -12,15 +12,16 @@ import time
 from dataclasses import asdict
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _report
 from app.domain.autonomy.browser_policy import BROWSER_ACTIONS, BROWSER_OBSERVATIONS
 from app.domain.browser_receipt import assertion_value, evidence_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _NATIVE = frozenset(
     {("browser", "observe"), ("browser", "execute"), ("desktop_automation", "computer_execute")}
 )
+_PROFILE_ACTIONS = frozenset({"list", "app_status", "open_app"})
 _MAX_BYTES = 25 * 1024 * 1024
 _SCREEN_WRITES = frozenset(
     {"ui_navigate", "ui_click", "ui_type", "ui_select", "ui_upload", "ui_scroll"}
@@ -30,6 +31,7 @@ _SCREEN_WRITES = frozenset(
 def supports_surface_verification(tool_id: str, action: str) -> bool:
     return (
         (tool_id, action) in _NATIVE
+        or (tool_id == "desktop_automation" and action in _PROFILE_ACTIONS)
         or (tool_id == "aiopen" and action in _SCREEN_WRITES)
         or (
             tool_id.startswith("mcp__")
@@ -91,6 +93,26 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                 acceptance["before_observation_sha256"] = evidence_hash(before["checks"])
         elif step.tool_id.startswith("mcp__"):
             acceptance.update(_mcp_action_acceptance(run, step, context))
+        elif step.tool_id == "desktop_automation" and step.action in _PROFILE_ACTIONS:
+            if step.action == "list":
+                acceptance.update(scope="application_profiles", current_state_verified=True)
+            else:
+                from app.application.computer_use import ComputerUseService
+
+                app_id = step.params["app_id"]
+                profile = ComputerUseService().get_profile(app_id) or {}
+                bundle = profile.get("mac_bundle_id")
+                if not bundle:
+                    raise ValueError("application bundle unavailable")
+                target = {"app_id": app_id, "mac_bundle_id": bundle}
+                metadata = (run.metadata.get("plan") or {}).get("metadata") or {}
+                if step.action == "open_app" and "desktop_app_targets" in metadata:
+                    approved = metadata["desktop_app_targets"]
+                    if not isinstance(approved, dict) or approved.get(step.node_id) != target:
+                        raise ValueError("approved application binding changed")
+                acceptance.update(
+                    scope="application_process", target=target, current_state_verified=True
+                )
         elif step.tool_id == "browser":
             model = BrowserExecute if step.action == "execute" else BrowserObserve
             plan = model.model_validate(step.params).model_dump(exclude_none=True)
@@ -548,7 +570,80 @@ def verify_surface_result(run: Any, step: Any, call: Any, output: dict, context:
         return _mcp_browser(run, step, call, output, context, contract)
     if step.tool_id == "aiopen":
         return _aiopen(run, step, call, output, context, contract)
+    if step.tool_id == "desktop_automation" and step.action in _PROFILE_ACTIONS:
+        return _profile_readback(step, output, context, contract)
     return _computer(run, step, call, output, context, contract)
+
+
+def _profile_readback(step: Any, output: dict, context: dict, contract: dict) -> dict:
+    from app.application.computer_use import ComputerUseService
+
+    service = ComputerUseService()
+    acceptance = contract["surface_acceptance"]
+    scope = acceptance["scope"]
+    if step.action == "list":
+        observed = service.invoke("list", {}, context)
+        if (
+            scope != "application_profiles"
+            or observed.get("success") is not True
+            or not isinstance((observed.get("data") or {}).get("profiles"), list)
+            or set(output) - {"success", "data", "message"}
+            or output.get("data") != observed["data"]
+        ):
+            return _report("inconclusive", "result_surface_observation_changed", scope)
+        evidence = {"profiles_sha256": canonical_hash(observed["data"]["profiles"])}
+    else:
+        target = acceptance.get("target") or {}
+        observed = service.invoke("app_status", {"app_id": step.params["app_id"]}, context)
+        if (
+            scope != "application_process"
+            or target.get("app_id") != step.params["app_id"]
+            or not target.get("mac_bundle_id")
+            or observed.get("success") is not True
+            or observed.get("workflow") != "app_status"
+            or output.get("workflow") != step.action
+            or output.get("success") is not True
+            or type(observed.get("running")) is not bool
+            or type(observed.get("accessibility_trusted")) is not bool
+            or type(output.get("accessibility_trusted")) is not bool
+            or any(
+                observed.get(key) != value or output.get(key) != value
+                for key, value in target.items()
+            )
+        ):
+            return _report("inconclusive", "result_surface_postcondition_unmet", scope)
+        if step.action == "open_app":
+            # Historical successful launch receipts observed the process before returning.
+            accepted = output.get("launch_accepted", output.get("running"))
+            if (
+                accepted is not True
+                or "running" not in output
+                or (output["running"] is not None and type(output["running"]) is not bool)
+                or set(output) - (set(observed) | {"launch_accepted"})
+                or observed["running"] is not True
+            ):
+                return _report("inconclusive", "result_surface_postcondition_unmet", scope)
+        elif (
+            set(output) - set(observed)
+            or output.get("running") is not observed["running"]
+            or output.get("accessibility_trusted") is not observed["accessibility_trusted"]
+        ):
+            return _report("inconclusive", "result_surface_observation_changed", scope)
+        evidence = {
+            **target,
+            "running": observed["running"],
+            "accessibility_trusted": observed["accessibility_trusted"],
+        }
+    return _report(
+        "verified",
+        "result_verified",
+        scope,
+        verification_scope=scope,
+        current_state_verified=True,
+        business_effect_verified=False,
+        contract_sha256=contract["contract_sha256"],
+        **evidence,
+    )
 
 
 def _aiopen(run: Any, step: Any, call: Any, output: dict, context: dict, contract: dict) -> dict:

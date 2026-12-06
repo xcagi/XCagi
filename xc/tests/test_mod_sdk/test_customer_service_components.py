@@ -197,6 +197,28 @@ def test_external_crm_operation_is_awaited_before_serializing(bridge, monkeypatc
             coroutine.close()
 
 
+def test_software_notification_requires_delivery_and_reuses_the_recorded_result(bridge, monkeypatch):
+    from app.domain.shared_services import wechat_delivery
+
+    uid = 7425
+    doc = pipelines.load_pipeline(uid, username="local-recipient")
+    pipelines.save_pipeline(doc)
+    sender = Mock()
+    sender.send_wechat_message.side_effect = [
+        {"success": True},
+        {"success": True, "message_sent": True},
+    ]
+    monkeypatch.setattr(wechat_delivery, "get_wechat_sender", lambda: sender)
+    path = PREFIX + "/user-cs/delivery/notify-software"
+    body = {"market_user_id": uid, "username": "local-recipient"}
+    assert bridge.client.post(path, json=body).json()["success"] is False
+    assert not pipelines.load_pipeline(uid).get("software_delivery_sent_at")
+    assert bridge.client.post(path, json=body).json()["success"] is True
+    assert pipelines.load_pipeline(uid)["software_delivery_sent_at"]
+    assert bridge.client.post(path, json=body).json()["data"]["reason"] == "already_sent"
+    assert sender.send_wechat_message.call_count == 2
+
+
 @pytest.mark.parametrize("sample", [False, True])
 def test_contract_download_does_not_follow_a_link_outside_its_directory(
     bridge, monkeypatch, tmp_path, sample
@@ -425,15 +447,23 @@ def test_successful_change_dispatch_is_persisted_and_not_dispatched_again(bridge
     assert changes.list_change_requests(7423)[0]["ops_dispatch_job_id"] == "synthetic-job"
 
 
-@pytest.mark.parametrize("sent", [False, True])
-def test_message_acknowledgement_controls_pipeline_update(bridge, monkeypatch, sent):
+@pytest.mark.parametrize(
+    ("receipt", "sent"),
+    [
+        ({"success": True}, False),
+        ({"success": True, "message_sent": False}, False),
+        ({"success": True, "message_sent": "false"}, False),
+        ({"success": True, "message_sent": True}, True),
+    ],
+)
+def test_message_acknowledgement_controls_pipeline_update(bridge, monkeypatch, receipt, sent):
     doc = pipelines.load_pipeline(7424)
     calls = []
 
     class Automation:
         def send_wechat_message(self, contact, message):
             calls.append((contact, message))
-            return {"success": True, "message_sent": sent}
+            return receipt
 
     monkeypatch.setattr(host, "get_desktop_automation_service", Automation)
     response = bridge.client.post(

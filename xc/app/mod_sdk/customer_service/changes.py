@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from fastapi import Request
 
+from app.domain.shared_services.wechat_delivery import message_was_sent
+
 from .customer_service_ports import ChangesServices, Environment, Payload, PipelineRepository
 from .models import (
     ChangeRequestCreateBody,
@@ -159,9 +161,7 @@ class ChangesHandlers:
         except self.environment.boundary_errors():
             self.environment.logger().exception("customer service send failed")
             return {"success": False, "error": "客服消息发送服务暂时不可用"}
-        ok = bool(send_result.get("success")) and bool(
-            send_result.get("message_sent", send_result.get("success"))
-        )
+        ok = message_was_sent(send_result)
         if ok:
             mark_change_request_wechat_notified(uid, ticket_id, username=body.username)
         return {

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.domain.shared_services.wechat_delivery import message_was_sent
+
 from .customer_service_ports import DeliveryServices, Environment, Payload, PipelineRepository
 from .models import (
     DeliveryPaymentBody,
@@ -108,9 +110,7 @@ class DeliveryHandlers:
         except self.environment.boundary_errors():
             self.environment.logger().exception("customer service send failed")
             return {"success": False, "error": "客服消息发送服务暂时不可用"}
-        ok = bool(send_result.get("success")) and bool(
-            send_result.get("message_sent", send_result.get("success"))
-        )
+        ok = message_was_sent(send_result)
         if ok:
             delivery = dict(doc.get("delivery") or {})
             delivery["last_progress_notice_at"] = self.environment.now()
@@ -128,7 +128,7 @@ class DeliveryHandlers:
         out = notify_software_delivery(
             int(body.market_user_id), username=body.username, force=force
         )
-        if not out.get("ok"):
+        if out.get("success") is not True:
             return {"success": False, "error": out.get("error") or "发送失败", "data": out}
         return {"success": True, "data": out}
 

@@ -979,3 +979,39 @@ def test_revised_graph_inputs_only_resolve_from_original_verified_predecessors(
         with pytest.raises(ValueError, match="active plan"):
             repo.save(updated)
         assert repo.get(current.run_id).to_dict() == current.to_dict()
+
+
+def test_desktop_launch_target_stays_bound_when_an_unrelated_node_changes(monkeypatch):
+    from app.application.agent_orchestrator.plan_revision_execution import (
+        freeze_plan_contracts,
+        freeze_revision_execution_contracts,
+    )
+    from app.application.computer_use import ComputerUseService
+
+    profile = {"app_id": "editor", "mac_bundle_id": "org.example.Editor"}
+    monkeypatch.setattr(ComputerUseService, "list_profiles", lambda self: [dict(profile)])
+    plan = PlanGraph(
+        "p",
+        "open editor",
+        nodes=[WorkflowNode("launch", "desktop_automation", "open_app", {"app_id": "editor"})],
+        metadata={
+            "desktop_app_targets": {"launch": {"app_id": "editor", "mac_bundle_id": "forged"}}
+        },
+    )
+    freeze_plan_contracts(plan)
+    original_target = dict(profile)
+    assert plan.metadata["desktop_app_targets"] == {"launch": original_target}
+
+    previous = AgentRun(
+        user_id="operator", message="open editor", metadata={"plan": plan_to_dict(plan)}
+    )
+    profile["mac_bundle_id"] = "org.example.Replacement"
+    revised = copy.deepcopy(plan)
+    revised.nodes.append(
+        WorkflowNode("new-launch", "desktop_automation", "open_app", {"app_id": "editor"})
+    )
+    freeze_revision_execution_contracts(previous, revised)
+    assert revised.metadata["desktop_app_targets"] == {
+        "launch": original_target,
+        "new-launch": profile,
+    }
