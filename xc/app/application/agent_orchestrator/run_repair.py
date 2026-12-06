@@ -406,7 +406,8 @@ class RunRepair:
             return None
         if str(step.risk or "").lower() == "low" and bool(step.idempotent):
             return {"decision": "allow", "reason": "low-risk idempotent step", "risk": "low"}
-        if str(context.get("chat_approval_mode") or "").strip() != "auto":
+        approval_mode = str(context.get("chat_approval_mode") or "").strip()
+        if approval_mode not in {"auto", "full"}:
             return None
         from app.domain.autonomy.autonomy_guard import evaluate_risk
         from app.domain.autonomy.risk_types import (
@@ -442,7 +443,11 @@ class RunRepair:
             return None
         return {
             "decision": "auto_approved",
-            "reason": "chat_approval_mode=auto: 用户已对本轮开启自动审批",
+            "reason": (
+                "chat_approval_mode=full: 所有者已显式开启全权限自动审批"
+                if approval_mode == "full"
+                else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
+            ),
             "risk": decision.risk_level.value,
         }
 

@@ -20,17 +20,19 @@ describe('useApprovalMode', () => {
     expect(state.enabled).toBe(true)
   })
 
-  it('setMode switches between manual and auto', () => {
+  it('setMode switches between manual, auto and full', () => {
     const { state, setMode } = useApprovalMode()
     setMode('auto')
     expect(state.mode).toBe('auto')
+    setMode('full')
+    expect(state.mode).toBe('full')
     setMode('manual')
     expect(state.mode).toBe('manual')
   })
 
   it.each([
-    [true, 'full', false, 'manual'],
-    [false, 'full', false, 'manual'],
+    [true, 'full', true, 'full'],
+    [false, 'full', false, 'full'],
     [true, 'unknown', false, 'manual'],
     [true, 'auto', true, 'auto'],
     [false, 'auto', false, 'auto'],
