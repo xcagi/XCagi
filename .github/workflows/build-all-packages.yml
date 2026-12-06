@@ -206,10 +206,45 @@ jobs:
             --flutter "${{ vars.OHOS_FLUTTER_BIN }}" \
             --native-sdk "${{ vars.OHOS_NATIVE_SDK }}" \
             --output "$PWD/dist/XCAGI-harmony-unsigned.hap"
+      - name: Sign HAP with AGC certificate
+        env:
+          KEYSTORE_B64: ${{ secrets.HARMONY_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HARMONY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HARMONY_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HARMONY_KEY_PASSWORD }}
+          APP_CERT_B64: ${{ secrets.HARMONY_APP_CERT_BASE64 }}
+          PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
+          NATIVE_SDK: ${{ vars.OHOS_NATIVE_SDK }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${APP_CERT_B64:-}" ] || [ -z "${PROFILE_B64:-}" ]; then
+            echo "::warning::未配置鸿蒙签名材料，保留未签名 HAP。"
+            exit 0
+          fi
+          TOOL="$(find "$(dirname "${NATIVE_SDK}")" -name 'hap-sign-tool*.jar' -print -quit)"
+          test -n "${TOOL}" || { echo "::error::HarmonyOS SDK 中缺少 hap-sign-tool.jar"; exit 1; }
+          mkdir -p signing
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > signing/xcagi-release.p12
+          printf '%s' "${APP_CERT_B64}" | base64 -d > signing/xcagi-app.cer
+          printf '%s' "${PROFILE_B64}" | base64 -d > signing/xcagi-profile.p7b
+          java -jar "${TOOL}" sign-app \
+            -keyAlias "${KEY_ALIAS}" \
+            -signAlg SHA256withECDSA \
+            -mode localSign \
+            -appCertFile signing/xcagi-app.cer \
+            -profileFile signing/xcagi-profile.p7b \
+            -inFile dist/XCAGI-harmony-unsigned.hap \
+            -keystoreFile signing/xcagi-release.p12 \
+            -outFile dist/XCAGI-harmony-signed.hap \
+            -keyPwd "${KEY_PASSWORD}" \
+            -keystorePwd "${KEYSTORE_PASSWORD}"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-hap
-          path: xc/dist/XCAGI-harmony-unsigned.hap
+          path: |
+            xc/dist/XCAGI-harmony-unsigned.hap
+            xc/dist/XCAGI-harmony-signed.hap
+          if-no-files-found: warn
           retention-days: 7
 
   desktop-windows:
