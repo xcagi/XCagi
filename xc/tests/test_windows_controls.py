@@ -66,6 +66,7 @@ def test_read_only_metadata_skips_protected_foreign_and_off_display_controls(for
     assert observed == {
         "window_handle": 42,
         "process_id": 40,
+        "input_size": [100, 100],
         "truncated": False,
         "controls": [
             {

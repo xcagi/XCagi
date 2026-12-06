@@ -30,6 +30,47 @@ def normalized_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+def normalized_ocr_text(value: str) -> str:
+    """Normalize OCR spacing around Han characters, but preserve English word boundaries."""
+    return re.sub(r"(?<=[\u3400-\u9fff]) +| +(?=[\u3400-\u9fff])", "", normalized_text(value))
+
+
+def guard_pixel_grounding(grounding: dict, controls: dict, input_size: tuple[int, int]) -> dict:
+    """Native disabled/unknown state must not be bypassed by a pixel-only candidate."""
+    if grounding.get("status") != "candidate":
+        return grounding
+    source = grounding.get("source")
+    rejected = {"source": source, "status": "unreliable"}
+    point = grounding.get("candidate")
+    if (
+        controls.get("truncated") is not False
+        or controls.get("input_size") != list(input_size)
+        or grounding.get("coordinate_space") != "input"
+        or not isinstance(point, dict)
+    ):
+        return {**rejected, "reason": "native_coordinate_space_unverified"}
+    x, y = point.get("x"), point.get("y")
+    if (
+        type(x) is not int or type(y) is not int
+        or not (0 <= x < input_size[0] and 0 <= y < input_size[1])
+    ):
+        return {**rejected, "reason": "invalid_candidate_point"}
+    for control in controls["controls"]:
+        bounds = control.get("bounds")
+        if (
+            not isinstance(bounds, (list, tuple)) or len(bounds) != 4
+            or not all(type(v) is int for v in bounds)
+        ):
+            return {**rejected, "reason": "native_bounds_unverified"}
+        left, top, right, bottom = bounds
+        if left <= x < right and top <= y < bottom:
+            if control.get("enabled") is False:
+                return {**rejected, "status": "unavailable", "reason": "native_control_disabled"}
+            if control.get("enabled") is not True:
+                return {**rejected, "reason": "native_control_state_unknown"}
+    return grounding
+
+
 def native_candidates(controls: list[dict], query: str) -> list[dict]:
     """UFO keyword filter adapted to existing bounded observations."""
     target = normalized_text(validate_query(query))
@@ -125,7 +166,7 @@ def text_candidates(
     blocks: list[dict], query: str, *, image_size: tuple[int, int], input_size: tuple[int, int]
 ) -> list[dict]:
     """Agent S text-box center and resize, with strict confidence and bounds checks."""
-    target = normalized_text(validate_query(query))
+    target = normalized_ocr_text(validate_query(query))
     width, height = image_size
     input_width, input_height = input_size
     if min(width, height, input_width, input_height) < 1:
@@ -133,7 +174,7 @@ def text_candidates(
     matches = []
     for block in blocks:
         text = block.get("text")
-        if not isinstance(text, str) or normalized_text(text) != target:
+        if not isinstance(text, str) or normalized_ocr_text(text) != target:
             continue
         score = block.get("confidence")
         values = [block.get(k) for k in ("left", "top", "width", "height")]
@@ -142,8 +183,10 @@ def text_candidates(
             left, top, w, h = values
             if w > 0 and h > 0 and 0 <= left < left + w <= width and 0 <= top < top + h <= height:
                 # Agent S generate_text_coords / resize_coordinates.
-                x = round((left + w / 2) * input_width / width)
-                y = round((top + h / 2) * input_height / height)
+                # The valid image center is half-open; rounding at the far edge
+                # must not turn an in-bounds pixel into an out-of-bounds input.
+                x = min(input_width - 1, round((left + w / 2) * input_width / width))
+                y = min(input_height - 1, round((top + h / 2) * input_height / height))
                 if 0 <= x < input_width and 0 <= y < input_height:
                     candidate = {"valid": True, "x": x, "y": y, "confidence": score}
         # Even low-confidence duplicate text must prevent a unique suggestion.
