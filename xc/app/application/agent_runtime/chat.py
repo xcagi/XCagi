@@ -98,12 +98,10 @@ def _is_small_talk(message: str) -> bool:
     if not text or len(text) > _SMALL_TALK_MAX_CHARS:
         return False
     try:
-        from app.domain.shared_services.intent_recognition_pipeline import (
-            recognize_intents_impl,
-        )
+        from app.domain.shared_services.intent_service import recognize_intents
         from app.domain.shared_services.rule_engine import get_rule_engine
 
-        intent = recognize_intents_impl(text)
+        intent = recognize_intents(text)
         return get_rule_engine().is_standalone_social_phrase(text, intent)
     except RECOVERABLE_ERRORS:  # 识别组件不可用时保持原有业务路径
         return False
