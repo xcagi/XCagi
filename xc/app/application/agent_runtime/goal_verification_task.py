@@ -848,7 +848,10 @@ def enqueue_pending_goal_verifications(
                     },
                 )
 
-            enqueue_resume(store, binding.run, enqueue, model_checkpoint=checkpoint)
+            if checkpoint:
+                enqueue_resume(store, binding.run, enqueue, model_checkpoint=checkpoint)
+            else:
+                enqueue_resume(store, binding.run, enqueue)
             queued += 1
         except XiaoxBindingError:
             continue  # Cancellation, ownership, metering and the original lease win.
