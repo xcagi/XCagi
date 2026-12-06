@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -12,10 +15,28 @@ from app.db.models.task_lifecycle import TaskLifecycleRecord
 from app.infrastructure.neuro_learning import LearningStore, digest
 
 
+def test_replanning_seed_reads_the_host_prompt_at_the_frozen_source_path():
+    from retort_engine.evolution_optimizer import replanning_seed
+
+    project = Path(__file__).resolve().parents[3]
+    source_path = "xc/app/application/agent_runtime/instructions.py"
+    expected = hashlib.sha256((project / source_path).read_bytes()).hexdigest()
+    protocol = {
+        "project": str(project),
+        "frozen": {"source_sha": "a" * 40, "source_file_sha256": expected},
+        "check": {"files": {source_path: expected}},
+    }
+    assert replanning_seed(protocol, source_sha="a" * 40) == {
+        "replanning_strategy": REPLANNING_STRATEGY_PROMPT
+    }
+    with pytest.raises(ValueError, match="frozen independent check"):
+        replanning_seed(protocol, source_sha="b" * 40)
+
+
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
-    optimizer = pytest.importorskip("retort_engine.evolution_optimizer")
     from cryptography.fernet import Fernet
+    from retort_engine import evolution_optimizer as optimizer
     from retort_engine.secure_artifacts import read_private_json
 
     monkeypatch.setenv("RETORT_ARTIFACT_MASTER_KEY", Fernet.generate_key().decode())

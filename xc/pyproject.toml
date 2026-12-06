@@ -17,6 +17,7 @@ dependencies = [
     "langgraph-checkpoint-postgres==3.1.1+xcagi.1",
     "langgraph-prebuilt==1.1.0",
     "langgraph-sdk==0.4.6",
+    "retort-engine[evolution]==0.4.0",
 ]
 
 [project.scripts]
@@ -165,6 +166,7 @@ dev = [
 # LG-W1-T1：LangGraph 运行时根依赖来源 — 全部可编辑(editable)安装到本地 XCAGI vendored 包目录，
 # 替代 PyPI 上游分发，确保 xc/packages 内解析而非 site-packages。
 [tool.uv.sources]
+retort-engine = { path = "packages/retort_engine", editable = true }
 langgraph = { path = "packages/xcagi_langgraph_core", editable = true }
 langgraph-checkpoint = { path = "packages/xcagi_langgraph_checkpoint", editable = true }
 langgraph-checkpoint-sqlite = { path = "packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite", editable = true }

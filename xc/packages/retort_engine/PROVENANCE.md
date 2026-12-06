@@ -1,3 +1,5 @@
 # Retort Engine 0.4.0 migration
 
 Owner explicitly approved public import under #478 on 2026-12-06. Original package source: `xcagi/XCMAX` at `fe71b166845b80b6b13dd9f0fb9436925790167c`, `packages/retort_engine/`. Original engine tree `c7d99f89ed67ba6c4475bf83d21a53ef61593f76` (129 files); original test tree `fc9ff6eff8e0665cca02ede513ad439980c3b15b` (117 files). Both imported byte-for-byte. Original root Apache-2.0 license retained. Historical generated run reports and operational records under docs/ are intentionally not imported; only the static evolution protocol is retained. The original package does not grant new production execution, release, or data access rights. Evidence of source migration is not evidence of a successful production self-improvement run.
+
+The tree hashes above identify the original import in #491. The standalone host uses `xc/app/application/agent_runtime/instructions.py`, `xc/config/audit_benchmark_ssot.json`, and `xc/scripts/autonomy/prepare_retort_verification.py` for the original optimizer, catalog, and independent verification contract.

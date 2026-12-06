@@ -37,7 +37,7 @@ from retort_engine.evolution_workflow import build_evolution_graph
 def protocol():
     catalog = json.loads(
         (
-            Path(__file__).resolve().parents[3] / "FHD/config/audit_benchmark_ssot.json"
+            Path(__file__).resolve().parents[3] / "config/audit_benchmark_ssot.json"
         ).read_text()
     )
     return freeze_request(
@@ -246,7 +246,7 @@ def test_protocol_rejects_unmapped_or_ambiguous_checks(protocol, mutate):
     request = {k: v for k, v in protocol.items() if k in REQUEST_SCHEMA["properties"]}
     catalog = json.loads(
         (
-            Path(__file__).resolve().parents[3] / "FHD/config/audit_benchmark_ssot.json"
+            Path(__file__).resolve().parents[3] / "config/audit_benchmark_ssot.json"
         ).read_text()
     )
     mutate(request)
@@ -770,7 +770,7 @@ def test_independent_worker_binds_management_protocol_and_exact_commits(
     prepare = runpy.run_path(
         str(
             Path(__file__).resolve().parents[3]
-            / "FHD/scripts/autonomy/prepare_retort_verification.py"
+            / "scripts/autonomy/prepare_retort_verification.py"
         )
     )["prepare"]
     protocol["container_image"] = "example/test@sha256:" + "c" * 64
