@@ -96,9 +96,11 @@ jobs:
           cat prepare.json
           python3 - <<'PY'
           import json, os
-          data = json.load(open("prepare.json", encoding="utf-8"))
-          print(f"version={data.get('version', '')}", file=open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"))
-          print(f"skipped={'true' if data.get('skipped') else 'false'}", file=open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"))
+          lines = [line for line in open("prepare.json", encoding="utf-8") if line.strip()]
+          data = json.loads(lines[-1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={data.get('version', '')}", file=output)
+              print(f"skipped={'true' if data.get('skipped') else 'false'}", file=output)
           PY
           echo "day=$day" >> "$GITHUB_OUTPUT"
 
