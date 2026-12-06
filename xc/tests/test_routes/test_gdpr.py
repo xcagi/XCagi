@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +28,7 @@ from app.fastapi_routes.gdpr import (
     get_current_user,
     router,
 )
+from app.infrastructure.auth.dependencies import get_logged_in_user
 
 
 # ---------------------------------------------------------------------------
@@ -186,20 +189,27 @@ def _make_app() -> TestClient:
     mock_user.id = 42
     mock_user.role = "user"
     app.dependency_overrides[get_current_user] = lambda: mock_user
+    app.dependency_overrides[get_logged_in_user] = lambda: mock_user
     return TestClient(app)
 
 
 class TestGdprExportEndpoint:
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
-    @patch("app.fastapi_routes.gdpr.log_audit_event")
-    def test_export_success(self, mock_audit, mock_enabled):
+    def test_export_returns_unaccepted_audit_receipt(self, mock_enabled, tmp_path, monkeypatch):
+        audit_path = tmp_path / "audit.jsonl"
+        monkeypatch.setenv("AUDIT_LOG_PATH", str(audit_path))
         client = _make_app()
         resp = client.post("/api/gdpr/export", json={"format": "json"})
-        assert resp.status_code == 202
+        assert resp.status_code == 503
         data = resp.json()
-        assert data["status"] == "queued"
-        assert data["user_id"] == 42
-        assert "task_id" in data
+        assert data["success"] is False
+        assert data["status"] == "not_accepted"
+        assert data["error_code"] == "gdpr_task_executor_unavailable"
+        assert "task_id" not in data and "download_url" not in data
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        assert str(audit["audit_id"]) == data["audit_id"]
+        assert audit["actor"] == 42 and audit["success"] is False
+        assert audit["details"]["format"] == "json"
 
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=False)
     def test_export_disabled(self, mock_enabled):
@@ -210,8 +220,9 @@ class TestGdprExportEndpoint:
 
 class TestGdprEraseEndpoint:
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
-    @patch("app.fastapi_routes.gdpr.log_audit_event")
-    def test_erase_success(self, mock_audit, mock_enabled):
+    def test_erase_returns_unaccepted_audit_receipt(self, mock_enabled, tmp_path, monkeypatch):
+        audit_path = tmp_path / "audit.jsonl"
+        monkeypatch.setenv("AUDIT_LOG_PATH", str(audit_path))
         client = _make_app()
         resp = client.post(
             "/api/gdpr/erase",
@@ -220,10 +231,15 @@ class TestGdprEraseEndpoint:
                 "confirmation": ERASE_CONFIRMATION_PHRASE,
             },
         )
-        assert resp.status_code == 202
+        assert resp.status_code == 503
         data = resp.json()
-        assert data["status"] == "queued"
-        assert data["irreversible"] is True
+        assert data["success"] is False and data["status"] == "not_accepted"
+        assert "confirmation_token" not in data and "task_id" not in data
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        assert str(audit["audit_id"]) == data["audit_id"]
+        assert audit["actor"] == 42 and audit["success"] is False
+        assert audit["details"]["irreversible"] is True
+        assert audit["details"]["reason"] == "test erase"
 
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
     def test_erase_wrong_confirmation(self, mock_enabled):
@@ -274,13 +290,33 @@ class TestGdprRectifyEndpoint:
 
 class TestGdprStatusEndpoint:
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
-    def test_status_returns_queued(self, mock_enabled):
+    def test_status_rejects_never_issued_id(self, mock_enabled):
         client = _make_app()
         resp = client.get("/api/gdpr/status/test-task-id")
-        assert resp.status_code == 200
+        assert resp.status_code == 404
         data = resp.json()
-        assert data["task_id"] == "test-task-id"
-        assert data["status"] == "queued"
+        assert data["status"] == "not_found" and data["success"] is False
+        assert "progress" not in data
+
+    @pytest.mark.parametrize("operation", ["export", "erase"])
+    def test_historical_shaped_ids_have_unverified_status(self, operation, monkeypatch):
+        monkeypatch.setenv("XCAGI_FEATURE_EXPERIMENTAL_GDPR_API", "1")
+        resp = _make_app().get(f"/api/gdpr/status/gdpr-{operation}-a0b1c2d3e4f5")
+        assert resp.status_code == 503
+        assert resp.json()["status"] == "unverified"
+        assert resp.json()["error_code"] == "gdpr_task_status_unavailable"
+        assert "download_url" not in resp.json()
+
+
+def test_async_task_receipts_match_published_openapi():
+    live = _make_app().app.openapi()
+    contract_path = Path(__file__).resolve().parents[2] / "assets/contracts/openapi.json"
+    published = json.loads(contract_path.read_text(encoding="utf-8"))
+    for path in ("/api/gdpr/export", "/api/gdpr/erase", "/api/gdpr/status/{task_id}"):
+        assert published["paths"][path] == live["paths"][path]
+    assert published["components"]["schemas"]["GdprTaskReceipt"] == (
+        live["components"]["schemas"]["GdprTaskReceipt"]
+    )
 
 
 class TestAllowedRectifyFields:
