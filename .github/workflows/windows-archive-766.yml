@@ -1,0 +1,74 @@
+name: Read original Windows candidate
+on:
+  push:
+    branches: [verify/766-windows-original-20261207]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  read-installer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Hash original Windows archive and inspect the exact installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARCHIVE: e2dbd53370e086d992c5e543412cce851d08e2f8dc13735bed9c852795eab90f
+          ARTIFACT_ID: '16004509007'
+          SOURCE_SHA: 81e5ba8198fa45d2b715eb31c9891fc106c52313
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:RUNNER_TEMP
+          $bundle = Join-Path $root 'original.zip'
+          $url = "https://api.github.com/repos/xcagi/XCagi/actions/artifacts/$env:ARTIFACT_ID/zip"
+          curl.exe --fail --silent --show-error --location --retry 2 --header "Authorization: Bearer $env:GH_TOKEN" --output $bundle $url
+          if ($LASTEXITCODE -ne 0) { throw 'Original archive download failed.' }
+          $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundle).Hash.ToLowerInvariant()
+          if ($archiveHash -ne $env:EXPECTED_ARCHIVE) { throw 'Original archive SHA-256 mismatch.' }
+          $name = 'XCAGI-Enterprise-Setup-1.0.0.8-x64.exe'
+          $out = Join-Path $root $name
+          $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
+          try {
+            $installerEntries = @($zip.Entries | Where-Object Name -CEQ $name)
+            if ($installerEntries.Count -ne 1) { throw "Expected one original setup executable, found $($installerEntries.Count)." }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($installerEntries[0], $out)
+            $expectedSize = $installerEntries[0].Length
+          } finally {
+            $zip.Dispose()
+          }
+          $item = Get-Item -LiteralPath $out
+          if ($item.Length -ne $expectedSize -or $item.Length -le 0) { throw 'Original executable size mismatch.' }
+          $pe = [IO.BinaryReader]::new([IO.File]::OpenRead($out))
+          try {
+            if ($pe.ReadUInt16() -ne 0x5a4d) { throw 'DOS MZ header missing.' }
+            $pe.BaseStream.Position = 0x3c
+            $offset = $pe.ReadUInt32()
+            $pe.BaseStream.Position = $offset
+            if ($pe.ReadUInt32() -ne 0x4550) { throw 'PE header missing.' }
+            $machine = $pe.ReadUInt16()
+          } finally {
+            $pe.Dispose()
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $out
+          $record = [ordered]@{
+            source_sha = $env:SOURCE_SHA
+            native_run = '47689027402'
+            native_job = '146207398168'
+            artifact_id = $env:ARTIFACT_ID
+            archive_sha256 = $archiveHash
+            name = $name
+            size = $item.Length
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash.ToLowerInvariant()
+            pe_machine = ('0x{0:x4}' -f $machine)
+            product_version = $item.VersionInfo.ProductVersion
+            file_version = $item.VersionInfo.FileVersion
+            authenticode = $signature.Status.ToString()
+          }
+          $record | ConvertTo-Json -Depth 3 | Tee-Object -FilePath (Join-Path $root 'windows-receipt.json')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: original-windows-installation-receipt
+          path: ${{ runner.temp }}/windows-receipt.json
+          if-no-files-found: error
+          retention-days: 7
