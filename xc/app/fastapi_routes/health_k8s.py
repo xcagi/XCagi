@@ -13,6 +13,7 @@ import psutil
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -29,6 +30,9 @@ def _check_database() -> dict[str, Any]:
         with get_db() as db:
             db.execute(text("SELECT 1"))
         return {"status": "healthy", "latency_ms": round((time.monotonic() - started) * 1000, 2)}
+    except SQLAlchemyTimeoutError:
+        logger.warning("database pool exhausted during health probe")
+        return {"status": "unhealthy", "error": "database_pool_exhausted"}
     except RECOVERABLE_ERRORS:
         logger.exception("database health check failed")
         return {"status": "unhealthy", "error": _UNAVAILABLE}
@@ -149,6 +153,9 @@ def _check_pgvector() -> dict[str, Any]:
             "ivfflat_index_count": int(index_count),
             "vector_tables": tables,
         }
+    except SQLAlchemyTimeoutError:
+        logger.warning("database pool exhausted during health probe")
+        return {"status": "unhealthy", "error": "database_pool_exhausted"}
     except RECOVERABLE_ERRORS:
         logger.exception("pgvector health check failed")
         return {"status": "unhealthy", "error": _UNAVAILABLE}
