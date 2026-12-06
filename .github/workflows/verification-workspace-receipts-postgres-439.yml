@@ -1,0 +1,82 @@
+name: Fixed workspace transaction receipts on PostgreSQL
+on:
+  push:
+    branches: ['verify/v4-projection-439-pg-3heads']
+    paths: ['.github/workflows/verification-workspace-receipts-postgres-439.yml']
+permissions:
+  contents: read
+jobs:
+  original-postgres:
+    name: PostgreSQL receipts ${{ matrix.rev }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        rev:
+          - '6a711a525a0c815c55ec6ca523b7dc22d5f954aa'
+          - '6348312caccd93c49e1940a933b0cc50b9c83ce2'
+          - 'fc0154f684be23622df70920cf7099d98b7e8755'
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_migration_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 3s --health-retries 12
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.rev }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify the six original PostgreSQL transaction cases
+        env:
+          PRODUCT_SHA: ${{ matrix.rev }}
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: xcagi_ci
+          PGPASSWORD: local_ci_only
+          PGHOST: 127.0.0.1
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/pg-receipts"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/product-sha"
+          test "$(cat "$out/product-sha")" = "$PRODUCT_SHA"
+          echo "$GITHUB_SHA" > "$out/workflow-sha"
+          echo "$GITHUB_RUN_ID" > "$out/run-id"
+          echo "$GITHUB_RUN_ATTEMPT" > "$out/run-attempt"
+          module=tests/test_application/test_cross_module_execution_transactions.py
+          git rev-parse "HEAD:xc/$module" > "$out/module-blob"
+          git rev-parse HEAD:xc/uv.lock > "$out/uv-lock-blob"
+          createdb xcagi_agent_test
+          psql -d xcagi_agent_test -Atc 'SELECT version()' > "$out/postgresql-version"
+          export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
+          code=0
+          uv run --no-sync pytest -q "$module" -k postgresql --junitxml="$out/checked.xml" > "$out/pytest.log" 2>&1 || code=$?
+          echo "$code" > "$out/pytest.exit"
+          tail -n 5 "$out/pytest.log"
+          test "$code" = 0
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          x = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "pg-receipts" / "checked.xml")
+          cases = x.findall(".//testcase")
+          assert len(cases) == 6 and all(c.get("name", "").endswith("[postgresql]") and len(c) == 0 for c in cases)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-postgres-${{ matrix.rev }}
+          path: ${{ runner.temp }}/pg-receipts/
+          if-no-files-found: error
