@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException, Request
 
+from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 from app.fastapi_routes.domains.conversation import helpers
 
 # ---------------------------------------------------------------------------
@@ -376,6 +377,19 @@ class TestMergeRuntimeContextWithMessagePaths:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "_xcagi_chat_timeout_error_payload",
+        "_xcagi_chat_timeout_seconds",
+        "_xcagi_stream_first_token_timeout_seconds",
+        "_xcagi_stream_idle_notice_seconds",
+    ],
+)
+def test_timeout_helpers_share_implementation(name):
+    assert getattr(helpers, name) is getattr(chat_helpers, name)
+
+
 class TestXcagiChatTimeoutSeconds:
     def test_default(self, monkeypatch):
         monkeypatch.delenv("XCAGI_CHAT_TIMEOUT_SEC", raising=False)
@@ -425,7 +439,7 @@ class TestXcagiStreamFirstTokenTimeoutSeconds:
 class TestXcagiStreamIdleNoticeSeconds:
     def test_default(self, monkeypatch):
         monkeypatch.delenv("XCAGI_CHAT_STREAM_IDLE_NOTICE_SEC", raising=False)
-        assert helpers._xcagi_stream_idle_notice_seconds() == 5.0
+        assert helpers._xcagi_stream_idle_notice_seconds() == 12.0
 
     def test_custom(self, monkeypatch):
         monkeypatch.setenv("XCAGI_CHAT_STREAM_IDLE_NOTICE_SEC", "15")
@@ -442,7 +456,10 @@ class TestXcagiChatTimeoutErrorPayload:
         payload = helpers._xcagi_chat_timeout_error_payload(120.0)
         assert payload["success"] is False
         assert "120" in payload["message"]
-        assert "XCAGI_CHAT_TIMEOUT_SEC" in payload["message"]
+        assert payload["execution_outcome"] == "unknown"
+        assert payload["requires_reconciliation"] is True
+        assert payload["message"] == payload["response"] == payload["data"]["text"]
+        assert "勿重复提交" in payload["message"]
 
 
 # ---------------------------------------------------------------------------
