@@ -216,6 +216,60 @@ def test_device_selection_needs_no_http_or_service_state(monkeypatch: pytest.Mon
     assert len(devices) == 3
 
 
+@pytest.mark.parametrize("local_identity", ["configured", "primary", "legacy"])
+@pytest.mark.parametrize(
+    ("targets", "expected_tier", "expected_ids"),
+    [
+        (["worker"], 2, ["worker"]),
+        (["worker-name"], 2, ["worker"]),
+        (["offline"], 2, []),
+        (["missing"], 2, []),
+        ([], 2, []),
+        (["local"], 1, ["local"]),
+        (["all"], 1, ["local"]),
+    ],
+)
+def test_device_selection_preserves_explicit_targets_across_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+    local_identity: str,
+    targets: list[str],
+    expected_tier: int,
+    expected_ids: list[str],
+) -> None:
+    for key in (
+        f"{CODEX_PROFILE.env_super_prefix}_PARA_FORCE_TIER",
+        "MODSTORE_PARA_FORCE_TIER",
+        f"{CODEX_PROFILE.env_super_prefix}_DEVICE_ID",
+        "MODSTORE_PARA_DEVICE_ID",
+        "DEVFLEET_DEVICE_ID",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    if local_identity == "configured":
+        monkeypatch.setenv("MODSTORE_PARA_DEVICE_ID", "local")
+    devices = [
+        {
+            "id": "local",
+            "status": "online",
+            "isPrimary": local_identity == "primary",
+            "capabilities": {"codex_cli": True},
+        },
+        {
+            "id": "worker",
+            "name": "worker-name",
+            "status": "online",
+            "capabilities": {"codex_cli": True},
+        },
+        {"id": "offline", "status": "offline", "capabilities": {"codex_cli": True}},
+    ]
+
+    tier, selected = DeviceSelection(CODEX_PROFILE).select_devices_by_tier(
+        devices, {"target_devices": targets}
+    )
+
+    assert tier == expected_tier
+    assert [device["id"] for device in selected] == expected_ids
+
+
 def test_result_projection_uses_repository_without_fetching_or_running_cli(tmp_path: Path) -> None:
     repository = MessageRepository(tmp_path, "messages")
     sync = MessageSynchronizer(
