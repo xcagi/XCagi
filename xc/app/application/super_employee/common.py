@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import re
 import threading
-from datetime import UTC, datetime
 from typing import Any
+
+from app.utils.time import utc_now_iso
 
 DEFAULT_PARA_API_URL = "http://127.0.0.1:3001"
 DISPATCHER_MESSAGE_KIND = "dispatcher"
@@ -75,8 +76,7 @@ def _coerce_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+_utc_now = utc_now_iso
 
 
 def _chunk_text(text: str, max_len: int = 120) -> list[str]:

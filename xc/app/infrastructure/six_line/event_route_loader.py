@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+
+from app.utils.time import utc_now_iso as utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,3 @@ def read_recent_audit(limit: int = 20) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
     return out
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
