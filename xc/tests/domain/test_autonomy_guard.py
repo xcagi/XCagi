@@ -363,8 +363,9 @@ def test_registered_action_risk_can_only_escalate() -> None:
     )
 
     assert decision.risk_level is RiskLevel.HIGH
-    assert decision.allowed is True
-    assert decision.decision == "auto_approve"
+    assert decision.allowed is False
+    assert decision.requires_confirmation is True
+    assert decision.decision == "require_human"
 
 
 def test_global_guard_refreshes_when_env_policy_changes(monkeypatch) -> None:

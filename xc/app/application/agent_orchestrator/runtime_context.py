@@ -14,9 +14,17 @@ EMPLOYEE_AUTHORITY_FIELDS = (
 )
 
 
+# Runtime approval is issued for one action after a host-verified human decision.
+_HUMAN_APPROVAL_FIELDS = ("human_approved", "approved_by", "approver")
+
+
+def without_human_approval(context: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in context.items() if key not in _HUMAN_APPROVAL_FIELDS}
+
+
 def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
     """Discard caller identity fields before resolving any server principal."""
-    context = dict(raw)
+    context = without_human_approval(raw)
     for key in (
         *EMPLOYEE_AUTHORITY_FIELDS,
         "workspace_root",
@@ -74,8 +82,8 @@ def validate_conversation_context(stored: dict[str, Any], incoming: dict[str, An
 
 
 def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict[str, Any]:
-    context = dict(run.metadata.get("runtime_context") or {})
-    updates = dict(updates or {})
+    context = without_human_approval(run.metadata.get("runtime_context") or {})
+    updates = without_human_approval(updates or {})
     validate_conversation_context(context, updates)
     for key in EMPLOYEE_AUTHORITY_FIELDS:
         if key in updates and context.get(key) != updates.pop(key):

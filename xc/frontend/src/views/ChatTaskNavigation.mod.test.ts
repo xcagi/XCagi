@@ -144,11 +144,13 @@ beforeEach(() => {
   localStorage.clear()
   resolveRoute.mockReset().mockResolvedValue({ ok: true })
   followPlatform.mockReset().mockResolvedValue({ ok: true })
-  intelligenceFetch.mockReset().mockImplementation(async (_path, options) => Response.json({
-    owner_id: 'tenant:42', editable: true,
-    level: options?.method === 'PUT' ? JSON.parse(options.body).level : 1,
-    revision: options?.method === 'PUT' ? 2 : 1,
-  }))
+  intelligenceFetch.mockReset().mockImplementation(async (_path, options) => {
+    const level = options?.method === 'PUT' ? JSON.parse(options.body).level : 1
+    return Response.json({ owner_id: 'tenant:42', editable: true, level,
+      authorized_autonomy_level: level, effective_autonomy_level: level,
+      revision: options?.method === 'PUT' ? 2 : 1,
+    })
+  })
   Object.values(api).forEach(mock => mock.mockReset().mockResolvedValue({ success: true }))
   activeTaskId.value = ''; expandedTaskIds.value = []
   loadConversation.mockClear(); toggleExpanded.mockClear()

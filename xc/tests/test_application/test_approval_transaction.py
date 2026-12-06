@@ -29,6 +29,26 @@ if _FHD_ROOT not in sys.path:
     sys.path.insert(0, _FHD_ROOT)
 
 
+def test_approval_context_is_stripped_from_admission_and_queued_continuation():
+    from app.application.agent_orchestrator.runtime_context import (
+        merge_runtime_context,
+        without_human_approval,
+        without_runtime_identity,
+    )
+    from app.domain.autonomy.approval_policy import human_approval_evidence
+
+    supplied = {"human_approved": True, "approved_by": "owner", "approver": "owner"}
+    raw = {"source": "employee_trigger", **supplied}
+    run = AgentRun(user_id="7", message="review", metadata={"runtime_context": raw})
+    for context in (
+        without_runtime_identity(raw),
+        merge_runtime_context(run, supplied),
+        without_human_approval(run.metadata["runtime_context"]),
+    ):
+        assert context == {"source": "employee_trigger"}
+        assert human_approval_evidence(context) == (False, "")
+
+
 def _approve_and_exit(url, run_id, token, before_commit):
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
 

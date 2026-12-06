@@ -285,6 +285,9 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
   Future<Map<String, Object?>> workspacePreferences() =>
       getJson('api/mobile/v1/workspace/prefs');
 
+  Future<Map<String, Object?>> workspaceIntelligence() =>
+      getJson('api/workspace/intelligence');
+
   Future<Map<String, Object?>> setWorkspaceEmployeeEnabled(
     String employeeId,
     bool enabled, {

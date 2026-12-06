@@ -214,9 +214,12 @@ def check_queued_duty(context, receipt_id):
         raise PermissionError("inventory_duty_wrong_source")
     with get_host_db() as db:
         _, duty = _live_duty(db, context, marker)
-    enforce_autonomy_for_actor(
-        duty["owner_id"], expected_scope=(str(duty["tenant_id"]), duty["life_id"])
-    )
+    try:
+        enforce_autonomy_for_actor(
+            duty["owner_id"], expected_scope=(str(duty["tenant_id"]), duty["life_id"])
+        )
+    except ValueError as exc:
+        raise PermissionError("inventory_duty_autonomy_not_granted") from exc
 
 
 def _enabled_host():

@@ -90,7 +90,7 @@ def test_independent_issuer_and_host_verify_exact_same_receipt(issued):
         membership=6, enterprise_active=True, execution_level=6, verified_level=4
     )
     assert above["autonomy_activation"] == "blocked"
-    assert above["autonomy_block_reason"] == "independent_certification_insufficient"
+    assert above["autonomy_block_reason"] == "enterprise_authorization_required"
     expired = autonomy_facts(
         membership=6, enterprise_active=False, execution_level=4, verified_level=4
     )
@@ -229,7 +229,7 @@ def test_existing_autonomy_gate_consumes_host_verified_level(monkeypatch):
         ),
     )
     prefs.enforce_autonomy_for_actor(1, required_level=4)
-    with pytest.raises(ValueError, match="independent_certification_insufficient"):
+    with pytest.raises(ValueError, match="enterprise_authorization_required"):
         prefs.enforce_autonomy_for_actor(1, required_level=5)
 
 
@@ -273,14 +273,14 @@ def test_signed_receipt_is_bound_to_real_host_life_and_rechecked_on_admission(
     assert profile["growth"]["certified_autonomy"] == {"status": "observed", "level": 4}
     assert profile["growth"]["life_growth_history"]["status"] == "unknown"
     prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
-    with pytest.raises(ValueError, match="independent_certification_insufficient"):
+    with pytest.raises(ValueError, match="enterprise_authorization_required"):
         prefs.enforce_autonomy_for_actor(owner.user_id, required_level=5)
-    with pytest.raises(ValueError, match="independent_certification_missing"):
+    with pytest.raises(ValueError, match="enterprise_authorization_required"):
         prefs.enforce_autonomy_for_actor(other.user_id, required_level=4)
     status.write_bytes(_status(raw, private, now=now, state="revoked"))
     profile = workspace_self_profile(owner.context, expected_identity=identity)
     assert profile["growth"]["certified_autonomy"]["status"] == "unknown"
-    with pytest.raises(ValueError, match="independent_certification_missing"):
+    with pytest.raises(ValueError, match="enterprise_authorization_required"):
         prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
 
 
