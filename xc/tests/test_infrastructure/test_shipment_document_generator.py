@@ -20,11 +20,9 @@ class TestLegacyShipmentDocumentGenerator:
         return_value=[{"name": "测试产品", "quantity": 1}],
     )
     @patch("app.infrastructure.documents.shipment_document_generator_impl.resolve_purchase_unit")
-    @patch(
-        "app.infrastructure.documents.shipment_document_generator_impl.load_legacy_shipment_document_generator"
-    )
+    @patch("app.infrastructure.documents.shipment_workbook.ShipmentDocumentGenerator")
     def test_generate_success(
-        self, mock_loader, mock_resolve, _mock_prepare, _mock_products_db, tmp_path
+        self, workbook_generator, mock_resolve, _mock_prepare, _mock_products_db, tmp_path
     ):
         resolved = MagicMock()
         resolved.unit_name = "测试单位"
@@ -42,13 +40,7 @@ class TestLegacyShipmentDocumentGenerator:
             "total_amount": 100.0,
             "total_quantity": 60.0,
         }
-        ShipmentDocumentGenerator = MagicMock()
-        ShipmentDocumentGenerator.return_value.generate_document.return_value = fake_doc
-        PurchaseUnitInfo = MagicMock()
-        loader_ns = MagicMock()
-        loader_ns.ShipmentDocumentGenerator = ShipmentDocumentGenerator
-        loader_ns.PurchaseUnitInfo = PurchaseUnitInfo
-        mock_loader.return_value = loader_ns
+        workbook_generator.return_value.generate_document.return_value = fake_doc
 
         gen = LegacyShipmentDocumentGenerator()
         with patch(
@@ -58,7 +50,7 @@ class TestLegacyShipmentDocumentGenerator:
             result = gen.generate(unit_name="测试单位", products=[])
 
         assert result["success"] is True
-        assert ShipmentDocumentGenerator.call_args.kwargs["output_dir"] == gen.output_dir
+        assert workbook_generator.call_args.kwargs["output_dir"] == gen.output_dir
 
     @patch("app.infrastructure.documents.shipment_document_generator_impl.resolve_purchase_unit")
     def test_generate_unit_not_found(self, mock_resolve):
@@ -66,3 +58,54 @@ class TestLegacyShipmentDocumentGenerator:
         gen = LegacyShipmentDocumentGenerator()
         result = gen.generate(unit_name="未知单位", products=[])
         assert result["success"] is False
+
+
+def test_host_writes_workbook_from_template_data_without_importing_resource_code(
+    tmp_path, monkeypatch
+):
+    from openpyxl import Workbook, load_workbook
+
+    from app.infrastructure.documents import shipment_document_generator_impl as adapter
+    from app.infrastructure.documents import shipment_workbook
+    from app.infrastructure.lookups.purchase_unit_resolver import ResolvedPurchaseUnit
+
+    assets = tmp_path / "assets"
+    templates = assets / "templates"
+    templates.mkdir(parents=True)
+    (assets / "shipment_document.py").write_text(
+        "raise AssertionError('resource file was executed')"
+    )
+    template = Workbook()
+    template.active.title = "客户送货单"
+    template.active["A1"] = "客户原模板"
+    template.save(templates / "customer.xlsx")
+    template.close()
+    monkeypatch.setattr(
+        "app.utils.path_io.path_utils.get_resource_path", lambda *parts: str(assets)
+    )
+    monkeypatch.setattr(shipment_workbook.ShipmentDocumentGenerator, "SCRIPT_DIR", str(assets))
+    monkeypatch.setattr(adapter, "get_shipment_output_dir", lambda: str(tmp_path / "outputs"))
+    monkeypatch.setattr(
+        adapter, "resolve_purchase_unit", lambda _: ResolvedPurchaseUnit(1, "客户", "", "", "")
+    )
+    monkeypatch.setattr(
+        LegacyShipmentDocumentGenerator, "_load_products_from_main_db", lambda self: []
+    )
+
+    result = LegacyShipmentDocumentGenerator().generate(
+        unit_name="客户",
+        products=[{"name": "商品", "quantity_tins": 2, "tin_spec": 10, "unit_price": 5}],
+        date="2026-12-06",
+        template_name="customer.xlsx",
+        order_number="26-12-00001A",
+    )
+
+    assert result["success"] and result["order_number"] == "26-12-00001A"
+    assert result["total_quantity"] == 20
+    workbook = load_workbook(result["file_path"])
+    try:
+        assert workbook.sheetnames == ["客户送货单"]
+        assert workbook.active["A1"].value == "客户原模板"
+        assert "26-12-00001A" in workbook.active["A2"].value
+    finally:
+        workbook.close()

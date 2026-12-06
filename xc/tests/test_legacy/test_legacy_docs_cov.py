@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Branch coverage for app/legacy/documents/legacy_shipment_document.py."""
+"""Branch coverage for app/infrastructure/documents/shipment_resources.py."""
 
 import os
 import sys
@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.legacy.documents.legacy_shipment_document import (
+from app.infrastructure.documents.shipment_resources import (
     LegacyGeneratorLoadResult,
     load_legacy_shipment_document_generator,
 )
