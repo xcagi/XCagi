@@ -2,7 +2,7 @@
 
 import json
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -26,7 +26,13 @@ def _manager(tenant=1, *, shared=False, employee="same-worker", **kwargs):
 def vectors(tmp_path, monkeypatch):
     from app.application import user_memory_vector_app_service as service
     from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+    from app.domain.shared_services import user_memory_service as authority
 
+    # Use real durable MemoryV2 storage isolated from other suites and owners.
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setattr(authority, "_user_memory_service", None)
+    monkeypatch.setattr(authority.UserMemoryService, "_instance", None)
+    monkeypatch.setattr(authority.UserMemoryStore, "_instance", None)
     store = SQLiteUserMemoryVectorStore(str(tmp_path / "memory.sqlite"))
     ingest = service.UserMemoryVectorIngestApplicationService(vector_store=store)
     monkeypatch.setattr(service, "get_user_memory_vector_store", lambda: store)
@@ -101,6 +107,138 @@ def test_scope_and_provenance_are_rechecked_for_each_vector_hit(vectors):
         ],
     )
     assert manager.recall("invoice contaminated", user_id=41, top_k=20).hits == []
+
+
+def test_employee_observation_reuses_authority_revision_and_tombstone(vectors):
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+
+    manager = _manager()
+    owner = manager.scope.long_term_index(41)
+    authority = get_user_memory_service()
+    manager.remember("invoice old", "original outcome", user_id=41)
+    manager.remember("invoice old", "original outcome", user_id=41)
+
+    records = authority.list_memories(owner)
+    assert len(records) == 1
+    record = records[0]
+    assert record["status"] == "pending"
+    assert record["eligible_for_planner"] is False
+    source_id = record["memory_id"]
+    original = manager.recall("invoice old", user_id=41).hits
+    assert len(original) == 1
+    assert original[0]["metadata"]["source_memory_id"] == source_id
+    assert original[0]["metadata"]["source_revision"] == record["revision"]
+
+    corrected = authority.correct_memory(
+        owner, source_id, value={"statement": "invoice corrected outcome"}
+    )
+    assert corrected["success"]
+    assert corrected["projection"]["user_vector"] == "current"
+    assert manager._filter_long_term_hits(original, user_id=41) == []
+    fresh = manager.recall("invoice corrected", user_id=41).hits
+    assert len(fresh) == 1
+    assert fresh[0]["content"] == "invoice corrected outcome"
+    assert fresh[0]["metadata"]["source_revision"] == corrected["memory"]["revision"]
+
+    removed = authority.delete_memory(owner, source_id)
+    assert removed["success"]
+    assert removed["projection"]["user_vector"] == "removed"
+    assert vectors.forget_source(user_id=owner, source_memory_id=source_id) == 0
+    # Simulate an old replica reappearing after deletion and a delayed run replay.
+    assert vectors.upsert_governed(
+        user_id=owner,
+        source_memory_id=source_id,
+        revision=record["revision"],
+        text=original[0]["content"],
+        metadata=original[0]["metadata"],
+    )
+    manager.remember("invoice old", "original outcome", user_id=41)
+    assert manager.recall("invoice old", user_id=41).hits == []
+    assert authority.list_memories(owner)[0]["status"] == "deleted"
+    assert authority.rebuild_memory_projections(owner)["retry_required"] == 0
+    assert vectors.forget_source(user_id=owner, source_memory_id=source_id) == 0
+
+
+def test_employee_legacy_v2_vector_with_valid_scope_but_no_authority_is_quarantined(vectors):
+    from app.application.user_memory_vector_app_service import UserMemoryVectorChunk
+
+    manager = _manager()
+    metadata = {
+        **manager._metadata(41),
+        "execution_status": "completed",
+    }
+    vectors.ingest_chunks(
+        manager.scope.long_term_index(41),
+        [UserMemoryVectorChunk("old-v2", "invoice orphan experience", metadata)],
+    )
+    assert manager.recall("invoice orphan experience", user_id=41).hits == []
+
+
+def test_employee_expired_observation_retires_at_capacity_without_replay(vectors, monkeypatch):
+    from app.domain.shared_services import user_memory_service as authority_module
+
+    monkeypatch.setattr(authority_module, "MAX_MEMORY_V2_RECORDS", 1)
+    monkeypatch.setenv("XCAGI_USER_MEMORY_VECTOR_TTL_DAYS", "1")
+    original = _manager(provenance={"run_id": "expired-run"})
+    replacement = _manager(provenance={"run_id": "new-run"})
+    owner = original.scope.long_term_index(41)
+    authority = authority_module.get_user_memory_service()
+    original.remember("invoice old", "expired outcome", user_id=41)
+    [before] = authority.list_memories(owner)
+    replacement.remember("invoice new", "fresh outcome", user_id=41)
+    assert len(authority.list_memories(owner)) == 1
+    with authority._store.transaction():
+        memory = authority._store.get_memory(owner)
+        assert memory is not None
+        memory.memory_v2_records[0]["recorded_at_utc"] = (
+            datetime.now(UTC) - timedelta(days=2)
+        ).isoformat()
+        authority._store.save_memory(owner, memory)
+
+    replacement.remember("invoice new", "fresh outcome", user_id=41)
+    rows = authority.list_memories(owner)
+    assert len(rows) == 2
+    retired = next(row for row in rows if row["memory_id"] == before["memory_id"])
+    assert retired["status"] == "deleted"
+    assert retired["deleted_reason"] == "employee_observation_retention_expired"
+    assert retired["revision"] == before["revision"] + 1
+    assert vectors.forget_source(user_id=owner, source_memory_id=before["memory_id"]) == 0
+    original.remember("invoice old", "expired outcome", user_id=41)
+    assert len(authority.list_memories(owner)) == 2
+    [hit] = replacement.recall("invoice new", user_id=41).hits
+    assert hit["metadata"]["run_id"] == "new-run"
+
+
+def test_employee_recall_ranks_authoritative_hits_after_legacy_and_stale_rows(vectors, monkeypatch):
+    from app.application.user_memory_vector_app_service import UserMemoryVectorChunk
+    from app.infrastructure.memory import semantic_projection
+
+    monkeypatch.setattr(semantic_projection, "query_semantic_projection", lambda *a, **k: None)
+    manager = _manager()
+    owner = manager.scope.long_term_index(41)
+    manager.remember("invoice authorized", "current observation", user_id=41)
+    query = "invoice exact legacy match"
+    metadata = {**manager._metadata(41), "execution_status": "completed"}
+    legacy = [
+        UserMemoryVectorChunk(f"legacy-{i}", query, metadata) for i in range(8)
+    ]
+    stale = [
+        UserMemoryVectorChunk(
+            f"stale-{i}",
+            query,
+            {
+                **metadata,
+                "source_owner_id": owner,
+                "source_memory_id": f"missing-{i}",
+                "source_revision": 1,
+            },
+        )
+        for i in range(8)
+    ]
+    vectors.ingest_chunks(owner, [*legacy, *stale])
+    [hit] = manager.recall(query, user_id=41, top_k=1).hits
+    assert hit["metadata"]["run_id"] == "fixture-execution"
+    assert "current observation" in hit["content"]
 
 
 def test_failed_experience_retains_its_run_source_and_failure_label(vectors):

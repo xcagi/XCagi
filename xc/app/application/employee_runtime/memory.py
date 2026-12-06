@@ -2,7 +2,7 @@
 
 打通此前断开的链路：
 - 短期：按会话、租户、账号和员工记录私有 SQL 历史。
-- 长期：``UserMemoryVectorIngest.ingest_chunks`` 写、``UserMemoryRag.query`` 读，
+- 长期：MemoryV2 保存带来源的执行观察，向量库仅作可重建索引。
   使用默认私有的 v2 命名空间；企业共享须显式声明且仍限定租户。
 
 所有操作 best-effort：任何后端不可用都降级为空记忆，绝不让员工执行因记忆失败而中断。
@@ -10,16 +10,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.messages import trim_messages
 
 from app.domain.conversation.message_visibility import EMPLOYEE_MEMORY_SOURCE, is_employee_memory
-from app.domain.employee.memory_scope import MemoryScope
+from app.domain.employee.memory_scope import MemoryScope, has_employee_run_source
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.runtime_integrity import clear_runtime_issue, record_runtime_issue
 
@@ -27,16 +27,6 @@ logger = logging.getLogger(__name__)
 
 _SHORT_TERM_RECALL = 8
 _LONG_TERM_TOPK = 5
-_RUN_SOURCE_KEYS = ("run_id", "agent_run_id", "employee_run_id")
-
-
-def _has_run_source(metadata: dict[str, Any]) -> bool:
-    return any(
-        isinstance(metadata.get(key), (str, int))
-        and not isinstance(metadata.get(key), bool)
-        and str(metadata.get(key)).strip() not in {"", "0"}
-        for key in _RUN_SOURCE_KEYS
-    )
 
 
 class MemoryContext:
@@ -201,12 +191,63 @@ class EmployeeMemoryManager:
         ):
             return False
         if allow_shared and (
-            meta.get("provenance_status") != "linked_run" or not _has_run_source(meta)
+            meta.get("provenance_status") != "linked_run" or not has_employee_run_source(meta)
         ):
             return False
         return (allow_shared and not self.scope.user_scoped) or str(
             meta.get("user_id") or ""
         ) == str(user_id)
+
+    def _filter_long_term_hits(
+        self, candidates: list[dict[str, Any]], *, user_id: Any
+    ) -> list[dict[str, Any]]:
+        from app.application.user_memory.projections import employee_observation_metadata
+        from app.domain.shared_services.user_memory_service import get_user_memory_service
+        from app.domain.user_memory.policy import memory_statement
+
+        owner = self.scope.long_term_index(user_id)
+        if not owner or not candidates:
+            return []
+        current = {
+            row["memory_id"]: row
+            for row in get_user_memory_service().list_memories(owner)
+            if row.get("memory_id")
+        }
+        accepted = []
+        for hit in candidates:
+            if not isinstance(hit, dict):
+                continue
+            meta = hit.get("metadata")
+            if not isinstance(meta, dict) or meta.get("source_owner_id") != owner:
+                continue
+            record = current.get(str(meta.get("source_memory_id") or ""))
+            if record is None or type(meta.get("source_revision")) is not int:
+                continue
+            if meta["source_revision"] != record.get("revision"):
+                continue
+            observation = employee_observation_metadata(owner, record)
+            if observation is None or not self._meta_matches_employee(
+                observation, user_id=user_id, allow_shared=True
+            ):
+                continue
+            statement = memory_statement(record)
+            accepted.append(
+                {
+                    **hit,
+                    "content": statement,
+                    "text": statement,
+                    "memory": statement,
+                    "metadata": {
+                        **observation,
+                        "source_owner_id": owner,
+                        "source_memory_id": record["memory_id"],
+                        "source_revision": record["revision"],
+                        "status": record["status"],
+                        "eligible_for_planner": False,
+                    },
+                }
+            )
+        return accepted
 
     def _recall_long_term(
         self, task: str, *, user_id: Any, top_k: int
@@ -221,14 +262,9 @@ class EmployeeMemoryManager:
             )
 
             rag = UserMemoryRagApplicationService(
-                recall_validator=lambda candidates: [
-                    hit
-                    for hit in candidates
-                    if isinstance(hit, dict)
-                    and self._meta_matches_employee(
-                        hit.get("metadata"), user_id=user_id, allow_shared=True
-                    )
-                ]
+                recall_validator=lambda candidates: self._filter_long_term_hits(
+                    candidates, user_id=user_id
+                )
             )
             res = rag.query(index_ns, query_text, top_k=top_k)
             if not res.get("success"):
@@ -297,7 +333,7 @@ class EmployeeMemoryManager:
 
     def _remember_long_term(self, task: str, summary: str, *, user_id: Any, success: bool) -> None:
         index_ns = self.scope.long_term_index(user_id)
-        if not index_ns or not _has_run_source(self.provenance):
+        if not index_ns or not has_employee_run_source(self.provenance):
             return
         content = (
             f"[employee_task] status={'completed' if success else 'failed'}; "
@@ -305,15 +341,13 @@ class EmployeeMemoryManager:
             f"task={str(task or '').strip()[:200]}; outcome={str(summary or '').strip()[:400]}"
         )
         try:
-            from app.application.user_memory_vector_app_service import (
-                UserMemoryVectorChunk,
-                get_user_memory_vector_ingest_app_service,
-            )
+            from app.application.user_memory.projections import sync_memory_projection
+            from app.application.user_memory_vector_app_service import _memory_safe
+            from app.domain.shared_services.user_memory_service import get_user_memory_service
 
-            chunk = UserMemoryVectorChunk(
-                chunk_id=uuid.uuid4().hex,
-                content=content,
-                metadata={
+            content, metadata = _memory_safe(
+                content,
+                {
                     **self._metadata(user_id),
                     "success": success,
                     "execution_status": "completed" if success else "failed",
@@ -322,10 +356,35 @@ class EmployeeMemoryManager:
                     "ts": datetime.now(UTC).isoformat(),
                 },
             )
-            written = get_user_memory_vector_ingest_app_service().ingest_chunks(index_ns, [chunk])
-            if not written.get("success") or not written.get("written"):
-                record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
+            # Repeated capture of the same run and summary is idempotent.
+            key = "employee_execution:" + hashlib.sha256(
+                json.dumps(self.provenance, sort_keys=True).encode()
+            ).hexdigest()
+            authority = get_user_memory_service()
+            result = authority.propose_memory_candidate(
+                index_ns,
+                "episodic",
+                key,
+                {"statement": content},
+                source="agent_observation",
+                evidence=[{**metadata, "kind": "employee_execution_summary"}],
+            )
+            if not result.get("success"):
+                record_runtime_issue(
+                    "employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE"
+                )
                 return
+            record = result.get("candidate")
+            # A tombstone or superseded fingerprint intentionally blocks replay.
+            if isinstance(record, dict):
+                projection = sync_memory_projection(
+                    index_ns, record, list_records=authority.list_memories
+                )
+                if projection.get("user_vector") not in {"current", "removed"}:
+                    record_runtime_issue(
+                        "employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE"
+                    )
+                    return
             clear_runtime_issue("employee_memory.long_write")
         except RECOVERABLE_ERRORS as exc:
             record_runtime_issue("employee_memory.long_write", "EMPLOYEE_MEMORY_LONG_WRITE_UNAVAILABLE")
@@ -340,7 +399,7 @@ class EmployeeMemoryManager:
             "user_id": str(user_id),
             "employee_id": self.scope.employee_id,
             "memory_scope": "user" if self.scope.user_scoped else "tenant",
-            "provenance_status": "linked_run" if _has_run_source(self.provenance) else "unlinked",
+            "provenance_status": "linked_run" if has_employee_run_source(self.provenance) else "unlinked",
             **self.provenance,
         }
 

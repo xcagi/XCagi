@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.application.user_memory.preferences import sync_preference_projection
-from app.application.user_memory.projections import project_after_commit
+from app.application.user_memory.projections import (
+    employee_observation_metadata,
+    project_after_commit,
+)
 from app.application.user_memory.protocols import (
     CandidateGovernance,
     JsonObject,
@@ -21,6 +24,7 @@ from app.application.user_memory.relation_retrieval import (
     relation_write_conflicts,
     validate_relation_value,
 )
+from app.domain.employee.memory_scope import is_employee_memory_owner
 from app.domain.user_memory.policy import is_scoped_memory_owner
 from app.domain.user_memory.records import UserMemory
 
@@ -144,7 +148,7 @@ class CandidateMemory:
             }:
                 return {"success": True, "created": False, "candidate": dict(record)}
             # Scoped owner revocations and superseded revisions survive repeated capture.
-            if is_scoped_memory_owner(user_id) and (
+            if (is_scoped_memory_owner(user_id) or is_employee_memory_owner(user_id)) and (
                 (record.get("fingerprint") == fingerprint and record.get("status") == "deleted")
                 or any(
                     (revision.get("previous") or {}).get("fingerprint") == fingerprint
@@ -155,14 +159,35 @@ class CandidateMemory:
             ):
                 return {"success": True, "created": False}
         now = self.access.now()
+        retired_ids = []
+        if is_employee_memory_owner(user_id):
+            # Retire only expired, provenance-bound employee observations under
+            # the same authority transaction as admission; preserve tombstones.
+            for index, record in enumerate(memory.memory_v2_records):
+                if employee_observation_metadata(user_id, record, expired=True) is None:
+                    continue
+                updated = {
+                    **record,
+                    "status": "deleted",
+                    "eligible_for_planner": False,
+                    "updated_at": now,
+                    "deleted_at": now,
+                    "deleted_reason": "employee_observation_retention_expired",
+                }
+                _advance_revision(record, updated, action="deleted", at=now)
+                memory.memory_v2_records[index] = updated
+                retired_ids.append(updated["memory_id"])
         if (
             sum(row.get("status") in {"pending", "active"} for row in memory.memory_v2_records)
             >= self.ports.max_records()
         ):
+            if retired_ids:
+                self.access.save_memory(user_id, memory)
             return {
                 "success": False,
                 "message": "记忆容量已满，请先审核或撤销候选",
                 "error_code": "memory_capacity_reached",
+                "_retired_observation_ids": retired_ids,
             }
         candidate = {
             **governance,
@@ -211,7 +236,12 @@ class CandidateMemory:
             sync_preference_projection(memory, {}, candidate, now)
         memory.memory_v2_records.insert(0, candidate)
         self.access.save_memory(user_id, memory)
-        result = {"success": True, "created": True, "candidate": dict(candidate)}
+        result = {
+            "success": True,
+            "created": True,
+            "candidate": dict(candidate),
+            "_retired_observation_ids": retired_ids,
+        }
         if activate:
             result["memory"] = candidate
         return result
