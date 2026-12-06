@@ -1,0 +1,73 @@
+name: Pinned routing policy regression 428
+on:
+  push:
+    branches: [verification/routing-policy-428-ac9a2a36]
+permissions:
+  contents: read
+jobs:
+  routing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: before
+            source: 339a486e6567bf4c368d3e1b3fedc26fa91b0a0c
+          - label: candidate
+            source: ac9a2a36fc584683dc32eb50c801a6580d3ce321
+    env:
+      SOURCE_SHA: ${{ matrix.source }}
+      CHECK_LABEL: ${{ matrix.label }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Locked environment and real CPU neural backend
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          .venv/bin/python -c 'import torch, torch.nn; assert torch.nn.Linear(2, 1)(torch.ones(1, 2)).shape == (1, 1); print(torch.__version__)'
+      - name: Execute original node group with exact source
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/evidence/tested-commit.txt"
+          .venv/bin/python -c 'import torch; print(torch.__version__)' > "$RUNNER_TEMP/evidence/torch-version.txt"
+          set +e
+          uv run --no-sync python -m pytest -q tests/test_phase6_p19_backend.py::TestPredictActionIndex --junitxml="$RUNNER_TEMP/evidence/routing.xml"
+          result=$?
+          set -e
+          printf '%s\n' "$result" > "$RUNNER_TEMP/evidence/pytest-exit.txt"
+          exit "$result"
+      - name: Require all four candidate cases actually executed
+        if: matrix.label == 'candidate'
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "evidence/routing.xml").getroot()
+          cases = list(root.iter("testcase"))
+          assert len(cases) == 4
+          assert {c.get("name") for c in cases} == {"test_no_policy_returns_minus_one", "test_with_in_memory_model", "test_with_mask", "test_cached_policy_does_not_survive_release_revocation"}
+          assert all(c.find(tag) is None for c in cases for tag in ("failure", "error", "skipped"))
+          PY
+      - name: Preserve original results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: routing-428-${{ matrix.label }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 14
