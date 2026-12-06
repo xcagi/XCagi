@@ -302,6 +302,10 @@ class PyAutoGuiComputer:
                         from app.desktop_automation.visual_grounding import ground_visual
 
                         observation["grounding"] = ground_visual(image, query, input_size)
+                    if controls is not None:
+                        observation["grounding"] = control_grounding.guard_pixel_grounding(
+                            observation["grounding"], controls, input_size
+                        )
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if not _same_observation(latest, observation):

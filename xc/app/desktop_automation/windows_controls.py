@@ -177,6 +177,7 @@ def inspect_window_controls() -> dict[str, Any] | None:
                 return {
                     "window_handle": window.handle,
                     "process_id": window.process_id,
+                    "input_size": list(window.size),
                     "controls": controls,
                     "truncated": truncated,
                 }
