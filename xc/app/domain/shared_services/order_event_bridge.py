@@ -21,9 +21,12 @@ import logging
 import os
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.neuro_bus.events.events_base import EventMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +111,9 @@ def parse_paid_envelope(envelope: dict[str, Any]) -> dict[str, Any] | None:
     return data
 
 
-def emit_paid_event(data: dict[str, Any]) -> bool:
+def emit_paid_event(
+    data: dict[str, Any], *, parent: EventMetadata | None = None
+) -> bool:
     """发布 `order.paid` 到 FHD NeuroBus；总线不可用时降级为日志（不阻断）。"""
     try:
         from app.neuro_bus.bus import get_neuro_bus
@@ -125,6 +130,7 @@ def emit_paid_event(data: dict[str, Any]) -> bool:
                     "order_kind": data.get("order_kind", ""),
                     "_source": "modstore-payment.paid",
                 },
+                metadata=parent.child() if parent is not None else None,
             )
             .with_source("modstore")
             .with_domain("order")
@@ -199,7 +205,8 @@ def ingest_paid_event(
     key = event_dedup_key(envelope) or str(data.get("out_trade_no") or "").strip()
     if not key:
         return {"accepted": False, "reason": "invalid_envelope"}
-    identity = "modstore.payment.paid:" + hashlib.sha256(key.encode()).hexdigest()
+    correlation_id = hashlib.sha256(key.encode()).hexdigest()
+    identity = "modstore.payment.paid:" + correlation_id
     fingerprint = hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     ).hexdigest()
@@ -228,16 +235,24 @@ def ingest_paid_event(
         if not get_neuro_bus().is_running:
             return {"accepted": False, "reason": "bus_unavailable", "retryable": True}
 
-        def marker(marker_id: str, kind: str) -> NeuroEvent:
+        def marker(
+            marker_id: str, kind: str, *, parent: EventMetadata | None = None
+        ) -> NeuroEvent:
+            metadata = (
+                parent.child()
+                if parent is not None
+                else EventMetadata(correlation_id=correlation_id)
+            )
+            metadata.event_id = marker_id
+            metadata.source = "modstore"
+            metadata.domain = "order"
             return NeuroEvent(
-                kind,
-                receipt_data,
-                metadata=EventMetadata(event_id=marker_id, source="modstore", domain="order"),
-                preserve_queue_identity=True,
+                kind, receipt_data, metadata=metadata, preserve_queue_identity=True
             )
 
+        started = marker(identity, "order.delivery.started")
         try:
-            claim = store.admit(marker(identity, "order.delivery.started"))
+            claim = store.admit(started)
         except InvalidEventError:
             # A concurrent owner may have admitted the same ID since our read.
             winner = store.get_admitted_event(identity)
@@ -248,13 +263,13 @@ def ingest_paid_event(
             return unknown
         if not claim.newly_admitted:
             return unknown
-        emitted = emit_paid_event(data)
+        emitted = emit_paid_event(data, parent=started.metadata)
         reconciled = _record_reconciliation_if_user(data)
         # An unconfirmed transport result or an interruption after the claim
         # might already have caused effects. Never blindly dispatch it again.
         if not emitted or not reconciled:
             return {**unknown, "emitted": emitted}
-        store.admit(marker(complete_id, "order.delivery.completed"))
+        store.admit(marker(complete_id, "order.delivery.completed", parent=started.metadata))
         return {**result, "deduped": False}
 
 
