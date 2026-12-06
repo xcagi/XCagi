@@ -420,6 +420,9 @@ test('controlled task refusal precedes workspace allocation and cannot enter leg
   assert.ok(handle.indexOf('const controlDecision = controlExecutorDecision(task)') < handle.indexOf('workspaceGrant = await bindWorkspaceTask(task)'));
   assert.ok(handle.indexOf('workspaceGrant = await bindWorkspaceTask(task)') < handle.indexOf('taskDir = await prepareWorkspace(task)'));
   assert.match(handle, /else if \(controlDecision \|\| requestedTool \|\| devTool \|\| reportOnly\)/);
+  const enqueue = source.slice(source.indexOf('function enqueueTask('), source.indexOf('async function recoverPendingTask('));
+  assert.match(enqueue, /if \(!controlExecutorDecision\(task\) && pausedByOpenCodePolicy\(assignedTool\)\)/);
+  assert.ok(handle.indexOf('await checkTaskControl(task)') < handle.indexOf('const controlDecision = controlExecutorDecision(task)'));
 });
 
 test('provider mode falls back only on quota, login, billing, rate-limit, timeout or provider errors', () => {
