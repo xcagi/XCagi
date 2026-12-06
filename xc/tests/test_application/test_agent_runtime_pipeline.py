@@ -41,8 +41,8 @@ def _read_ledger(tmp_path):
 
 
 class TestAgentRuntimeHooksSwitch:
-    def test_default_off(self):
-        assert agent_runtime_hooks_enabled() is False
+    def test_default_on(self):
+        assert agent_runtime_hooks_enabled() is True
 
     @pytest.mark.parametrize("raw", ["1", "true", "YES", "on"])
     def test_explicit_on(self, monkeypatch, raw):
@@ -69,8 +69,10 @@ class TestAgentRuntimeHooksSwitch:
         # 灰度切换无需重启进程：每次调用都实时读 env
         monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
         assert agent_runtime_hooks_enabled() is True
-        monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS")
+        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "0")
         assert agent_runtime_hooks_enabled() is False
+        monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS")
+        assert agent_runtime_hooks_enabled() is True
         monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
         assert agent_runtime_hooks_enabled() is True
 
@@ -141,8 +143,9 @@ class TestMeterLlmCall:
         assert len(entries) == 1
         assert entries[0]["usage_id"] == entry["usage_id"]
 
-    def test_metering_not_gated_by_hooks_switch(self, tmp_path):
-        # hooks 默认关，但计费必须始终生效（主链路硬接缝）
+    def test_metering_not_gated_by_hooks_switch(self, tmp_path, monkeypatch):
+        # 显式关闭 hooks，计费仍须生效（主链路硬接缝）
+        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "0")
         assert agent_runtime_hooks_enabled() is False
         entry = meter_llm_call(
             source="agent_planner", model="m", usage={"prompt_tokens": 1, "completion_tokens": 1}
