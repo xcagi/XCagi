@@ -13,7 +13,7 @@ import json
 import secrets
 import sqlite3
 import uuid
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -184,59 +184,51 @@ class _Probe:
         }
 
 
-class _ProbeMcpResponse(Response):
-    def __init__(self, probe: _Probe) -> None:
-        super().__init__(content=None)
-        self.probe = probe
+def _probe_mcp_server(probe: _Probe):
+    from mcp.server.lowlevel import Server
+    from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 
-    async def __call__(self, scope, receive, send) -> None:
-        from mcp.server.lowlevel import Server
-        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-        from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
-
-        async def list_tools(_ctx, _params):
-            return ListToolsResult(
-                tools=[
-                    Tool(
-                        name=name,
-                        description=description,
-                        inputSchema={
-                            "type": "object",
-                            "properties": {
-                                "nonce": {"type": "string"},
-                                "step": {"type": "integer", "enum": [1, 2]},
-                            },
-                            "required": ["nonce", "step"],
-                            "additionalProperties": False,
+    async def list_tools(_ctx, _params):
+        return ListToolsResult(
+            tools=[
+                Tool(
+                    name=name,
+                    description=description,
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "nonce": {"type": "string"},
+                            "step": {"type": "integer", "enum": [1, 2]},
                         },
-                    )
-                    for name, description in (
-                        (
-                            "execute_action",
-                            "Commit the requested isolated qualification step exactly once.",
-                        ),
-                        ("task_evidence", "Read the already committed qualification step."),
-                    )
-                ]
-            )
-
-        async def call_tool(_ctx, params):
-            result = await asyncio.to_thread(self.probe.invoke, params.name, params.arguments or {})
-            return CallToolResult(
-                content=[TextContent(type="text", text=json.dumps(result))],
-                structured_content=result,
-                is_error=not result["success"],
-            )
-
-        server = Server(
-            "xcmax-isolated-qualification",
-            version="1",
-            on_list_tools=list_tools,
-            on_call_tool=call_tool,
+                        "required": ["nonce", "step"],
+                        "additionalProperties": False,
+                    },
+                )
+                for name, description in (
+                    (
+                        "execute_action",
+                        "Commit the requested isolated qualification step exactly once.",
+                    ),
+                    ("task_evidence", "Read the already committed qualification step."),
+                )
+            ]
         )
-        manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
-        async with manager.run():
-            await manager.handle_request(scope, receive, send)
+
+    async def call_tool(_ctx, params):
+        result = await asyncio.to_thread(probe.invoke, params.name, params.arguments or {})
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(result))],
+            structured_content=result,
+            is_error=not result["success"],
+        )
+
+    server = Server(
+        "xcmax-isolated-qualification",
+        version="1",
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+    )
+    return server
 
 
 def _market_receipt(
@@ -423,7 +415,15 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
 
 
 def _probe_app(route: ModelRoute, probe: _Probe, model_token: str, mcp_token: str) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    from app.infrastructure.xiaox.mcp_server import McpSessionResponse, mcp_session_lifespan
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with mcp_session_lifespan(_probe_mcp_server(probe)) as manager:
+            app.state.xiaox_mcp_manager = manager
+            yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     def authenticated(request: Request, token: str) -> bool:
         return secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + token)
@@ -432,7 +432,7 @@ def _probe_app(route: ModelRoute, probe: _Probe, model_token: str, mcp_token: st
     async def mcp(request: Request):
         if not authenticated(request, mcp_token):
             return Response(status_code=401)
-        return _ProbeMcpResponse(probe)
+        return McpSessionResponse(request.app.state.xiaox_mcp_manager)
 
     @app.post("/v1/responses")
     async def model(request: Request):

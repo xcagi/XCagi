@@ -98,18 +98,47 @@ def test_inner_event_identity_cannot_override_the_authenticated_envelope(setup_r
 def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events(setup_runtime):
     invoke, _ = setup_runtime
     store = Store(goal_kind="reply")
-    start, _, finish = completed()
+    start, message, finish = completed("哈哈")
     delta = event("item/agentMessage/delta", {"delta": "哈"}, item_id="message-one")
     result = asyncio.run(
         invoke(
             store,
-            Transport(store, [start, delta, copy.deepcopy(delta), finish]),
+            Transport(store, [start, delta, copy.deepcopy(delta), message, finish]),
             completion_mode="reply",
         )
     )
 
     assert result["ok"] is True and result["output"] == "哈哈"
-    assert len(result["trajectory"]) == 2
+    assert len(result["trajectory"]) == 3
+
+
+@pytest.mark.parametrize("with_item_start", [False, True])
+def test_completed_turn_cannot_publish_delta_without_item_completion(setup_runtime, with_item_start):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, finish = completed()
+    events = [start]
+    if with_item_start:
+        events.append(
+            event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
+        )
+    events.extend(
+        [event("item/agentMessage/delta", {"delta": "未经核验的正文"}, item_id="message-one"), finish]
+    )
+    transport = Transport(store, events)
+    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+
+    assert not result["ok"] and not result["reply_completed"] and not result["runtime_completed"]
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]
+    assert store.run.status == "blocked" and len(transport.started) == 1
+    assert "未经核验的正文" not in result["output"]
+    assert "未经核验的正文" not in store.run.final_output["xiaox_result"]["output"]
+    assert any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
+    assert not any(row.event_type == "runtime.xiaox.item.completed" for row in store.run.events)
+    exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
+    assert exit_event.data["native_terminal_observed"] is True
+    assert exit_event.data["native_item_completion_missing"] is True
 
 
 def test_missing_native_end_never_publishes_partial_message(setup_runtime):
