@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ def is_aux_employee_pack_mod_id(mod_id: str) -> bool:
     return str(mod_id or "").strip() in AUX_EMPLOYEE_PACK_MOD_IDS
 
 
-def _repo_mod_seed_dirs() -> list[Path]:
+def _repo_mod_seed_dirs(*, include_mods_root: bool = True) -> list[Path]:
     here = Path(__file__).resolve()
     repo = here.parents[2]
     roots: list[Path] = []
@@ -29,7 +30,7 @@ def _repo_mod_seed_dirs() -> list[Path]:
         if base.is_dir():
             roots.append(base)
     mods_root = os.environ.get("XCAGI_MODS_ROOT", "").strip()
-    if mods_root:
+    if include_mods_root and mods_root:
         p = Path(mods_root).expanduser()
         if p.is_dir():
             roots.append(p)
@@ -59,11 +60,13 @@ def _mod_seed_bases(root: Path) -> list[Path]:
     return bases
 
 
-def read_aux_employee_pack_manifest(pack_id: str) -> dict[str, Any] | None:
+def read_aux_employee_pack_manifest(
+    pack_id: str, *, seed_dirs: Callable[[], list[Path]] | None = None
+) -> dict[str, Any] | None:
     pid = str(pack_id or "").strip()
     if not pid or not is_aux_employee_pack_mod_id(pid):
         return None
-    for root in _repo_mod_seed_dirs():
+    for root in (seed_dirs or _repo_mod_seed_dirs)():
         for base in _mod_seed_bases(root):
             mf = base / pid / "manifest.json"
             if not mf.is_file():
@@ -77,7 +80,16 @@ def read_aux_employee_pack_manifest(pack_id: str) -> dict[str, Any] | None:
 
 
 def aux_employee_pack_catalog_row(*, pack_id: str, installed: bool) -> dict[str, Any]:
-    manifest = read_aux_employee_pack_manifest(pack_id) or {}
+    return catalog_row_from_manifest(
+        pack_id=pack_id,
+        installed=installed,
+        manifest=read_aux_employee_pack_manifest(pack_id) or {},
+    )
+
+
+def catalog_row_from_manifest(
+    *, pack_id: str, installed: bool, manifest: dict[str, Any]
+) -> dict[str, Any]:
     mid = str(manifest.get("id") or pack_id).strip() or pack_id
     ver = str(manifest.get("version") or "1.0.0").strip() or "1.0.0"
     return {
@@ -111,9 +123,12 @@ def inject_aux_employee_pack_rows(available: list[dict[str, Any]], installed_ids
         if str(r.get("id") or r.get("pkg_id") or "").strip()
     }
     for pack_id in AUX_EMPLOYEE_PACK_MOD_IDS:
-        if not read_aux_employee_pack_manifest(pack_id):
+        manifest = read_aux_employee_pack_manifest(pack_id)
+        if not manifest:
             continue
-        row = aux_employee_pack_catalog_row(pack_id=pack_id, installed=pack_id in installed_ids)
+        row = catalog_row_from_manifest(
+            pack_id=pack_id, installed=pack_id in installed_ids, manifest=manifest
+        )
         if pack_id in index_by_id:
             i = index_by_id[pack_id]
             prev = available[i] if isinstance(available[i], dict) else {}
