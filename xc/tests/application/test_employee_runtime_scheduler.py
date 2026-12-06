@@ -1284,3 +1284,58 @@ def test_manifest_collaboration_is_not_a_cron_dependency():
     assert job.depends_on == ["collaboration-only"]
     assert job.schedule_depends_on == ["upstream"]
 
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "40P01", "40001", "55P03", "08006"])
+def test_cron_publish_contention_preserves_original_without_replay(
+    canonical_cron, monkeypatch, kind
+):
+    import copy
+    import sqlite3
+    from datetime import timedelta
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime import scheduler_canonical
+    from app.db.models.agent import AgentRunRecord
+
+    case = canonical_cron
+    original = case.invoke()["result"]
+    AgentOrchestrator(repository=case.repository).reject_waiting_step(
+        original["run_id"], rejector=str(case.actor.user_id), reason="declined"
+    )
+    case.queue.resolve_approval(original["run_id"], "reject", str(case.actor.user_id))
+    if kind == "sqlite":
+        driver_error = sqlite3.OperationalError("database is locked")
+    else:
+        driver_error = Exception("driver failure")
+        driver_error.sqlstate = kind
+    error = OperationalError(None, None, driver_error)
+    calls = []
+
+    def fail_publish(*args, **kwargs):
+        calls.append(True)
+        raise error
+
+    monkeypatch.setattr(scheduler_canonical, "_publish_occurrence", fail_publish)
+    job = copy.deepcopy(scheduler._jobs["daily-orchestrator"])
+    expected = OperationalError if kind == "08006" else UnifiedTaskConflictError
+    with pytest.raises(expected) as caught:
+        scheduler_canonical.submit_occurrence(
+            job,
+            task=job.task,
+            payload={},
+            context=case.actor.context,
+            scheduled_for=job.next_run_at + timedelta(days=1),
+            repository=case.repository,
+            queue=case.queue,
+        )
+    assert calls == [True]
+    if kind == "08006":
+        assert caught.value is error
+    else:
+        assert caught.value.__cause__ is error
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
