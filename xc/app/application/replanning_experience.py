@@ -136,7 +136,8 @@ def _local_outcome(
         _check_deadline(deadline)
         unavailable = ""
         try:
-            require_goal_inventory(run)
+            if "declared_source_spans" not in decision["local_contract"]:
+                require_goal_inventory(run)
         except AgentRuntimeContractError:
             unavailable = "original_goal_inventory_unavailable"
         if not unavailable:

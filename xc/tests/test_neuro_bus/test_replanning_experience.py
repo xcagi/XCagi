@@ -23,9 +23,10 @@ from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycle
 from app.infrastructure import neuro_learning as storage
 from app.neuro_bus.routing import learning_consumer as consumer
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_agent_task_admission import (
     admission_sessions as admission_sessions,
@@ -57,7 +58,9 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     for module in (service, storage, consumer):
         monkeypatch.setattr(module, "get_learning_store", lambda: store)
     monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "policies"))
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    state.review = lambda prompt: cite_review_sources(
+        fixture_goal_review(prompt, kind="read"), prompt["source_batch"]
+    )
     counter = 0
     expected_event_id = None
     withdrawn_event_id = None
@@ -72,21 +75,21 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             if withdrawn_event_id:
                 assert plan_read["strategy_history_recall"]["status"] in {"RECALLED", "EMPTY"}
                 assert all(
-                    withdrawn_event_id not in item["supporting_source_ids"]
-                    for item in history
+                    withdrawn_event_id not in item["supporting_source_ids"] for item in history
                 )
             if expected_event_id:
                 assert plan_read["strategy_history_recall"]["status"] == "RECALLED"
                 advice = next(
-                    item for item in history
-                    if expected_event_id in item["supporting_source_ids"]
+                    item for item in history if expected_event_id in item["supporting_source_ids"]
                 )
                 assert advice["source"] == "verified_replanning_sql_readback"
                 assert advice["root_outcome"]["success"] is True
                 assert not advice["permission_granted"]
                 strategy = advice["strategy"]
                 reason = "Apply independently verified prior experience within current scope"
-        obligations = binding.run.metadata["runtime_goal_contract"]["obligations"]["goals"]
+        source = binding.run.metadata["runtime_goal_contract"]["request"]["text"]
+        assessed = state.assess(fixture_task_complexity(source=source, tools=["products.query"]))
+        assert assessed["success"], assessed
         capability = state.bridge.invoke(
             state.token, "capability_describe", {"tool_id": "products", "action": "query"}
         )["capability"]
@@ -98,16 +101,13 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
                 "parent_node_id": "root",
                 "reason": reason,
                 "strategy": strategy,
-                "requirements": [
-                    {"requirement_id": goal["goal_id"], "source": goal["source"]}
-                    for goal in obligations
-                ],
+                "requirements": [{"requirement_id": "query-request", "source": source}],
                 "nodes": [
                     {
                         "node_id": "inspect",
                         "goal": "Read the current product query result",
                         "kind": "atomic",
-                        "covers": [goal["goal_id"] for goal in obligations],
+                        "covers": ["query-request"],
                         "capability": {
                             key: capability[key] for key in ("tool_id", "action", "schema_digest")
                         },
