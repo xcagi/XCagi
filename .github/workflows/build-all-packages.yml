@@ -329,10 +329,11 @@ jobs:
           PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${APP_CERT_B64:-}" ] || [ -z "${PROFILE_B64:-}" ]; then
+          if [[ -z "${KEYSTORE_B64:-}${KEYSTORE_PASSWORD:-}${KEY_ALIAS:-}${KEY_PASSWORD:-}${APP_CERT_B64:-}${PROFILE_B64:-}" ]]; then
             echo "::warning::未配置鸿蒙签名材料，保留未签名 HAP。"
             exit 0
           fi
+          : "${KEYSTORE_B64:?Incomplete Harmony signing configuration}" "${KEYSTORE_PASSWORD:?Missing keystore password}" "${KEY_ALIAS:?Missing key alias}" "${KEY_PASSWORD:?Missing key password}" "${APP_CERT_B64:?Missing app certificate}" "${PROFILE_B64:?Missing profile}"
           TOOL="$(find "${DEVECO_SDK_HOME}/default/openharmony" -name 'hap-sign-tool*.jar' -print -quit)"
           test -n "${TOOL}" || { echo "::error::HarmonyOS SDK 中缺少 hap-sign-tool.jar"; exit 1; }
           mkdir -p signing
@@ -350,6 +351,7 @@ jobs:
             -outFile dist/XCAGI-harmony-signed.hap \
             -keyPwd "${KEY_PASSWORD}" \
             -keystorePwd "${KEYSTORE_PASSWORD}"
+          bash scripts/release/verify_harmony_candidate.sh "${TOOL}" dist/XCAGI-harmony-signed.hap
       - name: Verify HarmonyOS candidate evidence
         run: |
           python3 - dist/XCAGI-harmony-unsigned.hap <<'PY'
@@ -378,7 +380,15 @@ jobs:
             xc/dist/XCAGI-harmony-unsigned.hap
             xc/dist/XCAGI-harmony-unsigned.hap.sha256
             xc/dist/XCAGI-harmony-unsigned.hap.build-info.json
-            xc/dist/XCAGI-harmony-signed.hap
+            xc/dist/XCAGI-harmony-signed.hap.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve signed HarmonyOS package in private candidate storage
+        if: github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-harmony-signed-hap
+          path: xc/dist/XCAGI-harmony-signed.hap
           if-no-files-found: error
           retention-days: 7
 
