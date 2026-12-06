@@ -1,0 +1,120 @@
+name: Pinned native-dispatch-transition-trace regression
+on:
+  push:
+    branches: [verification/native-dispatch-transition-trace-914fd88c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 914fd88c826ab621748d4b57aecd6a2cabdf6d2c
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 914fd88c826ab621748d4b57aecd6a2cabdf6d2c
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile::test_source_not_found --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/recovery_recorder.py" <<'PY'
+          import json
+          import sqlite3
+          import os
+          from contextlib import closing
+          from pathlib import Path
+          import pytest
+          
+          def pytest_configure(config):
+              from app.application.agent_orchestrator import task_background as bg
+              from app.application.agent_orchestrator import task_dispatcher as dispatcher
+              from app.application.agent_orchestrator.worker_repository import ClaimedRunRepository
+              from app.application.agent_orchestrator.task_execution_sql_repository import SQLAlchemyTaskExecutionRepository as Queue
+              out = Path(os.environ["RUNNER_TEMP"])/"receipt"/"transitions.jsonl"
+              def log(**data):
+                  with out.open("a") as f:
+                      f.write(json.dumps(data,default=str)+"\n")
+              gate = bg.requires_retry_reconciliation
+              def check(run):
+                  result = gate(run)
+                  log(event="reconcile_gate",run=run.run_id,status=run.status,result=result,recovery=(run.metadata.get("recovery") or {}).get("state"),verification=(run.metadata.get("verification") or {}).get("accepted"))
+                  return result
+              bg.requires_retry_reconciliation = check
+              cas = ClaimedRunRepository.save_if_unchanged
+              def save(self, run, previous, **kwargs):
+                  result = cas(self,run,previous,**kwargs)
+                  now = self._repository.get(run.run_id)
+                  log(event="claim_CAS",run=run.run_id,desired=run.status,prior=previous.status,result=result,current=now.status,added_events=[e.event_type for e in now.events[len(previous.events):]],changed_keys=[k for k in sorted(set(now.metadata)|set(previous.metadata)) if now.metadata.get(k)!=previous.metadata.get(k)])
+                  return result
+              ClaimedRunRepository.save_if_unchanged = save
+              project=dispatcher.dispatched_run_state
+              def state(run):
+                  result=project(run)
+                  log(event="run_outcome",run=run.run_id,run_state=run.status,result=result)
+                  return result
+              dispatcher.dispatched_run_state=state
+              finish=Queue.finish
+              def settle(self, run_id, owner, state, **kwargs):
+                  history = self.lifecycle(run_id)
+                  result=finish(self,run_id,owner,state,**kwargs)
+                  log(event="queue_finish",run=run_id,requested=state,code=kwargs.get("error_code"),returned=result.state if result else None,effects=history.get("effects"))
+                  return result
+              Queue.finish=settle
+          
+          @pytest.hookimpl(hookwrapper=True)
+          def pytest_runtest_makereport(item, call):
+              yield
+              if call.when != "call" or call.excinfo is None:
+                  return
+              captured = {"node": item.nodeid}
+              for entry in call.excinfo.traceback:
+                  if entry.name != "_finish_with_startup":
+                      continue
+                  locals_ = entry.frame.f_locals
+                  key = locals_["run_id"]
+                  run = locals_["repository"].get(key)
+                  job = locals_["queue"].get(key)
+                  state = job.to_dict() if hasattr(job, "to_dict") else vars(job)
+                  captured.update(run_status=run.status, step_states=[(s.node_id,s.status) for s in run.steps],
+                                  event_names=[event.event_type for event in run.events[-20:]],
+                                  queue={k:state.get(k) for k in ("state","attempts","execution_count","lease_owner","lease_expires_at","retry_at","available_at","finished_at","last_error_code","last_error","error_code","updated_at")},
+                                  queue_fields=sorted(state),
+                                  original_failure=str(call.excinfo.value).splitlines()[-1][:90])
+              if "run_status" in captured:
+                  url = os.environ.get("DATABASE_URL","")
+                  if url.startswith("sqlite:///"):
+                      try:
+                          with closing(sqlite3.connect("file:"+url.removeprefix("sqlite:///")+"?mode=ro",uri=True)) as db:
+                              captured["effects"] = db.execute("select node,count(*) from recovery_effects group by node").fetchall()
+                      except sqlite3.OperationalError as err:
+                          captured["reader_error"] = str(err)
+              print("NATIVE_RECOVERY_DIAG",json.dumps(captured,default=str),flush=True)
+              with (Path(os.environ["RUNNER_TEMP"])/"receipt"/"diagnostics.jsonl").open("a") as out:
+                  out.write(json.dumps(captured,default=str)+"\n")
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          set +e
+          for sample in 1 2 3; do
+            uv run --no-sync pytest -q -s -p recovery_recorder tests/test_application/test_native_task_recovery.py::test_process_exit_real_startup_resumes_native_checkpoint_without_repeating_receipt --junitxml="$RUNNER_TEMP/receipt/sample-${sample}.xml" > "$RUNNER_TEMP/receipt/sample-${sample}.log" 2>&1
+            sample_status=$?
+            tail -n 12 "$RUNNER_TEMP/receipt/sample-${sample}.log"
+            if test -f "$RUNNER_TEMP/receipt/diagnostics.jsonl"; then cat "$RUNNER_TEMP/receipt/diagnostics.jsonl"; fi
+            if [ "$sample_status" -ne 0 ]; then tail -n 45 "$RUNNER_TEMP/receipt/transitions.jsonl"; exit "$sample_status"; fi
+          done
+          
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-dispatch-transition-trace-914fd88c
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
