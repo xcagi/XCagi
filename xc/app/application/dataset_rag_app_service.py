@@ -133,7 +133,7 @@ from app.application.document_parsing.source_refresh import (
     fetch_source_text,
     source_coordinates,
 )
-from app.domain.app_pure.dataset_rag_queue import DatasetStateLock
+from app.domain.app_pure.dataset_rag_queue import DatasetStateLock, configured_store_path
 from app.domain.app_pure.dataset_synonyms import normalize_synonyms
 from app.infrastructure.rag import (
     HybridRetriever,
@@ -159,12 +159,9 @@ def get_agent_dataset_access_context(runtime_context: dict[str, Any]) -> Dataset
     return cast("DatasetAccessContext", agent_dataset_access_context(runtime_context))
 
 
-def _default_storage_path() -> Path:
-    configured = (
-        os.environ.get("DATASET_RAG_STORE_PATH")
-        or os.environ.get("XCAGI_DATASET_RAG_STORE_PATH")
-        or ""
-    ).strip()
+def _default_storage_path(configured: str | None = None) -> Path:
+    if configured is None:
+        configured = configured_store_path()
     if configured:
         return Path(configured).expanduser().resolve()
     return Path(get_app_data_dir(create=False)).resolve() / "dataset_rag" / "datasets.json"
