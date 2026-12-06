@@ -495,3 +495,101 @@ def test_document_and_retrieval_components_use_injected_ports_without_applicatio
     assert [chunk.text for chunk in indexed] == ["new policy"]
     assert result["chunks"][0]["metadata"]["tenant_id"] == "one"
     assert result["chunks"][0]["metadata"]["document_version"] == 2
+
+
+def test_unembedded_sqlite_projection_does_not_rebuild_on_unrelated_snapshot_change(
+    tmp_path, monkeypatch
+):
+    def open_service():
+        return DatasetRagApplicationService(
+            storage_path=tmp_path / "knowledge.json",
+            embedder=lambda text: [],
+            vector_index_backend_name="sqlite",
+            vector_index_path=tmp_path / "knowledge.sqlite",
+            rebuild_workers_enabled=False,
+        )
+
+    service = open_service()
+    receipt = service.ingest_document(
+        dataset_id="original", text="Original inventory policy", chunk_strategy="fixed"
+    )
+    assert receipt["success"]
+    assert receipt["document_persisted"]
+    assert receipt["vector_backend_sync_status"] == "synced"
+
+    peer = open_service()
+    assert peer.ingest_document(
+        dataset_id="unrelated", text="Unrelated policy", chunk_strategy="fixed"
+    )["success"]
+
+    backend = service._vector.backend
+    original_replace = backend.replace_dataset
+    writes = []
+
+    def record_replace(dataset_id, chunks):
+        writes.append(dataset_id)
+        return original_replace(dataset_id, chunks)
+
+    monkeypatch.setattr(backend, "replace_dataset", record_replace)
+    status = service.status("original")
+    assert status["chunk_count"] > 0
+    assert status["index"]["embedding_count"] == 0
+    assert status["index"]["vector_backend_chunk_count"] == status["chunk_count"]
+    assert "original" not in writes
+
+
+@pytest.mark.parametrize("fault", ["write_count", "readback_count"])
+def test_document_receipt_distinguishes_durable_source_from_unverified_projection(
+    tmp_path, monkeypatch, fault
+):
+    def open_service():
+        return DatasetRagApplicationService(
+            storage_path=tmp_path / "knowledge.json",
+            embedder=lambda text: [1.0],
+            vector_index_backend_name="sqlite",
+            vector_index_path=tmp_path / "knowledge.sqlite",
+            rebuild_workers_enabled=False,
+        )
+
+    service = open_service()
+    backend = service._vector.backend
+    if fault == "write_count":
+        original_replace = backend.replace_dataset
+
+        def wrong_count(dataset_id, chunks):
+            return original_replace(dataset_id, chunks) - 1
+
+        monkeypatch.setattr(backend, "replace_dataset", wrong_count)
+    else:
+        original_status = backend.status
+
+        def wrong_status(dataset_id=""):
+            status = original_status(dataset_id)
+            if status.get("index_exists"):
+                status["chunk_count"] -= 1
+            return status
+
+        monkeypatch.setattr(backend, "status", wrong_status)
+
+    receipt = service.ingest_document(
+        dataset_id="stock", text="Original inventory policy", chunk_strategy="fixed"
+    )
+    assert receipt["success"] is True
+    assert receipt["document_persisted"] is True
+    assert receipt["vector_backend_sync_status"] == "failed"
+    document_id = receipt["document"]["document_id"]
+    committed = service._repository.read_committed_dataset("stock")
+    assert document_id in committed["documents"]
+    assert committed["index"]["vector_backend_sync_status"] == "failed"
+    assert not committed["index"]["vector_backend_source_digest"]
+    assert committed["index"]["vector_backend_synced_chunks"] == 0
+    result = service.query(dataset_id="stock", query="inventory policy")
+    assert result["success"]
+    assert result["vector_backend_used"] is False
+    assert any("Original inventory policy" in hit["text"] for hit in result["chunks"])
+
+    reopened = open_service()
+    status = reopened.status("stock")
+    assert status["document_count"] == 1
+    assert status["index"]["vector_backend_sync_status"] == "synced"
+    assert status["index"]["vector_backend_chunk_count"] == status["chunk_count"]
