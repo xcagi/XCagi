@@ -120,16 +120,27 @@ jobs:
           rm -f prepare.json
           git add -A
           git commit -m "chore(release): nightly candidate $version from daily changelog"
-          for _ in 1 2 3; do
-            if (cd xc && python scripts/dev/push_preflight.py --fix --base "$(git rev-parse origin/main)"); then break; fi
-            git diff --quiet && exit 1
-            git add -A
-            git commit --amend --no-edit
-          done
           for attempt in 1 2 3; do
             git fetch origin main
-            git rebase origin/main
-            if git push origin "HEAD:refs/heads/main"; then
+            base=$(git rev-parse refs/remotes/origin/main)
+            git rebase "$base"
+            for check in 1 2 3; do
+              candidate=$(git rev-parse HEAD)
+              if (cd xc && python scripts/dev/push_preflight.py --fix --base "$base"); then
+                test "$(git rev-parse HEAD)" = "$candidate"
+                changes=$(git status --porcelain --untracked-files=normal)
+                test -z "$changes"
+                break
+              fi
+              changes=$(git status --porcelain --untracked-files=normal)
+              if [[ "$check" == 3 || -z "$changes" ]]; then
+                echo "::error::Nightly preflight failed for candidate $candidate against $base"
+                exit 1
+              fi
+              git add -A
+              git commit --amend --no-edit
+            done
+            if git push origin "$candidate:refs/heads/main"; then
               break
             fi
             [ "$attempt" = 3 ] && exit 1
