@@ -234,6 +234,20 @@ def list_crm_invoices(
     return {"items": items, "total": int(total), "limit": int(limit), "offset": int(offset)}
 
 
+def summarize_invoices_for_users(market_user_ids: set[int]) -> tuple[int, int]:
+    """Count and sum the complete owned invoice set in one SQLite snapshot."""
+    with _connect() as conn:
+        count, cents, invalid = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0), "
+            "COUNT(CASE WHEN typeof(amount_cents) != 'integer' THEN 1 END) FROM cs_crm_invoices "
+            "WHERE market_user_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(market_user_ids)),),
+        ).fetchone()
+    if invalid:
+        raise ValueError("CRM 发票金额必须是整数分")
+    return int(count), int(cents)
+
+
 def get_crm_invoice_by_id(invoice_id: int) -> dict[str, Any] | None:
     ensure_crm_schema()
     with _connect() as conn:

@@ -3,6 +3,9 @@
 # on electron-builder downloading the optional dmg-builder bundle at runtime.
 set -euo pipefail
 
+# Only the trusted decoder receives the raw key. Disk-image and signing tools do not.
+dmg_notary_private_key="${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:-}"
+unset APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64
 APP_PATH="${1:-}"
 DMG_PATH="${2:-}"
 VOLUME_NAME="${3:-XCAGI}"
@@ -30,6 +33,9 @@ if [ -f "${MAC_SIGNING_ENV}" ]; then
     key="${key%%[[:space:]]*}"
     case "${key}" in
       "" | \#*) continue ;;
+      APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64)
+        if [[ -z "${dmg_notary_private_key}" ]]; then dmg_notary_private_key="${value}"; fi
+        continue ;;
     esac
     if [ -z "${!key:-}" ]; then
       export "${key}=${value}"
@@ -73,9 +79,7 @@ notarize_dmg() {
   local team_id="${APPLE_TEAM_ID:-${IOS_TEAM_ID:-}}"
   local result_file="$2"
 
-  # In CI, electron-builder's afterSign hook materializes the base64 secret at
-  # this path before the DMG is assembled. Discover it when the workflow does
-  # not provide APP_STORE_CONNECT_API_KEY_PATH explicitly.
+  # Preserve explicitly installed keys for standalone and historical release callers.
   if [ -n "${api_key_id}" ] && { [ -z "${api_key_path}" ] || [ ! -f "${api_key_path}" ]; }; then
     local candidate
     for candidate in \
@@ -87,6 +91,20 @@ notarize_dmg() {
         break
       fi
     done
+  fi
+
+  if [[ -n "${dmg_notary_private_key}" && -n "${api_key_id}" && -n "${api_issuer}" ]] &&
+      [[ -z "${api_key_path}" || ! -f "${api_key_path}" ]]; then
+    api_key_path="${NOTARY_DIR}/AuthKey.p8"
+    APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64="${dmg_notary_private_key}" python3 - "${api_key_path}" <<'PYKEY'
+import base64
+import os
+import sys
+
+encoded = "".join(os.environ["APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64"].split())
+with os.fdopen(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as key:
+    key.write(base64.b64decode(encoded, validate=True))
+PYKEY
   fi
 
   if [ -n "${api_key_path}" ] && [ -f "${api_key_path}" ] && \
@@ -131,9 +149,10 @@ PY
 
 DMG_PATH="$(cd "$(dirname "${DMG_PATH}")" && pwd)/$(basename "${DMG_PATH}")"
 DMG_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/xcagi-dmg-root.XXXXXX")"
-NOTARY_RESULT="$(mktemp "${TMPDIR:-/tmp}/xcagi-dmg-notary.XXXXXX.json")"
+NOTARY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/xcagi-dmg-notary.XXXXXX")"
+NOTARY_RESULT="${NOTARY_DIR}/submission.json"
 cleanup() {
-  rm -rf "${DMG_ROOT}" "${NOTARY_RESULT}"
+  rm -rf "${DMG_ROOT}" "${NOTARY_DIR}"
 }
 trap cleanup EXIT
 

@@ -159,7 +159,7 @@ jobs:
           set -euo pipefail
           : "${PRODUCT_VERSION:?Prepared product version is required}"
           : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
-          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=offline)
+          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=xcode-managed)
           if tuple=$(jq -ers --arg v "$PRODUCT_VERSION" '
             select(length == 1) | .[0] | select(type == "object") | .[$v]
             | select(type == "object")
@@ -171,8 +171,11 @@ jobs:
             args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
             echo "iOS $PRODUCT_VERSION 使用已批准的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::iOS BLOCKED — $PRODUCT_VERSION 缺少有效的已批准 App Store 版本与构建号。"
-            echo "iOS BLOCKED — 为 $PRODUCT_VERSION 提供准确的 App Store 版本及构建号后可重跑 Build All Packages。其余平台继续构建。" >> "$GITHUB_STEP_SUMMARY"
+            marketing_version=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f1-3)
+            build_number=$(printf '%s' "$PRODUCT_VERSION" | cut -d. -f4)
+            args+=(-f "ios_marketing_version=$marketing_version" -f "ios_build_number=$build_number")
+            echo "::warning::iOS $PRODUCT_VERSION 未配置已批准版本，使用推导值 $marketing_version（构建 $build_number）。"
+            echo "iOS $PRODUCT_VERSION 使用推导的 App Store 版本 $marketing_version（构建 $build_number）。" >> "$GITHUB_STEP_SUMMARY"
           fi
           gh workflow run build-all-packages.yml "${args[@]}"
           echo "已触发 Build All Packages：$PRODUCT_VERSION" >> "$GITHUB_STEP_SUMMARY"
