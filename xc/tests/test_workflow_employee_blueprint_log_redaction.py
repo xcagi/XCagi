@@ -1,4 +1,4 @@
-"""Run the four split employee contracts from the XCMAX revision pinned by engineering CI."""
+"""Verify explicitly supplied, content-pinned employee packages without network fallback."""
 
 from __future__ import annotations
 
@@ -6,10 +6,7 @@ import asyncio
 import hashlib
 import logging
 import os
-import tempfile
 from pathlib import Path
-from urllib.parse import quote
-from urllib.request import urlopen
 
 import pytest
 from fastapi import FastAPI
@@ -18,8 +15,6 @@ from app.infrastructure.mods.manifest import parse_manifest
 from app.infrastructure.mods.mod_manager import import_mod_backend_py
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-XCMAX_COMMIT = "fe71b166845b80b6b13dd9f0fb9436925790167c"
-MODS_PATH = Path("成都修茈科技有限公司/FHD/mods")
 # SHA-256 of manifest.json followed by the declared backend entry at the pinned revision.
 BLUEPRINTS = {
     "xcagi-workflow-employee-label-print": (
@@ -41,34 +36,16 @@ BLUEPRINTS = {
 }
 
 
-def _cache_source(target: Path, source_path: Path, digest: str) -> None:
-    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
-        return
-    base = f"https://raw.githubusercontent.com/xcagi/XCMAX/{XCMAX_COMMIT}"
-    url = f"{base}/{quote(source_path.as_posix())}"
-    with urlopen(url, timeout=30) as response:
-        data = response.read()
-    assert hashlib.sha256(data).hexdigest() == digest, f"unexpected source bytes for {source_path}"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
-        staged = Path(staging) / "source"
-        staged.write_bytes(data)
-        staged.replace(target)
-
-
-def _load_blueprint(mod_name: str, pytestconfig: pytest.Config):
-    checkout = REPO_ROOT / "sibling-xcmax" / MODS_PATH
+def _load_blueprint(mod_name: str):
     configured = os.environ.get("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT")
-    local = Path(configured) if configured else checkout
-    cached = not configured and not local.is_dir()
-    root = local
-    if cached:
-        root = pytestconfig.cache.mkdir("workflow_employee_sources") / XCMAX_COMMIT
+    root = Path(configured).expanduser() if configured else REPO_ROOT / "xc/mods/employees"
     package = root / mod_name
     for relative, digest in zip(("manifest.json", "backend/blueprints.py"), BLUEPRINTS[mod_name]):
         path = package / relative
-        if cached:
-            _cache_source(path, MODS_PATH / mod_name / relative, digest)
+        assert path.is_file(), (
+            f"Missing pinned employee contract: {path}; "
+            "provide the verified package using XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT"
+        )
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, path
     manifest = parse_manifest(str(package))
     assert manifest and manifest.id == mod_name and manifest.backend_entry == "blueprints"
@@ -81,11 +58,10 @@ def _load_blueprint(mod_name: str, pytestconfig: pytest.Config):
 @pytest.mark.parametrize("mod_name", BLUEPRINTS)
 def test_workflow_employee_failure_does_not_log_or_return_exception_secret(
     mod_name: str,
-    pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    module = _load_blueprint(mod_name, pytestconfig)
+    module = _load_blueprint(mod_name)
     secret = "customer-token-do-not-log"
 
     class _FailingEmployee:
@@ -107,10 +83,9 @@ def test_workflow_employee_failure_does_not_log_or_return_exception_secret(
 @pytest.mark.parametrize("mod_name", BLUEPRINTS)
 def test_workflow_employee_registration_log_omits_caller_mod_id(
     mod_name: str,
-    pytestconfig: pytest.Config,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    module = _load_blueprint(mod_name, pytestconfig)
+    module = _load_blueprint(mod_name)
     caller_mod_id = "tenant-secret-mod-id"
     caplog.set_level(logging.INFO)
 
@@ -118,3 +93,21 @@ def test_workflow_employee_registration_log_omits_caller_mod_id(
 
     assert "workflow employee mod registered" in caplog.text
     assert caller_mod_id not in caplog.text
+
+
+def test_employee_contract_missing_local_package_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT", raising=False)
+    monkeypatch.setitem(_load_blueprint.__globals__, "REPO_ROOT", tmp_path)
+    with pytest.raises(AssertionError, match="provide the verified package"):
+        _load_blueprint(next(iter(BLUEPRINTS)))
+
+
+def test_employee_contract_rejects_modified_source_before_import(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT", str(tmp_path))
+    mod_name = next(iter(BLUEPRINTS))
+    package = tmp_path / mod_name
+    package.mkdir()
+    manifest = package / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    with pytest.raises(AssertionError, match="manifest.json"):
+        _load_blueprint(mod_name)
