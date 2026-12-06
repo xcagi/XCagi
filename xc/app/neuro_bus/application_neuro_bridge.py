@@ -409,6 +409,116 @@ def neuro_notify_approval_changed(
     )
 
 
+def _approval_run_identity(row: Any, identity: dict[str, Any]) -> dict[str, Any]:
+    """Read an original SQL run only when both ledgers name the same approval."""
+    import json
+
+    from app.application.agent_orchestrator.run_repository import (
+        SQLAlchemyAgentRunRepository,
+        get_agent_run_repository,
+    )
+    from app.application.workflow.approval_persistence import SNAPSHOT_KEY
+
+    if (
+        row.business_type != "workflow_tool"
+        or not identity.get("request_id")
+        or not identity.get("applicant_id")
+    ):
+        return {}
+    try:
+        business = json.loads(row.business_data or "{}")
+    except (TypeError, ValueError):
+        return {}
+    snapshot = business.get(SNAPSHOT_KEY) if isinstance(business, dict) else None
+    if not isinstance(snapshot, dict) or str(snapshot.get("tenant_id")) != identity["tenant_id"]:
+        return {}
+    context = snapshot.get("runtime_context")
+    if not isinstance(context, dict):
+        return {}
+    checkpoint = context.get("cross_module_checkpoint")
+    checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
+    run_id = snapshot.get("agent_run_id") or checkpoint.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return {}
+    repo = get_agent_run_repository()
+    if not isinstance(repo, SQLAlchemyAgentRunRepository):
+        return {}
+    run = repo.get(run_id)
+    if run is None or run.run_id != run_id or str(run.user_id) != identity["applicant_id"]:
+        return {}
+    runtime = run.metadata.get("runtime_context")
+    if not isinstance(runtime, dict) or str(runtime.get("tenant_id")) != identity["tenant_id"]:
+        return {}
+    request_no = identity["approval_request_no"]
+    row_id = run.metadata.get("approval_request_db_id")
+    if row_id is not None and str(row_id) != identity["approval_row_id"]:
+        return {}
+    receipt = run.metadata.get("approval_receipt")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    if (
+        run.metadata.get("approval_request_id") != request_no
+        and receipt.get("approval_request_id") != request_no
+    ):
+        return {}
+    if checkpoint and runtime.get("cross_module_checkpoint") != checkpoint:
+        return {}
+    node = snapshot.get("node")
+    if not isinstance(node, dict):
+        return {}
+    step_id = snapshot.get("approved_step_id") or node.get("node_id")
+    matches = [
+        step
+        for step in run.steps
+        if step_id in (step.step_id, step.node_id)
+        and step.node_id == node.get("node_id")
+        and step.tool_id == node.get("tool_id")
+        and step.action == node.get("action")
+        and step.params == node.get("params")
+    ]
+    if len(matches) != 1:
+        return {}
+    result: dict[str, Any] = {"run_id": run.run_id}
+    task = run.metadata.get("task_context")
+    if isinstance(task, dict):
+        for key in ("task_id", "turn_id", "conversation_id"):
+            if isinstance(task.get(key), str) and task[key]:
+                result[key] = task[key]
+    # Only the life identity frozen at authenticated employee event admission
+    # is an original fact. Never infer historical identity from today's owner.
+    binding = runtime.get("_employee_event_binding")
+    if (
+        runtime.get("source") == "employee_trigger"
+        and isinstance(binding, dict)
+        and isinstance(binding.get("life_id"), str)
+        and binding["life_id"]
+    ):
+        result["life_id"] = binding["life_id"]
+    return result
+
+
+def notify_committed_approval(row: Any, *, actor_id: int, action: str | None = None) -> None:
+    """Observe an already committed workspace decision without affecting it."""
+    from app.utils.operational_errors import BOUNDARY_ERRORS
+
+    if not _stack_on():
+        return
+    try:
+        identity = approval_event_identity(row)
+        if type(actor_id) is int and actor_id > 0:
+            identity["actor_id"] = str(actor_id)
+        try:
+            identity.update(_approval_run_identity(row, identity))
+        except BOUNDARY_ERRORS:
+            logger.debug("approval run observation unavailable")
+        neuro_notify_approval_changed(
+            action or str(row.status),
+            approval_id=identity.get("approval_row_id", ""),
+            persisted_identity=identity,
+        )
+    except BOUNDARY_ERRORS:
+        logger.debug("committed approval observation unavailable")
+
+
 def neuro_notify_products_imported(
     count: int = 0,
     customer_id: str = "",

@@ -83,8 +83,18 @@ def test_final_ai_approval_requires_confirmed_execution(monkeypatch, with_node, 
 
     from app.infrastructure.tenant_scope import tenant_scope
 
+    observations = []
+
+    def observe(row, *, actor_id):
+        db.commit.assert_called_once()
+        observations.append((row.request_no, row.status, actor_id))
+
+    monkeypatch.setattr(
+        "app.application.approval_workspace.decisions.notify_committed_approval", observe
+    )
     with tenant_scope(1):
         result = service.approve_request(1, MagicMock(), body={})
+    assert observations == [(req.request_no, req.status, 7)]
     filters = [clause for invocation in query.filter.call_args_list for clause in invocation.args]
     assert any(clause.compare(ApprovalRequest.id == req.id) for clause in filters)
     assert any(clause.compare(ApprovalRequest.tenant_id == req.tenant_id) for clause in filters)
