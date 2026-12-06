@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import tempfile
+from datetime import date
 import subprocess
 import sys
 from pathlib import Path
@@ -13,28 +15,9 @@ from pathlib import Path
 XC = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(XC))
 from scripts.dev.verify_version_anchors import canonical_version  # noqa: E402
+from scripts.release.para_nightly_release import next_daily_version  # noqa: E402
 
-CATALOG = XC / "config/download_release.json"
-VERSION_FILE = XC / "VERSION.md"
-CHANGELOG = XC / "CHANGELOG.md"
 SCOPE = "para-nightly"
-
-
-def run(*command: str | Path) -> None:
-    subprocess.run([str(item) for item in command], cwd=XC, check=True)
-
-
-def next_daily_version(current: str) -> str:
-    """Advance the charter's four-part decimal product sequence."""
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]){3}", current):
-        raise ValueError("nightly release requires a canonical four-part decimal version")
-    parts = [int(part) for part in current.split(".")]
-    parts[3] += 1
-    for index in (3, 2, 1):
-        if parts[index] == 10:
-            parts[index] = 0
-            parts[index - 1] += 1
-    return ".".join(map(str, parts))
 
 
 def prepared_today(catalog: dict, day: str) -> bool:
@@ -44,25 +27,23 @@ def prepared_today(catalog: dict, day: str) -> bool:
     )
 
 
-def prepare(day: str, main_sha: str) -> int:
-    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-    if prepared_today(catalog, day):
-        print(json.dumps({"skipped": True, "reason": f"candidate already prepared for {day}"}))
-        return 0
-
-    current = canonical_version()
+def _write_candidate(project: Path, current: str, day: str, main_sha: str) -> str:
+    catalog_file = project / "config/download_release.json"
+    version_file = project / "VERSION.md"
+    changelog_file = project / "CHANGELOG.md"
+    catalog = json.loads(catalog_file.read_text(encoding="utf-8"))
     version = next_daily_version(current)
     if any(row.get("version") == version for row in catalog.get("release_history", [])):
         raise ValueError(f"release version {version} is already reserved")
 
-    lines = VERSION_FILE.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = version_file.read_text(encoding="utf-8").splitlines(keepends=True)
     anchor = next(i for i, line in enumerate(lines) if "**XCAGI 稳定产品版本**" in line)
     if f"`{current}`" not in lines[anchor]:
         raise ValueError("stable product version row does not match canonical version")
     lines[anchor] = lines[anchor].replace(f"`{current}`", f"`{version}`", 1)
-    VERSION_FILE.write_text("".join(lines), encoding="utf-8")
+    version_file.write_text("".join(lines), encoding="utf-8")
 
-    changelog = CHANGELOG.read_text(encoding="utf-8")
+    changelog = changelog_file.read_text(encoding="utf-8")
     changelog, count = re.subn(
         r"(?m)^## Unreleased[ \t]*$",
         f"## Unreleased\n- 每日更新日志归档（{day}），候选版本 {version} 进入全端构建。",
@@ -71,7 +52,7 @@ def prepare(day: str, main_sha: str) -> int:
     )
     if not count:
         raise ValueError("changelog must contain an Unreleased section")
-    CHANGELOG.write_text(changelog, encoding="utf-8")
+    changelog_file.write_text(changelog, encoding="utf-8")
 
     catalog["release_ready"] = False
     catalog["release_history"].insert(
@@ -95,11 +76,54 @@ def prepare(day: str, main_sha: str) -> int:
             "provenance": {"repository": "xcagi/XCagi", "integrated_main": main_sha},
         },
     )
-    CATALOG.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    catalog_file.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    run(sys.executable, "scripts/dev/version_sync.py", "--apply")
-    run(sys.executable, "scripts/dev/product_lines_status.py", "generate")
-    run(sys.executable, "scripts/dev/ssot_cli.py", "check", "version", "product-lines")
+    for arguments in (
+        ("scripts/dev/version_sync.py", "--apply"),
+        ("scripts/dev/product_lines_status.py", "generate"),
+        ("scripts/dev/ssot_cli.py", "check", "version", "product-lines"),
+    ):
+        subprocess.run([sys.executable, *arguments], cwd=project, check=True)
+    return version
+
+
+def prepare(day: str, main_sha: str) -> int:
+    root = XC.parent
+    if date.fromisoformat(day).isoformat() != day:
+        raise ValueError("expected the release day as YYYY-MM-DD")
+    refs = ["git", "rev-parse", "HEAD", "refs/remotes/origin/main"]
+    if not re.fullmatch(r"[0-9a-f]{40}", main_sha) or subprocess.check_output(
+        refs, cwd=root, text=True
+    ).splitlines() != [main_sha, main_sha]:
+        raise ValueError("candidate source differs from the checked-out main commit")
+    path = "config/download_release.json"
+    committed = json.loads(subprocess.check_output(
+        ["git", "show", f"{main_sha}:{XC.name}/{path}"], cwd=root
+    ))
+    if prepared_today(committed, day) or prepared_today(json.loads((XC / path).read_bytes()), day):
+        print(json.dumps({"skipped": True, "reason": f"candidate already prepared for {day}"}))
+        return 0
+
+    current = canonical_version()
+    # Generators update multiple files. Keep their writes off the caller's checkout
+    # until every projection and the existing version/product-line checks succeed.
+    with tempfile.TemporaryDirectory(prefix="xcagi-nightly-") as directory:
+        worktree = Path(directory) / "candidate"
+        subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(worktree), main_sha],
+                       cwd=root, check=True)
+        try:
+            version = _write_candidate(worktree / XC.name, current, day, main_sha)
+            subprocess.run(["git", "add", "-A"], cwd=worktree, check=True)
+            patch = subprocess.check_output(["git", "diff", "--cached", "--binary", "--full-index",
+                                             "--no-ext-diff", "HEAD"], cwd=worktree)
+            if subprocess.check_output(refs, cwd=root, text=True).splitlines() != [main_sha, main_sha]:
+                raise ValueError("candidate source changed during preparation")
+            # git apply rejects a conflicting patch as a whole. Never reset caller files.
+            subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=root,
+                           input=patch, check=True)
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(worktree)],
+                           cwd=root, check=True)
     print(json.dumps({"skipped": False, "previous": current, "version": version}))
     return 0
 
