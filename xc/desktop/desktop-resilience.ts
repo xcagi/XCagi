@@ -7,7 +7,7 @@ import {
   isForceUpgradeRequired,
   readLocalProductVersion,
 } from './updater'
-import { installUpdate } from './desktop-install-update'
+import { assertSelfUpdateInstallSupported, installUpdate } from './desktop-install-update'
 
 type WriteLog = (line: string) => void
 type BeforeInstall = NonNullable<Parameters<typeof installUpdate>[0]>
@@ -260,6 +260,7 @@ export function createForceUpgradeHandler(options: ForceUpgradeOptions): () => P
         app.quit()
         return
       }
+      assertSelfUpdateInstallSupported()
       options.writeLog('[force-upgrade] 用户确认强制升级，开始下载…\n')
       await downloadUpdate()
       options.writeLog('[force-upgrade] 下载完成，准备安装…\n')

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -12,13 +14,27 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
+def _whole_cents(value: object) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value):
+        return int(value)
+    raise ValueError("财务凭证金额必须是整数分")
+
+
+def _payment_cents(payment: dict[str, Any]) -> int:
+    amount = payment.get("contract_amount_cents")
+    return _whole_cents(payment.get("amount_cents") if amount is None else amount)
+
+
 def _ledger_item_from_invoice(inv: dict[str, Any]) -> dict[str, Any]:
-    amount = inv.get("amount_cents") or inv.get("amount")
-    cents = int(amount) if amount is not None else 0
-    if cents and cents < 10000 and isinstance(amount, (int, float)) and amount == cents:
-        pass
-    elif isinstance(amount, (int, float)) and amount > 100:
-        cents = int(amount)
+    amount = inv.get("amount_cents")
+    if amount is None:
+        # Only the historical invoice display accepts the unitless field.
+        amount = inv.get("amount")
+        if type(amount) is float and amount.is_integer():
+            amount = int(amount)
+    cents = 0 if amount is None else _whole_cents(amount)
     return {
         "source_type": "crm_invoice",
         "source_id": inv.get("id"),
@@ -36,31 +52,64 @@ def _ledger_item_from_invoice(inv: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _items_from_pipeline(market_user_id: int | None, *, limit: int) -> list[dict[str, Any]]:
+def _ledger_tenant_id() -> int:
+    from app.domain.context.current_request import TenantScopeError, current_tenant_id
+
+    tenant_id = current_tenant_id()
+    if tenant_id is None or tenant_id <= 0:
+        raise TenantScopeError("财务台账需要已验证的企业范围")
+    return tenant_id
+
+
+def _ledger_market_accounts(tenant_id: int, market_user_id: int | None) -> set[int]:
+    from app.db import HostSessionLocal
+    from app.db.models.user import User
+
+    with HostSessionLocal() as db:
+        accounts = db.query(User.market_user_id).filter(
+            User.tenant_id == tenant_id, User.is_active.is_(True), User.market_user_id > 0
+        )
+        if market_user_id is not None:
+            accounts = accounts.filter(User.market_user_id == market_user_id)
+        return {row[0] for row in accounts}
+
+
+def _pipeline_records(doc: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    owner = doc["market_user_id"]
+    for kind in ("invoice", "payment"):
+        record = doc.get(kind)
+        if record is None:
+            continue
+        if not isinstance(record, dict):
+            raise ValueError("财务凭证格式无效")
+        reported_owner = record.get("market_user_id", owner)
+        if type(reported_owner) not in (int, str) or str(reported_owner) != str(owner):
+            raise ValueError("财务凭证的客户归属不一致")
+        if record and (kind == "invoice" or record.get("confirmed_at")):
+            yield kind, record
+
+
+def _items_from_pipeline(market_user_ids: set[int], *, limit: int) -> list[dict[str, Any]]:
     from app.domain.shared_services.user_cs_pipeline import _iter_pipeline_docs
 
+    if not market_user_ids:
+        return []
     items: list[dict[str, Any]] = []
-    for doc in _iter_pipeline_docs():
-        uid = int(doc.get("market_user_id") or 0)
-        if market_user_id and uid != int(market_user_id):
-            continue
-        invoice = doc.get("invoice") if isinstance(doc.get("invoice"), dict) else None
-        if invoice:
-            inv = dict(invoice)
-            inv.setdefault("market_user_id", uid)
-            items.append(_ledger_item_from_invoice(inv))
-        payment = doc.get("payment") if isinstance(doc.get("payment"), dict) else None
-        if payment and payment.get("confirmed_at"):
-            cents = int(payment.get("contract_amount_cents") or payment.get("amount_cents") or 0)
+    for doc in _iter_pipeline_docs(market_user_ids=market_user_ids):
+        uid = int(doc["market_user_id"])
+        for kind, record in _pipeline_records(doc):
+            if kind == "invoice":
+                items.append(_ledger_item_from_invoice({**record, "market_user_id": uid}))
+                continue
             items.append(
                 {
                     "source_type": "pipeline_payment",
                     "source_id": uid,
                     "track": "contract",
-                    "amount_cents": cents,
-                    "status": str(payment.get("status") or "paid"),
-                    "payment_ref": str(payment.get("reference") or ""),
-                    "occurred_at": str(payment.get("confirmed_at") or ""),
+                    "amount_cents": _payment_cents(record),
+                    "status": str(record.get("status") or "paid"),
+                    "payment_ref": str(record.get("reference") or ""),
+                    "occurred_at": str(record["confirmed_at"]),
                     "label": str(
                         doc.get("erp_customer_name") or doc.get("username") or f"客户{uid}"
                     ),
@@ -73,45 +122,42 @@ def _items_from_pipeline(market_user_id: int | None, *, limit: int) -> list[dict
 
 
 def _items_from_db(
-    market_user_id: int | None, *, track: str | None, limit: int
+    market_user_id: int | None, *, tenant_id: int, track: str | None, limit: int
 ) -> list[dict[str, Any]]:
-    try:
-        from app.db import SessionLocal
-        from app.db.models.finance import FinancialTransaction
-    except RECOVERABLE_ERRORS:
-        return []
+    from app.db import SessionLocal
+    from app.db.models.finance import FinancialTransaction
+
     items: list[dict[str, Any]] = []
-    try:
-        with SessionLocal() as db:
-            q = db.query(FinancialTransaction).order_by(
-                FinancialTransaction.transaction_date.desc()
-            )
-            if market_user_id:
-                q = q.filter(FinancialTransaction.counterparty_id == int(market_user_id))
-            if track:
-                q = q.filter(FinancialTransaction.transaction_type == track)
-            rows = q.limit(limit).all()
-            for row in rows:
-                cents = int(Decimal(str(row.amount or 0)) * 100)
-                entry = {
-                    "source_type": "financial_transaction",
-                    "source_id": row.id,
-                    "track": str(row.transaction_type or "manual"),
-                    "amount_cents": cents,
-                    "status": str(row.status or ""),
-                    "invoice_no": "",
-                    "payment_ref": str(row.reference_id or ""),
-                    "occurred_at": row.transaction_date.isoformat() if row.transaction_date else "",
-                    "label": str(row.description or row.transaction_type or ""),
-                    "market_user_id": row.counterparty_id,
-                    "document_only": row.reference_type == "crm_invoice",
-                    "settlement_verified": False,
-                }
-                if track and entry["track"] != track:
-                    continue
-                items.append(entry)
-    except RECOVERABLE_ERRORS:
-        logger.debug("financial_transactions query skipped", exc_info=True)
+    with SessionLocal() as db:
+        q = (
+            db.query(FinancialTransaction)
+            .filter(FinancialTransaction.tenant_id == tenant_id)
+            .order_by(FinancialTransaction.transaction_date.desc())
+        )
+        if market_user_id is not None:
+            q = q.filter(FinancialTransaction.counterparty_id == int(market_user_id))
+        if track:
+            q = q.filter(FinancialTransaction.transaction_type == track)
+        rows = q.limit(limit).all()
+        for row in rows:
+            cents = int(Decimal(str(row.amount or 0)) * 100)
+            entry = {
+                "source_type": "financial_transaction",
+                "source_id": row.id,
+                "track": str(row.transaction_type or "manual"),
+                "amount_cents": cents,
+                "status": str(row.status or ""),
+                "invoice_no": "",
+                "payment_ref": str(row.reference_id or ""),
+                "occurred_at": row.transaction_date.isoformat() if row.transaction_date else "",
+                "label": str(row.description or row.transaction_type or ""),
+                "market_user_id": row.counterparty_id,
+                "document_only": row.reference_type == "crm_invoice",
+                "settlement_verified": False,
+            }
+            if track and entry["track"] != track:
+                continue
+            items.append(entry)
     return items
 
 
@@ -121,38 +167,84 @@ def list_ledger(
     track: str | None = None,
     limit: int = 200,
 ) -> list[dict[str, Any]]:
-    cap = max(1, min(int(limit), 2000))
-    db_items = _items_from_db(market_user_id, track=track, limit=cap)
-    if db_items:
-        return db_items
-    try:
-        from app.domain.shared_services.user_cs_crm_store import list_crm_invoices
+    from app.domain.shared_services.user_cs_crm_store import list_invoices_for_users
 
-        crm = list_crm_invoices(market_user_id=market_user_id, limit=cap)
-        rows = crm.get("items") if isinstance(crm, dict) else []
-        items = [_ledger_item_from_invoice(r) for r in (rows or []) if isinstance(r, dict)]
-        if track:
-            items = [x for x in items if x.get("track") == track]
-        if items:
-            return items[:cap]
-    except RECOVERABLE_ERRORS:
-        logger.debug("crm invoice ledger fallback skipped", exc_info=True)
-    return [
-        row
-        for row in _items_from_pipeline(market_user_id, limit=cap)
-        if track is None or row.get("track") == track
-    ]
+    tenant_id = _ledger_tenant_id()
+    cap = max(1, min(int(limit), 2000))
+    db_items = _items_from_db(market_user_id, tenant_id=tenant_id, track=track, limit=cap)
+    if db_items or track not in (None, "contract"):
+        return db_items
+    # Older invoice stores have no tenant column. Filter their reads by verified ownership.
+    owned = _ledger_market_accounts(tenant_id, market_user_id)
+    if not owned:
+        return []
+    rows = list_invoices_for_users(owned, limit=cap)
+    if rows:
+        return [_ledger_item_from_invoice(row) for row in rows]
+    return _items_from_pipeline(owned, limit=cap)
+
+
+def _pipeline_summary_cents(doc: dict[str, Any]) -> Iterator[int]:
+    """Read only whole cents for documents belonging to the verified pipeline owner."""
+    for kind, record in _pipeline_records(doc):
+        if kind == "payment":
+            yield _payment_cents(record)
+        else:
+            yield _whole_cents(record.get("amount_cents"))
 
 
 def summarize_ledger(*, market_user_id: int | None = None) -> dict[str, Any]:
-    items = list_ledger(market_user_id=market_user_id, limit=2000)
-    summary: dict[str, dict[str, int]] = {}
-    for row in items:
-        tr = str(row.get("track") or "manual")
-        bucket = summary.setdefault(tr, {"count": 0, "amount_cents": 0})
-        bucket["count"] += 1
-        bucket["amount_cents"] += int(row.get("amount_cents") or 0)
-    return summary
+    from sqlalchemy import BigInteger, case, cast, func
+
+    from app.db import SessionLocal
+    from app.db.models.finance import FinancialTransaction
+    from app.domain.shared_services.user_cs_crm_store import summarize_invoices_for_users
+    from app.domain.shared_services.user_cs_pipeline import _iter_pipeline_docs
+
+    tenant_id = _ledger_tenant_id()
+
+    txn = FinancialTransaction
+    track = func.coalesce(func.nullif(txn.transaction_type, ""), "manual")
+    # Sum integer cents, including refunds. SQLite stores NUMERIC values as
+    # binary numbers, so round at the declared two-decimal row scale first.
+    cents = cast(func.round(txn.amount * 100), BigInteger)
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite affinity also permits text or out-of-range REAL in a NUMERIC(12, 2) field.
+            supported = func.typeof(txn.amount).in_(("integer", "real")) & txn.amount.between(
+                Decimal("-9999999999.99"), Decimal("9999999999.99")
+            )
+            cents = case((supported, cents))
+        query = db.query(track, func.count(txn.id), func.count(cents), func.sum(cents)).filter(
+            txn.tenant_id == tenant_id
+        )
+        if market_user_id is not None:
+            query = query.filter(txn.counterparty_id == market_user_id)
+        totals = query.group_by(track).all()
+    if totals:
+        result = {}
+        for key, count, valid_count, amount in totals:
+            if count != valid_count:
+                raise ValueError("台账流水金额无效")
+            result[key] = {"count": count, "amount_cents": int(amount)}
+        return result
+
+    # Legacy sources identify customers by market account, without a tenant
+    # column. Resolve active ownership before reading any financial documents.
+    owned = _ledger_market_accounts(tenant_id, market_user_id)
+    if not owned:
+        return {}
+    invoice_count, invoice_cents = summarize_invoices_for_users(owned)
+    if invoice_count:
+        return {"contract": {"count": invoice_count, "amount_cents": invoice_cents}}
+
+    count = 0
+    amount = 0
+    for doc in _iter_pipeline_docs(market_user_ids=owned):
+        for document_cents in _pipeline_summary_cents(doc):
+            count += 1
+            amount += document_cents
+    return {"contract": {"count": count, "amount_cents": amount}} if count else {}
 
 
 def _invoice_archive_existing(

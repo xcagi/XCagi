@@ -57,6 +57,12 @@ def generate_office_document(
     *,
     runtime_context: Payload | None = None,
 ) -> Payload:
+    from app.domain.office_draft import DRAFT
+
+    if DRAFT in args:
+        from app.infrastructure.xiaox.office_drafts import publish_approved_draft
+
+        return publish_approved_draft(args, runtime_context or {})
     template_result = _fill_from_template(args, runtime_context)
     if template_result is not None:
         if not template_result.get("success"):

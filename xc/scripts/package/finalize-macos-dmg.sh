@@ -56,18 +56,6 @@ spctl -a -vv -t open --context context:primary-signature "${DMG_PATH}"
 # Do NOT regenerate latest-mac.yml from the DMG — electron-updater on macOS
 # requires a ZIP feed (see generate-update-metadata.mjs). ZIP metadata is
 # produced earlier by build-installer.sh and must stay ZIP-based.
-cd "${ROOT}"
-# electron-builder 26+ removed util/appBuilder; use in-tree buildBlockMap (gzip sidecar).
-node - "${DMG_PATH}" <<'NODE'
-const { buildBlockMap } = require('./desktop/node_modules/app-builder-lib/out/targets/blockmap/blockmap')
-
-const dmg = process.argv[2]
-buildBlockMap(dmg, 'gzip', `${dmg}.blockmap`)
-  .then(info => console.log(`Refreshed DMG blockmap: size=${info.size} sha512=${info.sha512}`))
-  .catch(error => {
-    console.error(error)
-    process.exit(1)
-  })
-NODE
+node "${ROOT}/scripts/package/refresh-macos-dmg-blockmap.cjs" "${DMG_PATH}"
 
 echo "Finalized notarized DMG (ZIP update feed left untouched): ${DMG_PATH}"

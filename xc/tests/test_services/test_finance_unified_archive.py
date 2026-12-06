@@ -11,6 +11,7 @@ from app.domain.shared_services.finance_unified_archive import (
     list_ledger,
     summarize_ledger,
 )
+from tests.fixtures.finance_ledger import ledger_storage, transactions
 
 
 class TestLedgerItemFromInvoice:
@@ -81,6 +82,13 @@ class TestLedgerItemFromInvoice:
 class TestListLedger:
     """测试 list_ledger 函数。"""
 
+    @pytest.fixture(autouse=True)
+    def isolated_ledger(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage
+
+        with ledger_storage(tmp_path, monkeypatch):
+            yield
+
     def test_empty_ledger(self):
         with patch(
             "app.domain.shared_services.finance_unified_archive._items_from_db", return_value=[]
@@ -135,16 +143,15 @@ class TestListLedger:
             return_value=[],
         ):
             with patch(
-                "app.domain.shared_services.finance_unified_archive.list_crm_invoices",
-                return_value={"items": [{"id": 1, "amount_cents": 500}]},
-                create=True,
+                "app.domain.shared_services.user_cs_crm_store.list_invoices_for_users",
+                return_value=[{"id": 1, "market_user_id": 10, "amount_cents": 500}],
             ):
                 with patch(
                     "app.domain.shared_services.finance_unified_archive._items_from_pipeline",
                     return_value=[],
                 ):
                     result = list_ledger()
-                    assert len(result) >= 0
+                    assert [row["amount_cents"] for row in result] == [500]
 
     def test_market_user_id_filter(self):
         with patch(
@@ -157,42 +164,28 @@ class TestListLedger:
 
 
 class TestSummarizeLedger:
-    """测试 summarize_ledger 函数。"""
+    def test_empty_summary(self, tmp_path, monkeypatch):
+        with ledger_storage(tmp_path, monkeypatch):
+            assert summarize_ledger() == {}
 
-    def test_empty_summary(self):
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=[]
-        ):
-            result = summarize_ledger()
-            assert result == {}
+    def test_summary_aggregation(self, tmp_path, monkeypatch):
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(
+                engine, [("contract", 100, 1, 10), ("contract", 200, 1, 10), ("manual", 50, 1, 10)]
+            )
+            assert summarize_ledger() == {
+                "contract": {"count": 2, "amount_cents": 300},
+                "manual": {"count": 1, "amount_cents": 50},
+            }
 
-    def test_summary_aggregation(self):
-        items = [
-            {"track": "contract", "amount_cents": 100},
-            {"track": "contract", "amount_cents": 200},
-            {"track": "manual", "amount_cents": 50},
-        ]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = summarize_ledger()
-            assert result["contract"]["count"] == 2
-            assert result["contract"]["amount_cents"] == 300
-            assert result["manual"]["count"] == 1
-            assert result["manual"]["amount_cents"] == 50
+    def test_summary_missing_track_defaults_to_manual(self, tmp_path, monkeypatch):
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(engine, [("", 100, 1, 10)])
+            assert summarize_ledger() == {"manual": {"count": 1, "amount_cents": 100}}
 
-    def test_summary_missing_track_defaults_to_manual(self):
-        items = [{"amount_cents": 100}]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = summarize_ledger()
-            assert "manual" in result
-
-    def test_summary_missing_amount_cents(self):
-        items = [{"track": "contract"}]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = summarize_ledger()
-            assert result["contract"]["amount_cents"] == 0
+    def test_summary_explicit_zero_amount_cents(self, tmp_path, monkeypatch):
+        with ledger_storage(tmp_path, monkeypatch):
+            (tmp_path / "pipeline" / "10.json").write_text(
+                '{"market_user_id":10,"invoice":{"invoice_no":"test","amount_cents":0}}', encoding="utf-8"
+            )
+            assert summarize_ledger() == {"contract": {"count": 1, "amount_cents": 0}}

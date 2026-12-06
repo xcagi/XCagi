@@ -339,6 +339,7 @@ class XiaoxBindingStore:
         locked_db: Any = None,
         *,
         credential_current: bool | None = None,
+        read_only: bool = False,
     ) -> None:
         from app.application.agent_orchestrator.run_lifecycle import continuation_conversation_error
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
@@ -365,7 +366,12 @@ class XiaoxBindingStore:
         if context.get("session_id") or context.get("conversation_id"):
             if type(context.get("_conversation_revision")) is not int:
                 raise XiaoxBindingError("conversation_changed", "会话运行缺少可信历史版本")
-            if error := continuation_conversation_error(run, context, locked_db):
+            error = (
+                continuation_conversation_error(run, context, locked_db, read_only=True)
+                if read_only
+                else continuation_conversation_error(run, context, locked_db)
+            )
+            if error:
                 raise XiaoxBindingError("conversation_changed", error)
         XiaoxBindingStore._validate_goal(run, metadata)
 
