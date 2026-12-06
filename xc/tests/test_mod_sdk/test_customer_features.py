@@ -307,7 +307,7 @@ async def test_private_delivery_does_not_count_shared_install_as_custom_delivery
     __import__("app.fastapi_routes.mod_store_routes")
     from starlette.requests import Request
 
-    from app.application import private_mod_delivery_app as state
+    from app.application import private_mod_delivery_state as state
     from app.fastapi_routes import private_mod_delivery_routes as routes
 
     monkeypatch.setattr(state, "_state_path", lambda: tmp_path / "delivery.json")

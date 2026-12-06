@@ -68,7 +68,9 @@ def test_route_rejects_invalid_transition_before_intake_and_preserves_failed_sta
     from app.fastapi_routes import private_mod_delivery_context as context
     from app.fastapi_routes import private_mod_delivery_progress_routes as routes
 
-    monkeypatch.setattr(delivery, "_state_path", lambda: tmp_path / "delivery.json")
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_state._state_path", lambda: tmp_path / "delivery.json"
+    )
 
     async def private_context(request):
         return {"mod_ids": {"taiyangniao-pro"}, "market_user_id": 7, "username": "fixture"}

@@ -1177,7 +1177,9 @@ class TestPrivateDeliveryRequests:
     ):
         from app.application import private_mod_delivery_app as delivery
 
-        monkeypatch.setattr(delivery, "_state_path", lambda: tmp_path / "delivery.json")
+        monkeypatch.setattr(
+            "app.application.private_mod_delivery_state._state_path", lambda: tmp_path / "delivery.json"
+        )
         monkeypatch.setattr(
             private_delivery_routes,
             "_private_mod_context",
