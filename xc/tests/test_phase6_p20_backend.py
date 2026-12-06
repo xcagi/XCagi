@@ -464,7 +464,29 @@ class TestPreferLocalModstore:
         assert modstore_client.prefer_local_modstore() is False
 
 
+@pytest.fixture
+def explicit_modstore_credentials(monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("MODSTORE_DIGEST_ADMIN_USER", "admin")
+    monkeypatch.setenv("MODSTORE_DIGEST_ADMIN_PASSWORD", uuid4().hex)
+
+
+@pytest.mark.usefixtures("explicit_modstore_credentials")
 class TestLocalModstoreAdminLogin:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("configured_password", [None, "", " "])
+    async def test_missing_credentials_never_send_login(self, monkeypatch, configured_password):
+        if configured_password is None:
+            monkeypatch.delenv("MODSTORE_DIGEST_ADMIN_PASSWORD", raising=False)
+        else:
+            monkeypatch.setenv("MODSTORE_DIGEST_ADMIN_PASSWORD", configured_password)
+        client = MagicMock()
+        client.post = AsyncMock()
+        with pytest.raises(RuntimeError, match="credentials are not configured"):
+            await modstore_client.local_modstore_admin_login(client, "http://base")
+        client.post.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_login_success_with_token(self):
         client = MagicMock()
@@ -519,6 +541,7 @@ class TestLocalModstoreAdminLogin:
         assert csrf == "csrf_hdr"
 
 
+@pytest.mark.usefixtures("explicit_modstore_credentials")
 class TestAuthHeaders:
     @pytest.mark.asyncio
     async def test_with_authorization_and_csrf(self):
@@ -555,6 +578,7 @@ class TestAuthHeaders:
         assert headers["X-CSRF-Token"] == "csrf"
 
 
+@pytest.mark.usefixtures("explicit_modstore_credentials")
 class TestModstoreGet:
     @pytest.mark.asyncio
     async def test_get_prefers_internal_key_without_login(self, monkeypatch):
@@ -687,6 +711,7 @@ class TestModstoreGet:
         assert data == {"ok": True}
 
 
+@pytest.mark.usefixtures("explicit_modstore_credentials")
 class TestModstorePost:
     @pytest.mark.asyncio
     async def test_post_success(self, monkeypatch):

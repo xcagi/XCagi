@@ -43,7 +43,7 @@ def seed_admin(
     if int(n or 0) != 0:
         return
     username = (environment.get("ADMIN_USERNAME") or "admin").strip()
-    password = (environment.get("ADMIN_PASSWORD") or "admin123").strip()
+    password = (environment.get("ADMIN_PASSWORD") or "").strip()
     display_name = (environment.get("ADMIN_DISPLAY_NAME") or "管理员").strip() or "管理员"
     if not username or not password:
         logger.warning("auth bootstrap: users 为空但未配置 ADMIN_USERNAME/ADMIN_PASSWORD，跳过种子")

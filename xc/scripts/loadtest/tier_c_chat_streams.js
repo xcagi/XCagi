@@ -9,7 +9,10 @@ import { BASE_URL } from './config.js';
 const CONCURRENCY = parseInt(__ENV.STREAM_CONCURRENCY || '50', 10);
 const DURATION = __ENV.TIER_C_CHAT_DURATION || '15m';
 const USER = __ENV.E2E_USER || 'admin';
-const PASS = __ENV.E2E_PASSWORD || 'admin123';
+const PASS = __ENV.E2E_PASSWORD;
+if (!PASS || !PASS.trim()) {
+  throw new Error('Set E2E_PASSWORD explicitly');
+}
 
 export const options = {
   scenarios: {

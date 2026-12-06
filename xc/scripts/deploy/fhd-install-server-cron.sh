@@ -2,38 +2,42 @@
 # 幂等安装 FHD 拉取式自动更新 cron（替换 git_auto_update.sh）。
 #
 # 在目标服务器上直接运行:
-#   bash /opt/fhd-full/scripts/deploy/fhd-install-server-cron.sh
+#   bash scripts/deploy/fhd-install-server-cron.sh
 #
 # 或从本机经 SSH 远程安装:
-#   FHD_INSTALL_VIA_SSH=1 FHD_PUSH_HOST=119.27.178.147 bash scripts/deploy/fhd-install-server-cron.sh
+#   Set FHD_INSTALL_VIA_SSH=1, FHD_PUSH_HOST, FHD_PUSH_USER and FHD_AUTO_UPDATE_SCRIPT explicitly.
 #
 # 环境变量:
-#   FHD_AUTO_UPDATE_SCRIPT   默认 /opt/fhd-full/scripts/deploy/fhd-auto-update.sh
+#   FHD_AUTO_UPDATE_SCRIPT   Local sibling script by default; required for remote installation.
+#   FHD_CRON_BACKUP_DIR      Optional private backup directory on target host.
 #   FHD_CRON_SCHEDULE        默认 */5 * * * *
 #   FHD_DEPLOY_LOG           默认 /var/log/fhd-auto-update.log
 set -euo pipefail
 
 if [[ "${FHD_INSTALL_VIA_SSH:-0}" == "1" ]]; then
   SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
-  HOST="${FHD_PUSH_HOST:-119.27.178.147}"
-  USER="${FHD_PUSH_USER:-root}"
+  HOST="${FHD_PUSH_HOST:?Set FHD_PUSH_HOST explicitly}"
+  USER="${FHD_PUSH_USER:?Set FHD_PUSH_USER explicitly}"
+  REMOTE_SCRIPT="${FHD_AUTO_UPDATE_SCRIPT:?Set FHD_AUTO_UPDATE_SCRIPT on the target host}"
   SSH_KEY="${FHD_PUSH_SSH_KEY:-}"
-  SSH_OPTS=(-o StrictHostKeyChecking=no)
+  SSH_OPTS=(-o StrictHostKeyChecking=yes)
   if [[ -n "$SSH_KEY" ]]; then
     SSH_OPTS+=(-i "$SSH_KEY")
   fi
   REMOTE="${USER}@${HOST}"
   echo "[info] 经 SSH 在 $REMOTE 安装 cron..."
   # shellcheck disable=SC2029
-  ssh "${SSH_OPTS[@]}" "$REMOTE" "FHD_INSTALL_VIA_SSH=0 bash -s" < "$SCRIPT_DIR/fhd-install-server-cron.sh"
+  printf -v REMOTE_CMD 'FHD_INSTALL_VIA_SSH=0 FHD_AUTO_UPDATE_SCRIPT=%q FHD_CRON_BACKUP_DIR=%q bash -s' "$REMOTE_SCRIPT" "${FHD_CRON_BACKUP_DIR:-}"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "$REMOTE_CMD" < "$SCRIPT_DIR/fhd-install-server-cron.sh"
   exit $?
 fi
 
-AUTO_SCRIPT="${FHD_AUTO_UPDATE_SCRIPT:-/opt/fhd-full/scripts/deploy/fhd-auto-update.sh}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" &>/dev/null && pwd)"
+AUTO_SCRIPT="${FHD_AUTO_UPDATE_SCRIPT:-${SCRIPT_DIR}/fhd-auto-update.sh}"
 SCHEDULE="${FHD_CRON_SCHEDULE:-*/5 * * * *}"
 LOG="${FHD_DEPLOY_LOG:-/var/log/fhd-auto-update.log}"
 LOCK="/tmp/fhd-auto-update.lock"
-BACKUP_DIR="/root/cron-backups"
+BACKUP_DIR="${FHD_CRON_BACKUP_DIR:-${HOME}/.local/state/fhd/cron-backups}"
 TS="$(date +%Y%m%d-%H%M%S)"
 
 if [[ ! -x "$AUTO_SCRIPT" && ! -f "$AUTO_SCRIPT" ]]; then
@@ -42,6 +46,7 @@ if [[ ! -x "$AUTO_SCRIPT" && ! -f "$AUTO_SCRIPT" ]]; then
   exit 1
 fi
 
+umask 077
 mkdir -p "$BACKUP_DIR"
 touch "$LOG"
 chmod 644 "$LOG" 2>/dev/null || true
