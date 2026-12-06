@@ -1,0 +1,135 @@
+name: Browser execution and business receipt original f978fd90
+on:
+  push:
+    branches: [qa/browser-246-original-f978fd90]
+    paths: [.github/workflows/qa-browser-246-f978fd90.yml]
+permissions:
+  contents: read
+jobs:
+  browser-budget:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f978fd904d209defcf36d9aad84a2025e5e70371
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api --extra browser
+      - name: Admit normal isolated browser billing scenarios and reread the stored original calls
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = f978fd904d209defcf36d9aad84a2025e5e70371
+          cat > "$RUNNER_TEMP/xcagi_browser_budget_positive.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          def pytest_configure(config):
+              from app.infrastructure.xiaox.tools import XiaoxToolBridge
+              original = XiaoxToolBridge.invoke
+              def observe(self, token, name, arguments):
+                  receipt = original(self, token, name, arguments)
+                  if name == "execute_action" and arguments.get("tool_id")=="browser" and arguments.get("action")=="observe":
+                      def summarize(row):
+                          if not isinstance(row,dict):
+                              return {}
+                          excluded={"password","token","api_key","credentials","secret"}
+                          return {k:v for k,v in row.items() if k in {"status","outcome","verified","accepted","success","code","error_code","message","reason","execution_state","kind","tool_id","action","capability_id","execution_receipt_verified","business_effect_verified","contract_checked","verification_scope","cost_units","amount_units","charged_units"} and not any(term in k for term in excluded)}
+                      item=summarize(receipt)
+                      item["keys"]=list(receipt)
+                      item["child_verification"]=receipt.get("verification",{}).get("status")
+                      item["nested"]={k:summarize(v) for k,v in receipt.items() if isinstance(v,dict)}
+                      if receipt.get("run_id"):
+                          run=self.store.repository.get(receipt["run_id"])
+                          if run:
+                              item["call_count"]=len(run.tool_calls)
+                              item["calls"] = [{"status":getattr(call,"status",None),"result":summarize(getattr(call,"result",None)),'meta':{k:summarize(v) for k,v in call.metadata.items() if isinstance(v,dict)}} for call in run.tool_calls]
+                      with Path(os.environ["BROWSER_BUDGET_DIAG"]).open("a") as f:f.write(json.dumps(item,ensure_ascii=False,default=str)+"\n")
+                  return receipt
+              XiaoxToolBridge.invoke=observe
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          export BROWSER_BUDGET_DIAG="$RUNNER_TEMP/proof/native-receipts.jsonl"
+          rc=0
+          uv run --no-sync python -m pytest -q -p xcagi_browser_budget_positive \
+            tests/test_application/test_browser_model_budget.py::test_browser_single_action_receives_budget_after_actual_model_settlement \
+            tests/test_application/test_browser_model_budget.py::test_unknown_model_usage_still_allows_original_browser_receipt_without_replay \
+            tests/test_application/test_browser_model_budget.py::test_inflight_model_request_blocks_new_browser_action_until_usage_settles \
+            'tests/test_application/test_browser_model_budget.py::test_model_callback_rechecks_original_api_key_before_reservation[current]' \
+            --junitxml="$RUNNER_TEMP/proof/budget.xml" || rc=$?
+          test "$rc" = 1
+          python - <<'PY'
+          import json, os, xml.etree.ElementTree as E
+          from pathlib import Path
+          proof=Path(os.environ['RUNNER_TEMP'])/'proof'
+          suite=next(E.parse(proof/'budget.xml').iter('testsuite'))
+          assert [int(suite.get(k)) for k in ('tests','failures','errors','skipped')]==[4,4,0,0],suite.attrib
+          receipts=[json.loads(line) for line in (proof/'native-receipts.jsonl').read_text().splitlines()]
+          assert len(receipts)>=4
+          for item in receipts:
+              assert item['contract_checked'] and item['execution_receipt_verified'] and item['nested']['verification']['accepted']
+              assert item['status']=='completed' and item['call_count']==1 and item['calls'][0]['status']=='completed'
+              assert not (item['verified'] or item['success'] or item['business_effect_verified'])
+          PY
+      - name: Read an owned inventory page with the normal Playwright Chromium runtime and check zero writes
+        working-directory: xc
+        run: |
+          uv run --no-sync python -m playwright install --with-deps chromium
+          cat > "$RUNNER_TEMP/native-page.py" <<'PY'
+          import asyncio
+          import json
+          import os
+          import time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from threading import Thread
+          from app.infrastructure.browser.runtime import execute_browser_plan
+          from playwright.sync_api import sync_playwright
+          
+          gets, writes = [], []
+          class LocalInventory(BaseHTTPRequestHandler):
+              def log_message(self, *_):
+                  pass
+              def do_GET(self):
+                  gets.append(self.path)
+                  content = b"<html><body><h1>Owned inventory test</h1><p>SKU-PENCIL: 17 units</p></body></html>"
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(content)))
+                  self.end_headers()
+                  self.wfile.write(content)
+              def do_POST(self):
+                  writes.append(self.path)
+                  self.send_error(405)
+          with ThreadingHTTPServer(("127.0.0.1",0),LocalInventory) as server:
+              origin = "http://127.0.0.1:" + str(server.server_port)
+              thread=Thread(target=server.serve_forever,daemon=True)
+              thread.start()
+              directory=Path(os.environ["RUNNER_TEMP"])/"proof"
+              with sync_playwright() as pw:
+                  executable=pw.chromium.executable_path
+              try:
+                  observed=asyncio.run(execute_browser_plan({"url":origin+"/inventory","observe":True}, artifact_dir=directory/"browser-artifacts", allowed_origins=frozenset({origin}), deadline_monotonic=time.monotonic()+90, executable_path=executable))
+              finally:
+                  server.shutdown()
+                  thread.join()
+              (directory/"local-page-readback.json").write_text(json.dumps({"browser":observed,"http_reads":gets,"http_writes":writes},indent=2,ensure_ascii=False))
+              assert observed["success"] is True and observed["outcome"]=="succeeded",observed
+              assert "SKU-PENCIL: 17 units" in observed["snapshot"]
+              assert "/inventory" in gets and not writes
+          PY
+          PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/native-page.py"
+      - name: Preserve browser readback, SQLite observations, and native budget JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: browser-budget-original-f978fd90
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
