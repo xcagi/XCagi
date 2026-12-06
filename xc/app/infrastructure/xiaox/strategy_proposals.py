@@ -198,15 +198,39 @@ def _settle_stale_batches(bridge: Any, binding: Any, child: Any) -> tuple[Any, d
     return child, snapshot
 
 
-def _batch_reply(record: dict, snapshot: dict, *, replayed: bool) -> dict:
-    return {
+def _batch_reply(
+    bridge: Any, binding: Any, call_id: str, record: dict, *, replayed: bool
+) -> dict:
+    from app.infrastructure.xiaox.plan_revisions import bound_revision_child
+    from app.infrastructure.xiaox.plan_selection import selection_context_digest
+
+    # Read the committed ledger, not the pre-CAS candidate snapshot. The
+    # selection digest includes the registration itself, so the native model
+    # need not request the entire recovery context again just to get it.
+    binding, call, child = bound_revision_child(bridge, binding, call_id)
+    saved = next(
+        (
+            row
+            for row in load_candidate_state(child)["batches"]
+            if row["batch_id"] == record["batch_id"]
+        ),
+        None,
+    )
+    if saved != record or saved["results"] is None:
+        raise XiaoxBindingError("strategy_context_stale", "原候选登记已变化，请重新读取证据")
+    snapshot = _snapshot(bridge, binding, child)
+    results = _results(saved, snapshot)
+    reply = {
         "success": True,
-        "batch_id": record["batch_id"],
+        "batch_id": saved["batch_id"],
         "replayed": replayed,
         "context_digest": snapshot["context_digest"],
-        "candidates": _results(record, snapshot),
+        "candidates": results,
         "verified": False,
     }
+    if any(row["status"] == "viable" for row in results):
+        reply["selection_context_digest"] = selection_context_digest(binding, call, child)
+    return reply
 
 
 def propose_strategies(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -229,7 +253,7 @@ def propose_strategies(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[
             progress_digest=snapshot["progress_digest"],
         )
         if record["results"] is not None:
-            return _batch_reply(record, snapshot, replayed=True)
+            return _batch_reply(bridge, binding, call_id, record, replayed=True)
         if not replayed:
             reserved.add_event(
                 "strategy.batch_reserved",
@@ -246,7 +270,7 @@ def propose_strategies(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[
         state = load_candidate_state(child)
         record = next(row for row in state["batches"] if row["batch_id"] == batch.batch_id)
         if record["results"] is not None:
-            return _batch_reply(record, snapshot, replayed=True)
+            return _batch_reply(bridge, binding, call_id, record, replayed=True)
         seen = {
             row["fingerprint"]
             for old in state["batches"]
@@ -314,7 +338,7 @@ def propose_strategies(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[
             if row["batch_id"] == batch.batch_id
         )
         if record["results"] is not None:
-            return _batch_reply(record, snapshot, replayed=True)
+            return _batch_reply(bridge, binding, call_id, record, replayed=True)
         updated = copy.deepcopy(child)
         record = complete_batch(updated, batch.batch_id, results)
         updated.add_event(
@@ -343,9 +367,9 @@ def propose_strategies(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[
                 if row["batch_id"] == batch.batch_id
             )
             if saved["results"] is not None:
-                return _batch_reply(saved, snapshot, replayed=True)
+                return _batch_reply(bridge, binding, call_id, saved, replayed=True)
             raise
-        return _batch_reply(record, snapshot, replayed=replayed)
+        return _batch_reply(bridge, binding, call_id, record, replayed=replayed)
     except (StrategyCandidateError, PlanRevisionError, RedecompositionBlocked) as exc:
         raise XiaoxBindingError(exc.code, str(exc)) from exc
     except ValidationError as exc:
