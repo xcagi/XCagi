@@ -1,0 +1,122 @@
+name: Native MCP catalog candidate 735dc4df
+on:
+  push:
+    branches: [qa/catalog-230-candidate-735dc4df]
+    paths: [.github/workflows/qa-mcp-catalog-735dc4df.yml]
+permissions:
+  contents: read
+jobs:
+  native-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 735dc4dfd90ea9c6e53f4dc29a2eded9b88f7f6b
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Verify the previous and current cache contracts with the locked SDK
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 735dc4dfd90ea9c6e53f4dc29a2eded9b88f7f6b
+          rc=0
+          uv run --no-sync pytest -q tests/test_application/test_runtime_unknown_visibility.py --junitxml="$RUNNER_TEMP/proof/cache.xml" || rc=$?
+          test "$rc" = 0
+          python - <<'PY'
+          import os, xml.etree.ElementTree as E
+          from pathlib import Path
+          root=E.parse(Path(os.environ['RUNNER_TEMP'])/'proof'/'cache.xml')
+          suite=next(root.iter('testsuite'))
+          assert [int(suite.get(k)) for k in ('tests','failures','errors','skipped')]==[3,0,0,0],suite.attrib
+          assert not list(root.iter("failure"))
+          PY
+      - name: Read the normal signed-in tool list twice over loopback HTTP
+        working-directory: xc
+        run: |
+          export MCP_CATALOG_RECEIPT="$RUNNER_TEMP/proof/catalog.json"
+          cat > tests/test_application/test_observe_native_catalog_fixture.py <<'PY'
+          import json
+          import os
+          import socket
+          import threading
+          import time
+          from pathlib import Path
+          
+          import httpx
+          import uvicorn
+          from fastapi import FastAPI
+          from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+          from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
+          from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+          from tests.test_application.test_xiaox_tools import bridge_setup as bridge_setup
+          
+          
+          def test_bound_loopback_catalog(bridge_setup):
+              setup = bridge_setup
+              app = FastAPI()
+              app.state.xiaox_binding_store = setup.store
+              app.state.xiaox_tool_bridge = setup.bridge
+              app.state.xiaox_run_id = setup.run.run_id
+              setup.bridge.run_id = setup.run.run_id
+              app.include_router(router)
+              key = setup.run.run_id
+              before = len(setup.store.get(key).metadata.get("calls", {}))
+              with socket.socket() as socket_fd:
+                  socket_fd.bind(("127.0.0.1", 0))
+                  socket_fd.listen()
+                  port = socket_fd.getsockname()[1]
+                  server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
+                  worker = threading.Thread(target=server.run, kwargs={"sockets": [socket_fd]}, daemon=True)
+                  worker.start()
+                  try:
+                      deadline = time.monotonic() + 10
+                      while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                          time.sleep(0.02)
+                      assert server.started
+                      origin = f"http://127.0.0.1:{port}"
+                      headers = {"Authorization": f"Bearer {setup.grant.mcp_token}",
+                                 "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+                      observed = []
+                      with httpx.Client(base_url=origin, timeout=10, trust_env=False) as client:
+                          for index in (1, 2):
+                              reply = client.post(MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": index, "method": "tools/list"})
+                              assert reply.status_code == 200, reply.text
+                              tools = reply.json()["result"]["tools"]
+                              names = sorted(t["name"] for t in tools)
+                              assert names == sorted(XIAOX_TOOL_NAMES)
+                              observed.append({"status": reply.status_code, "names": names})
+                      after = len(setup.store.get(key).metadata.get("calls", {}))
+                      assert before == after == 0
+                      Path(os.environ["MCP_CATALOG_RECEIPT"]).write_text(json.dumps(
+                          {"transport": "loopback HTTP", "method": "tools/list", "responses": observed,
+                           "business_calls_before": before, "business_calls_after": after}, indent=2))
+                  finally:
+                      server.should_exit = True
+                      worker.join(10)
+                      assert not worker.is_alive()
+          PY
+          uv run --no-sync pytest -q tests/test_application/test_observe_native_catalog_fixture.py --junitxml="$RUNNER_TEMP/proof/mcp.xml"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          data=json.loads(Path(os.environ["MCP_CATALOG_RECEIPT"]).read_text())
+          assert data["method"]=="tools/list" and len(data["responses"])==2
+          assert all(r["status"]==200 and len(r["names"])==len(set(r["names"]))==15 for r in data["responses"])
+          assert data["responses"][0]["names"]==data["responses"][1]["names"]
+          assert data["business_calls_before"]==data["business_calls_after"]==0
+          PY
+      - name: Preserve the exact source and raw MCP names and JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-catalog-candidate-735dc4df
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
