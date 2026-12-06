@@ -71,7 +71,9 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
   void _scheduleReceiptRead() {
     _receiptTimer?.cancel();
     if (!mounted || !_chatScopeCurrent || !_chatForeground ||
-        !_messages.any(_hasPendingTurn)) return;
+        !_messages.any(_hasPendingTurn)) {
+      return;
+    }
     _receiptTimer = Timer(const Duration(seconds: 15), () async {
       if (!mounted || !_chatScopeCurrent || !_chatForeground) return;
       if (ModalRoute.of(context)?.isCurrent == true) {
@@ -111,7 +113,9 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       widget.conversation.id,
     );
     if (!mounted || !_chatScopeCurrent || !_chatForeground || _sending ||
-        epoch != _chatEpoch || !hasInflight) return;
+        epoch != _chatEpoch || !hasInflight) {
+      return;
+    }
 
     final assistantId =
         'assistant-resume-${DateTime.now().microsecondsSinceEpoch}';
@@ -201,7 +205,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       });
     } catch (_) {
       if (!mounted || !_chatScopeCurrent) return;
-      final fallback = MobileMeData.unknown;
+      const fallback = MobileMeData.unknown;
       setState(() {
         _userAvatarSource = fallback.avatarSource;
         _userId = fallback.user?.id ?? 0;

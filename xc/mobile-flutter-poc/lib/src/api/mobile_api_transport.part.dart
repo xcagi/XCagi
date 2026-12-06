@@ -47,8 +47,12 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     if (generation != _authGeneration) return false;
     _lastLanProbeAt = now;
     _lastLanProbeOk = reachable;
-    if (reachable || session.hasAuth || session.relayDesktopId.trim().isNotEmpty ||
-        session.relaySessionToken.trim().isNotEmpty) return false;
+    if (reachable ||
+        session.hasAuth ||
+        session.relayDesktopId.trim().isNotEmpty ||
+        session.relaySessionToken.trim().isNotEmpty) {
+      return false;
+    }
     await _updateSession((current) => current.copyWith(serverMode: 'cloud'),
         authGeneration: generation);
     _lastLanProbeAt = null;

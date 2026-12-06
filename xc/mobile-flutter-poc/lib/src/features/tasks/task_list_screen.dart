@@ -344,7 +344,9 @@ class _TaskCell extends StatelessWidget {
     if (status == 'unknown') return '结果待核对';
     if (status == 'waiting_approval' || status == 'awaiting_approval') return '待审批';
     if (const {'completed', 'succeeded'}.contains(status) &&
-        task.attentionState == 'result_unread') return '有结果待查看';
+        task.attentionState == 'result_unread') {
+      return '有结果待查看';
+    }
     if (status == 'running' || status == 'claimed') {
       return '进行中 ${task.progressPercent.clamp(0, 100)}%';
     }
