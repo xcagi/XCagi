@@ -372,6 +372,86 @@ def test_incomplete_or_incompatible_evidence_stays_unknown(runtime, case):
     )
 
 
+@pytest.mark.parametrize("opt_out", ["task", "global"])
+def test_outcome_retains_task_observation_without_memory_when_capture_disabled(
+    runtime, monkeypatch, opt_out
+):
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    if opt_out == "task":
+        runtime.run.metadata["runtime_context"]["memory_capture_enabled"] = False
+    else:
+        monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "0")
+    runtime.repo.save(runtime.run)
+    report = evaluate(runtime)
+    assert report["observation_verified"] is True
+    assert report["memory_capture_allowed"] is False
+    assert report["memory_status"] == "skipped"
+    assert report["reason_code"] == "memory_capture_disabled"
+    assert runtime.memory.list_memories(runtime.owner) == []
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    repeated = evaluate(runtime)
+    assert repeated["observation_id"] == report["observation_id"]
+    assert repeated["memory_status"] == "skipped"
+    assert runtime.memory.list_memories(runtime.owner) == []
+
+
+def test_bound_review_reads_do_not_require_a_write_or_admit_a_fake_write(runtime, monkeypatch):
+    from app.application.enterprise_cognition import outcomes
+    from app.domain.enterprise_cognition.outcome_evidence import OutcomeEvidenceError
+    from app.domain.task_lifecycle import agent_runtime_results
+
+    child = runtime.run
+    original = child.metadata["runtime_context"]["enterprise_cognition"]
+    repo = SimpleNamespace(get=lambda run_id: child if run_id == child.run_id else None)
+    row = {
+        "child_run_id": child.run_id,
+        "read_only": True,
+        "receipt": {"success": True},
+    }
+    # Exercise the parent selection and scope fence independently of the
+    # runtime transport; actual read-only tool calls are tested below.
+    monkeypatch.setattr(agent_runtime_results, "receipt_verified", lambda row: True)
+    monkeypatch.setattr(
+        outcomes, "_execution_evidence",
+        lambda *a, **kw: ({}, [{"call_id": "read-1", "read_only": True}]),
+    )
+    calls = outcomes._bound_outcome_calls([row], original, NOW, repo)
+    assert calls == [{"call_id": "read-1", "read_only": True, "run_id": child.run_id}]
+    with pytest.raises(OutcomeEvidenceError, match="action_entity_binding_missing"):
+        outcomes._bound_outcome_calls([row], {**original, "bound_at": at(-60)}, NOW, repo)
+    monkeypatch.setattr(
+        outcomes, "_execution_evidence",
+        lambda *a, **kw: ({}, [{"call_id": "write-1", "read_only": False}]),
+    )
+    with pytest.raises(OutcomeEvidenceError, match="read_only_review_action_mismatch"):
+        outcomes._bound_outcome_calls([row], original, NOW, repo)
+    monkeypatch.setattr(agent_runtime_results, "receipt_verified", lambda row: False)
+    with pytest.raises(OutcomeEvidenceError, match="action_receipt_or_approval_missing"):
+        outcomes._bound_outcome_calls([row], original, NOW, repo)
+
+
+def test_read_only_operating_goal_can_observe_without_approval_or_causation(runtime):
+    run = runtime.run
+    run.message = "只读查询订单17"
+    step = run.steps[0]
+    step.tool_id, step.action, step.risk = "sales", "query", "low"
+    step.params = {"keyword": "17"}
+    call = run.tool_calls[0]
+    call.tool_id, call.action, call.params = step.tool_id, step.action, step.params
+    run.events = []
+    run.metadata.pop("approval_receipt")
+    run.metadata["runtime_context"]["enterprise_cognition"]["action_bindings"] = []
+    run.metadata["plan"]["metadata"]["enterprise_cognition"] = copy.deepcopy(
+        run.metadata["runtime_context"]["enterprise_cognition"]
+    )
+    runtime.repo.save(run)
+    report = evaluate(runtime)
+    assert report["observation_verified"] is True
+    assert report["actions"][0]["read_only"] is True
+    assert report["actions"][0]["approval_result"] == "not_required_read_only"
+    assert report["attribution"] == "unproven" and report["business_success"] is None
+
+
 def test_restart_keeps_first_frozen_measurement_and_memory_identity(runtime):
     runtime.repo.save(runtime.run)
     first = evaluate(runtime)

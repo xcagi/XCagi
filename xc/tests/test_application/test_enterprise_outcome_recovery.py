@@ -59,6 +59,22 @@ def test_restart_discovers_completed_original_run_before_any_hook(runtime):
     assert len([e for e in saved.events if e.event_type == "enterprise.outcome_recorded"]) == 1
 
 
+def test_opt_out_is_settled_without_repeated_memory_write(runtime, monkeypatch):
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "0")
+    runtime.repo.save(runtime.run)
+    assert recover(runtime) == 1
+    saved = runtime.repo.get(runtime.run.run_id)
+    assert saved.metadata[KEY]["status"] == "recorded"
+    assert saved.metadata[KEY]["memory_status"] == "skipped"
+    assert saved.metadata[KEY]["reason_code"] == "memory_capture_disabled"
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    assert recover(runtime, now=2000) == 0
+    assert runtime.memory.list_memories(runtime.owner) == []
+    repeated = observe(runtime)(runtime.run.run_id, repository=runtime.repo)
+    assert repeated["memory_status"] == "skipped"
+    assert runtime.memory.list_memories(runtime.owner) == []
+
+
 def test_sql_due_filter_precedes_limit_and_skips_unrelated_or_malformed_rows(runtime):
     runtime.repo.save(runtime.run)
     for index in range(25):
