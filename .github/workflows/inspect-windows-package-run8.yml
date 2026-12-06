@@ -1,4 +1,4 @@
-name: Inspect the original Build All 8 Windows candidate
+name: Install and retain synthetic data from the original Build All 8 Windows candidate
 on:
   push:
     branches: [codex/inspect-windows-package-run8]
@@ -9,8 +9,15 @@ permissions:
 jobs:
   inspect:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e07fdd8e1bb60317adb33cda9d6e5256ff8056de
+          persist-credentials: false
+          sparse-checkout: |
+            xc/scripts/package
+          sparse-checkout-cone-mode: true
       - name: Confirm the immutable official archive source
         shell: pwsh
         env:
@@ -47,11 +54,93 @@ jobs:
           } finally { $reader.Dispose() }
           $signature=Get-AuthenticodeSignature -LiteralPath $exe.FullName
           $hash=(Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'ecd5966b04f20a1080d8b6b23e5446b7ad5a7e796154a230088d231b58f18b12' -or $exe.Length -ne 614344377){throw 'Original installer bytes changed'}
+          "OFFICIAL_INSTALLER=$($exe.FullName)" >> $env:GITHUB_ENV
           $data=[ordered]@{source_sha=$source; build_run='47699721674';artifact_id='16008843380';filename=$exe.Name;bytes=$exe.Length;sha256=$hash;product_version=$vi.ProductVersion;file_version=$vi.FileVersion;machine='amd64';authenticode=$signature.Status.ToString()}
           $data | ConvertTo-Json | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'windows-package-run8.json')
       - uses: actions/upload-artifact@v4
         with:
           name: windows-archive-inspection
           path: ${{runner.temp}}/windows-package-run8.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install the immutable enterprise EXE on a clean disposable profile
+        id: install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -ne 'e07fdd8e1bb60317adb33cda9d6e5256ff8056de'){throw 'Wrong source harness'}
+          $dir=Join-Path $env:RUNNER_TEMP 'xcagi-native-clean'
+          $data=Join-Path $env:APPDATA 'XCAGI'
+          $proof=Join-Path $env:RUNNER_TEMP 'official-clean-proof'
+          if((Test-Path $dir) -or (Test-Path $data)){throw 'An isolated user data and install root are required'}
+          New-Item -ItemType Directory -Path $proof | Out-Null
+          "XC_NATIVE_DIR=$dir" >> $env:GITHUB_ENV
+          "XC_NATIVE_PROOF=$proof" >> $env:GITHUB_ENV
+          $p=Start-Process -FilePath $env:OFFICIAL_INSTALLER -ArgumentList @('/S',"/D=$dir") -Wait -PassThru
+          if($p.ExitCode -ne 0){throw "Official WPF installer returned $($p.ExitCode)"}
+          foreach($name in @('XCAGI.exe','resources/app.asar','resources/backend/xcagi-backend.exe','resources/build-info.json')){
+            if(-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)){throw "Missing original installed component: $name"}
+          }
+          $build=Get-Content -LiteralPath (Join-Path $dir 'resources/build-info.json') -Raw | ConvertFrom-Json
+          if($build.gitSha -ne 'e07fdd8e1bb60317adb33cda9d6e5256ff8056de' -or $build.version -ne '1.0.0.9'){throw 'Installed package build identity differs from its wrapper'}
+          [ordered]@{installed=$true;source=$build.gitSha;version=$build.version;installer_exit=$p.ExitCode} | ConvertTo-Json | Set-Content (Join-Path $proof 'installed.json')
+      - name: Exercise the installed original offline runtime and permission smoke
+        id: smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $app=Join-Path $env:XC_NATIVE_DIR 'XCAGI.exe'
+          $backend=Join-Path $env:XC_NATIVE_DIR 'resources/backend/xcagi-backend.exe'
+          foreach($exe in @($app,$backend)){
+            New-NetFirewallRule -DisplayName ('XCAGI isolated candidate '+[IO.Path]::GetFileName($exe)) -Program $exe -Direction Outbound -Action Block -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' -Profile Any | Out-Null
+          }
+          $script=Join-Path $env:GITHUB_WORKSPACE 'xc/scripts/package/smoke-installed-windows.ps1'
+          $raw=Join-Path $env:RUNNER_TEMP 'private-smoke-output.txt'
+          $env:XCAGI_UPDATE_URL='http://127.0.0.1:18765/'
+          & pwsh -NoProfile -File $script -ProductSku enterprise -InstalledExe $app -RestartApp -ReadyTimeoutSeconds 240 *> $raw
+          $code=$LASTEXITCODE
+          $lines=@(Get-Content -LiteralPath $raw)
+          $results=@(foreach($line in $lines){ if($line -match '^(PASS|FAIL) ([A-Za-z0-9.:_-]+)(?: |$)'){[ordered]@{name=$Matches[2];result=$Matches[1]}} })
+          $stopCategory=if($lines -match 'Backend did not become ready'){'backend_not_ready'}elseif($lines -match 'Desktop did not become readyForUi'){'mods_not_ready'}else{'completed'}
+          $denials=@(foreach($line in $lines){if($line -match '^PASS (compat-[^ ]+-anonymous-denied) code=(401|403)$'){[ordered]@{name=$Matches[1];http=[int]$Matches[2]}}})
+          $live=$null
+          try {$live=(Invoke-RestMethod 'http://127.0.0.1:17500/api/health?lite=true' -TimeoutSec 3).git_sha} catch {}
+          $listeners=@(Get-NetTCPConnection -LocalPort 17500 -State Listen -ErrorAction SilentlyContinue)
+          $owned=$false
+          foreach($l in $listeners){$pr=Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue; if($pr.Path -eq $backend){$owned=$true}}
+          [ordered]@{exit=$code;startup=$stopCategory;runtime_source=$live;original_backend_owns_port=$owned;checks=$results;anonymous_permissions=$denials} | ConvertTo-Json -Depth 5 | Tee-Object -FilePath (Join-Path $env:XC_NATIVE_PROOF 'runtime-permissions.json')
+          if($code -ne 0 -or $live -ne 'e07fdd8e1bb60317adb33cda9d6e5256ff8056de' -or -not $owned -or $denials.Count -ne 2){throw 'Original installed runtime or authorization checks failed; inspect sanitized receipt'}
+      - name: Uninstall with the normal keep-data option and verify real same-user state
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-Process XCAGI,xcagi-backend -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $fixture=Join-Path $env:GITHUB_WORKSPACE 'xc/scripts/package/windows-lifecycle-fixtures.py'
+          $data=Join-Path $env:APPDATA 'XCAGI'
+          & python $fixture seed $data $env:XC_NATIVE_PROOF
+          if($LASTEXITCODE -ne 0){throw 'Isolated owned-state seed failed'}
+          $hasRuntimeDb=Test-Path -LiteralPath (Join-Path $data 'data/xcagi.db') -PathType Leaf
+          if($hasRuntimeDb){& python $fixture main-seed $data $env:XC_NATIVE_PROOF; if($LASTEXITCODE -ne 0){throw 'Existing original runtime DB seed failed'}}
+          $un=@(Get-ChildItem -LiteralPath $env:XC_NATIVE_DIR -Filter 'Uninstall*.exe' -File)
+          if($un.Count -ne 1){throw 'Expected one original uninstaller'}
+          $copy=Join-Path $env:RUNNER_TEMP 'xcagi-original-uninstall.exe'
+          Copy-Item -LiteralPath $un[0].FullName -Destination $copy
+          $p=Start-Process -FilePath $copy -ArgumentList @('/S','/KEEP_APP_DATA','/currentuser',("_?="+$env:XC_NATIVE_DIR)) -Wait -PassThru
+          if($p.ExitCode -ne 0 -or (Test-Path (Join-Path $env:XC_NATIVE_DIR 'XCAGI.exe'))){throw 'Normal uninstaller did not remove this isolated program'}
+          & python $fixture verify $data $env:XC_NATIVE_PROOF
+          if($LASTEXITCODE -ne 0){throw 'Same-user retained fixture bytes or private SQLite row changed'}
+          if($hasRuntimeDb){& python $fixture main-verify $data $env:XC_NATIVE_PROOF; if($LASTEXITCODE -ne 0){throw 'Same-user original runtime DB lost the seeded row'}}
+          [ordered]@{verified_files=@(Get-Content (Join-Path $env:XC_NATIVE_PROOF 'owned-fixtures.json') -Raw | ConvertFrom-Json).Count;uninstalled=$true;normal_keep_data=$true;long_path=261;integrity_and_private_row=$true;original_runtime_db_row=$hasRuntimeDb} | ConvertTo-Json | Tee-Object -FilePath (Join-Path $env:XC_NATIVE_PROOF 'uninstall-retention.json')
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        with:
+          name: windows-original-installation-receipt
+          path: |
+            ${{ runner.temp }}/official-clean-proof/installed.json
+            ${{ runner.temp }}/official-clean-proof/runtime-permissions.json
+            ${{ runner.temp }}/official-clean-proof/uninstall-retention.json
           if-no-files-found: error
           retention-days: 7
