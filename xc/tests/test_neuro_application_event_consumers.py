@@ -296,3 +296,82 @@ async def test_audit_database_failure_is_not_acknowledged(sqlite_sessionlocal):
     assert await bus._dispatch_event(failed) == "handled"
     with sqlite_sessionlocal() as db:
         assert db.query(NeuroEventLog).count() == 2
+
+
+def test_audit_replay_is_atomic_across_sessions(sqlite_sessionlocal, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.neuro_bus.domains.application_event_consumers import _persist_event_log
+
+    event = NeuroEvent(
+        "application.chat.completed",
+        {"tenant_id": 1, "task_id": "task-a", "run_id": "run-a"},
+        metadata=EventMetadata(domain="ai_service"),
+    )
+    envelope = event.to_dict()
+
+    def deliver():
+        original = NeuroEvent.from_dict(envelope, preserve_queue_identity=True)
+        return _persist_event_log(original, side_effect="persisted", raise_on_failure=True)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(lambda _: deliver(), range(12)))
+    assert ids[0] is not None and len(set(ids)) == 1
+    engine = sqlite_sessionlocal.kw["bind"]
+    url = str(engine.url)
+    engine.dispose()
+    reopened = create_engine(url)
+    factory = sessionmaker(bind=reopened)
+    monkeypatch.setattr("app.db.SessionLocal", factory)
+    try:
+        assert deliver() == ids[0]
+        other = NeuroEvent(
+            event.event_type,
+            {**event.payload, "task_id": "task-b"},
+            metadata=event.metadata.child(),
+        )
+        assert _persist_event_log(other, raise_on_failure=True) != ids[0]
+        conflict = NeuroEvent.from_dict(envelope, preserve_queue_identity=True)
+        conflict.payload = {**conflict.payload, "tenant_id": 2}
+        with pytest.raises(ValueError, match="audit identity conflict"):
+            _persist_event_log(conflict, raise_on_failure=True)
+        with factory() as db:
+            assert db.query(NeuroEventLog).count() == 2
+            row = db.get(NeuroEventLog, ids[0])
+            assert json.loads(row.payload)["tenant_id"] == 1
+            assert row.event_id == event.metadata.event_id
+    finally:
+        reopened.dispose()
+
+
+def test_audit_replay_preserves_historical_duplicate_rows(sqlite_sessionlocal):
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.neuro_bus.domains.application_event_consumers import _persist_event_log
+
+    event = NeuroEvent(
+        "application.approval.changed",
+        {"tenant_id": 1, "approval_id": "A-1", "action": "created"},
+        metadata=EventMetadata(domain="safety"),
+    )
+    original_id = _persist_event_log(event, raise_on_failure=True)
+    with sqlite_sessionlocal() as db:
+        row = db.get(NeuroEventLog, original_id)
+        row.audit_key = None
+        duplicate = {
+            column.name: getattr(row, column.name)
+            for column in NeuroEventLog.__table__.columns
+            if column.name != "id"
+        }
+        db.add(NeuroEventLog(**duplicate))
+        db.commit()
+        original = [
+            (r.id, r.audit_key, r.payload)
+            for r in db.query(NeuroEventLog).order_by(NeuroEventLog.id)
+        ]
+    assert _persist_event_log(event, raise_on_failure=True) == original_id
+    with sqlite_sessionlocal() as db:
+        assert [
+            (r.id, r.audit_key, r.payload)
+            for r in db.query(NeuroEventLog).order_by(NeuroEventLog.id)
+        ] == original
