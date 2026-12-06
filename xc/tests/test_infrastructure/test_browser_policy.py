@@ -72,3 +72,30 @@ def test_shared_locator_keeps_css_engine_and_each_entry_point_constraints():
     with pytest.raises(ValidationError):
         BrowserTarget(role="tree")
     assert BrowserLocator(role="tree").role == "tree"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///tmp/page.html",
+        "https://user:secret@example.test",
+        "https://example.test\\@another.example",
+        "https://%65xample.test",
+        "https://example.test:invalid",
+        "https://example.test\x7f",
+    ],
+)
+def test_mcp_and_native_browser_reject_ambiguous_destination(url):
+    from app.domain.autonomy.browser_policy import browser_action_allowed
+
+    assert not browser_action_allowed("browser_navigate", {"url": url})
+    assert browser_action_allowed("browser_navigate", {"url": "https://example.test/page"})
+
+
+def test_desktop_iframe_uses_same_strict_locator():
+    page = Mock()
+    computer_locator(page, BrowserTarget(selector="#save", frame="#frame"))
+    page.frame_locator.assert_called_once_with("css=#frame")
+    page.frame_locator.return_value.locator.assert_called_once_with("css=#save")
+    with pytest.raises(ValidationError):
+        BrowserTarget(selector="#save", frame="#frame >> text=Save")

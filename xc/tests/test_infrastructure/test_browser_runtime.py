@@ -82,6 +82,19 @@ def website():
                 return self.send(
                     "", status=302, headers={"Location": state["other"] + "/forbidden"}
                 )
+            if self.path == "/tab-parent":
+                return self.send(
+                    '<a target="_blank" rel="opener" href="/tab-child">Open child</a>',
+                    headers={"Set-Cookie": "tenant=alice; Path=/"},
+                )
+            if self.path == "/tab-child":
+                return self.send(
+                    '<p id="child">child tab</p><p id="session">'
+                    + self.headers.get("Cookie", "empty")
+                    + '</p><label>Child value <input id="value"></label>'
+                )
+            if self.path == "/redirect-chain":
+                return self.send("", status=302, headers={"Location": "/redirect"})
             if self.path == "/external":
                 return self.send(f'<script src="{state["other"]}/forbidden"></script><p>ready</p>')
             if self.path == "/observe-post":
@@ -512,6 +525,8 @@ def test_browser_executes_under_default_tool_worker_resource_limits(
         ("agent", "/external"),
         ("agent", "/observe-post"),
         ("computer", "/redirect"),
+        ("agent", "/redirect-chain"),
+        ("computer", "/redirect-chain"),
         ("computer", "/external"),
     ],
 )
@@ -694,3 +709,91 @@ def test_observation_returns_no_snapshot_when_control_inspection_exceeds_bound(
     )
     assert not result["success"] and "snapshot" not in result
     assert "over-limit-secret" not in json.dumps(result)
+
+
+def test_explicit_popup_tab_and_original_tab_are_verified(website, browser_executable, tmp_path):
+    origin, _ = website
+    result = run(
+        {
+            "url": origin + "/tab-parent",
+            "steps": [
+                {
+                    "action": "click",
+                    "locator": {"role": "link", "name": "Open child"},
+                    "open_tab": "child",
+                    "verify": [
+                        {**text_check("#child", "child tab"), "tab": "child"},
+                        {**text_check("#session", "tenant=alice"), "tab": "child"},
+                    ],
+                },
+                {
+                    "action": "fill",
+                    "tab": "child",
+                    "locator": {"label": "Child value"},
+                    "value": "verified",
+                },
+            ],
+            "verify": [
+                {
+                    "kind": "value",
+                    "tab": "child",
+                    "locator": {"label": "Child value"},
+                    "expected": "verified",
+                },
+                {**text_check("#child", "child tab"), "tab": "child"},
+                {"kind": "url", "expected": origin + "/tab-parent", "tab": "main"},
+            ],
+        },
+        tmp_path,
+        origin,
+        browser_executable,
+    )
+    assert result["success"] and result["verified"], result
+    assert result["steps"][0]["opened_tab"] == "child"
+
+
+def test_unplanned_popup_cannot_be_reported_as_verified(website, browser_executable, tmp_path):
+    origin, _ = website
+    result = run(
+        {
+            "url": origin + "/tab-parent",
+            "steps": [{"action": "click", "locator": {"role": "link", "name": "Open child"}}],
+            "verify": [{"kind": "url", "expected": origin + "/tab-parent"}],
+        },
+        tmp_path,
+        origin,
+        browser_executable,
+    )
+    assert not result["success"] and not result["verified"], result
+    assert result["reconciliation_required"] and not result["retryable"]
+
+
+def test_unknown_tab_is_rejected_before_execution(tmp_path):
+    result = run(
+        {
+            "url": "http://localhost",
+            "steps": [{"action": "click", "locator": {"selector": "button"}, "tab": "missing"}],
+            "verify": [text_check("p", "done")],
+        },
+        tmp_path,
+        "http://localhost",
+        None,
+    )
+    assert result["error_code"] == "invalid_browser_plan"
+    assert not result["reconciliation_required"]
+
+
+def test_desktop_verifies_inside_explicit_iframe(website, browser_executable):
+    from app.desktop_automation.computer_browser import PlaywrightComputer
+
+    origin, _ = website
+    result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+        [{"action": "navigate", "url": origin + "/embedded-private-form"}],
+        {
+            "kind": "visible",
+            "target": {"frame": "#private-frame", "role": "button", "name": "Continue"},
+            "expected": True,
+        },
+        lambda: False,
+    )
+    assert result["success"] and result["verified"], result
