@@ -860,8 +860,13 @@ def archive_agent_task(
             user_id=principal.user_id,
             task_id=task_id,
             tenant_id=principal.tenant_id,
+            expected_task=owned,
         )
-        task = project_task_dimensions(archived or owned, orchestrator.get_run, principal)
+        if archived is None:
+            return JSONResponse(
+                {"success": False, "message": "任务状态已变化，请重新核对后归档"}, status_code=409
+            )
+        task = project_task_dimensions(archived, orchestrator.get_run, principal)
         return success(task.to_dict())
     except RECOVERABLE_ERRORS:
         return internal_error_response("archive agent task")
