@@ -356,6 +356,21 @@ def _execute_queued_runtime(run_id):
 """,
             True,
         ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime.gateway import run_xiaox_agent as native
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime import gateway
+native = gateway.run_xiaox_agent
+""",
+            True,
+        ),
     ],
     ids=[
         "delegated-helper",
@@ -389,6 +404,8 @@ def _execute_queued_runtime(run_id):
         "agent-route-double-admission",
         "queued-recovery-formal-gateway",
         "queued-recovery-wrong-gateway",
+        "gateway-private-reexport",
+        "gateway-private-attribute",
     ],
 )
 def test_agent_kernel_guard_rejects_real_bypasses(tmp_path, monkeypatch, relative, source, broken):
