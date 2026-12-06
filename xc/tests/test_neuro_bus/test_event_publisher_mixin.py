@@ -92,3 +92,25 @@ def test_domain_publish_keeps_failure_boundary(module, caplog):
     with pytest.raises(TypeError, match="synthetic programming error"):
         module._publish_event("demo.fail", {}, bus=bus)
     bus.publish.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "module",
+    [finance_domain_handlers, report_domain_handlers, inventory_domain_handlers, ocr_domain_handlers],
+)
+def test_domain_publish_rejected_returns_no_receipt(module, caplog):
+    bus = MagicMock()
+    bus.publish.return_value = False
+    assert module._publish_event("demo.rejected", {}, bus=bus) == ""
+    bus.publish.assert_called_once()
+    assert any(
+        rec.name == module.__name__ and "demo.rejected" in rec.message for rec in caplog.records
+    )
+
+
+def test_service_publish_rejected_returns_no_receipt():
+    bus = MagicMock()
+    bus.publish.return_value = False
+    with patch("app.neuro_bus.event_publisher_mixin.get_neuro_bus", return_value=bus):
+        assert _DemoService()._publish_event("demo.rejected", {}) == ""
+    bus.publish.assert_called_once()

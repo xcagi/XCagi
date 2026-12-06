@@ -227,3 +227,33 @@ async def test_stream_ingress_does_not_double_count_origin_admission(isolated_bu
         bus._stream_waiters.clear()
         bus._running = False
         bus._executor.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_domain_publisher_receipt_requires_actual_queue_admission(isolated_bus):
+    from app.neuro_bus.domains.inventory_domain_handlers import _publish_event
+
+    bus = isolated_bus()
+    seen = []
+    delivered = asyncio.Event()
+
+    async def handler(event: NeuroEvent) -> None:
+        seen.append(event.metadata.event_id)
+        delivered.set()
+
+    bus.subscribe("demo.domain.receipt", handler)
+    before = _snapshot()
+    assert _publish_event("demo.domain.receipt", {}, bus=bus) == ""
+    assert _delta(before)["rejected"] == 1
+    assert not seen
+    await bus.start()
+    try:
+        receipt = _publish_event("demo.domain.receipt", {}, bus=bus)
+        assert receipt
+        await asyncio.wait_for(delivered.wait(), 3)
+        assert seen == [receipt]
+        assert _delta(before)["accepted"] == 1
+    finally:
+        await bus.stop()
+    assert _publish_event("demo.domain.receipt", {}, bus=bus) == ""
+    assert seen == [receipt]
