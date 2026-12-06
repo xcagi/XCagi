@@ -32,50 +32,28 @@ abstract class _RepoHelpersBase extends _RepoPairingAuthBase {
     final generation = _client.authGeneration;
     final session = await _client.loadSession();
     final storedRelayId = session.relayDesktopId.trim();
-    try {
-      final response = await _client.relayDesktops();
-      if (!response.success) return storedRelayId;
-      final rows = _relayDesktopRows(
-        response.data,
-      ).where(_relayDesktopIsDispatchable).toList(growable: false);
-      // API 正常但账号下尚无 paired 桌面：不要误用 build 注入/历史 relay_id 去排队。
-      if (rows.isEmpty) return '';
-
-      // 账号下可能累积大量历史 paired 桌面；只派给近期在线（last_seen≤5min）的执行端，
-      // 避免任务进死队列后误回落云端 CLI。
-      if (storedRelayId.isNotEmpty) {
-        for (final row in rows) {
-          if (_stringField(row, 'relay_id') == storedRelayId &&
-              _relayDesktopIsFresh(row)) {
-            return storedRelayId;
-          }
-        }
-      }
-
-      final freshRows =
-          rows.where(_relayDesktopIsFresh).toList(growable: false);
-      if (freshRows.isEmpty) {
-        throw const MobileRepositoryException(
-          '当前没有在线的电脑执行端。请在本机 Mac 打开 XCAGI 并保持桌面云中继运行后再试。',
-        );
-      }
-
-      freshRows.sort(
-        (a, b) => _relayDesktopSortKey(a).compareTo(_relayDesktopSortKey(b)),
-      );
-      final latest = freshRows.last;
-      final latestRelayId = _stringField(latest, 'relay_id');
-      if (latestRelayId.isEmpty) return '';
-      if (latestRelayId != storedRelayId) {
-        await _client.persistRelayBindingMeta(latestRelayId, latest,
-            authGeneration: generation);
-      }
-      return latestRelayId;
-    } on MobileRepositoryException {
-      rethrow;
-    } catch (_) {
-      return storedRelayId;
+    final base = _client.sessionBaseUrl(session);
+    final response = await _client.relayDesktops();
+    await _requireChatScope(generation, base);
+    if (!response.success) {
+      throw MobileRepositoryException(response.message.ifEmpty('无法确认桌面端配对状态'));
     }
+    final paired = _relayDesktopRows(response.data).where(_relayDesktopIsDispatchable);
+    final candidates = paired.where((row) => _relayDesktopIsFresh(row) &&
+        (storedRelayId.isEmpty || _stringField(row, 'relay_id') == storedRelayId)).toList();
+    if (candidates.isEmpty) {
+      throw const MobileRepositoryException('未找到已配对且在线的桌面端，请检查原电脑连接。');
+    }
+    if (candidates.length != 1) {
+      throw const MobileRepositoryException('有多个可用桌面端，请先选择并绑定目标电脑。');
+    }
+    final desktop = candidates.single;
+    final relayId = _stringField(desktop, 'relay_id');
+    if (storedRelayId.isEmpty) {
+      await _client.persistRelayBindingMeta(relayId, desktop, authGeneration: generation);
+      await _requireChatScope(generation, base);
+    }
+    return relayId;
   }
 
   Future<String> _inflightRelayTask(String conversationId) async {
@@ -124,29 +102,6 @@ abstract class _RepoHelpersBase extends _RepoPairingAuthBase {
     await requireScope();
     if (scope != await _offlineScope()) return;
     await store?.setInflightTaskId(id, taskId);
-  }
-
-  Future<bool> _clearInflightIfRelayChanged(
-    String conversationId,
-    String taskId, {
-    required Future<void> Function() requireScope,
-  }) async {
-    final currentRelayId = await _relayIdForSuperEmployeeDispatch();
-    await requireScope();
-    if (currentRelayId.isEmpty) {
-      await _setInflightRelayTask(conversationId, '',
-          requireScope: requireScope);
-      return true;
-    }
-    final status = await _client.relayTaskStatus(taskId);
-    await requireScope();
-    final taskMap = _objectMap(status.data?['task']);
-    final current =
-        taskMap.isNotEmpty ? taskMap : status.data ?? const <String, Object?>{};
-    final taskRelayId = _stringField(current, 'relay_id');
-    if (taskRelayId.isEmpty || taskRelayId == currentRelayId) return false;
-    await _setInflightRelayTask(conversationId, '', requireScope: requireScope);
-    return true;
   }
 
   Future<List<ChatMessage>> _loadCachedChat(String conversationId) async {

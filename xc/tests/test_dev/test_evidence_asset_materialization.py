@@ -95,7 +95,7 @@ def test_product_media_cannot_write_through_a_link(product_media, tmp_path_facto
 
 
 @pytest.mark.parametrize("reader", ["macos", "webadmin"])
-def test_historical_receipt_reader_uses_original_or_delegates_missing_alias(
+def test_historical_receipt_reader_hashes_restored_bytes_and_rejects_missing_evidence(
     tmp_path, monkeypatch, reader
 ):
     historical = PRODUCT / "docs/evidence/e2e"
@@ -111,21 +111,20 @@ def test_historical_receipt_reader_uses_original_or_delegates_missing_alias(
             str(historical / "feature-acceptance-webadmin-20260929/tools/register_evidence.py")
         )["sha256_file"]
         monkeypatch.setitem(digest.__globals__, "REPO_ROOT", tmp_path)
-    original = tmp_path / "original.png"
-    original.write_bytes(b"accepted original")
-    expected = hashlib.sha256(original.read_bytes()).hexdigest()
-    # The site owns the mapping and canonical evidence archive. The local caller supplies
-    # the exact historical repository path and hashes the actual bytes it receives.
-    resolve = Mock(return_value=original)
-    load = Mock(return_value={"resolve_source": resolve})
-    monkeypatch.setattr(runpy, "run_path", load)
-    assert digest(original) == expected
-    load.assert_not_called()
-    alias = tmp_path / "xc/docs/evidence/old/accepted-shot.png"
-    assert digest(alias) == expected
-    load.assert_called_once_with(str(tmp_path / "成都修茈科技有限公司/scripts/evidence_assets.py"))
-    resolve.assert_called_once_with(tmp_path, alias.relative_to(tmp_path).as_posix())
-    resolve.side_effect = FileNotFoundError("original unavailable")
-    with pytest.raises(FileNotFoundError):
-        digest(alias)
-    assert not alias.exists()
+    load_resolver = Mock(side_effect=AssertionError("Historical reader loaded the retired resolver"))
+    monkeypatch.setattr(runpy, "run_path", load_resolver)
+    original = tmp_path / "sample.png"
+    original.write_bytes(b"original test fixture")
+    assert digest(original) == hashlib.sha256(b"original test fixture").hexdigest()
+
+    path = tmp_path / "xc/docs/evidence/old" / original.name
+    path.parent.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="archive manifest") as missing:
+        digest(path)
+    assert str(path) in str(missing.value)
+    assert not path.exists()
+
+    for data in (original.read_bytes(), b"replaced test fixture"):
+        path.write_bytes(data)
+        assert digest(path) == hashlib.sha256(data).hexdigest()
+    load_resolver.assert_not_called()

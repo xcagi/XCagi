@@ -1,8 +1,10 @@
 """Two deliveries of a posted purchase produce one tenant-owned workbench request."""
 
+import asyncio
 import json
 from contextlib import contextmanager
 from datetime import date
+from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +17,7 @@ from app.db.db_base import Base
 from app.db.models.approval import ApprovalRequest
 from app.db.models.inventory import Warehouse
 from app.db.models.purchase import PurchaseInbound, PurchaseInboundEvent, Supplier
+from app.db.models.tenant import Tenant
 from app.db.models.user import User
 from app.domain.context.current_request import owned_tenant_scope
 from app.domain.shared_services.purchase_event_delivery import stage_purchase_events
@@ -41,6 +44,7 @@ def approval_case(tmp_path, monkeypatch):
     with owned_tenant_scope(7), database() as db:
         db.add_all(
             [
+                Tenant(id=7, code="tenant7", name="Buyer enterprise"),
                 User(id=11, tenant_id=7, username="buyer", password="test"),
                 Supplier(id=1, tenant_id=7, code="S", name="Supplier"),
                 Warehouse(id=1, tenant_id=7, code="W", name="Warehouse"),
@@ -97,7 +101,19 @@ async def test_same_original_approval_survives_redelivery_and_reads_back_in_work
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("condition", ["actor", "receipt", "unverified", "parent", "inactive"])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "actor",
+        "receipt",
+        "unverified",
+        "parent",
+        "inactive",
+        "tenant_inactive",
+        "tenant",
+        "invalid_envelope",
+    ],
+)
 async def test_purchase_receipt_conflicts_do_not_create_an_approval(approval_case, condition):
     event, database = approval_case
     if condition == "actor":
@@ -114,6 +130,14 @@ async def test_purchase_receipt_conflicts_do_not_create_an_approval(approval_cas
         event.payload["verified_applicant_id"] = None
     elif condition == "parent":
         event.metadata.causation_id = "other-parent"
+    elif condition == "tenant":
+        event.payload["tenant_id"] = 8
+    elif condition == "invalid_envelope":
+        with owned_tenant_scope(7), database() as db:
+            db.get(PurchaseInboundEvent, event.metadata.event_id).envelope = "[]"
+    elif condition == "tenant_inactive":
+        with owned_tenant_scope(7), database() as db:
+            db.get(Tenant, 7).is_active = False
     else:
         with owned_tenant_scope(7), database() as db:
             db.get(User, 11).is_active = False
@@ -145,3 +169,26 @@ async def test_unscoped_historical_request_is_not_rebooked(approval_case):
     assert result["reconciliation_required"] and not result["success"]
     with database() as db:
         assert db.execute(ApprovalRequest.__table__.select()).one().request_no == "legacy"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_receivers_share_one_persistent_workbench_request(approval_case):
+    event, database = approval_case
+    barrier = Barrier(2)
+    bus = Mock()
+
+    def receive():
+        copy = NeuroEvent.from_dict(event.to_dict(), preserve_queue_identity=True)
+        barrier.wait(timeout=10)
+        return asyncio.run(finance.handle_approval_requested(copy, bus=bus))
+
+    results = await asyncio.gather(asyncio.to_thread(receive), asyncio.to_thread(receive))
+    assert any(result["success"] for result in results), results
+    assert all(result["success"] or result["reconciliation_required"] for result in results)
+    confirmed = await finance.handle_approval_requested(event, bus=bus)
+    assert confirmed["success"] and confirmed["replayed"], confirmed
+    with owned_tenant_scope(7), database() as db:
+        row = db.query(ApprovalRequest).one()
+        assert row.request_no == confirmed["approval_id"]
+        assert workspace.get_request_detail(row.id)["data"]["request_no"] == row.request_no
+    assert bus.publish.call_count == 1

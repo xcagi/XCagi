@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from fastapi import FastAPI
 
 from app.infrastructure.mods.manifest import parse_manifest
 from app.infrastructure.mods.mod_manager import import_mod_backend_py
+from app.infrastructure.mods.package_hashing import compute_members_hash
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL_MANIFESTS = Path(__file__).parent / "fixtures/workflow_employee_manifests"
@@ -37,10 +39,41 @@ BLUEPRINTS = {
 }
 
 
+# Release content hashes for the seven original files of each package at
+# XCMAX fe71b166845b80b6b13dd9f0fb9436925790167c, using the host signature format.
+SOURCE_HASHES = {
+    "xcagi-workflow-employee-label-print": "dc876443e06d35c7e732ac3a7f1dca897fe0f13ad2fc410de905be5253bb97ae",
+    "xcagi-workflow-employee-real-phone": "fdbacdc1297f40fb6c0af95fa4ca7e71e5f389e27a1e77b18564ff2fc102021c",
+    "xcagi-workflow-employee-receipt-confirm": "08a950c96b325653fcdaec9ca0520cb6a1aa6a45cb65c7ae431eb3b94ae51fc2",
+    "xcagi-workflow-employee-shipment-mgmt": "3e0885ca9de97a380f1d7f8ccb4d769050c2edc55282793e2287572230090384",
+}
+
+
+def _verify_package_contents(package: Path, original_manifest: bytes) -> None:
+    members = []
+    assert not package.is_symlink(), package
+    for path in package.rglob("*"):
+        relative = path.relative_to(package)
+        assert not path.is_symlink(), relative
+        if path.is_dir():
+            continue
+        if path.parent.name == "__pycache__" and path.suffix == ".pyc":
+            continue
+        assert path.is_file(), relative
+        data = original_manifest if relative.as_posix() == "manifest.json" else path.read_bytes()
+        members.append((relative.as_posix(), data))
+
+    # Include the member count because the signature format excludes hidden metadata.
+    assert len(members) == 7 and compute_members_hash(members) == SOURCE_HASHES[package.name], (
+        f"Employee package differs from reviewed source: {package.name}"
+    )
+
+
 def _load_blueprint(mod_name: str):
     configured = os.environ.get("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT")
     root = Path(configured).expanduser() if configured else REPO_ROOT / "xc/mods/employees"
     package = root / mod_name
+    original_manifest = (ORIGINAL_MANIFESTS / f"{mod_name}.json").read_bytes()
     for relative, digest in zip(("manifest.json", "backend/blueprints.py"), BLUEPRINTS[mod_name]):
         path = package / relative
         assert path.is_file(), (
@@ -49,13 +82,13 @@ def _load_blueprint(mod_name: str):
         )
         data = path.read_bytes()
         if relative == "manifest.json":
-            original = (ORIGINAL_MANIFESTS / f"{mod_name}.json").read_bytes()
-            assert hashlib.sha256(original).hexdigest() == digest, path
-            current = original.replace(b'"version": "1.0.0"', b'"version": "1.0.1"')
+            assert hashlib.sha256(original_manifest).hexdigest() == digest, path
+            current = original_manifest.replace(b'"version": "1.0.0"', b'"version": "1.0.1"')
             current = current.replace(b'"xcagi": ">=8.0.0"', b'"xcagi": ">=1.0.0.8"')
-            assert data in (original, current), path
+            assert data in (original_manifest, current), path
         else:
             assert hashlib.sha256(data).hexdigest() == digest, path
+    _verify_package_contents(package, original_manifest)
     manifest = parse_manifest(str(package))
     assert manifest and manifest.id == mod_name and manifest.backend_entry == "blueprints"
     module = import_mod_backend_py(str(package), mod_name, manifest.backend_entry)
@@ -119,4 +152,21 @@ def test_employee_contract_rejects_modified_source_before_import(tmp_path, monke
     manifest = package / "manifest.json"
     manifest.write_text("{}", encoding="utf-8")
     with pytest.raises(AssertionError, match="manifest.json"):
+        _load_blueprint(mod_name)
+
+
+@pytest.mark.parametrize("change", ["edit", "remove", "add"])
+def test_employee_contract_rejects_unreviewed_payload(tmp_path, monkeypatch, change):
+    mod_name = "xcagi-workflow-employee-label-print"
+    package = tmp_path / mod_name
+    shutil.copytree(REPO_ROOT / "xc/mods/employees" / mod_name, package)
+    monkeypatch.setenv("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT", str(tmp_path))
+    worker = package / "backend/employees/label_print.py"
+    if change == "edit":
+        worker.write_bytes(worker.read_bytes() + b"\n# changed source\n")
+    elif change == "remove":
+        worker.unlink()
+    else:
+        (package / ".unexpected").write_text("extra member", encoding="utf-8")
+    with pytest.raises(AssertionError, match="differs from reviewed source"):
         _load_blueprint(mod_name)

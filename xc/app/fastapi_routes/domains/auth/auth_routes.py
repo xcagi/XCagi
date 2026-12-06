@@ -17,6 +17,7 @@ from fastapi.background import BackgroundTasks as BackgroundTasks
 
 import app.domain.app_pure.enterprise_registration_response as registration_response
 from app.db.models.user import User
+from app.domain.auth import normalize_account_kind
 from app.domain.auth.ports import JsonObject
 from app.infrastructure.auth.dependencies import (
     get_logged_in_user,
@@ -179,9 +180,7 @@ def _registration() -> Registration:
         bind_tenant=lambda uid, brand, username: enterprise_login_flow.bind_tenant_for_login(
             user_id=uid, company_brand=brand, username=username
         ),
-        normalize_kind=lambda raw, default: session_account_meta.normalize_account_kind(
-            raw, default=default
-        ),
+        normalize_kind=normalize_account_kind,
         persist_meta=lambda sid, kind, brand, tenant: (
             session_account_meta.persist_session_account_meta(
                 sid, account_kind=kind, company_brand=brand, tenant_id=tenant
@@ -201,7 +200,7 @@ def _registration() -> Registration:
 
 
 def _credentials() -> CredentialLogin:
-    from app.application import auth_app_service, enterprise_login_flow, session_account_meta
+    from app.application import auth_app_service, enterprise_login_flow
     from app.fastapi_routes import market_account
     from app.mod_sdk import product_skus
     from app.security import web_jwt
@@ -210,9 +209,7 @@ def _credentials() -> CredentialLogin:
     return CredentialLogin(
         backend=lambda: auth_app_service.get_auth_app_service(),
         product_sku=lambda: product_skus.resolve_product_sku(),
-        normalize_kind=lambda raw, default: session_account_meta.normalize_account_kind(
-            raw, default=default
-        ),
+        normalize_kind=normalize_account_kind,
         run_login=enterprise_login_flow.run_market_first_login,
         run_offline=enterprise_login_flow.run_offline_login,
         login_market=lambda username, password: market_account.login_market_with_password(
@@ -236,7 +233,7 @@ def _credentials() -> CredentialLogin:
 
 
 def _federated() -> FederatedLogin:
-    from app.application import auth_app_service, enterprise_login_flow, session_account_meta
+    from app.application import auth_app_service, enterprise_login_flow
     from app.infrastructure.auth import oidc_provider
     from app.mod_sdk import product_skus
     from app.security import auth_qr_login
@@ -244,9 +241,7 @@ def _federated() -> FederatedLogin:
     return FederatedLogin(
         backend=lambda: auth_app_service.get_auth_app_service(),
         product_sku=lambda: product_skus.resolve_product_sku(),
-        normalize_kind=lambda raw, default: session_account_meta.normalize_account_kind(
-            raw, default=default
-        ),
+        normalize_kind=normalize_account_kind,
         enabled=lambda: oidc_provider.oidc_enabled(),
         frontend_path=lambda: oidc_provider.frontend_redirect_path(),
         sign_state=lambda return_to: oidc_provider.sign_oidc_state(return_to=return_to),

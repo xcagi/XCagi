@@ -108,16 +108,9 @@ def _resolve_purchase_service_cls():
 # Handler: finance.approval_requested → create_approval_request
 # ---------------------------------------------------------------------------
 async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
-    """消费 ``finance.approval_requested``：调用 ApprovalService 创建审批单。
+    """采购入库审批复用原申请和持久化工作台回执，其他业务沿用既有审批服务。
 
-    流程：
-    1. 从 event payload 构造 ``WorkflowNode``（tool_id=business_type, action="approve"）
-    2. 生成 ``plan_id``（finance-{business_id}-{uuid4}）
-    3. 调用 ``ApprovalService.create_approval_request(plan_id, node)``
-    4. 成功 → 发布 ``finance.approval_created``（带 approval_id / business_id）
-    5. 失败 → 发布 ``finance.approval_failed``（带 error / business_id）
-
-    任何异常都被捕获，绝不抛出。
+    采购身份或原件无法核实时，返回待核对状态供调用方处理。
     """
     payload = dict(event.payload or {})
     business_type = payload.get("business_type") or "general"

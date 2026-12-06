@@ -239,10 +239,15 @@ class MobileRelayService:
     def get_task(self, *, user_id: int, task_id: str) -> dict[str, Any] | None:
         return cast(dict[str, Any] | None, self._tasks.get_task(user_id=user_id, task_id=task_id))
 
-    def cancel_task(self, *, user_id: int, task_id: str) -> dict[str, Any] | None:
+    def cancel_task(
+        self, *, user_id: int, task_id: str, require_online: bool = True
+    ) -> dict[str, Any] | None:
         """Cancel an unclaimed task; a running task awaits its original receipt."""
         return cast(
-            dict[str, Any] | None, self._tasks.cancel_task(user_id=user_id, task_id=task_id)
+            dict[str, Any] | None,
+            self._tasks.cancel_task(
+                user_id=user_id, task_id=task_id, require_online=require_online
+            ),
         )
 
     def poll_desktop(

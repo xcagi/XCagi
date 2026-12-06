@@ -25,23 +25,8 @@ import argparse
 import os
 import sys
 
+from app.utils.deployment import load_project_dotenv
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _load_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    for name in (".env",):
-        p = os.path.join(_ROOT, name)
-        if os.path.isfile(p):
-            load_dotenv(p)
-    xc = os.path.join(_ROOT, "XCAGI", ".env")
-    if os.path.isfile(xc):
-        load_dotenv(xc)
 
 
 def _tables(conn, dialect: str) -> set[str]:
@@ -65,7 +50,7 @@ def _is_sqlite(url: str) -> bool:
 
 
 def main() -> int:
-    _load_dotenv()
+    load_project_dotenv()
     ap = argparse.ArgumentParser(description="Clear XCAGI business rows for re-import.")
     ap.add_argument("--mod", help="Only delete rows with xcagi_mod_id = this (e.g. sz-qsm-pro)")
     ap.add_argument(

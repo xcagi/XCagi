@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_auth_permission_resolver_exists():
-    canonical = ROOT / "app/domain/app_pure/auth_permission_resolver.py"
+    canonical = ROOT / "app/application/auth_permission_resolver.py"
     assert canonical.is_file()
     text = canonical.read_text(encoding="utf-8")
     assert "def resolve_permissions" in text

@@ -94,6 +94,15 @@ class ModLifecycle:
             self._ports.logger.warning("[ModManager] Mod blocked for SKU: %s — %s", mod_id, exc)
             self._ports.record(mod_id, "sku_policy", str(exc))
             return False
+        try:
+            from app.enterprise.mod_entitlements import is_mod_visible_for_enterprise
+
+            if not is_mod_visible_for_enterprise(mod_id):
+                self._ports.logger.info("[ModManager] Skipping mod %s (enterprise entitlement)", mod_id)
+                return False
+        except RECOVERABLE_ERRORS:
+            self._ports.record(mod_id, "entitlement", "权益校验失败，未加载")
+            return False
         registry = self._ports.registry()
         self._ports.logger.info("[ModManager] Attempting to load mod: %s", mod_id)
         if registry.get_mod_metadata(mod_id):
@@ -119,6 +128,9 @@ class ModLifecycle:
         if not metadata:
             self._ports.logger.error("[ModManager] Failed to parse manifest for mod: %s", mod_id)
             self._ports.record(mod_id, "manifest", "manifest.json 无效或缺少 id")
+            return False
+        if canonical_mod_id(metadata.id) != canonical_mod_id(mod_id):
+            self._ports.record(mod_id, "manifest", "manifest id 与请求的 Mod 身份不匹配")
             return False
         self._ports.logger.info(
             "[ModManager] Mod metadata parsed: id=%s, name=%s, version=%s",
@@ -232,17 +244,6 @@ class ModLifecycle:
         self._ports.logger.info("[ModManager] load_all_mods: scanned %s mods", len(mods))
         loaded: list[str] = []
         for metadata in _dependency_order(mods):
-            try:
-                from app.enterprise.mod_entitlements import is_mod_visible_for_enterprise
-
-                if not is_mod_visible_for_enterprise(metadata.id):
-                    self._ports.logger.info(
-                        "[ModManager] Skipping mod %s (enterprise entitlement)", metadata.id
-                    )
-                    continue
-            except RECOVERABLE_ERRORS:
-                self._ports.record(metadata.id, "entitlement", "权益校验失败，未加载")
-                continue
             self._ports.logger.info("[ModManager] Checking dependencies for mod: %s", metadata.id)
             if metadata.dependencies:
                 deps_satisfied = self._ports.dependencies(metadata, loaded)

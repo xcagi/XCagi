@@ -130,7 +130,7 @@
       "domain": "workflow"
     },
     {
-      "prefix": "xc/app/fastapi_routes/domains/db/",
+      "prefix": "xc/app/infrastructure/persistence/compat_db/",
       "department": "prod_software",
       "primary": ["dbops-engineer"],
       "step": "P9",

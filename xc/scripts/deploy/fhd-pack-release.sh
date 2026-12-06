@@ -247,6 +247,7 @@ with open(path, "w", encoding="utf-8") as fh:
     json.dump(
         {
             "admin_console_sha256": admin_console_sha256,
+            "host_role": "company_platform",
             "artifact_sha256": "",
             "built_at": built_at,
             "channel": channel,

@@ -62,7 +62,7 @@ class EmployeeExecution:
         body: dict[str, Any] = Body(default_factory=dict),
     ):
         """绑定当前账号与稳定请求标识，经统一任务登记执行本机员工。"""
-        from app.domain.app_pure.auth_permission_resolver import require_allowed
+        from app.application.auth_permission_resolver import require_allowed
 
         principal = self._identity(request)
         if isinstance(principal, JSONResponse):
@@ -191,7 +191,7 @@ class EmployeeExecution:
         if idempotency_key:
             from app.application.admin_control.employee_run import read_employee_receipt
             from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-            from app.domain.app_pure.auth_permission_resolver import require_allowed
+            from app.application.auth_permission_resolver import require_allowed
             from app.infrastructure.tenant_scope import tenant_scope
 
             require_allowed(
@@ -237,11 +237,11 @@ class EmployeeExecution:
         run_id: int,
         body: dict[str, Any] = Body(default_factory=dict),
     ):
+        from app.application.auth_permission_resolver import require_allowed
         from app.application.employee_runtime.run_ledger import (
             EmployeeRunNotFound,
             decide_employee_run_log,
         )
-        from app.domain.app_pure.auth_permission_resolver import require_allowed
 
         principal = self._identity(request)
         if isinstance(principal, JSONResponse):

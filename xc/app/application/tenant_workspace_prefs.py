@@ -41,6 +41,10 @@ def _workspace_base_db_scope():
         reset_request_active_mod_id(token)
 
 
+class WorkspaceIdentityHostRequired(ValueError):
+    """Only the active host can create or update a life binding."""
+
+
 class WorkspacePrefsVersionConflict(ValueError):
     """The client edited a stale workspace snapshot; reload before retrying."""
 
@@ -230,9 +234,11 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         LifeIdentity,
     )
     from app.domain.shared_services.user_preference_service import _lock_preference_write
+    from app.node_role import company_platform_host, passive_node_enabled
 
     if type(actor_id) is not int or actor_id <= 0:
         raise ValueError("life_actor_unavailable")
+    passive = passive_node_enabled() or company_platform_host()
     with get_host_db() as db:
         principal, _ = _life_principal(db, actor_id)
         if principal is None:
@@ -240,8 +246,9 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         principal_id = principal.id
     storage_owner = f"{LIFE_IDENTITY_OWNER_PREFIX}{principal_id}"
     with get_host_db() as db:
-        _lock_preference_write(db, storage_owner, LIFE_IDENTITY_KEY)
-        principal, tenant = _life_principal(db, actor_id, lock=True)
+        if not passive:
+            _lock_preference_write(db, storage_owner, LIFE_IDENTITY_KEY)
+        principal, tenant = _life_principal(db, actor_id, lock=not passive)
         if principal is None or principal.id != principal_id:
             raise ValueError("life_principal_changed")
         reference = None
@@ -258,6 +265,8 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
             if reference is not None and reference.preference_value != str(principal_id):
                 raise ValueError("life_enterprise_owner_changed")
             if reference is None:
+                if passive:
+                    raise WorkspaceIdentityHostRequired("life_identity_host_required")
                 db.add(
                     UserPreference(
                         user_id=tenant_key,
@@ -281,14 +290,21 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
         )
         if row is None and (reference is not None or anchor is not None):
             raise ValueError("life_identity_record_missing")
-        identity = (
+        if passive and (row is None or anchor is None):
+            raise WorkspaceIdentityHostRequired("life_identity_host_required")
+        stored = (
             LifeIdentity.restore(row.preference_value)
             if row is not None
             else LifeIdentity(owner_user_id=principal_id, tenant_id=tenant.id if tenant else None)
-        ).bind(principal_id, tenant.id if tenant else None)
+        )
+        identity = stored.bind(principal_id, tenant.id if tenant else None)
+        if passive and stored != identity:
+            raise WorkspaceIdentityHostRequired("life_identity_host_required")
         life_id = str(identity.life_id)
         if anchor is not None and anchor.preference_value != life_id:
             raise ValueError("life_identity_anchor_conflict")
+        if passive:
+            return identity.model_dump(mode="json")
         if anchor is None:
             # Backfill complete legacy profiles without changing their identity.
             # Both rows commit under the existing account write lock.

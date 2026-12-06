@@ -32,9 +32,9 @@ from app.fastapi_app.asset_install_lifecycle import (
     stop_paid_asset_installs,
 )
 from app.fastapi_app.event_loop_noise import install_proactor_reset_filter
+from app.node_role import passive_node_enabled
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
-from .node_role import passive_node_enabled
 from .sqlite_paths import is_sqlite_url, resolve_effective_database_url, sqlite_db_file_from_url
 
 logger = logging.getLogger(__name__)

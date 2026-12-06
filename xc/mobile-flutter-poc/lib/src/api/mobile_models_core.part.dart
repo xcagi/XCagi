@@ -91,7 +91,9 @@ class MobileTaskSummary {
       if (verificationStatus == 'running') return 'verifying';
       if (verificationStatus == 'failed') return 'verification_failed';
       if (const {'not_started', 'pending', 'inconclusive', 'blocked', 'unknown'}
-          .contains(verificationStatus)) return 'waiting_verification';
+          .contains(verificationStatus)) {
+        return 'waiting_verification';
+      }
       if (const {'passed', 'not_required'}.contains(verificationStatus)) {
         if (deliveryStatus == 'failed') return 'delivery_failed';
         if (const {'ready', 'pending'}.contains(deliveryStatus)) return 'waiting_delivery';
@@ -392,6 +394,9 @@ class MobileMeData {
   final String accountKind;
   final String companyBrand;
   final List<String> modIds;
+
+  static const unknown = MobileMeData(user: null, permissions: [],
+      accountKind: '', companyBrand: '', modIds: []);
 
   factory MobileMeData.adminFallback({String avatarUrl = ''}) => MobileMeData(
         user: MobileUserData(

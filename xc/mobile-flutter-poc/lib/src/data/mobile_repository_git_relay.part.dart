@@ -26,155 +26,90 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
       throw MobileRepositoryException('未知 git 操作：$cleanOp');
     }
 
-    final relayId = await _relayIdForSuperEmployeeDispatch();
-    if (relayId.isEmpty) {
-      throw MobileRepositoryException('未绑定电脑工具，无法执行 $cleanOp');
-    }
-
-    final created = await _client.relayCreateTask(
-      relayId: relayId,
-      kind: cleanOp,
-      payload: {
-        'branch': cleanBranch,
-        'context': _superEmployeeRelayContext(),
-      },
-    );
-    if (!created.success) {
-      throw MobileRepositoryException(created.message.ifEmpty('操作创建失败'));
-    }
-    final task = _objectMap(created.data?['task']);
-    final taskId = _stringField(task, 'task_id');
-    if (taskId.isEmpty) {
-      throw const MobileRepositoryException('操作缺少 task_id');
-    }
-
-    var lastStatus = '';
-    for (var attempt = 0; attempt < 150; attempt += 1) {
-      await Future<void>.delayed(const Duration(seconds: 2));
-      final status = await _client.relayTaskStatus(taskId);
-      final taskMap = _objectMap(status.data?['task']);
-      final current = taskMap.isNotEmpty
-          ? taskMap
-          : status.data ?? const <String, Object?>{};
-      final currentStatus = _stringField(current, 'status');
-      lastStatus = currentStatus.ifEmpty(lastStatus);
-      if (currentStatus == 'done' || currentStatus == 'completed') {
-        return _relayTaskResultText(current).ifEmpty('电脑工具已完成任务。');
-      }
-      if (const {'failed', 'blocked', 'cancelled'}.contains(currentStatus)) {
-        throw MobileRepositoryException(
-          _relayTaskResultText(current).ifEmpty('电脑工具执行失败'),
-        );
-      }
-    }
-    throw MobileRepositoryException(
-      lastStatus.isEmpty
-          ? '电脑工具暂未回写结果，任务仍在后台运行，可稍后回到此会话查看。'
-          : '电脑工具仍处于 $lastStatus，任务仍在后台运行，可稍后回到此会话查看。',
-    );
+    final task = await _runGitTask(cleanBranch, cleanOp);
+    return _relayTaskResultText(task).ifEmpty('电脑工具已完成任务。');
   }
 
-  /// 结构化 diff：返回 {files, base, branch, total_additions, total_deletions}。
-  Future<Map<String, Object?>> runGitDiffStructured({
-    required String branch,
-  }) async {
-    final relayId = await _relayIdForSuperEmployeeDispatch();
-    if (relayId.isEmpty) {
-      throw const MobileRepositoryException('未绑定电脑工具，无法查看改动');
-    }
-    final created = await _client.relayCreateTask(
-      relayId: relayId,
-      kind: 'git.diff.structured',
-      payload: {
-        'branch': branch.trim(),
-        'context': _superEmployeeRelayContext(),
-      },
-    );
-    if (!created.success) {
-      throw MobileRepositoryException(created.message.ifEmpty('操作创建失败'));
-    }
-    final task = _objectMap(created.data?['task']);
-    final taskId = _stringField(task, 'task_id');
-    if (taskId.isEmpty) {
-      throw const MobileRepositoryException('操作缺少 task_id');
-    }
-    for (var attempt = 0; attempt < 150; attempt += 1) {
-      await Future<void>.delayed(const Duration(seconds: 2));
-      final status = await _client.relayTaskStatus(taskId);
-      final taskMap = _objectMap(status.data?['task']);
-      final current = taskMap.isNotEmpty
-          ? taskMap
-          : status.data ?? const <String, Object?>{};
-      final currentStatus = _stringField(current, 'status');
-      if (currentStatus == 'done' || currentStatus == 'completed') {
-        final result = _objectMap(current['result']);
-        final structured = _objectMap(result['structured']);
-        if (structured.isNotEmpty) return structured;
-        return {
-          'files': <Map<String, Object?>>[],
-          'base': '',
-          'branch': branch.trim(),
-        };
-      }
-      if (const {'failed', 'blocked', 'cancelled'}.contains(currentStatus)) {
-        throw MobileRepositoryException(
-          _relayTaskResultText(current).ifEmpty('查看改动失败'),
-        );
-      }
-    }
-    throw const MobileRepositoryException('查看改动超时，请稍后重试');
+  Future<Map<String, Object?>> runGitDiffStructured({required String branch}) async {
+    final task = await _runGitTask(branch.trim(), 'git.diff.structured');
+    final structured = _objectMap(_objectMap(task['result'])['structured']);
+    if (structured.isNotEmpty) return structured;
+    return {'files': <Map<String, Object?>>[], 'base': '', 'branch': branch.trim()};
   }
 
-  /// 分支 commit 列表：返回 {commits, base, branch}。
-  Future<Map<String, Object?>> runGitLog({
-    required String branch,
-    int limit = 10,
-  }) async {
-    final relayId = await _relayIdForSuperEmployeeDispatch();
-    if (relayId.isEmpty) {
-      throw const MobileRepositoryException('未绑定电脑工具，无法查看提交');
-    }
-    final created = await _client.relayCreateTask(
-      relayId: relayId,
-      kind: 'git.log',
-      payload: {
-        'branch': branch.trim(),
-        'limit': limit,
-        'context': _superEmployeeRelayContext(),
-      },
-    );
-    if (!created.success) {
-      throw MobileRepositoryException(created.message.ifEmpty('操作创建失败'));
-    }
-    final task = _objectMap(created.data?['task']);
-    final taskId = _stringField(task, 'task_id');
-    if (taskId.isEmpty) {
-      throw const MobileRepositoryException('操作缺少 task_id');
-    }
-    for (var attempt = 0; attempt < 150; attempt += 1) {
-      await Future<void>.delayed(const Duration(seconds: 2));
-      final status = await _client.relayTaskStatus(taskId);
-      final taskMap = _objectMap(status.data?['task']);
-      final current = taskMap.isNotEmpty
-          ? taskMap
-          : status.data ?? const <String, Object?>{};
-      final currentStatus = _stringField(current, 'status');
-      if (currentStatus == 'done' || currentStatus == 'completed') {
-        final result = _objectMap(current['result']);
-        final commits = result['commits'];
-        return {
-          'commits': commits is List ? commits : <Map<String, Object?>>[],
-          'base': _stringField(result, 'base'),
-          'branch': _stringField(result, 'branch').ifEmpty(branch.trim()),
-        };
-      }
-      if (const {'failed', 'blocked', 'cancelled'}.contains(currentStatus)) {
-        throw MobileRepositoryException(
-          _relayTaskResultText(current).ifEmpty('查看提交失败'),
-        );
+  Future<Map<String, Object?>> runGitLog({required String branch, int limit = 10}) async {
+    final task = await _runGitTask(branch.trim(), 'git.log', limit: limit);
+    final result = _objectMap(task['result']);
+    final commits = result['commits'];
+    return {
+      'commits': commits is List ? commits : <Map<String, Object?>>[],
+      'base': _stringField(result, 'base'),
+      'branch': _stringField(result, 'branch').ifEmpty(branch.trim()),
+    };
+  }
+
+  Future<Map<String, Object?>> _runGitTask(String branch, String kind, {int? limit}) async {
+    if (branch.isEmpty) throw const MobileRepositoryException('缺少分支名');
+    final scope = await _offlineScope();
+    final store = await openOfflineStore(expectedScope: scope);
+    if (store == null) throw const MobileRepositoryException('无法保存原任务标识');
+    Future<void> requireScope() async {
+      if (scope != await _offlineScope()) {
+        throw const MobileRepositoryException('账号或连接已切换，请返回原会话核对');
       }
     }
-    throw const MobileRepositoryException('查看提交超时，请稍后重试');
+
+    final slot = jsonEncode([kind, branch, limit]);
+    const namespace = 'git-operation';
+    var dispatch = await store.turnDispatch(namespace, slot);
+    if (dispatch.isEmpty) {
+      final relay = await _relayIdForSuperEmployeeDispatch();
+      final base = await _client.resolveSessionBaseUrl();
+      await requireScope();
+      dispatch = {
+        'relay_id': relay, 'base_url': base, 'connection_base': base,
+        'client_request_id': 'git-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}',
+      };
+      if (await store.saveTurnDispatch(namespace, slot, dispatch)) {
+        await requireScope();
+        try {
+          await _client.relayCreateTask(relayId: relay, kind: kind,
+              clientRequestId: '${dispatch['client_request_id']}', baseUrl: base,
+              expectedConnectionBase: base, payload: {
+                'branch': branch, if (limit != null) 'limit': limit,
+                'context': _superEmployeeRelayContext(),
+              });
+        } on MobileApiException catch (error) {
+          if ([400, 401, 403, 404, 422].contains(error.statusCode) ||
+              (error.statusCode == 409 && error.errorCode == 'relay_desktop_offline')) {
+            await store.forgetCompletedDispatch(namespace, slot, dispatch);
+            rethrow;
+          }
+          // A dropped admission response can still have a host task.
+        } on SocketException {
+          // Reconcile the persisted request key below.
+        } on TimeoutException {
+          // Reconcile the persisted request key below.
+        }
+      } else {
+        dispatch = await store.turnDispatch(namespace, slot);
+      }
+    }
+    await requireScope();
+    if (dispatch.isEmpty) throw const MobileRepositoryException('原操作已结束，请刷新');
+    late Map<String, Object?> task;
+    try {
+      await _readRelayTurn(conversationId: '', dispatch: dispatch, requireScope: requireScope,
+          expectedKind: kind, onCompleted: (receipt) => task = receipt);
+    } on MobileApiException catch (error) {
+      if (error.errorCode == 'CHAT_RECEIPT_TERMINAL') {
+        await store.forgetCompletedDispatch(namespace, slot, dispatch);
+      }
+      rethrow;
+    }
+    await requireScope();
+    await store.forgetCompletedDispatch(namespace, slot, dispatch);
+    return task;
   }
 
   /// 取消正在执行的 relay 任务。
@@ -373,7 +308,9 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
   Future<String> _readRelayTurn({required String conversationId,
       required Map<String, Object?> dispatch, required Future<void> Function() requireScope,
       void Function(String)? onToken, void Function(RelayTaskProgress)? onStatus,
-      bool Function()? isCancelled}) async {
+      bool Function()? isCancelled, String? expectedKind,
+      void Function(Map<String, Object?> task)? onCompleted}) async {
+    final kind = expectedKind ?? relayKindForConversation(conversationId);
     await requireScope();
     final key = '${dispatch['client_request_id'] ?? ''}';
     final relay = '${dispatch['relay_id'] ?? ''}';
@@ -394,7 +331,7 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
     final taskId = _stringField(task, 'task_id');
     if (!status.success || key.isEmpty || relay.isEmpty || taskId.isEmpty ||
         task['client_request_id'] != key || task['relay_id'] != relay ||
-        task['kind'] != relayKindForConversation(conversationId)) {
+        task['kind'] != kind) {
       throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
           message: '回执未匹配原中继任务，请核对原任务，未重新派发。',
           body: {'turn_id': key, 'execution_state': 'unknown', 'requires_reconciliation': true});
@@ -405,7 +342,7 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
         onToken: onToken, onStatus: onStatus, isCancelled: isCancelled,
         baseUrl: base, expectedConnectionBase: connection, initialStatus: status,
         clientRequestId: key, relayId: relay,
-        relayKind: relayKindForConversation(conversationId));
+        relayKind: kind, onCompleted: onCompleted);
   }
 
   Future<String> _pollRelayTask({
@@ -422,6 +359,7 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
     String? clientRequestId,
     String? relayId,
     String? relayKind,
+    void Function(Map<String, Object?> task)? onCompleted,
   }) async {
     var pollingTaskId = taskId;
     var lastStatus = '';
@@ -460,12 +398,12 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
           (relayId == null || current['relay_id'] == relayId) &&
           (relayKind == null || current['kind'] == relayKind) &&
           !const {'waiting_approval', 'waiting_user'}.contains(currentStatus);
-      if (!status.success ||
+      if (!status.success || returnedTaskId.isEmpty ||
           (current['canonical'] == true && canonicalRunId.isEmpty) ||
           (current['canonical'] == true &&
               const {'waiting_approval', 'waiting_user'}.contains(currentStatus) &&
               canonicalRunId != pollingTaskId) ||
-          (returnedTaskId.isNotEmpty && returnedTaskId != pollingTaskId && !handedToRelay)) {
+          (returnedTaskId != pollingTaskId && !handedToRelay)) {
         throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
             message: '原中继任务回执未确认，请核对原任务，勿重复提交。',
             body: {'task_id': pollingTaskId, 'execution_state': 'unknown', 'requires_reconciliation': true});
@@ -519,6 +457,7 @@ abstract class _RepoRelayBase extends _RepoHelpersBase {
             toolLabel: toolLabel,
           ),
         );
+        onCompleted?.call(current);
         return reply;
       }
       if (const {'failed', 'cancelled', 'rejected'}.contains(currentStatus)) {

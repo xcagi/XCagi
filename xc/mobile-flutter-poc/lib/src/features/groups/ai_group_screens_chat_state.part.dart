@@ -163,7 +163,7 @@ class _AiGroupChatScreenState extends _AiGroupChatStateBase {
       _repository.loadGitBranches().catchError((_) => const <GitBranchInfo>[]),
       _mobileGroupMemberCatalog(_repository)
           .catchError((_) => const <AiGroupCandidate>[]),
-      _repository.loadMe().catchError((_) => MobileMeData.adminFallback()),
+      _repository.loadMe().catchError((_) => MobileMeData.unknown),
     ]);
     if (!mounted) return;
     setState(() {

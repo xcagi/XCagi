@@ -673,6 +673,53 @@ void main() {
     await requestDone;
   });
 
+  test('logout survives restart with configured bootstrap credentials', () async {
+    const config = MobileApiConfig(accessToken: 'bootstrap', sessionId: 'bootstrap-session',
+        marketAccessToken: 'bootstrap-market', marketRefreshToken: 'bootstrap-refresh');
+    final firstStore = MemoryMobileSessionStore();
+    final initial = MobileApiClient(config: config, sessionStore: firstStore);
+    expect((await initial.loadSession()).accessToken, 'bootstrap');
+    await initial.clearActiveAuth();
+    final persisted = (await firstStore.load()).toJson();
+    initial.dispose();
+    for (final row in [persisted, Map<String, Object?>.of(persisted)..remove('allow_credential_bootstrap')]) {
+      final restarted = MobileApiClient(config: config,
+          sessionStore: MemoryMobileSessionStore(MobileSessionData.fromJson(row)));
+      final session = await restarted.loadSession();
+      expect(session.hasAuth, isFalse);
+      expect(session.sessionId, isEmpty);
+      expect(session.marketRefreshToken, isEmpty);
+      restarted.dispose();
+    }
+  });
+
+  test('wire credentials come from the signed-in account across host and market', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final base = 'http://127.0.0.1:${server.port}/';
+    final http = HttpClient();
+    final captured = <List<String?>>[];
+    final serving = server.listen((request) async {
+      captured.add([request.headers.value(HttpHeaders.authorizationHeader),
+          request.headers.value('X-Session-ID')]);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write('{}');
+      await request.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+    addTearDown(serving.cancel);
+    final api = MobileApiClient(config: MobileApiConfig(baseUrl: base, modstoreBaseUrl: '${base}market/',
+        accessToken: 'build-A', marketAccessToken: 'build-market-A', sessionId: 'build-session-A'),
+        sessionStore: MemoryMobileSessionStore(const MobileSessionData(userId: 27, username: 'B',
+            accessToken: 'fhd-B', marketAccessToken: 'market-B', sessionId: 'session-B', serverMode: 'cloud')),
+        httpClient: http);
+    addTearDown(api.dispose);
+    await api.getJson('api/read');
+    await api.getModstoreJson('api/read');
+    expect(captured, [
+      ['Bearer fhd-B', 'session-B'], ['Bearer market-B', 'session-B'],
+    ]);
+  });
+
   test('AI chat request matches the mobile client envelope', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final httpClient = HttpClient();

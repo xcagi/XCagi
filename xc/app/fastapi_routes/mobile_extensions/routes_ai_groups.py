@@ -20,6 +20,7 @@ from app.application.mobile_extensions.protocols import (
     RequireMobileAdminOrEnterpriseCall,
     UserDependency,
 )
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.fastapi_routes.mobile_extensions.mobile_git_branches import (
     branch_context_from_body as _mobile_branch_context_from_body,
 )
@@ -245,6 +246,7 @@ class GroupRoutes:
             meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
+            require_execution_host(request)
             uid = ports.mobile_group_uid(request, user)
             if uid <= 0:
                 return JSONResponse(

@@ -1,3 +1,4 @@
+# Modified by XCagi after the Retort 0.4.0 import.
 from __future__ import annotations
 
 import ast
@@ -1207,19 +1208,9 @@ def policy_summary() -> dict[str, Any]:
 
 def _review_policy_context_weights(signals: list[str]) -> dict[str, int]:
     signal_set = set(signals)
-    weights = {
-        context: 0
-        for context in (
-            "security",
-            "runtime",
-            "tests",
-            "ci_config",
-            "config",
-            "frontend",
-            "docs",
-            "other",
-        )
-    }
+    weights = dict.fromkeys(
+        ("security", "runtime", "tests", "ci_config", "config", "frontend", "docs", "other"), 0
+    )
     if signal_set & {"review_pipeline", "file_grouping", "diff_hunk_review"}:
         weights["runtime"] += 20
         weights["tests"] += 20

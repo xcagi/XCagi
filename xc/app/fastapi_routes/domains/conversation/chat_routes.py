@@ -25,6 +25,7 @@ from app.application.ai_chat.compat.entry import (
     execute_compat_chat_batch,
 )
 from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
@@ -456,6 +457,7 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from app.middleware.chat_stream_limit import acquire_chat_stream_slot, release_chat_stream_slot
 
+    require_execution_host(request)
     body = _prepare_compat_chat_body(request, body)
     context = body.context or {}
     turn_id = str(context.get("turn_id") or "")
@@ -567,6 +569,7 @@ async def ai_chat_stream_resume(
 @router.post("/chat/send")
 @router.post("/planner/chat")
 async def ai_chat_unified_compat(request: Request, body: XcagiCompatChatBody) -> dict:
+    require_execution_host(request)
     return await execute_compat_chat(request, body)
 
 
@@ -574,6 +577,7 @@ async def ai_chat_unified_compat(request: Request, body: XcagiCompatChatBody) ->
 @router.post("/ai/chat/v2/batch")
 @router.post("/ai/unified_chat/batch")
 async def ai_chat_batch_compat(request: Request, body: XcagiCompatChatBatchBody) -> dict:
+    require_execution_host(request)
     return await execute_compat_chat_batch(request, body)
 
 

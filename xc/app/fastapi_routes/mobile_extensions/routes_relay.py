@@ -34,6 +34,12 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
+def _offline_response(message: str) -> JSONResponse:
+    body = format_mobile_response(None, message, success=False, code=409)
+    body["error"] = {"code": "relay_desktop_offline"}
+    return JSONResponse(body, status_code=409)
+
+
 @dataclass(frozen=True)
 class RelayRoutesPorts:
     pairing_rate_allowed: PairingRateAllowedCall
@@ -227,15 +233,7 @@ class RelayRoutes:
                     )
                 return format_mobile_response(data={"task": mobile_task_result(task)})
             except RelayDesktopOffline:
-                return JSONResponse(
-                    format_mobile_response(
-                        None,
-                        "电脑离线，仅可查看已有任务回执；请连接电脑后重新发起。",
-                        success=False,
-                        code=409,
-                    ),
-                    status_code=409,
-                )
+                return _offline_response("电脑离线，未创建任务；请连接原电脑后重新发起。")
             except RelayTaskConflict:
                 return JSONResponse(
                     format_mobile_response(
@@ -322,7 +320,10 @@ class RelayRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
-            task = ports.mobile_relay_service().cancel_task(user_id=uid, task_id=task_id)
+            try:
+                task = ports.mobile_relay_service().cancel_task(user_id=uid, task_id=task_id)
+            except RelayDesktopOffline:
+                return _offline_response("电脑离线，未取消任务；可查询原任务回执。")
             if not task:
                 return JSONResponse(
                     format_mobile_response(None, "任务不存在", success=False, code=404),

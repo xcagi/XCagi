@@ -15,6 +15,7 @@ from app.db.db_base import Base
 from app.db.models.user import Session, User
 from app.fastapi_routes import xcmax_admin
 from app.fastapi_routes.admin_control import market_gateway
+from app.fastapi_routes.production_line_event_api import admin_router as production_line_router
 from app.utils.time import utc_now_naive
 
 pytestmark = pytest.mark.release_gate
@@ -65,6 +66,7 @@ def platform_client(tmp_path, monkeypatch):
     monkeypatch.setattr(xcmax_admin._market_gateway, "_transport", transport)
     app = FastAPI()
     app.include_router(xcmax_admin.router)
+    app.include_router(production_line_router)
     with TestClient(app) as client:
         yield client, upstream, bound, fallback, transport
     engine.dispose()
@@ -194,3 +196,50 @@ async def test_real_bound_token_resolver_never_borrows_other_session(monkeypatch
         assert remote.call_args.kwargs["authorization"] == f"Bearer {current}"
     else:
         remote.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/api/admin/production-line/operations-health"),
+        ("POST", "/api/admin/production-line/webhook-outbox/process?limit=20"),
+    ],
+)
+def test_dashboard_reaches_fixed_downstream_as_bound_admin(platform_client, method, path):
+    client, upstream, bound, fallback, _ = platform_client
+    receipt = {"success": True, "data": {"ref": "downstream-receipt"}}
+    upstream.return_value = receipt
+    result = client.request(method, path, headers={"Cookie": "session_id=admin"})
+    assert result.status_code == 200
+    assert result.json() == receipt
+    assert upstream.await_args.args == (method, path)
+    assert upstream.await_args.kwargs["authorization"] == "Bearer synthetic-session-token"
+    if method == "POST":
+        assert upstream.await_args.kwargs["retries"] == 1
+    bound.assert_awaited_once()
+    fallback.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "session,status", [(None, 401), ("expired", 401), ("impersonating", 403), ("enterprise", 403)]
+)
+def test_dashboard_outbox_rejects_before_dispatch(platform_client, session, status):
+    client, upstream, bound, _, _ = platform_client
+    headers = {"Cookie": f"session_id={session}"} if session else {}
+    result = client.post("/api/admin/production-line/webhook-outbox/process?limit=20", headers=headers)
+    assert result.status_code == status
+    upstream.assert_not_awaited()
+    bound.assert_not_awaited()
+
+
+def test_dashboard_unbound_admin_cannot_send_or_report_outbox_success(platform_client):
+    client, upstream, bound, fallback, _ = platform_client
+    bound.return_value = ""
+    result = client.post(
+        "/api/admin/production-line/webhook-outbox/process?limit=20",
+        headers={"Cookie": "session_id=admin"},
+    )
+    assert result.status_code == 409
+    assert result.json()["success"] is False
+    upstream.assert_not_awaited()
+    fallback.assert_not_awaited()

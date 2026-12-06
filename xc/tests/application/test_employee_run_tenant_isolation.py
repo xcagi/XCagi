@@ -183,8 +183,7 @@ def test_http_execution_does_not_replay_or_accept_body_identity(
 
 
 def test_employee_decision_does_not_expose_internal_errors(monkeypatch):
-    from app.application import session_account_meta
-    from app.domain.app_pure import auth_permission_resolver
+    from app.application import auth_permission_resolver, session_account_meta
     from app.fastapi_routes.domains.misc import helpers
     from app.fastapi_routes.xcmax_admin import local_employee_decision
     from app.infrastructure.auth import dependencies
@@ -217,7 +216,7 @@ async def test_http_execution_rejects_foreign_workspace_before_run(monkeypatch, 
 
     from starlette.requests import Request
 
-    from app.domain.app_pure import auth_permission_resolver
+    from app.application import auth_permission_resolver
     from app.fastapi_routes.admin_control.employee_backend import EmployeePrincipal
     from app.fastapi_routes.admin_control.employee_execution import EmployeeExecution
 

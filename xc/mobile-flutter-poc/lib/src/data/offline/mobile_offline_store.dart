@@ -417,6 +417,13 @@ class MobileOfflineStore {
     return inserted == 1;
   }
 
+  Future<void> forgetCompletedDispatch(String conversationId, String turnId,
+      Map<String, Object?> dispatch) async {
+    await _db.customUpdate('DELETE FROM meta WHERE key = ? AND value = ?',
+        variables: [Variable<String>('turn-dispatch:${jsonEncode([conversationId, turnId])}'),
+          Variable<String>(jsonEncode(dispatch))]);
+  }
+
   Future<Map<String, Object?>> turnDispatch(String conversationId, String turnId) async {
     final rows = await _db.customSelect('SELECT value FROM meta WHERE key = ?',
         variables: [Variable<String>('turn-dispatch:${jsonEncode([conversationId, turnId])}')]).get();

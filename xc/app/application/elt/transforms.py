@@ -29,7 +29,6 @@ ALLOWED_TRANSFORMS = frozenset(
     }
 )
 ALLOWED_FORMULA_OPERATORS = frozenset({"add", "sub", "mul", "div", "coalesce"})
-_DANGEROUS_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _INVISIBLE_TEXT_RE = re.compile(r"[\ufeff\u200b\u200c\u200d\u2060]")
 
 
@@ -37,15 +36,6 @@ def _clean_string(value: str) -> str:
     text = _INVISIBLE_TEXT_RE.sub("", value)
     text = text.replace("\xa0", " ").replace("\u3000", " ")
     return re.sub(r"[\t\r\n ]+", " ", text).strip()
-
-
-def neutralize_spreadsheet_formula(value: Any) -> Any:
-    """防止导出 CSV/XLSX 时触发公式注入。"""
-    if not isinstance(value, str):
-        return value
-    if value.lstrip().startswith(_DANGEROUS_FORMULA_PREFIXES):
-        return "'" + value
-    return value
 
 
 def _is_blank(value: Any) -> bool:

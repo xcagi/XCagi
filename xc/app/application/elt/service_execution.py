@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import time
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -51,6 +50,7 @@ from app.application.elt.service_support import (
 from app.application.elt.targets import TargetAdapter, get_adapter
 from app.application.elt.targets.batch import AttendanceAdapter
 from app.db.models.elt import EltRun, EltRunRow, EltUpload
+from app.domain.workflow.elt_receipts import _unconfirmed_mappings
 from app.infrastructure.tenant_scope import tenant_id_for_write, tenant_scope
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
@@ -95,26 +95,6 @@ def _batch_executed(target: str, result: Any, eligible: int) -> int:
     ):
         raise EltError("ELT_BATCH_RECEIPT_INVALID", "批量回执行数与确认范围不符，请核对实际结果")
     return cast(int, executed)
-
-
-def _unconfirmed_mappings(mappings: Any) -> list[dict[str, Any]]:
-    """Mappings below a confident match stay out of the warehouse until a person confirms them."""
-    if not isinstance(mappings, list):
-        return []
-    pending: list[dict[str, Any]] = []
-    for item in mappings:
-        if not isinstance(item, dict) or not str(item.get("source") or "").strip():
-            continue
-        if item.get("confirmed") is True or "confidence" not in item:
-            continue
-        try:
-            confidence = float(item["confidence"])
-        except (TypeError, ValueError):
-            pending.append(item)
-            continue
-        if not math.isfinite(confidence) or not 0.9 <= confidence <= 1:
-            pending.append(item)
-    return pending
 
 
 class ExecutionServiceMixin(RollbackServiceMixin):

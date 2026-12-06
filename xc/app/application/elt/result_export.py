@@ -56,7 +56,7 @@ def write_csv_result(
     progress: Any = None,
     total: int = 0,
 ) -> dict[str, Any]:
-    from app.application.elt.transforms import neutralize_spreadsheet_formula
+    from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 
     expected, observed = hashlib.sha256(), hashlib.sha256()
     executed = 0

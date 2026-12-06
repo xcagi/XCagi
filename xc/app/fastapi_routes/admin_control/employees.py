@@ -50,8 +50,8 @@ class LocalEmployees:
         body: dict[str, Any] = Body(default_factory=dict),
     ):
         """手动触发本机员工定时任务，供管理端立即验证 daily 员工是否能跑。"""
+        from app.application.auth_permission_resolver import require_allowed
         from app.application.employee_runtime.scheduler import run_employee_cron_job
-        from app.domain.app_pure.auth_permission_resolver import require_allowed
         from app.infrastructure.tenant_scope import owned_tenant_scope
         from app.infrastructure.workspace import workspace_root
 

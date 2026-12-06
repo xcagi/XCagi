@@ -29,8 +29,12 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       // Keep a scoped, read-only cached view on transport failure.
     }
     if (!_chatInvalidated && _chatForeground) {
-      await _resumeInflightRelayIfNeeded();
-      await _resumePendingChatTurnsIfNeeded();
+      if (_messages.any(_hasPendingTurn)) {
+        await _resumePendingChatTurnsIfNeeded();
+      } else {
+        await _resumeInflightRelayIfNeeded();
+      }
+      _scheduleReceiptRead();
     }
   }
 
@@ -59,6 +63,26 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     _syncFlyerChat();
   }
 
+  bool _hasPendingTurn(ChatMessage message) =>
+      message.role == ChatRole.assistant && message.turnId.isNotEmpty &&
+      const [ChatDeliveryStatus.pending, ChatDeliveryStatus.sending,
+        ChatDeliveryStatus.queued].contains(message.status);
+
+  void _scheduleReceiptRead() {
+    _receiptTimer?.cancel();
+    if (!mounted || !_chatScopeCurrent || !_chatForeground ||
+        !_messages.any(_hasPendingTurn)) {
+      return;
+    }
+    _receiptTimer = Timer(const Duration(seconds: 15), () async {
+      if (!mounted || !_chatScopeCurrent || !_chatForeground) return;
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        await _resumePendingChatTurnsIfNeeded();
+      }
+      _scheduleReceiptRead();
+    });
+  }
+
   /// Read only the original turn receipt; never replay an uncertain POST.
   Future<void> _resumePendingChatTurnsIfNeeded() async {
     if (_resumingPendingChat || _sending || _chatInvalidated ||
@@ -67,14 +91,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
     _resumingPendingChat = true;
     try {
-      final pending = _messages.where((message) =>
-          message.role == ChatRole.assistant &&
-          message.turnId.isNotEmpty &&
-          const [
-            ChatDeliveryStatus.pending,
-            ChatDeliveryStatus.sending,
-            ChatDeliveryStatus.queued,
-          ].contains(message.status)).toList(growable: false);
+      final pending = _messages.where(_hasPendingTurn).toList(growable: false);
       for (final message in pending) {
         if (!mounted || _chatInvalidated || !_chatForeground || _sending) break;
         await _readOriginalChatTurn(message);
@@ -91,10 +108,14 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     if (repository == null) return;
     _resumeInflightStarted = true;
 
+    final epoch = _chatEpoch;
     final hasInflight = await repository.hasInflightRelay(
       widget.conversation.id,
     );
-    if (!mounted || !_chatScopeCurrent || !hasInflight) return;
+    if (!mounted || !_chatScopeCurrent || !_chatForeground || _sending ||
+        epoch != _chatEpoch || !hasInflight) {
+      return;
+    }
 
     final assistantId =
         'assistant-resume-${DateTime.now().microsecondsSinceEpoch}';
@@ -158,6 +179,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _activeRelayProgress = null;
       });
     } finally {
+      _scheduleReceiptRead();
       _streamTokenBatcher.clearFor(assistantId);
       if (mounted && _activeAssistantId == assistantId) {
         setState(() {
@@ -183,7 +205,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       });
     } catch (_) {
       if (!mounted || !_chatScopeCurrent) return;
-      final fallback = MobileMeData.adminFallback();
+      const fallback = MobileMeData.unknown;
       setState(() {
         _userAvatarSource = fallback.avatarSource;
         _userId = fallback.user?.id ?? 0;
@@ -399,6 +421,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _activeRelayProgress = null;
       });
     } finally {
+      _scheduleReceiptRead();
       _streamTokenBatcher.clearFor(assistantId);
       if (mounted && _activeAssistantId == assistantId) {
         setState(() {

@@ -228,37 +228,31 @@ abstract class _RepoChatBase extends _RepoRelayBase {
         }
       }
       final relayKind = relayKindForConversation(conversation.id);
+      if (relayKind == null) {
+        throw const MobileRepositoryException('该会话没有可派发的桌面任务类型');
+      }
       final relayId = await _relayIdForSuperEmployeeDispatch();
       await requireScope();
-      if (relayKind != null && relayId.isNotEmpty) {
-        final dispatch = await _saveTurnDispatch(conversation.id, idempotencyKey,
-            channel: 'relay', baseUrl: base, relayId: relayId, requireScope: requireScope);
-        // 第 3 级：relay 中继轮询（跨网络，状态轮询模拟流式）
-        final reply = await _streamRelaySuperEmployeeTask(
-          relayId: relayId,
-          relayKind: relayKind,
-          conversationId: conversation.id,
-          message: text,
-          dispatch: dispatch,
-          onToken: onToken,
-          onStatus: onStatus,
-          isCancelled: isCancelled,
-          requireScope: requireScope,
-        );
-        _throwIfCancelled(isCancelled);
-        if (reply.trim().isNotEmpty) {
-          await cache(ChatRole.assistant, reply);
-        }
-        await requireScope();
-        return reply.ifEmpty('已收到，我会继续处理。');
-      }
-      await _saveTurnDispatch(conversation.id, idempotencyKey, channel: 'super',
-          baseUrl: base, requireScope: requireScope);
-      final reply = await _postSuperEmployeeMessage(tool, text, baseUrl: base,
-          conversationId: conversation.id, idempotencyKey: idempotencyKey);
+      final relayDispatch = await _saveTurnDispatch(conversation.id, idempotencyKey,
+          channel: 'relay', baseUrl: base, relayId: relayId, requireScope: requireScope);
+      // 第 3 级：relay 中继轮询（跨网络，状态轮询模拟流式）
+      final reply = await _streamRelaySuperEmployeeTask(
+        relayId: relayId,
+        relayKind: relayKind,
+        conversationId: conversation.id,
+        message: text,
+        dispatch: relayDispatch,
+        onToken: onToken,
+        onStatus: onStatus,
+        isCancelled: isCancelled,
+        requireScope: requireScope,
+      );
       _throwIfCancelled(isCancelled);
-      await cache(ChatRole.assistant, reply);
-      return reply;
+      if (reply.trim().isNotEmpty) {
+        await cache(ChatRole.assistant, reply);
+      }
+      await requireScope();
+      return reply.ifEmpty('已收到，我会继续处理。');
     }
 
     if (cacheUserMessage && !resumeOnly) {
@@ -306,11 +300,8 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     final taskId = await _inflightRelayTask(conversationId);
     await requireScope();
     if (taskId.isEmpty) return null;
-    if (await _clearInflightIfRelayChanged(conversationId, taskId,
-        requireScope: requireScope)) {
-      return null;
-    }
-    await requireScope();
+    // The account-scoped original task can still have a receipt after
+    // the desktop disconnects or the user pairs a different desktop.
     final kind = relayKindForConversation(conversationId);
     final toolLabel = toolLabelForRelayKind(kind ?? 'codex.invoke');
     onStatus?.call(
@@ -323,6 +314,8 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     onToken?.call('思考中...');
     final reply = await _pollRelayTask(
       taskId: taskId,
+      baseUrl: base,
+      expectedConnectionBase: base,
       toolLabel: toolLabel,
       conversationId: conversationId,
       onToken: onToken,

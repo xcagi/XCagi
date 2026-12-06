@@ -6,7 +6,7 @@ cd /opt/fhd-full
 case "$1" in
   restart_service)
     docker compose restart
-    curl --fail --silent --show-error --max-time 15 http://127.0.0.1:5000/health
+    curl --fail --silent --show-error --max-time 15 http://127.0.0.1:5000/health/readiness
     ;;
   clear_logs)
     [ -d logs ] || exit 1

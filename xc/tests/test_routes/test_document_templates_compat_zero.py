@@ -112,40 +112,44 @@ class TestRunArchiveTemplateCreate:
     """Tests for run_archive_template_create."""
 
     def test_calls_create_with_payload(self) -> None:
-        mock_tpl = MagicMock()
+        mock_create = MagicMock()
         # Return a response object with get_json that returns a dict
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True}
         mock_resp.status_code = 201
-        mock_tpl.create_template_with_payload.return_value = (mock_resp, 201)
-        with patch("app.application.document_template_operations._tpl", mock_tpl):
+        mock_create.return_value = (mock_resp, 201)
+        with patch("app.application.document_template_operations.create_template_with_payload", mock_create):
             data, code = run_archive_template_create({"name": "test"})
             assert data["success"] is True
             assert code == 201
+            mock_create.assert_called_once_with({"name": "test"})
 
     def test_handles_none_payload(self) -> None:
-        mock_tpl = MagicMock()
+        mock_create = MagicMock()
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True}
         mock_resp.status_code = 200
-        mock_tpl.create_template_with_payload.return_value = (mock_resp, 200)
-        with patch("app.application.document_template_operations._tpl", mock_tpl):
+        mock_create.return_value = (mock_resp, 200)
+        with patch("app.application.document_template_operations.create_template_with_payload", mock_create):
             data, code = run_archive_template_create(None)
-            mock_tpl.create_template_with_payload.assert_called_with({})
+            mock_create.assert_called_with({})
 
 
 class TestRunArchiveTemplateUpdate:
     """Tests for run_archive_template_update."""
 
     def test_calls_update_with_payload(self) -> None:
-        mock_tpl = MagicMock()
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True}
         mock_resp.status_code = 200
-        mock_tpl.update_template_with_payload.return_value = (mock_resp, 200)
-        with patch("app.application.document_template_operations._tpl", mock_tpl):
+        with patch(
+            "app.application.document_template_operations.update_template_with_payload",
+            return_value=(mock_resp, 200),
+        ) as update:
             data, code = run_archive_template_update({"id": 1})
             assert data["success"] is True
+            assert code == 200
+            update.assert_called_once_with({"id": 1})
 
 
 class TestRunArchiveTemplateAnalyze:

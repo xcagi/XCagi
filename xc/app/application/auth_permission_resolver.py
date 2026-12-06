@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.domain.auth import normalize_account_kind
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -17,13 +18,6 @@ ENTERPRISE_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "enterprise_operator": frozenset({"enterprise.read", "enterprise.write", "employee.invoke"}),
     "enterprise_viewer": frozenset({"enterprise.read"}),
 }
-
-
-def _normalize_account_kind(raw: Any) -> str:
-    kind = str(raw or "").strip().lower()
-    if kind in {"personal", "enterprise", "admin"}:
-        return kind
-    return "personal"
 
 
 def resolve_enterprise_role(user: Any, session_meta: dict[str, Any] | None = None) -> str:
@@ -53,7 +47,9 @@ def resolve_permissions(
     route: str | None = None,
 ) -> dict[str, Any]:
     """返回权限决策摘要，供路由/UI 共用。"""
-    kind = _normalize_account_kind(account_kind or getattr(user, "account_kind", None))
+    kind = normalize_account_kind(
+        account_kind or getattr(user, "account_kind", None), default="personal"
+    )
     meta = session_meta or {}
     enterprise_role = resolve_enterprise_role(user, meta) if kind == "enterprise" else ""
     perms = set(ENTERPRISE_ROLE_PERMISSIONS.get(enterprise_role, frozenset()))

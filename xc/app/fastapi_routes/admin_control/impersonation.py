@@ -27,9 +27,9 @@ class Impersonation:
         from app.application.session_account_meta import (
             audit_admin_action,
             load_session_account_meta,
-            normalize_account_kind,
             persist_session_account_meta,
         )
+        from app.domain.auth import normalize_account_kind
         from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
 
         gate = self._gate(request)

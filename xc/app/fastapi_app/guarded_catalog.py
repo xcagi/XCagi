@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.responses import JSONResponse
 
+from app.node_role import passive_node_enabled
+
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 
@@ -39,6 +41,7 @@ def _environment():
             "XCAGI_OWNED_SOURCE_PROFILE",
             "SECRET_KEY",
             "XCAGI_DESKTOP_MODE",
+            "XCAGI_PASSIVE_NODE",
         )
     )
 
@@ -56,6 +59,8 @@ def admit(config, existing_app=None):
             raise RuntimeError("guarded parent and worker configuration differs")
         if not declared:
             return None
+        if passive_node_enabled():
+            raise RuntimeError("a passive node cannot own the guarded catalog worker")
         if existing_app is not None:
             raise RuntimeError("guarded catalog requires a dedicated application process")
         from app.application.agent_orchestrator import (

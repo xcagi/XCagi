@@ -1,4 +1,9 @@
 @echo off
+if /i "%~1"=="--resolved-database-env" goto :start
+call "%~dp0..\scripts\fhd-set-database-url.cmd" --launch start-xcagi.bat
+exit /b %errorlevel%
+
+:start
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title XCAGI v5.0 - Unified FastAPI Entry
@@ -25,7 +30,7 @@ echo [INFO]   - Deleted: app/routes/ (Flask) - migrated to XCAGI FastAPI
 echo [INFO]   - Now uses: uvicorn app.fastapi_app:get_fastapi_app --port 5000
 echo [INFO] Other windows: "XCAGI Backend" port 5000, "XCAGI Frontend" port 5001.
 echo [INFO] Closing this launcher does NOT stop Backend or Frontend. Ctrl+C in those windows to stop.
-echo [INFO] DB: DATABASE_URL from XCAGI/.env if not already set in this CMD; may rewrite :5433 to :5432; if still unset, defaults apply ^(see line after [5/5]^).
+echo [INFO] DB settings: process environment, then project .env, then legacy XCAGI/.env.
 echo [INFO] Skip prod build: set XCAGI_FRONTEND_BUILD=0
 echo [INFO] MODstore ^(API 8765 + UI 5174^): OFF by default ^(saves CPU/RAM^). Set XCAGI_START_MODSTORE=1 to enable.
 echo.
@@ -109,18 +114,6 @@ if not exist "%XCAGI_DIR%\data" (
 
 echo [5/5] Database configuration...
 
-REM Load XCAGI/.env before Docker helper so DATABASE_URL is available for compose.
-if not defined DATABASE_URL if exist "%XCAGI_DIR%\.env" (
-    for /f "usebackq tokens=1* delims==" %%A in (`findstr /R /C:"^[ ]*DATABASE_URL[ ]*=" "%XCAGI_DIR%\.env"`) do (
-        set "DATABASE_URL=%%B"
-    )
-)
-if not defined VECTOR_DB_URL if exist "%XCAGI_DIR%\.env" (
-    for /f "usebackq tokens=1* delims==" %%A in (`findstr /R /C:"^[ ]*VECTOR_DB_URL[ ]*=" "%XCAGI_DIR%\.env"`) do (
-        set "VECTOR_DB_URL=%%B"
-    )
-)
-
 REM Probe local Postgres ports BEFORE :try_start_postgres so "already listening" skips Docker/SQLite fallback.
 set "PG_PORT="
 set "PG5433_UP=0"
@@ -133,14 +126,7 @@ if not errorlevel 1 set "PG5432_UP=1"
 REM === PostgreSQL helpers / optional SQLite fallback (never overwrites existing DATABASE_URL) ===
 call :try_start_postgres
 if exist "%FHD_ROOT%\scripts\fhd-set-database-url.cmd" (
-    call "%FHD_ROOT%\scripts\fhd-set-database-url.cmd" >nul
-)
-
-REM If a helper cleared DATABASE_URL, re-apply .env once.
-if not defined DATABASE_URL if exist "%XCAGI_DIR%\.env" (
-    for /f "usebackq tokens=1* delims==" %%A in (`findstr /R /C:"^[ ]*DATABASE_URL[ ]*=" "%XCAGI_DIR%\.env"`) do (
-        set "DATABASE_URL=%%B"
-    )
+    call "%FHD_ROOT%\scripts\fhd-set-database-url.cmd" --resolved >nul
 )
 
 REM FHD backend uses PostgreSQL only
@@ -175,14 +161,13 @@ if defined FHD_TEST_DATABASE_URL (
     )
 )
 
-echo [INFO] DATABASE_URL=%DATABASE_URL%
+echo [INFO] Database connection configured.
 echo.
 
 echo [INFO] Verifying DATABASE_URL connectivity...
 
 REM Smart verification: skip psycopg test for SQLite
-echo %DATABASE_URL% | findstr /I "sqlite" >nul
-if not errorlevel 1 (
+if /i "!DATABASE_URL:~0,6!"=="sqlite" (
     echo [INFO] Using SQLite - skipping PostgreSQL connectivity test.
     goto :db_verified
 )
@@ -327,7 +312,7 @@ if "!MODSTORE_STARTED!"=="1" (
     echo   [4] MODstore UI:  http://127.0.0.1:5174  ^(嵌入 XCAGI「MOD 扩展」页默认地址^)
     echo   [5] MODstore API: http://127.0.0.1:8765/docs  Catalog: /v1/index.json
 )
-echo   Database: see DATABASE_URL line above or Backend window.
+echo   Database: see the connectivity check above.
 echo.
 echo   Migration Notice (2026-04-17):
 echo     - Port 8000 backend deleted (backend.http_app removed)
@@ -365,14 +350,8 @@ exit /b 1
 
 :derive_fhd_test_db
 set "FHD_TEST_DATABASE_URL=!DATABASE_URL!"
-echo "!DATABASE_URL!" | findstr /i /r "^postgresql" >nul
-if errorlevel 1 goto :derive_fhd_sqlite_bat
-for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command "$u=$env:DATABASE_URL; $u -creplace '/xcagi$','/xcagi_test'"`) do set "FHD_TEST_DATABASE_URL=%%U"
-exit /b 0
-:derive_fhd_sqlite_bat
-echo "!DATABASE_URL!" | findstr /i /r "^sqlite" >nul
-if errorlevel 1 exit /b 0
-set "FHD_TEST_DATABASE_URL=!DATABASE_URL:products.db=products_test.db!"
+if /i "!DATABASE_URL:~0,10!"=="postgresql" if "!DATABASE_URL:~-6!"=="/xcagi" set "FHD_TEST_DATABASE_URL=!DATABASE_URL:~0,-6!/xcagi_test"
+if /i "!DATABASE_URL:~0,6!"=="sqlite" set "FHD_TEST_DATABASE_URL=!DATABASE_URL:products.db=products_test.db!"
 exit /b 0
 
 :try_start_postgres
@@ -414,7 +393,7 @@ exit /b 0
         echo [INFO] Docker not available - using SQLite database instead.
         if not defined DATABASE_URL (
             set "DATABASE_URL=sqlite:///%XCAGI_DIR:\=/%/data/products.db"
-            echo [INFO] Set DATABASE_URL=!DATABASE_URL!
+            echo [INFO] Selected the local SQLite database.
         )
         goto :eof
     )
@@ -445,7 +424,7 @@ exit /b 0
             echo [WARN] docker compose failed (code !DOCKER_UP!) - falling back to SQLite.
             if not defined DATABASE_URL (
                 set "DATABASE_URL=sqlite:///%XCAGI_DIR:\=/%/data/products.db"
-                echo [INFO] Set DATABASE_URL=!DATABASE_URL!
+                echo [INFO] Selected the local SQLite database.
             )
         )
     )

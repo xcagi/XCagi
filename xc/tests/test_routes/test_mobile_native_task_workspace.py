@@ -24,8 +24,13 @@ def native():
     repo = InMemoryAgentRunRepository()
     set_agent_run_repository_for_tests(repo)
     set_task_execution_repository_for_tests(InMemoryTaskExecutionRepository())
+    from app.fastapi_routes.domains.agent.agent_routes import router as desktop_agent_router
+
     app = FastAPI()
-    app.include_router(TaskRoutes(backends.task_reader, lambda: None).router, prefix="/api/mobile/v1")
+    app.include_router(desktop_agent_router)
+    app.include_router(
+        TaskRoutes(backends.task_reader, lambda: None).router, prefix="/api/mobile/v1"
+    )
     app.dependency_overrides[require_agent_principal] = lambda: AgentPrincipal(
         user_id="owner", tenant_id="tenant"
     )
@@ -194,3 +199,30 @@ def test_native_task_surface_keeps_original_auth_dependency(native):
     response = client.get("/api/mobile/v1/workspace/agent/tasks/private")
     assert response.status_code == 401
     assert client.post("/api/mobile/v1/workspace/agent/runs", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("prefix", ["/api/agent", "/api/mobile/v1/workspace/agent"])
+def test_passive_task_surface_reads_original_and_rejects_mutations(native, monkeypatch, prefix):
+    client, repo = native
+    task = AgentTask(
+        task_id="host-original",
+        user_id="owner",
+        tenant_id="tenant",
+        title="review",
+        status="completed",
+    )
+    repo._tasks[(task.tenant_id, task.user_id, task.task_id)] = task
+    before = task.to_dict()
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", "1")
+    endpoint = f"{prefix}/tasks/{task.task_id}"
+    assert client.get(endpoint).status_code == 200
+    for path in (f"{endpoint}/archive", f"{prefix}/runs/host-run/retry"):
+        denied = client.post(path, json={})
+        assert denied.status_code == 503
+        assert "desktop_host_required" in str(denied.json()["detail"])
+    assert (
+        repo.get_task(user_id="owner", tenant_id="tenant", task_id=task.task_id).to_dict() == before
+    )
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", "0")
+    assert client.post(f"{endpoint}/archive").status_code == 200
+    assert repo.get_task(user_id="owner", tenant_id="tenant", task_id=task.task_id).archived_at

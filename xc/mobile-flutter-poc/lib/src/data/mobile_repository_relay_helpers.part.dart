@@ -226,30 +226,14 @@ Map<String, Object?> _modInfoToCacheJson(ModInfo mod) {
 bool _relayDesktopIsDispatchable(Map<String, Object?> row) {
   final relayId = _stringField(row, 'relay_id');
   final status = _stringField(row, 'status').toLowerCase();
-  // 与 Kotlin 一致：账号下 status=paired 即可派工；last_seen 只影响排序，不阻断中继。
-  // 否则桌面轮询稍停就会误走云端 /admin/*-super-employee（服务器 CLI），而非 cursor.invoke 本机执行。
   return relayId.isNotEmpty && status == 'paired';
 }
 
 bool _relayDesktopIsFresh(Map<String, Object?> row) {
-  final lastSeen = _firstNonBlank([
-    _stringField(row, 'last_seen_at'),
-    _stringField(row, 'updated_at'),
-  ]);
-  if (lastSeen.isEmpty) return false;
-  final parsed = DateTime.tryParse(lastSeen)?.toUtc();
-  if (parsed == null) return false;
-  final age = DateTime.now().toUtc().difference(parsed);
-  if (age.isNegative) return true;
-  return age <= const Duration(minutes: 5);
-}
-
-String _relayDesktopSortKey(Map<String, Object?> row) {
-  return _firstNonBlank([
-    _stringField(row, 'last_seen_at'),
-    _stringField(row, 'updated_at'),
-    _stringField(row, 'paired_at'),
-  ]);
+  final lastSeen = DateTime.tryParse(_stringField(row, 'last_seen_at'))?.toUtc();
+  if (lastSeen == null) return false;
+  final age = DateTime.now().toUtc().difference(lastSeen);
+  return !age.isNegative && age <= const Duration(seconds: 30);
 }
 
 String _relayTaskResultText(Map<String, Object?> task) {

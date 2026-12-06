@@ -13,7 +13,7 @@ from XCAGI import run_fastapi
 def isolated_startup(monkeypatch):
     from app.desktop_runtime import migrate
 
-    monkeypatch.setattr(run_fastapi, "_load_dotenv_if_present", lambda _path: None)
+    monkeypatch.setattr("app.utils.deployment.load_project_dotenv", lambda _path=None: None)
     monkeypatch.setattr(run_fastapi, "_apply_desktop_bootstrap", lambda _args: None)
     monkeypatch.setattr(run_fastapi, "_apply_desktop_local_market_env", lambda: None)
     monkeypatch.setattr(run_fastapi, "_apply_no_console_child_defaults", lambda: None)

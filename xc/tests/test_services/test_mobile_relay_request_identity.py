@@ -26,13 +26,24 @@ from app.services import mobile_relay_service as relay
 
 
 @pytest.fixture
-def keyed_relay(monkeypatch, tmp_path):
+def keyed_relay(monkeypatch, tmp_path, request):
     url = f"sqlite:///{tmp_path / 'stable-relay.db'}"
     engines = []
+    connect_args = {"timeout": 20}
+    admin_engine = None
+    if getattr(request, "param", None) == "postgres":
+        url = os.environ.get("XCAGI_TEST_AGENT_POSTGRES_URL")
+        if not url:
+            pytest.skip("requires PostgreSQL service")
+        schema = "relay_roundtrip_" + uuid.uuid4().hex
+        admin_engine = create_engine(url)
+        with admin_engine.begin() as conn:
+            conn.execute(CreateSchema(schema))
+        connect_args = {"options": f"-csearch_path={schema}"}
 
     def new_service():
         # Each service/session opens an independent connection to the same durable database.
-        engine = create_engine(url, poolclass=NullPool, connect_args={"timeout": 20})
+        engine = create_engine(url, poolclass=NullPool, connect_args=connect_args)
         engines.append(engine)
         sessions = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -79,6 +90,10 @@ def keyed_relay(monkeypatch, tmp_path):
     finally:
         for engine in engines:
             engine.dispose()
+        if admin_engine is not None:
+            with admin_engine.begin() as conn:
+                conn.execute(DropSchema(schema, cascade=True))
+            admin_engine.dispose()
 
 
 def test_concurrent_stable_request_has_one_sql_insert_and_one_desktop_claim(keyed_relay):
@@ -402,6 +417,114 @@ def test_reconnected_desktop_never_replays_work_queued_under_an_expired_lease(ke
     assert receipt["task_id"] == original["task_id"]
     assert receipt["status"] == "cancelled"
     assert context.service.poll_desktop(**context.auth)["tasks"] == []
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+@pytest.mark.parametrize("last_seen", [None, "2000-01-01", "9999-01-01"])
+def test_offline_cancel_preserves_original_receipt_across_reconnect(
+    keyed_relay, monkeypatch, claimed, last_seen
+):
+    from app.fastapi_routes import mobile_api_extensions as extensions
+
+    context = keyed_relay
+    task_id = context.service.create_task(**context.request)["task_id"]
+    if claimed:
+        assert context.service.poll_desktop(**context.auth)["task_count"] == 1
+    before = context.service.get_task(user_id=7601, task_id=task_id)
+    with context.database() as db:
+        db.execute(
+            text("UPDATE mobile_relay_desktops SET last_seen_at = :seen"), {"seen": last_seen}
+        )
+    restarted = context.new_service()[0]
+    monkeypatch.setattr(extensions, "MobileRelayService", lambda: restarted)
+    app = FastAPI()
+    app.include_router(extensions.extension_router, prefix="/api/mobile/v1")
+    app.dependency_overrides[extensions.get_mobile_user] = lambda: SimpleNamespace(id=7601)
+    endpoint = f"/api/mobile/v1/relay/tasks/{task_id}"
+    with TestClient(app) as client:
+        denied = client.post(f"{endpoint}/cancel")
+        assert denied.status_code == 409
+        assert denied.json()["error"]["code"] == "relay_desktop_offline"
+        body = {key: value for key, value in context.request.items() if key != "user_id"}
+        new = client.post("/api/mobile/v1/relay/tasks", json={**body, "client_request_id": "new"})
+        assert new.status_code == 409
+        assert new.json()["error"]["code"] == "relay_desktop_offline"
+        assert client.get(endpoint).json()["data"]["task"]["status"] == before["status"]
+        assert restarted.get_task(user_id=7601, task_id=task_id) == before
+    # A running task is never claimed a second time. A request which was never
+    # claimed and lost its original lease cannot be silently executed on reconnect.
+    poll = restarted.poll_desktop(**context.auth)
+    assert poll["tasks"] == []
+    receipt = restarted.get_task_by_request(
+        user_id=7601,
+        relay_id=context.desktop["relay_id"],
+        client_request_id=context.request["client_request_id"],
+    )
+    assert receipt["task_id"] == task_id
+    assert receipt["status"] == ("running" if claimed else "cancelled")
+    with context.database() as db:
+        assert db.execute(text("SELECT COUNT(*) FROM mobile_relay_tasks")).scalar_one() == 1
+
+
+@pytest.mark.parametrize("keyed_relay", ["postgres"], indirect=True)
+def test_postgres_reconnect_settles_original_claim_once(keyed_relay):
+    from app.application.mobile_relay_ports import RelayDesktopOffline
+
+    context = keyed_relay
+    original = context.service.create_task(**context.request)
+    task_id = original["task_id"]
+    claimed = context.service.poll_desktop(**context.auth)["tasks"]
+    assert [task["task_id"] for task in claimed] == [task_id]
+    with context.database() as db:
+        db.execute(text("UPDATE mobile_relay_desktops SET last_seen_at = NULL"))
+    new_service = context.new_service()[0]
+    with pytest.raises(RelayDesktopOffline):
+        new_service.cancel_task(user_id=7601, task_id=task_id)
+    assert new_service.poll_desktop(**context.auth)["tasks"] == []
+    receipt = new_service.complete_desktop_task(
+        **context.auth, task_id=task_id, status="failed", result={"e2ee_error": True}
+    )
+    assert receipt["task_id"] == task_id
+    assert receipt["status"] == "failed"
+    assert new_service.create_task(**context.request) == receipt
+    with context.database() as db:
+        assert db.execute(text("SELECT COUNT(*) FROM mobile_relay_tasks")).scalar_one() == 1
+
+
+def test_host_can_fence_its_own_stopped_run_after_disconnect(keyed_relay):
+    context = keyed_relay
+    task_id = context.service.create_task(**context.request)["task_id"]
+    with context.database() as db:
+        db.execute(text("UPDATE mobile_relay_desktops SET last_seen_at = NULL"))
+    stopped = context.service.cancel_task(user_id=7601, task_id=task_id, require_online=False)
+    assert stopped["task_id"] == task_id
+    assert stopped["status"] == "cancelled"
+    # Reading the existing stop receipt is also safe for an offline phone.
+    assert context.service.cancel_task(user_id=7601, task_id=task_id) == stopped
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_rebound_desktop_cannot_reconcile_or_complete_previous_owners_task(keyed_relay, claimed):
+    context = keyed_relay
+    task_id = context.service.create_task(**context.request)["task_id"]
+    if claimed:
+        assert context.service.poll_desktop(**context.auth)["task_count"] == 1
+    with context.database() as db:
+        db.execute(
+            text("UPDATE mobile_relay_desktops SET mobile_user_id = 7602, last_seen_at = NULL")
+        )
+        if claimed:
+            db.execute(text("UPDATE mobile_relay_tasks SET claimed_at = '2000-01-01'"))
+        before = dict(db.execute(text("SELECT * FROM mobile_relay_tasks")).mappings().one())
+    assert context.service.poll_desktop(**context.auth)["tasks"] == []
+    assert (
+        context.service.complete_desktop_task(
+            **context.auth, task_id=task_id, status="failed", result={"e2ee_error": True}
+        )
+        is None
+    )
+    with context.database() as db:
+        assert dict(db.execute(text("SELECT * FROM mobile_relay_tasks")).mappings().one()) == before
 
 
 def test_invalid_desktop_token_cannot_renew_the_admission_lease(keyed_relay):

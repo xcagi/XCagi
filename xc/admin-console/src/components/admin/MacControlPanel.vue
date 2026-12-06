@@ -33,7 +33,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { getApiBase } from '@/utils/apiBase'
+import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import { statusLabel } from '../../utils/statusLabel'
 import { cancelTask, readFleet, readTask, readTasks, submitControlTask, type ControlTask, type Fleet } from '../../../../frontend/src/api/macControl'
 
@@ -46,7 +48,14 @@ const ticketId = ref('')
 const verifyWindows = ref(false)
 const loading = ref(false), sending = ref(false)
 let pending: { text: string; target: string; mode: string; key: string; ticketId?: number; verifyWindows?: boolean } | null = null
-const pendingStorage = 'xcmax.mac-control.pending'
+const pendingStorage = computed(() => {
+  const account = getRuntimeTenantStorageScopeInput()
+  if (!account?.localUserId && !account?.marketUserId) return ''
+  const host = new URL(getApiBase() || '/', window.location.origin).href
+  const owner = [host, account.tenantId ?? null, account.localUserId ?? null, account.marketUserId ?? null, account.accountKind ?? '']
+  return 'xcmax.mac-control.pending:' + JSON.stringify(owner)
+})
+let generation = 0
 let timer: ReturnType<typeof setInterval> | undefined
 let detailRequest = 0
 const duplicateDeviceNames = computed(() => new Set((fleet.value?.devices || []).map(device => device.name).filter(name => (fleet.value?.devices || []).filter(device => device.name === name).length > 1)))
@@ -63,11 +72,21 @@ function toolLabel(device: Fleet['devices'][number], tool: Fleet['devices'][numb
 }
 function reasonText(reason: string) { return reason === 'dispatch_outcome_unknown_no_automatic_resubmit' ? '派发结果尚未核实，系统不会自动重复派发；请核对原任务回执。' : reason }
 async function refresh() {
-  if (loading.value) return
+  if (loading.value || !pendingStorage.value) return
+  const current = generation
   loading.value = true
-  try { const [f, t] = await Promise.all([readFleet(), readTasks()]); fleet.value = f; tasks.value = t.tasks; error.value = ''; if (selected.value) await inspect(selected.value.id) }
-  catch (e) { error.value = e instanceof Error ? e.message : '读取失败' }
-  finally { loading.value = false }
+  try {
+    const [f, t] = await Promise.all([readFleet(), readTasks()])
+    if (current !== generation) return
+    fleet.value = f
+    tasks.value = t.tasks
+    error.value = ''
+    if (selected.value) await inspect(selected.value.id)
+  } catch (e) {
+    if (current === generation) error.value = e instanceof Error ? e.message : '读取失败'
+  } finally {
+    if (current === generation) loading.value = false
+  }
 }
 async function inspect(id: string) {
   const request = ++detailRequest
@@ -87,23 +106,81 @@ async function inspect(id: string) {
   catch (e) { if (request === detailRequest) error.value = e instanceof Error ? e.message : '读取任务失败' }
 }
 async function submit() {
-  if (sending.value) return
+  const storageKey = pendingStorage.value
+  if (sending.value || !storageKey || !fleet.value?.enabled || !draft.value.trim()) return
+  const current = generation
   const text = draft.value.trim()
   const ticket = ticketId.value ? Number(ticketId.value) : undefined
   const verify = verifyWindows.value && target.value === 'mac' && mode.value === 'code'
   if (!pending || pending.text !== text || pending.target !== target.value || pending.mode !== mode.value || pending.ticketId !== ticket || Boolean(pending.verifyWindows) !== verify) pending = { text, target: target.value, mode: mode.value, key: crypto.randomUUID(), ticketId: ticket, verifyWindows: verify }
-  try { sessionStorage.setItem(pendingStorage, JSON.stringify(pending)) } catch { error.value = '无法保存请求标识，请允许会话存储后重试'; return }
+  try { sessionStorage.setItem(storageKey, JSON.stringify(pending)) } catch { error.value = '无法保存请求标识，请允许会话存储后重试'; return }
   sending.value = true
-  try { const result = await submitControlTask(text, pending.key, pending.target, pending.mode, pending.ticketId, pending.verifyWindows); detailRequest++; events.value = []; selected.value = result.task; draft.value = ''; pending = null; sessionStorage.removeItem(pendingStorage); await refresh() }
-  catch (e) { error.value = e instanceof Error ? e.message : '受理结果未知，请重试核对原请求' }
-  finally { sending.value = false }
+  try {
+    const result = await submitControlTask(text, pending.key, pending.target, pending.mode, pending.ticketId, pending.verifyWindows)
+    if (current !== generation) return
+    if (typeof result?.task?.id !== 'string' || !result.task.id.trim()) {
+      throw new Error('宿主未返回任务编号，请用原请求核对受理结果')
+    }
+    detailRequest++
+    events.value = []
+    selected.value = result.task
+    draft.value = ''
+    pending = null
+    sessionStorage.removeItem(storageKey)
+    await refresh()
+  } catch (e) {
+    if (current === generation) error.value = e instanceof Error ? e.message : '受理结果未知，请重试核对原请求'
+  } finally {
+    if (current === generation) sending.value = false
+  }
 }
-async function cancel() { if (!selected.value) return; try { await cancelTask(selected.value.id); await refresh() } catch (e) { error.value = e instanceof Error ? e.message : '取消失败' } }
-onMounted(() => {
-  try { const saved = JSON.parse(sessionStorage.getItem(pendingStorage) || 'null'); if (saved && typeof saved.key === 'string' && typeof saved.text === 'string') { pending = saved; draft.value = saved.text; target.value = saved.target; mode.value = saved.mode; ticketId.value = saved.ticketId ? String(saved.ticketId) : ''; verifyWindows.value = saved.verifyWindows === true } } catch { /* No automatic resubmission. */ }
-  void refresh(); timer = setInterval(() => { void refresh() }, 15000)
+async function cancel() {
+  if (!pendingStorage.value || !selected.value) return
+  const current = generation
+  try {
+    await cancelTask(selected.value.id)
+    if (current === generation) await refresh()
+  } catch (e) {
+    if (current === generation) error.value = e instanceof Error ? e.message : '取消失败'
+  }
+}
+watch(pendingStorage, storageKey => {
+  generation++
+  detailRequest++
+  fleet.value = null
+  tasks.value = []
+  selected.value = null
+  events.value = []
+  pending = null
+  draft.value = ''
+  error.value = ''
+  target.value = 'mac'
+  mode.value = 'review'
+  ticketId.value = ''
+  verifyWindows.value = false
+  loading.value = false
+  sending.value = false
+  if (!storageKey) return
+  // Earlier unscoped drafts cannot be attributed to a verified account.
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+    if (saved && typeof saved.key === 'string' && typeof saved.text === 'string') {
+      pending = saved
+      draft.value = saved.text
+      target.value = saved.target
+      mode.value = saved.mode
+      ticketId.value = saved.ticketId ? String(saved.ticketId) : ''
+      verifyWindows.value = saved.verifyWindows === true
+    }
+  } catch { /* Read the host ledger even when local recovery is unavailable. */ }
+  void refresh()
+}, { immediate: true, flush: 'sync' })
+onMounted(() => { timer = setInterval(() => { void refresh() }, 15000) })
+onUnmounted(() => {
+  generation++
+  detailRequest++
+  if (timer) clearInterval(timer)
 })
-onUnmounted(() => { if (timer) clearInterval(timer) })
 </script>
 
 <style scoped>
