@@ -71,7 +71,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "-f",
         f"source_sha={SOURCE}",
         "-f",
-        "ios_signing_mode=offline",
+        "ios_signing_mode=xcode-managed",
     ]
     if approved:
         assert argv[13:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=010"]

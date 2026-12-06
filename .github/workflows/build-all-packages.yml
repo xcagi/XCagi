@@ -661,27 +661,17 @@ jobs:
           : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
           : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
           : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
-          key_dir="$RUNNER_TEMP/appstoreconnect"
-          mkdir -p "$key_dir"
-          printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" | base64 -d > "$key_dir/AuthKey.p8"
-          chmod 600 "$key_dir/AuthKey.p8"
-          export APP_STORE_CONNECT_API_KEY_PATH="$key_dir/AuthKey.p8"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
           PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
-      - name: Notarize and staple DMG
-        env:
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+      - name: Verify the notarized DMG and embedded application
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
-          tv="$(printf '%s' "$v" | cut -d. -f1-3)"
           dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-arm64.dmg"
-          test -s "$dmg"
-          bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+          bash scripts/package/verify-macos-release-dmg.sh "$dmg" "$v" "$GITHUB_SHA" "${CSC_NAME:?Imported Developer ID required}"
+          node scripts/package/refresh-macos-dmg-blockmap.cjs "$dmg"
       - name: Record the finalized macOS candidate
         env:
           PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
@@ -749,27 +739,17 @@ jobs:
           : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
           : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
           : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
-          key_dir="$RUNNER_TEMP/appstoreconnect"
-          mkdir -p "$key_dir"
-          printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" | base64 -d > "$key_dir/AuthKey.p8"
-          chmod 600 "$key_dir/AuthKey.p8"
-          export APP_STORE_CONNECT_API_KEY_PATH="$key_dir/AuthKey.p8"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
           PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
-      - name: Notarize and staple DMG
-        env:
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+      - name: Verify the notarized DMG and embedded application
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
-          tv="$(printf '%s' "$v" | cut -d. -f1-3)"
           dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-x64.dmg"
-          test -s "$dmg"
-          bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+          bash scripts/package/verify-macos-release-dmg.sh "$dmg" "$v" "$GITHUB_SHA" "${CSC_NAME:?Imported Developer ID required}"
+          node scripts/package/refresh-macos-dmg-blockmap.cjs "$dmg"
       - name: Record the finalized macOS candidate
         env:
           PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
