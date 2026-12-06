@@ -149,6 +149,20 @@ def notify_changed_receivable(
     projections, tenant_id: int, entity_id: str, *, event_id: str
 ) -> None:
     """Review a committed host order for the certified enterprise owner only."""
+    _notify_changed_review(projections, tenant_id, "order", entity_id, event_id=event_id)
+
+
+def notify_changed_journal(
+    projections, tenant_id: int, entity_id: str, *, event_id: str
+) -> None:
+    """Review a committed host journal for the certified enterprise owner only."""
+    _notify_changed_review(projections, tenant_id, "journal_entry", entity_id, event_id=event_id)
+
+
+def _notify_changed_review(
+    projections, tenant_id: int, entity_type: str, entity_id: str, *, event_id: str
+) -> None:
+    """Share the existing owner authorization and live readback across review notices."""
     from sqlalchemy import select
 
     from app.application.proactive.service import ProactiveEvent, ProactiveService, in_app_sender
@@ -180,26 +194,52 @@ def notify_changed_receivable(
     expected_scope = (str(tenant_id), identity["life_id"])
     enforce_autonomy_for_actor(owner, required_level=5, expected_scope=expected_scope)
     scope = {"tenant_id": str(tenant_id), "actor_id": str(owner), "mod_id": ""}
-    current = projections.get("order", entity_id, force_refresh=True, verify_only=True, **scope)
-    if signal := receivable_goal(current, **scope):
-        # Recheck the original identity and live independent receipt after the authority read.
-        if workspace_life_identity(owner) != identity:
+    current = projections.get(entity_type, entity_id, force_refresh=True, verify_only=True, **scope)
+    if current.get("entity_type") != entity_type or current.get("entity_id") != entity_id:
+        return
+    if entity_type == "order":
+        signal = receivable_goal(current, **scope)
+        if signal is None:
             return
-        enforce_autonomy_for_actor(owner, required_level=5, expected_scope=expected_scope)
-        # A durable, owner-targeted review notice, with no model call or business write.
+        kind = "enterprise.invoice_collection_review"
+        title = "已开票订单的收款记录待核对"
+        detail = f"请重新查询订单 {entity_id} 的已开票及实收记录。"
         fingerprint = canonical_hash([signal["goal"]["goal_id"], signal["outstanding_amount"]])
-        ProactiveService(tenant_id=str(tenant_id), senders=[in_app_sender]).publish(
-            ProactiveEvent(
-                kind="enterprise.invoice_collection_review",
-                title="已开票订单的收款记录待核对",
-                detail=f"请重新查询订单 {entity_id} 的已开票及实收记录。",
-                fingerprint=fingerprint,
-                event_id=canonical_hash(
-                    ["receivable-review", tenant_id, owner, event_id, fingerprint]
-                ),
-                user_ids=(owner,),
-            )
+        event_kind = "receivable-review"
+    elif entity_type == "journal_entry":
+        if (
+            current.get("source") != "journal_entries"
+            or _snapshot_health(current, scope, datetime.now(UTC)) != "fresh"
+        ):
+            return
+        anomaly = _journal_anomaly(current)
+        if anomaly is None:
+            return
+        kind = "enterprise.journal_balance_review"
+        title = "已过账凭证的借贷合计待核对"
+        detail = f"请复核总账凭证 {entity_id} 的借贷合计及明细，不自动调整账目。"
+        fingerprint = canonical_hash([
+            "journal-balance-review", tenant_id, entity_id,
+            anomaly["debit_total"], anomaly["credit_total"],
+        ])
+        event_kind = "journal-balance-review"
+    else:
+        return
+    # Recheck the original identity and live independent receipt after the authority read.
+    if workspace_life_identity(owner) != identity:
+        return
+    enforce_autonomy_for_actor(owner, required_level=5, expected_scope=expected_scope)
+    # A durable, owner-targeted review notice, with no model call or business write.
+    ProactiveService(tenant_id=str(tenant_id), senders=[in_app_sender]).publish(
+        ProactiveEvent(
+            kind=kind,
+            title=title,
+            detail=detail,
+            fingerprint=fingerprint,
+            event_id=canonical_hash([event_kind, tenant_id, owner, event_id, fingerprint]),
+            user_ids=(owner,),
         )
+    )
 
 
 def _journal_anomaly(snapshot: dict) -> dict | None:
