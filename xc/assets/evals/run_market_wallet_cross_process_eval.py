@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +18,11 @@ import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FHD_ROOT = REPO_ROOT / "xc"
-MARKET_ROOT = REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
+MARKET_ROOT = Path(
+    os.environ.get("XCAGI_MODSTORE_CONTRACT_ROOT")
+    or os.environ.get("MODSTORE_DEPLOY_ROOT")
+    or REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
+).resolve()
 XIUCI_COMMON_ROOT = FHD_ROOT / "packages" / "xcagi_common"
 
 if str(FHD_ROOT) not in sys.path:
@@ -166,6 +171,19 @@ def _event_types(run: Any) -> list[str]:
     return [str(event.event_type) for event in run.events]
 
 
+def _read_wallet_receipt(db_path: Path, user_id: int) -> dict[str, Any]:
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as db:
+        balance = db.execute(
+            "SELECT printf('%.2f', balance) FROM wallets WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        transactions = db.execute(
+            "SELECT txn_type, printf('%.2f', amount), status FROM transactions "
+            "WHERE user_id = ? ORDER BY id",
+            (user_id,),
+        ).fetchall()
+    return {"balance": balance[0] if balance else None, "transactions": transactions}
+
+
 def run_cross_process_eval() -> dict[str, Any]:
     """Verify real market HTTP debit/refund with a local injected tool failure.
 
@@ -285,6 +303,7 @@ def run_cross_process_eval() -> dict[str, Any]:
             overview = overview_response.json()
             txn_types = [str(item.get("type") or "") for item in transactions]
             wallet_refund = run.tool_calls[0].metadata.get("wallet_refund", {})
+            sql_receipt = _read_wallet_receipt(db_path, user["user_id"])
             checks = {
                 "authenticated_tool_dispatched_once": dispatch.call_count == 1,
                 "run_failed_after_tool_error": run.status == "failed"
@@ -301,6 +320,13 @@ def run_cross_process_eval() -> dict[str, Any]:
                     (overview.get("wallet") or {}).get("balance") or overview.get("balance") or ""
                 )
                 in {"10.0", "10.00", "10"},
+                "wallet_sql_balance": sql_receipt["balance"] == "10.00",
+                "wallet_sql_transactions": sql_receipt["transactions"]
+                == [
+                    ("ai_preauth", "-0.02", "completed"),
+                    ("ai_settle", "0.00", "completed"),
+                    ("ai_refund", "0.02", "completed"),
+                ],
             }
             return {
                 "suite": "market_wallet_cross_process",
@@ -315,6 +341,7 @@ def run_cross_process_eval() -> dict[str, Any]:
                 "events": _event_types(run),
                 "wallet_refund": wallet_refund,
                 "market_transaction_types": txn_types,
+                "wallet_sql_readback": sql_receipt,
                 "wallet_overview": overview.get("wallet") or overview,
             }
         finally:
