@@ -161,6 +161,35 @@ def test_stale_observation_never_executes(desktop, change):
     assert desktop[1].calls == []
 
 
+@pytest.mark.parametrize(
+    "next_step",
+    [
+        {"action": "click", "x": 8, "y": 8},
+        {"action": "move", "x": 8, "y": 8},
+        {"action": "drag", "x": 8, "y": 8, "to_x": 9, "to_y": 9},
+        {"action": "scroll", "x": 8, "y": 8, "clicks": 1},
+    ],
+)
+def test_coordinate_batch_stops_after_screen_changes(desktop, next_step):
+    result = run(desktop, [{"action": "click", "x": 2, "y": 3}, next_step])
+    assert result["code"] == "desktop_plan_stale"
+    assert result["status"] == "outcome_unknown"
+    assert result["steps_completed"] == 1
+    assert result["may_have_executed"] is True
+    assert result["success"] is result["verified"] is False
+    assert [call[0] for call in desktop[1].calls] == ["click"]
+
+
+def test_coordinate_batch_continues_on_unchanged_screen(desktop, monkeypatch):
+    gui = desktop[1]
+    monkeypatch.setattr(gui, "_input", lambda *args, **kwargs: gui.calls.append(args))
+    result = run(
+        desktop, [{"action": "click", "x": 2, "y": 3}, {"action": "click", "x": 8, "y": 8}]
+    )
+    assert result["steps_completed"] == 2
+    assert len(gui.calls) == 2
+
+
 def test_executed_input_without_assertion_is_not_task_success(desktop):
     result = run(desktop)
     assert result["success"] is result["verified"] is False
