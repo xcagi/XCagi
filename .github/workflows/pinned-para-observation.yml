@@ -1,0 +1,32 @@
+name: Verify public approval outcomes and durable action claims
+on:
+  push:
+    branches: [verification/approval-executor-1a74d180]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1a74d180dbaf542ee71e90cbe0cf4db365b6ff80
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 1a74d180dbaf542ee71e90cbe0cf4db365b6ff80
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_security/test_public_exception_boundaries.py tests/domain/test_autonomy_guard.py -k 'public_exception_boundaries or pending_approval_resumes or failed_release_retry or deferred_workflow_only' --junitxml="$RUNNER_TEMP/receipts/approval-boundary.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
