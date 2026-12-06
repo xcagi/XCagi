@@ -47,10 +47,10 @@ class _AiCircleScreenState extends State<AiCircleScreen> {
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
     final data = _data ??
-        _AiCircleData(
+        const _AiCircleData(
           account: MobileMeData.unknown,
-          employees: const [],
-          posts: const [],
+          employees: [],
+          posts: [],
         );
     return Scaffold(
       backgroundColor: colors.page,
