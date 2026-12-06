@@ -151,6 +151,8 @@ class TestApplyStateSchema:
                 writes={"history": "rejected", "meta": {"rejected": 2}, "count": "bad"},
             )
         assert original == {"history": ["base"], "meta": {"base": 1}, "count": 1}
+        retried = apply_state_schema(original, schema, writes={"history": "rejected"})
+        assert retried["history"] == ["base", "rejected"]
 
     def test_merge_dict_with_non_dict_value_raises(self):
         schema = StateSchema().declare("meta", type=dict, merge="merge_dict")

@@ -261,6 +261,20 @@ def test_same_input_resume_updates_original_waiting_reply(
     completed = state.drain(queued["run_id"])
     assert completed.status == "completed"
     assert completed.metadata["runtime_requests"][original_key] == original_receipt
+
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+
+    stale = copy.deepcopy(completed)
+    repair_key = stale.metadata["_xiaox_queued_request"]["request_key"]
+    repaired_result = stale.metadata["runtime_requests"][repair_key]["result"]
+    assert repaired_result["output"] == stale.final_output["xiaox_result"]["output"]
+    repaired_result["business_completed"] = not bool(
+        stale.final_output["xiaox_result"].get("business_completed")
+    )
+    projected, repaired = queued_delivery_result(stale, context["turn_id"])
+    assert repaired is False
+    assert projected == original_receipt["result"]
+
     for _ in range(2):
         if recovered_by == "maintenance":
             reconcile_pending_chat_replies(repository=state.repository)
