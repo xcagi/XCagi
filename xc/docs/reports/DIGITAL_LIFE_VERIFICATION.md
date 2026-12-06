@@ -49,7 +49,7 @@
 | 条款 | 代码、测试与本轮结论 | 尚需核验 |
 | --- | --- | --- |
 | P003 小C | [生命身份](../../app/domain/identity/__init__.py)保留主账号、租户、身份版本；[企业目标](../../app/application/enterprise_cognition/goals.py)和[员工入口](../../app/application/surface_contacts.py)分别承载目标和组织工作单元。 | 同一生命在模型切换和长期运行中保持目标、记忆，并由后续任务验证成长效果。 |
-| P004 命名 | [身份配置](../../config/ai_workforce.json)给客户展示小C、给平台内部展示小X；[联系人](../../app/application/surface_contacts.py)和[网页浮窗](../../frontend/src/components/FloatingChatAssistant.vue)、群聊新发件人和移动会话显示相应名称，保留原标识；已有消息正文按原记录读回。 | 全端安装包、真实内部账号及既有群聊记录的展示。 |
+| P004 命名 | [身份配置](../../config/ai_workforce.json)给客户展示小C、给平台内部展示小X；[联系人](../../app/application/surface_contacts.py)和[网页浮窗](../../frontend/src/components/FloatingChatAssistant.vue)、群聊新发件人和移动会话显示相应名称，保留原标识；已有消息正文按原记录读回。修复群聊额外读取安全存储导致的超时后，[Linux、macOS 完整 Flutter 套件与三端候选构建](https://github.com/xcagi/XCagi/actions/runs/47618407535)通过。 | 在客户设备上安装候选包，使用真实内部账号和既有群聊记录复验。 |
 | P005 同源代际 | 展示名称从同一核心记录派生；[发布门禁](../../scripts/dev/autonomy_operating_gate.py)有稳定候选校验。 | 同一候选的内部验证、独立批准、客户升级和回滚后原身份与任务的读回记录。 |
 | P006 企业独立成长 | [经验检索](../../app/application/replanning_experience.py)和[员工记忆隔离回归](../../tests/application/test_employee_memory_isolation.py)提供租户内证据。 | 一对授权企业的脱敏、撤权后停止收集及既有数据处置，再到稳定版通用能力的全链回执。 |
 | P007 AI 员工 | [员工运行](../../app/application/employee_runtime/agent.py)和[员工身份边界测试](../../tests/test_application/test_employee_identity_boundary.py)可定位；联系人契约将核心数字生命体与员工岗位区分。 | 真实跨岗位交付中同一员工的技能、职责和记忆连续性。 |
@@ -57,8 +57,8 @@
 | P009 可选 ERP | 在没有 Mod 清单的独立 SQLite 宿主上，等路由就绪后复验启动、健康、存活探针和 OpenAPI，四项均返回 HTTP 200；[个人版 ERP 提示](../../app/mod_sdk/product_skus.py)指向企业及业务授权。 | 以第三方 ERP 作为业务事实源，回读其真实业务记录；另查历史兼容表对部署的影响。 |
 | P010 无 Mod 宿主 | 无 Mod 源码环境下的定向回归覆盖身份、记忆、组织、权限、任务、学习、扩展和外接目录，159 项通过、2 项缺少可选 PyTorch 后端。HTTP 探测使用[被动节点](../../app/fastapi_app/lifespan.py)。 | 真实外部接入、完整工作负载，以及授权撤销和重启后跨系统读回。 |
 | P011 个人与企业 | [工作区入口](../../app/fastapi_routes/workspace_prefs_routes.py)区分个人主账号与企业归属；个人偏好经账号范围持久化，ERP 继续检查业务准入。 | 真实账号贯通软件授权、会员、模型消费和 Mod 购买四类账。 |
-| P012 默认智能权益 | [等级投影](../../app/domain/identity/__init__.py)和[接口回归](../../tests/test_routes/test_workspace_prefs_routes.py)核对默认 L1、有效会员、过期和越级拒绝。 | 在真实市场合同、额度与服务端模型消费记录之间对账。 |
-| P013 向下兼容 | [聊天等级选择器](../../frontend/src/components/chat/EnterpriseIntelligencePicker.vue)支持选择有效上限以下的等级，过期后标明原选择当前不可用。 | 多等级调用从同一购买计划扣减，并发和退款后账实一致。 |
+| P012 默认智能权益 | [等级投影](../../app/domain/identity/__init__.py)和[接口回归](../../tests/test_routes/test_workspace_prefs_routes.py)核对默认 L1、有效会员、过期和越级拒绝。真实聊天入口与目标任务准入读取本人选择，较高等级同时核对当前会员合同和绑定该生命、租户及部署的独立认证。[准入回归](../../tests/test_application/test_independent_autonomy_certification.py)覆盖两个入口、撤权、过期和独立签名。 | 在真实市场合同、额度与服务端模型消费记录之间对账。 |
+| P013 向下兼容 | [聊天等级选择器](../../frontend/src/components/chat/EnterpriseIntelligencePicker.vue)支持选择有效上限以下的等级，过期后标明原选择当前不可用。个人任务保留原有较低执行上限；所选等级缺少有效证据时，任务准入明确拒绝。 | 已有钱包回归覆盖按原账号预留及幂等结算；仍需以同一真实会员计划验证跨等级扣减、并发和退款对账。 |
 | P014 六级智能 | 有效企业软件授权允许选择 L1–L6；[身份与认证](../../app/domain/identity/certification.py)以及任务授权分别核对。 | 用实际企业部署证书与撤销状态复验允许和拒绝的任务。 |
 | P015 企业会员 | [支付页的会员目录](../../mods/bridge/xcagi-model-payment-bridge/frontend/views/model-payment/useMpMembershipPlans.ts)只展示市场返回的有效报价，目录不可用时支持重试；旧订单仍沿市场标识识别。 | 个人及企业购买同档计划的实际双倍额度、并发、优先级、高级模型和独立存储权益。 |
 | P016 模型选择 | [路由器](../../app/infrastructure/llm/model_router.py)按资格、任务、容量和历史结果选择。默认使用小模型的审计原因已纠正。[网关](../../app/infrastructure/xiaox/model_gateway.py)核对预算。 | 对同一任务及可用账号路由取得可比较的当前报价，验证择低、升级及更换供应商后的准入。 |

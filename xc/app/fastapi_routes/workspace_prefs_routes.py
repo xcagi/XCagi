@@ -19,6 +19,7 @@ from app.application.tenant_workspace_prefs import (
     PERSONAL_LEVEL_KEY,
     WorkspacePrefsScopeConflict,
     WorkspacePrefsVersionConflict,
+    _host_verified_autonomy_level,
     bind_selected_industry_for_user,
     enterprise_autonomy_facts,
     enterprise_intelligence_scope,
@@ -132,6 +133,9 @@ async def _with_subscription(actor_id: int, snapshot: dict[str, Any]) -> dict[st
                 membership=membership,
                 enterprise_active=False,
                 execution_level=snapshot["level"],
+                verified_level=await run_sync(
+                    _host_verified_autonomy_level, snapshot["life_identity"]
+                ),
                 personal=True,
             )
         )

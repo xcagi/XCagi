@@ -464,17 +464,107 @@ def workspace_intelligence_level(prefs: dict[str, Any], *, personal: bool = Fals
     return level
 
 
-def workspace_execution_level(context: dict[str, Any]) -> int | None:
-    """Read the bound tenant's current choice, preserving any stricter L1/L2 task limit."""
+def _personal_runtime_level(
+    context: dict[str, Any], actor_id: int, tenant: str, limit: int | None
+) -> int:
+    from sqlalchemy import select
+
+    from app.db.models import UserPreference
+    from app.db.session import get_host_db
+    from app.domain.identity import LIFE_IDENTITY_KEY, LIFE_IDENTITY_OWNER_PREFIX, LifeIdentity
+    from app.fastapi_routes.market_account import fetch_market_subscription_level
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+    from app.utils.async_runtime import run_coroutine_sync
+
+    owner = f"session:{actor_id}"
+    selected = workspace_intelligence_level(get_workspace_prefs(owner, strict=True), personal=True)
+    if selected == 1:
+        return 1
+    denied = XiaoxBindingError(
+        "autonomy_level_denied", "个人所选智能等级缺少当前会员或独立认证；请重新选择有效等级。"
+    )
+
+    # Admission is read-only. It must never create or rebind a missing identity to qualify a task.
+    def current_identity_record():
+        with get_host_db() as db:
+            record = select(UserPreference.preference_value)
+            if tenant and db.scalar(
+                record.where(
+                    UserPreference.user_id == f"identity:tenant:{tenant}",
+                    UserPreference.preference_key == "life_owner",
+                )
+            ) != str(actor_id):
+                return None
+            return db.scalar(
+                record.where(
+                    UserPreference.user_id == f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}",
+                    UserPreference.preference_key == LIFE_IDENTITY_KEY,
+                )
+            )
+
+    raw = current_identity_record()
+    if not raw or selected is None:
+        raise denied
+    try:
+        identity = LifeIdentity.restore(raw).model_dump(mode="json")
+    except ValueError as exc:
+        raise denied from exc
+    try:
+        snapshot = {"owner_id": owner, "editable": True, "life_identity": identity}
+        if identity["owner_user_id"] != actor_id or str(identity["tenant_id"] or "") != tenant:
+            raise denied
+        if (_host_verified_autonomy_level(identity) or 0) < selected:
+            raise denied
+        binding = workspace_membership_binding(actor_id, snapshot)
+        if binding is None:
+            raise denied
+        membership = run_coroutine_sync(fetch_market_subscription_level(*binding))
+        _bound_actor(context)  # The submitting session must still be live after the market read.
+        if (
+            type(membership) is not int
+            or not selected <= membership <= 6
+            or current_identity_record() != raw
+            or workspace_membership_binding(actor_id, snapshot) != binding
+            or (_host_verified_autonomy_level(identity) or 0) < selected
+            or workspace_intelligence_level(get_workspace_prefs(owner, strict=True), personal=True)
+            != selected
+        ):
+            raise denied
+    except XiaoxBindingError:
+        raise
+    except ValueError as exc:
+        raise denied from exc
+    return min(selected, limit) if limit is not None else selected
+
+
+def workspace_execution_level(
+    context: dict[str, Any], *, actor: Any = None, business_write: bool = False
+) -> int | None:
+    """Recheck the authenticated owner's selection while preserving stricter task limits."""
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+
     prior = context.get("execution_autonomy_level")
     limit = prior if type(prior) is int and prior in (1, 2) else None
     tenant = str(context.get("tenant_id") or "")
     binding = context.get("_actor_authorization") or {}
-    if (
-        not tenant
-        or tenant != binding.get("tenant_id")
-        or tenant != binding.get("execution_tenant_id")
+    if tenant != binding.get("tenant_id") or tenant != binding.get("execution_tenant_id"):
+        return limit
+    if actor is None and type(binding.get("session_row_id")) is int:
+        actor = _bound_actor(context)
+    if actor is not None and (
+        getattr(actor, "tier", None) == "personal"
+        or getattr(actor, "account_tier", None) == "personal"
     ):
+        company = enterprise_intelligence_scope(actor)
+        if personal_intelligence_owner(actor, actor.id) and (company is None or company[1]):
+            if business_write:
+                from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+                raise XiaoxBindingError("autonomy_level_denied", "个人账号无企业业务写入权益")
+            personal_limit = prior if type(prior) is int and 1 <= prior <= 6 else None
+            return _personal_runtime_level(context, actor.id, tenant, personal_limit)
+    if not tenant:
         return limit
     selected = workspace_intelligence_level(get_workspace_prefs(f"tenant:{tenant}", strict=True))
     if limit is None:
