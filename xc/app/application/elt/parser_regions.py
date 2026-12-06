@@ -31,6 +31,7 @@ from app.application.elt.product_identity import (
     product_name_key,
     source_model_ambiguity_issues,
 )
+from app.utils.scalars import coerce_float
 
 _PARSER_FACADE_EXPORTS: tuple[Any, ...] = (
     deque,
@@ -393,12 +394,6 @@ def _attach_delivery_fingerprints(rows: list[ParsedRow]) -> None:
     row within that note.
     """
 
-    def number(value: Any) -> float:
-        try:
-            return float(value or 0)
-        except (TypeError, ValueError):
-            return 0.0
-
     groups: dict[str, list[ParsedRow]] = {}
     for row in rows:
         region_id = str(row.provenance.get("region_id") or "").strip()
@@ -411,9 +406,9 @@ def _attach_delivery_fingerprints(rows: list[ParsedRow]) -> None:
             {
                 "m": str(row.values.get("model_number") or "").strip().upper(),
                 "n": str(row.values.get("product_name") or "").strip(),
-                "q": number(row.values.get("quantity_tins")),
-                "k": number(row.values.get("quantity_kg")),
-                "p": number(row.values.get("unit_price")),
+                "q": coerce_float(row.values.get("quantity_tins")),
+                "k": coerce_float(row.values.get("quantity_kg")),
+                "p": coerce_float(row.values.get("unit_price")),
             }
             for row in ordered
         ]

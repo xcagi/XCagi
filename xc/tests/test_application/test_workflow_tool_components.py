@@ -235,6 +235,8 @@ def test_excel_read_actions_use_registered_contract_and_real_owned_upload(
     params = {"file_path": owned_csv_capability.upload["upload_id"]}
     if action == "read":
         params["max_rows"] = 1
+    if action in {"structure", "statistics"}:
+        params["header_row"] = 1
     if action == "query":
         params["query_expression"] = "count > 1 and item in ['paint', 'brush']"
     context = {**actor.context, "idempotency_key": f"canonical-owned-{action}"}
@@ -260,24 +262,19 @@ def test_excel_read_actions_use_registered_contract_and_real_owned_upload(
     verification = summarize_verification(run)
     assert verification["accepted"] is True
     output = run.steps[0].output
-    if action in {"read", "query"}:
-        (step_report,) = verification["steps"]
-        assert step_report["status"] == "verified"
-        assert verification["independently_verified_steps"] == 1
-        assert verification["contract_only_steps"] == 0
-        (readback,) = [c for c in step_report["checks"] if c["source"] == "owned_workbook_readback"]
-        assert readback["status"] == "passed"
-        evidence = readback["evidence"]
-        assert evidence["source_sha256"] == owned_csv_capability.upload["sha256"]
-        assert evidence["verification_scope"] == "complete_returned_result"
-        assert evidence["business_fact_verified"] is True
-        assert evidence["verified_fields"] == sorted(output)
-        assert evidence["observed_sha256"] == evidence["current_sha256"] == canonical_digest(output)
-        assert output["data"]["source"]["file"] == params["file_path"]
-    else:
-        assert verification["steps"][0]["status"] == "not_required"
-        assert verification["independently_verified_steps"] == 0
-        assert verification["contract_only_steps"] == 1
+    (step_report,) = verification["steps"]
+    assert step_report["status"] == "verified"
+    assert verification["independently_verified_steps"] == 1
+    assert verification["contract_only_steps"] == 0
+    (readback,) = [c for c in step_report["checks"] if c["source"] == "owned_workbook_readback"]
+    assert readback["status"] == "passed"
+    evidence = readback["evidence"]
+    assert evidence["source_sha256"] == owned_csv_capability.upload["sha256"]
+    assert evidence["verification_scope"] == "complete_returned_result"
+    assert evidence["business_fact_verified"] is True
+    assert evidence["verified_fields"] == sorted(output)
+    assert evidence["observed_sha256"] == evidence["current_sha256"] == canonical_digest(output)
+    assert output["data"]["source"]["file"] == params["file_path"]
     data = output["data"]
     if action == "read":
         assert data["records"] == [{"item": "paint", "count": 2}]
@@ -449,6 +446,36 @@ def test_office_generation_stays_in_original_approval_chain(tmp_path, monkeypatc
     store.assert_not_called()
 
 
+def _assert_workbook_semantics_need_verification(reply, run):
+    assert reply["success"] is False
+    assert reply["error_code"] == "result_verification_required"
+    assert reply["retryable"] is False
+    verification = run.metadata["verification"]
+    assert verification["accepted"] is False
+    (step,) = verification["steps"]
+    assert step["status"] == "inconclusive"
+    assert step["code"] == "workbook_semantic_verification_required"
+
+
+@pytest.mark.parametrize("action", ["structure", "statistics"])
+def test_inferred_excel_header_requires_semantic_verification(action, owned_csv_capability):
+    case = owned_csv_capability
+    reply = json.loads(
+        workflow.execute_workflow_tool(
+            workflow.ERP_CAPABILITY_TOOL_NAME,
+            {
+                "tool_id": "excel_analysis",
+                "action": action,
+                "params": {"file_path": case.upload["upload_id"]},
+            },
+            runtime_context={**case.actor.context, "idempotency_key": "inferred-" + action},
+        )
+    )
+    run = case.repo.get(reply["run_id"])
+    _assert_workbook_semantics_need_verification(reply, run)
+    assert len(run.tool_calls) == 1
+
+
 @pytest.mark.parametrize("query_kind", ["question", "query_expression"])
 def test_registered_excel_query_uses_one_read_only_path(
     query_kind, owned_csv_capability, monkeypatch, local_tools
@@ -473,9 +500,12 @@ def test_registered_excel_query_uses_one_read_only_path(
             runtime_context={**case.actor.context, "idempotency_key": "query-" + query_kind},
         )
     )
-    assert result["success"] is True, result
     run = case.repo.get(result["run_id"])
-    assert run.metadata["verification"]["accepted"] is True
+    if query_kind == "question":
+        _assert_workbook_semantics_need_verification(result, run)
+    else:
+        assert result["success"] is True, result
+        assert run.metadata["verification"]["accepted"] is True
     assert run.steps[0].output["data"]["records"] == [
         {"item": "paint", "count": 2},
         {"item": "brush", "count": 5},
