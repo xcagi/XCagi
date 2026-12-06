@@ -32,7 +32,7 @@ from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.goal_verification_task import _review
 from tests.fixtures.goal_verification_task import review_task as review_task
-from tests.fixtures.xiaox_goal_review import goal, response, review
+from tests.fixtures.xiaox_goal_review import cite_review_sources, goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
@@ -192,7 +192,7 @@ def test_three_level_refinement_executes_original_sql_children_once(
         assert all("goal" not in node for node in prompt["task_hierarchy"]["nodes"].values())
         assert "requirements" not in prompt["task_hierarchy"]
         by_name = {row["params"]["unit_name"]: row["evidence_id"] for row in prompt["evidence"]}
-        return review(
+        report = review(
             *[
                 goal(
                     f"创建客户 {name}",
@@ -203,6 +203,7 @@ def test_three_level_refinement_executes_original_sql_children_once(
                 for key, name in zip(("east", "south"), names, strict=True)
             ]
         )
+        return cite_review_sources(report, prompt["source_batch"])
 
     state.script, state.review = script, independent_fixture_review
     result = _run(state, task)
