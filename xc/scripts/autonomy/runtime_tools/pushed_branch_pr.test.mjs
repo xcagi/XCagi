@@ -60,7 +60,7 @@ test('系统侧硬门：该开 PR 却没有 URL 必须 fail-closed', () => {
 });
 
 
-test('PR 创建失败时，受管回执和 WebSocket 都只能报告 failed；成功后才可完成', async () => {
+async function settlePushedTask(prUrl, finishAttempt) {
   const source = readFileSync(new URL('./para_e2e_agent.mjs', import.meta.url), 'utf8');
   const section = (start, end) => {
     const declaration = name => source.match(new RegExp(`^(?:export )?async function ${name}\\(`, 'm'))?.index;
@@ -69,21 +69,44 @@ test('PR 创建失败时，受管回执和 WebSocket 都只能报告 failed；�
       `missing or unordered runtime declarations: ${start}, ${end}`);
     return source.slice(begin, finish);
   };
+  const reports = [], messages = [];
+  const context = vm.createContext({ requirePrUrlAfterPush, console,
+    credentialVault: { finishAttempt },
+    taskSignal: () => new AbortController().signal,
+    taskRuns: new Map(), executionKey: () => 'isolated-test',
+    openPullRequestAfterPush: async () => prUrl, paraReports: { handles: () => true },
+    sourceIdentity: async () => ({ head_sha: 'a'.repeat(40) }),
+    postTaskReport: async (_, report) => reports.push(report),
+    send: (_, message) => messages.push(message), requestMergeOnComplete: async () => {},
+  });
+  vm.runInContext(section('settleAfterPush', 'openPullRequestAfterPush')
+    + section('reportCodeIdentity', 'handleTask'), context);
+  const settled = await context.settleAfterPush(null, task, '/task', 'base', true, 'pushed');
+  return { settled, reports, messages };
+}
+
+test('PR 创建失败时，受管回执和 WebSocket 都只能报告 failed；成功后才可完成', async () => {
   for (const prUrl of ['', 'https://github.com/42433422/XCMAX/pull/1']) {
-    const reports = [], messages = [];
-    const context = vm.createContext({ requirePrUrlAfterPush, console,
-      taskSignal: () => new AbortController().signal,
-      taskRuns: new Map(), executionKey: () => 'isolated-test',
-      openPullRequestAfterPush: async () => prUrl, paraReports: { handles: () => true },
-      sourceIdentity: async () => ({ head_sha: 'a'.repeat(40) }),
-      postTaskReport: async (_, report) => reports.push(report),
-      send: (_, message) => messages.push(message), requestMergeOnComplete: async () => {},
-    });
-    vm.runInContext(section('settleAfterPush', 'openPullRequestAfterPush')
-      + section('reportCodeIdentity', 'handleTask'), context);
-    assert.equal(await context.settleAfterPush(null, task, '/task', 'base', true, 'pushed'), Boolean(prUrl));
+    const released = [];
+    const { settled, reports, messages } = await settlePushedTask(prUrl, attempt => { released.push(attempt); });
+    assert.equal(settled, Boolean(prUrl));
+    if (!prUrl) assert.deepEqual(released, [task]);
     const expected = prUrl ? 'completed' : 'failed';
     assert.deepEqual(reports.map(report => report.status), [expected]);
     assert.deepEqual(messages.filter(message => message.type === 'task_progress').map(message => message.status), [expected]);
   }
+});
+
+test('PR 创建失败且凭据释放未确认时保留待核对回执，不发送 WebSocket 终态', async () => {
+  const attempted = [];
+  const { settled, reports, messages } = await settlePushedTask('', attempt => {
+    attempted.push(attempt);
+    throw new Error('credential_release_unconfirmed');
+  });
+  assert.deepEqual(attempted, [task]);
+  assert.equal(settled, false);
+  assert.deepEqual(reports.map(report => report.status), ['running']);
+  assert.equal(reports[0].level, 'error');
+  assert.match(reports[0].content, /credential_release_unconfirmed/);
+  assert.deepEqual(messages.filter(message => message.type === 'task_progress'), []);
 });

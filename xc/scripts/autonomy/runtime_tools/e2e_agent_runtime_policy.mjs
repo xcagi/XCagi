@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { dirname, normalize, resolve } from 'node:path';
 
+import { parseControlTaskTitle } from './control_receipt_outbox.mjs';
 import { isPolicyFailure, isTraeProviderFailoverEligible } from './trae_failover.mjs';
 
 const SUPPORTED_TOOLS = new Set(['trae', 'codex', 'cursor', 'claude_code', 'opencode']);
@@ -29,7 +30,7 @@ export function requestedToolName(task = {}, agentConfig = null) {
 // The existing mac-control correlation marker selects the controlled protocol.
 // It is not an authorization token; the caller must still verify the original grant.
 export function controlExecutorDecision(task = {}, env = process.env) {
-  if (!/^\[xcmax:[0-9a-f]{32}:[0-9a-f]{32}\]/.test(String(task?.title || ''))) return null;
+  if (!parseControlTaskTitle(task?.title)) return null;
   const fields = [task?.tool, task?.tool_name].filter(value => value != null && value !== '');
   const tool = fields[0];
   if (!SUPPORTED_TOOLS.has(tool) || fields.some(value => value !== tool)) {

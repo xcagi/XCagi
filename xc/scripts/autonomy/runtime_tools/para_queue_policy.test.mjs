@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
+import { parseControlTaskTitle } from './control_receipt_outbox.mjs';
 import { controlExecutorDecision, requestedToolName, pausedByOpenCodePolicy } from './e2e_agent_runtime_policy.mjs';
 
 import {
@@ -74,7 +75,7 @@ test('GitHub worker rejects recovery of a different dispatch on the same Para de
   const reportBindings = [];
   const refusals = [];
   const context = vm.createContext({ process: { env: { GITHUB_ACTIONS: 'true', PARA_GITHUB_REQUEST_ID: 'current' } },
-    controlExecutorDecision, isReportOnlyTask: () => false,
+    parseControlTaskTitle, controlExecutorDecision, isReportOnlyTask: () => false,
     controlReceipts: { bind: task => controlBindings.push(task) },
     paraReports: { bind: task => reportBindings.push(task) },
     failTask: (_ws, task, reason) => refusals.push([task, reason]),
@@ -87,6 +88,10 @@ test('GitHub worker rejects recovery of a different dispatch on the same Para de
   const title = `[xcmax:${createHash('sha256').update('current').digest('hex').slice(0, 32)}:${'a'.repeat(32)}] employee`;
   const stale = { task_id: 'old', subtask_id: 'current', title: CONTROL + ' another dispatch' };
   assert.equal(context.acceptTask(null, stale), false);
+  const incomplete = { ...stale, title: title.slice(0, title.lastIndexOf(':') + 1), tool: 'codex' };
+  assert.equal(context.acceptTask(null, incomplete), false);
+  assert.equal(queue.length, 0);
+  assert.equal(context.taskRuns.size, 0);
   assert.deepEqual(controlBindings, []);
   assert.deepEqual(reportBindings, []);
   const task = { task_id: 'original', subtask_id: 'current', title, tool: 'codex' };
