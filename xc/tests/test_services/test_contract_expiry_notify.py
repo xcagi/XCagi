@@ -37,7 +37,7 @@ def test_notify_dry_run_no_push(mock_load, mock_save, items):
     "app.domain.shared_services.user_cs_intake_notice._primary_contact_name",
     return_value="wx-contact",
 )
-@patch("app.desktop_automation.service.get_desktop_automation_service")
+@patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
 @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
 @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
 def test_notify_push_success(

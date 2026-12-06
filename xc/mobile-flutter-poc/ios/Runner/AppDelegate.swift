@@ -20,8 +20,11 @@ import UIKit
       forTaskWithIdentifier: Self.backgroundSyncTaskId,
       using: nil
     ) { task in
-      Self.handleBackgroundSyncTask(task as! BGAppRefreshTask)
+      // An earlier app version may already have submitted this identifier.
+      // It has no account-scoped delivery or host receipt to complete.
+      task.setTaskCompleted(success: false)
     }
+    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundSyncTaskId)
     if let url = launchOptions?[.url] as? URL {
       pendingDeepLinkRoute = parseDeepLinkRoute(url)
     }
@@ -129,12 +132,7 @@ import UIKit
         result(FlutterMethodNotImplemented)
         return
       }
-      let args = call.arguments as? [String: Any] ?? [:]
-      Self.reconcileBackgroundWork(
-        loggedIn: args["loggedIn"] as? Bool ?? false,
-        autoSync: args["autoSync"] as? Bool ?? false
-      )
-      result(["platform": "ios", "available": true])
+      result(["platform": "ios", "available": false, "mode": "foreground_only"])
     }
 
     FlutterMethodChannel(
@@ -282,28 +280,5 @@ import UIKit
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
     ]
     SecItemAdd(attrs as CFDictionary, nil)
-  }
-
-  // MARK: - Background Work (BGTaskScheduler)
-
-  private static func reconcileBackgroundWork(loggedIn: Bool, autoSync: Bool) {
-    let scheduler = BGTaskScheduler.shared
-    if loggedIn && autoSync {
-      let request = BGAppRefreshTaskRequest(identifier: backgroundSyncTaskId)
-      request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
-      try? scheduler.submit(request)
-    } else {
-      scheduler.cancel(taskRequestWithIdentifier: backgroundSyncTaskId)
-    }
-  }
-
-  private static func handleBackgroundSyncTask(_ task: BGAppRefreshTask) {
-    task.expirationHandler = {
-      task.setTaskCompleted(success: false)
-    }
-    // 后台同步的最小实现：标记完成。
-    // 真实同步逻辑由 Flutter 侧通过 MethodChannel 在前台触发，
-    // iOS 后台仅维持调度能力声明，确保 autoSync 可用。
-    task.setTaskCompleted(success: true)
   }
 }

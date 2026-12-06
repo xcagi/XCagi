@@ -4,13 +4,7 @@ XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。W
 
 本页只保留入口。功能、版本、架构和发布事实在既有 SSOT 中维护，避免重复说明漂移。
 
-候选计划选优复用 [Google OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15) 的
-`ortools==9.15.6755`（[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)），
-由原 Codex 工具提交候选，Pydantic 验证协议，CP-SAT 处理依赖、资源容量和期限。
-简单有限候选直接比较；原 SoftConstraints 保存宿主权重，原 SQL 保存评估及切换证据。
-自有代码只负责本产品原目标、账号/租户、审批、回执、预算和 CAS 的连接；通用求解、
-模型运输和业务执行仍归原组件。求解最优仅指冻结候选及明确目标函数，不能证明模型预测成真。
-48 项落点、单次目录时间上界与生产验收限制见 [流程 SSOT §10](docs/architecture/PROCESS_FLOW_SSOT.md#10-wg06-候选计划评估与最优选择)。
+候选计划复用 [OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15)（`ortools==9.15.6755`，[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)）；简单有限候选直接比较，复杂约束由 CP-SAT 求解。权责、48 项落点及验收边界见 [流程 SSOT §15](docs/architecture/PROCESS_FLOW_SSOT.md#15-wg06-候选计划评估与最优选择)。
 
 ## 快速入口
 
@@ -499,7 +493,7 @@ Codex 在同一 thread 内发现能力、读取完整 JSON Schema 和 `schema_di
 | Mac 双架构、签名公证与实机门禁 | [MACOS_RELEASE_SSOT](docs/MACOS_RELEASE_SSOT.md) |
 | 客服工单与客户确认 | [CUSTOMER_TICKET_BUS_SSOT](docs/architecture/CUSTOMER_TICKET_BUS_SSOT.md) |
 
-正式下载指针和 stable 更新通道只在既有发布门禁及真实客户闭环通过后推进。历史变更保留在 CHANGELOG，已外置文档的恢复位置见 [ARCHIVE_POINTER](../ARCHIVE_POINTER.md)。
+正式下载指针和 stable 更新通道只在既有发布门禁及真实客户闭环通过后推进。历史变更见 [CHANGELOG](CHANGELOG.md)，制品与版本演进见 [版本契约](docs/architecture/PRODUCT_VERSION_SSOT.md)，历史验收媒体的归档清单及核验限制见 [证据归档指针](docs/evidence/ARCHIVE_POINTER.md)。
 
 ## 🧠 Neuro-DDD 与代码落点（必读）
 

@@ -1247,9 +1247,9 @@ class TestSyncSseGeneratorDeep:
     """Deep coverage for _sync_sse_generator."""
 
     @pytest.mark.asyncio
-    async def test_connected_event_first(self):
+    async def test_connected_event_first(self, sync_stream_request):
         """First event should be connected event."""
-        req = MagicMock(spec=Request)
+        req = sync_stream_request()
         req.is_disconnected = AsyncMock(return_value=True)  # Disconnect immediately
 
         gen = admin_routes._sync_sse_generator(req, since_cursor=42)
@@ -1258,16 +1258,22 @@ class TestSyncSseGeneratorDeep:
         assert "42" in first  # cursor should be in event
 
     @pytest.mark.asyncio
-    async def test_changes_update_cursor(self):
+    async def test_changes_update_cursor(self, sync_stream_request):
         """Changes should update the cursor."""
-        req = MagicMock(spec=Request)
+        req = sync_stream_request()
         req.is_disconnected = AsyncMock(return_value=False)
 
         mock_db = MagicMock()
-        mock_db.get_changes.return_value = [{"id": 100, "entity_type": "product"}]
+        rows = [{"id": 100, "entity_type": "im_message"}]
         mock_db.get_status.return_value = {"healthy": True}
 
-        with patch("app.db.xcmax_sync.SyncDb", return_value=mock_db):
+        with (
+            patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
+            patch(
+                "app.domain.shared_services.xcmax_sync_service.mobile_im_events",
+                return_value=(rows, 100),
+            ),
+        ):
             gen = admin_routes._sync_sse_generator(req, since_cursor=0)
             first = await gen.__anext__()  # connected
             second = await gen.__anext__()  # changes

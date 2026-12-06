@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
 from typing import Any
+
+from app.utils.time import utc_now_iso as now_iso
 
 
 class KellaiCopilotError(RuntimeError):
     """A safe client-facing copilot error."""
-
-
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def content_from_completion(result: Any) -> str:

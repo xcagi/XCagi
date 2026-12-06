@@ -29,3 +29,30 @@ def digest_admin_branch(monkeypatch):
     monkeypatch.setattr(
         "app.fastapi_routes.xcmax_admin._require_market_admin_session", lambda request: None
     )
+
+
+@pytest.fixture
+def sync_stream_request(monkeypatch):
+    """Verified reader for synthetic stream transport tests; real-session coverage is separate."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from starlette.requests import Request
+
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.get_logged_in_user",
+        lambda request: SimpleNamespace(id=7, tenant_id=11),
+    )
+    monkeypatch.setattr(xcmax_admin, "_require_market_admin_session", lambda request: None)
+    monkeypatch.setattr(xcmax_admin, "SYNC_POLL_INTERVAL_S", 0)
+
+    def make(status_only=False):
+        query = b"view=status" if status_only else b""
+        req = Request({"type": "http", "headers": [], "query_string": query})
+        req.is_disconnected = AsyncMock(return_value=False)
+        req.state.sync_subscriber = xcmax_admin._synchronization._stream_subscriber(req)
+        return req
+
+    return make
