@@ -407,11 +407,17 @@ def _registered_router_purchase(
         payload = {k: v for k, v in params.items() if k != "order_id"}
         return cast("dict[Any, Any]", svc.update_purchase_order(order_id, payload))
     if action == "approve_order":
+        approval = runtime_context.get("_tool_approval_scope")
+        if (
+            not isinstance(approval, dict)
+            or (approval.get("tool_id"), approval.get("action")) != ("purchase", "approve_order")
+            or not isinstance(approval.get("approved_by"), str)
+            or not approval["approved_by"].strip()
+        ):
+            return {"success": False, "message": "采购审批缺少原操作的人审回执"}
         return cast(
             "dict[Any, Any]",
-            svc.approve_purchase_order(
-                int(params.get("order_id") or 0), str(params.get("approver") or "system")
-            ),
+            svc.approve_purchase_order(int(params.get("order_id") or 0), approval["approved_by"]),
         )
     if action == "cancel_order":
         return cast("dict[Any, Any]", svc.cancel_purchase_order(int(params.get("order_id") or 0)))
