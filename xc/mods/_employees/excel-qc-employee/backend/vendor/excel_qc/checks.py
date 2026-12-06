@@ -18,10 +18,7 @@ from .chart_integrity import _chart_title_text as _chart_title_text
 from .chart_integrity import _check_native_chart, check_inserted_charts
 from .conditional_formats import check_inserted_conditionals
 from .geometry_preservation import check_preserved_geometry, check_printer_settings
-from .insertion_integrity import _check_validations, check_inserted_rows
-from .plan_coordinates import affected_reserved_names as _affected_reserved_names
-from .plan_coordinates import declared_validation_name as _declared_validation_name
-from .plan_coordinates import defined_names as _defined_names
+from .insertion_integrity import _check_defined_names, check_inserted_rows
 from .plan_coordinates import insertions as _insertions
 from .plan_coordinates import iter_writes as _iter_writes
 from .plan_coordinates import moved_row as _moved_row
@@ -29,9 +26,7 @@ from .plan_coordinates import plan_phases as _plan_phases
 from .plan_coordinates import range_bounds as _range_bounds
 from .plan_coordinates import reference_sheet as _reference_sheet
 from .plan_coordinates import shift_formula_rows as _shift_formula_rows
-from .plan_coordinates import shifted_name_definition as _shifted_name_definition
 from .plan_coordinates import target as _target
-from .plan_coordinates import unsafe_named_control_order as _unsafe_named_control_order
 from .preservation import StyleProjection, check_preserved_cells, declared_merges
 from .styles import _check_cell_styles
 from .styles import style_signature as _style_signature
@@ -160,69 +155,6 @@ def _in_ranges(ranges, sheet: str, row: int, col: int) -> bool:
             for name, top, left, bottom, right in ranges
         )
     )
-
-
-def _check_defined_names(wb, template_wb, plan, finding):
-    from openpyxl.formula.tokenizer import TokenizerError
-
-    _check_validations(wb, template_wb, plan, finding)
-    for sheet, name in _unsafe_named_control_order(plan):
-        finding.fail("定义名称下拉创建后的受影响插行暂不支持", sheet=sheet, name=name)
-    for sheet, name in _affected_reserved_names(template_wb, plan):
-        finding.fail("受影响的保留定义名称暂不支持插行迁移", sheet=sheet, name=name)
-    layouts = {
-        phase.get("sheet") for phase in _plan_phases(plan) if phase.get("phase") == "print_layout"
-    }
-    for sheet in wb.worksheets:
-        original = template_wb[sheet.title] if sheet.title in template_wb.sheetnames else None
-        for attribute in ("print_area", "print_title_rows", "print_title_cols"):
-            if sheet.title in layouts and attribute != "print_title_cols":
-                continue
-            before, after = (
-                str(getattr(original, attribute, None) or ""),
-                str(getattr(sheet, attribute) or ""),
-            )
-            if before != after:
-                finding.fail(
-                    "未经授权的保留定义名称改变",
-                    sheet=sheet.title,
-                    name=attribute,
-                    planned=before,
-                    actual=after,
-                )
-    expected = _defined_names(template_wb, wb.sheetnames)
-    for phase in _plan_phases(plan):
-        changes = tuple(_insertions({"phases": [phase]}))
-        if changes:
-            for (scope, name), text in list(expected.items()):
-                try:
-                    expected[scope, name] = _shifted_name_definition(
-                        text, scope, template_wb, changes
-                    )
-                except (ValueError, KeyError, TokenizerError) as exc:
-                    finding.fail(
-                        "定义名称无法独立核验插行迁移", sheet=scope, name=name, reason=str(exc)
-                    )
-        elif phase.get("phase") == "data_validation" and phase.get("rule") == "list":
-            try:
-                key, text = _declared_validation_name(phase, wb)
-                if key in expected and expected[key] != text:
-                    raise ValueError("计划定义名称覆盖既有绑定")
-                expected[key] = text
-            except (ValueError, KeyError, TypeError) as exc:
-                finding.fail("计划创建的定义名称无效", reason=str(exc))
-    actual = _defined_names(wb)
-    for scope, name in expected.keys() ^ actual.keys():
-        finding.fail("定义名称新增、缺失或作用域改变", sheet=scope, name=name)
-    for (scope, name), text in expected.items():
-        if actual.get((scope, name)) != text:
-            finding.fail(
-                "定义名称目的地未按插行迁移",
-                sheet=scope,
-                name=name,
-                planned=text,
-                actual=actual.get((scope, name)),
-            )
 
 
 def _check_original_content(wb, plan, template_wb, planned_targets, f, projection) -> int:
