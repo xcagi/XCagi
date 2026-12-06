@@ -5,9 +5,8 @@
 > 自动派生」：每个维度只有一个持久化写入点，所有运行时身份/档位均由真相源派生，不再由前端登录入口决定。
 >
 > **定价 SSOT（运行时）**：本文 §2.2.1（企业宿主）与 §2.4（市场会员）为**商业化定价**的文档 SSOT；
-> 机器配置分别为 [`config/saas_plans.json`](../config/saas_plans.json) 与 MODstore
-> [`init_default_plan_templates`](../../成都修茈科技有限公司/MODstore_deploy/modstore_server/db/db_base.py)。
-> 销售/法务以以上定价源为准；退役历史文档的恢复入口见 [`ARCHIVE_POINTER.md`](../../ARCHIVE_POINTER.md)。
+> 企业软件机器配置为 [`config/saas_plans.json`](../config/saas_plans.json)；会员实际售价取现行统一商店 `GET /api/payment/plans`，由宿主 [membership.py](../app/application/market_bridge/membership.py) 代理，不从历史平台源码或候选价格回填。
+> 商店源码合同由部署方明确提供，仓内 [modstore_contract.py](../scripts/dev/modstore_contract.py) 解析其根目录；独立支付和生产部署仍须核验。历史证据见 [ARCHIVE_POINTER.md](evidence/ARCHIVE_POINTER.md)。
 
 ## 零、产品端与分发矩阵
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """把 draft-run.json + 人工目检结论（reviews.json）落成正式 acceptance，并回写能力目录 macOS 资产。
 
+前置：设置 XCAGI_CAPABILITY_CATALOG 为获准可写的公开目录，按归档清单恢复原始文件；在隔离工作副本执行，不覆盖归档原件。
 用法：python3 acc_finalize.py [fid ...]   （缺省处理 reviews.json 中全部条目）
 """
 
@@ -9,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import runpy
 import shutil
 import sys
 from pathlib import Path
@@ -20,7 +20,6 @@ HERE = Path(__file__).resolve().parent
 REPO = core.REPO
 ROUND = core.OUT
 REL = lambda p: p.resolve().relative_to(REPO).as_posix()  # noqa: E731
-CATALOG = REPO / "成都修茈科技有限公司/data/capabilities/catalog.json"
 DAY = os.environ.get("XCAGI_ACCEPT_DAY", "2026-09-29")
 SKIP = {"base-login"}  # 保留 2026-09-22 的完整 GUI 登录/退出验收
 GATE = Path(os.environ.get("XCAGI_ACCEPT_GATE", "/Users/Shared/XCAGI-FULLCLOSED-20260928/evidence"))
@@ -31,9 +30,8 @@ REVIEWS = Path(os.environ.get("XCAGI_ACCEPT_REVIEWS", "")) if os.environ.get("XC
 
 
 def sha(p: Path) -> str:
-    if not p.exists():
-        resolver = runpy.run_path(str(REPO / "成都修茈科技有限公司/scripts/evidence_assets.py"))["resolve_source"]
-        p = resolver(REPO, p.relative_to(REPO).as_posix())
+    if not p.is_file():
+        raise FileNotFoundError(f"Restore the original evidence using its archive manifest: {p}")
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -119,8 +117,8 @@ def update_evidence(ev: dict, run_path: Path, run: dict, review_path: Path) -> d
     return ev
 
 
-def patch_catalog(updates: dict[str, callable]):
-    text = CATALOG.read_text(encoding="utf-8")
+def patch_catalog(updates: dict[str, callable], catalog_path: Path):
+    text = catalog_path.read_text(encoding="utf-8")
     dec = json.JSONDecoder()
     for fid, fn in updates.items():
         start = None
@@ -136,11 +134,20 @@ def patch_catalog(updates: dict[str, callable]):
         new = json.dumps(fn(ev), ensure_ascii=False, separators=(", ", ": "))
         text = text[:brace] + new + text[end:]
     json.loads(text)
-    CATALOG.write_text(text, encoding="utf-8")
+    catalog_path.write_text(text, encoding="utf-8")
 
 
 def main(ids: list[str]):
+    raw = os.environ.get("XCAGI_CAPABILITY_CATALOG")
+    if not raw or not Path(raw).expanduser().is_file():
+        raise SystemExit("BLOCKED: provide an approved writable public capability catalog via XCAGI_CAPABILITY_CATALOG")
+    catalog_path = Path(raw).expanduser().resolve()
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    declared = {f["id"] for d in catalog["domains"] for m in d["modules"] for f in m["features"]}
     reviews = json.loads(REVIEWS.read_text(encoding="utf-8"))
+    missing = set(ids or reviews) - SKIP - declared
+    if missing:
+        raise SystemExit(f"BLOCKED: capability IDs not in approved catalog: {sorted(missing)}")
     ensure_identity()
     updates = {}
     for fid in ids or sorted(reviews):
@@ -151,7 +158,7 @@ def main(ids: list[str]):
         review_path = write_review(fid, run, reviews[fid])
         updates[fid] = (lambda rp, r, vp: lambda ev: update_evidence(ev, rp, r, vp))(run_path, run, review_path)
         print(f"{fid}: {run['status']} {run['passed']}/{len(run['cases'])}")
-    patch_catalog(updates)
+    patch_catalog(updates, catalog_path)
 
 
 if __name__ == "__main__":

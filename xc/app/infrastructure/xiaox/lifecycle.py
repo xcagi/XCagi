@@ -98,6 +98,8 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "status": native_status,
         "receipt_digest": canonical_digest(native),
     }
+    if event.get("observation_source") == "native_snapshot":
+        fact["observation_source"] = "native_snapshot"
     if kind == "mcpToolCall":
         fact.update(
             tool_id=str(native.get("server") or "")[:128],
@@ -114,25 +116,31 @@ def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
     terminal = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
         prior.get("turn_id")
     ) or {}
-    return terminal.get("state") not in _TERMINAL or any(
-        terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt")
+    return (
+        terminal.get("state") not in _TERMINAL
+        or any(terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt"))
+        or native_item_completion_missing(metadata)
     )
 
 
 def native_item_completion_missing(metadata: dict[str, Any]) -> bool:
-    """A successful native turn must not hide a started but unfinished item."""
-    attempt = metadata.get("runtime_attempt") or {}
+    """Identify unfinished items on the authenticated completed native turn."""
+    prior = metadata.get("runtime_attempt") or {}
+    if not prior:
+        return False
     turn = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
-        attempt.get("turn_id")
+        prior.get("turn_id")
     ) or {}
-    return turn.get("state") == "completed" and any(
-        item.get("state") not in _TERMINAL for item in (turn.get("items") or {}).values()
+    return (
+        turn.get("state") == "completed"
+        and all(turn.get(key) == prior.get(key) for key in ("generation", "host_attempt"))
+        and any(item.get("state") not in _TERMINAL for item in (turn.get("items") or {}).values())
     )
 
 
 def require_settled_runtime_attempt(metadata: dict[str, Any]) -> None:
     """An unfinished native dispatch cannot be replayed from a later host start."""
-    if native_attempt_unsettled(metadata) or native_item_completion_missing(metadata):
+    if native_attempt_unsettled(metadata):
         from app.infrastructure.xiaox.binding import XiaoxBindingError
 
         raise XiaoxBindingError(
