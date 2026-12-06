@@ -1640,32 +1640,31 @@ async def run_xiaox_agent(
                                     # Commit native identity and monotonic lifecycle facts
                                     # before projecting text or progress to any consumer.
                                     # Host feedback attempts are not SDK turn identities.
-                                    if not store.record_runtime_event(
+                                    committed = store.record_runtime_event(
                                         run_id,
                                         event,
                                         generation=generation,
                                         host_attempt=attempt + 1,
-                                    ):
+                                    )
+                                    if committed is None:
                                         pending = asyncio.ensure_future(anext(iterator))
                                         continue
+                                    fact = committed.data
+                                    # All public projections share the persisted identity and
+                                    # reducer status. Never reinterpret the raw SDK payload.
                                     data = {
-                                        "thread_id": thread_id,
-                                        "turn_id": turn_id,
-                                        "item_id": event.get("item_id") or item.get("id"),
-                                        "item_type": item.get("type"),
-                                        "status": (payload.get("turn") or {}).get("status")
-                                        or item.get("status")
-                                        or (
-                                            "completed"
-                                            if method.endswith("/completed")
-                                            else "inProgress"
-                                        ),
+                                        "event_id": committed.event_id,
+                                        "sequence": committed.sequence,
+                                        "lifecycle_sequence": fact["sequence"],
+                                        "run_id": committed.run_id,
+                                        "task_id": fact["task_id"],
+                                        **{
+                                            key: fact[key]
+                                            for key in ("thread_id", "turn_id", "item_id", "item_type", "status")
+                                        },
                                     }
-                                    if item.get("type") == "mcpToolCall":
-                                        # Names are safe progress metadata; arguments and draft
-                                        # output stay private until a verified receipt exists.
-                                        data["tool_id"] = str(item.get("server") or "")[:128]
-                                        data["action"] = str(item.get("tool") or "")[:128]
+                                    if fact["item_type"] == "mcpToolCall":
+                                        data.update(tool_id=fact["tool_id"], action=fact["action"])
 
                                     result["trajectory"].append(
                                         {
@@ -1732,22 +1731,31 @@ async def run_xiaox_agent(
                                     emitted = on_event(
                                         {
                                             "method": method,
-                                            "thread_id": thread_id,
-                                            "turn_id": turn_id,
-                                            "item_id": event.get("item_id") or item.get("id"),
+                                            **{
+                                                key: data[key]
+                                                for key in (
+                                                    "event_id",
+                                                    "sequence",
+                                                    "lifecycle_sequence",
+                                                    "run_id",
+                                                    "task_id",
+                                                    "thread_id",
+                                                    "turn_id",
+                                                    "item_id",
+                                                )
+                                            },
                                             "payload": (
                                                 {
                                                     "item": {
-                                                        "type": item.get("type"),
-                                                        "id": event.get("item_id")
-                                                        or item.get("id"),
+                                                        "type": data["item_type"],
+                                                        "id": data["item_id"],
                                                         "status": data["status"],
                                                         **(
                                                             {
                                                                 "server": data["tool_id"],
                                                                 "tool": data["action"],
                                                             }
-                                                            if item.get("type") == "mcpToolCall"
+                                                            if data["item_type"] == "mcpToolCall"
                                                             else {}
                                                         ),
                                                     }
@@ -1760,9 +1768,7 @@ async def run_xiaox_agent(
                                     if inspect.isawaitable(emitted):
                                         await emitted
                                 if method == "turn/completed":
-                                    runtime_status = str(
-                                        (payload.get("turn") or {}).get("status") or "failed"
-                                    )
+                                    runtime_status = data["status"]
                                     from app.infrastructure.xiaox.lifecycle import (
                                         native_item_completion_missing,
                                         require_settled_runtime_attempt,
