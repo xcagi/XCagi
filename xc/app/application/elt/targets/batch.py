@@ -92,7 +92,7 @@ class AttendanceAdapter(TargetAdapter):
         return match
 
     def preview(self, db, data, *, allowed_update_fields, context):
-        del db, allowed_update_fields
+        del allowed_update_fields
         source_path = Path(str(context["upload_path"]))
         if source_path.suffix.lower() not in {".xlsx", ".xlsm"}:
             return PreviewDecision(
@@ -125,11 +125,25 @@ class AttendanceAdapter(TargetAdapter):
         business_id = str(payload.get("business_id") or "")
         cache = context.setdefault("_preview_cache", {})
         seen = cache.setdefault("attendance_business_ids", set())
-        if business_id and (business_id in seen or self._business_written(business_id)):
+        repeated_in_input = business_id in seen
+        if business_id and (repeated_in_input or self._business_written(business_id)):
+            if not repeated_in_input and business_id not in self._verified_ids(db, context):
+                return PreviewDecision(
+                    "error",
+                    reason="attendance_replay_unverified",
+                    issues=[
+                        {
+                            "code": "ELT_ATTENDANCE_REPLAY_UNVERIFIED",
+                            "severity": "error",
+                            "field": "business_id",
+                            "message": "已有考勤记录无法与当前账号的批次核对，请核对后重新预演",
+                        }
+                    ],
+                )
             return PreviewDecision(
                 "skip",
                 match_ref=business_id,
-                before={"business_id": business_id},
+                before={"business_id": business_id, "repeated_in_input": repeated_in_input},
                 after=payload,
                 reason="duplicate_attendance_source",
             )
@@ -153,6 +167,43 @@ class AttendanceAdapter(TargetAdapter):
         if name:
             seen_people.add(identity)
         return PreviewDecision("new", after=payload, reason="new_attendance_row")
+
+    def _verified_ids(self, db, context):
+        from app.application.elt.attendance_rollback_scope import verified_replay_ids
+
+        cache = context.setdefault("_preview_cache", {})
+        if "verified_attendance_ids" not in cache:
+            cache["verified_attendance_ids"] = verified_replay_ids(
+                db, self._db_path(), context, self._source_file_key(context)
+            )
+        return cache["verified_attendance_ids"]
+
+    def require_verified_skips(self, db, run, context):
+        from app.application.elt.errors import EltConflict
+        from app.application.elt.service_support import load_json
+        from app.db.models.elt import EltRunRow
+
+        if not run.skip_rows:
+            return
+        skipped = db.query(EltRunRow.match_ref, EltRunRow.before_json).filter(
+            EltRunRow.run_id == run.id,
+            EltRunRow.tenant_id == run.tenant_id,
+            EltRunRow.owner_user_id == run.owner_user_id,
+            EltRunRow.final_action == "skip",
+            EltRunRow.action_overridden.is_(False),
+            EltRunRow.match_ref.is_not(None),
+        )
+        for business_id, raw in skipped:
+            before = load_json(raw, {})
+            if isinstance(before, dict) and (
+                not before.get("business_id") or before.get("repeated_in_input") is True
+            ):
+                continue
+            if business_id not in self._verified_ids(db, context):
+                raise EltConflict(
+                    "ELT_ATTENDANCE_REPLAY_UNVERIFIED",
+                    "已有考勤记录无法与当前账号的批次核对，请重新预演",
+                )
 
     def _business_written(self, business_id: str) -> bool:
         import sqlite3
@@ -218,6 +269,7 @@ class AttendanceAdapter(TargetAdapter):
             source_file=self._source_file_key(context),
             upload_path=source_path,
             run_id=str(context["run_id"]),
+            require_new_rows=True,
         )
         callback = context.get("progress_callback")
         if callable(callback):
