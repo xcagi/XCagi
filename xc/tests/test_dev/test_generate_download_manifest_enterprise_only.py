@@ -13,19 +13,7 @@ FHD_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = FHD_ROOT / "scripts" / "package" / "generate-download-manifest.py"
 VERIFY_SCRIPT = FHD_ROOT / "scripts" / "deploy" / "verify-download.sh"
 RELEASE_WORKFLOW = FHD_ROOT / ".github" / "workflows" / "release-desktop.yml"
-ROOT_RELEASE_WORKFLOW = FHD_ROOT.parent / ".github" / "workflows" / "fhd-release-desktop.yml"
-LEGACY_ROOT_RELEASE_WORKFLOW = (
-    FHD_ROOT.parent / ".github" / "workflows" / "modstore-build-desktop.yml"
-)
-LEGACY_SOURCE_RELEASE_WORKFLOW = (
-    FHD_ROOT.parent
-    / "成都修茈科技有限公司"
-    / "MODstore_deploy"
-    / ".github"
-    / "workflows"
-    / "build-desktop.yml"
-)
-WORKFLOW_PUBLISHER = FHD_ROOT.parent / "scripts" / "dev" / "publish_ci_workflows_to_root.py"
+ROOT_WORKFLOWS = FHD_ROOT.parent / ".github/workflows"
 FINALIZE_MACOS_DMG = FHD_ROOT / "scripts" / "package" / "finalize-macos-dmg.sh"
 VERIFY_MACOS_DMG = FHD_ROOT / "scripts" / "package" / "verify-macos-release-dmg.sh"
 BUILD_INFO_SCRIPT = FHD_ROOT / "scripts" / "package" / "generate-desktop-build-info.py"
@@ -205,11 +193,15 @@ def test_release_identity_must_match_version_and_full_sha(tmp_path: Path) -> Non
 def test_frozen_personal_has_no_secondary_stable_desktop_publisher() -> None:
     """Only the enterprise FHD workflow may write desktop stable artifacts."""
 
-    assert not LEGACY_ROOT_RELEASE_WORKFLOW.exists()
-    assert not LEGACY_SOURCE_RELEASE_WORKFLOW.exists()
-    assert '"build-desktop.yml": "modstore-build-desktop.yml"' not in (
-        WORKFLOW_PUBLISHER.read_text(encoding="utf-8")
-    )
+    assert not (ROOT_WORKFLOWS / "modstore-build-desktop.yml").exists()
+    for path in ROOT_WORKFLOWS.glob("*.y*ml"):
+        assert "modstore-build-desktop.yml" not in path.read_text(encoding="utf-8")
+
+
+def test_store_distribution_has_no_secondary_stable_desktop_publisher() -> None:
+    from tests.public_site_contract import market_contract_root
+
+    assert not (market_contract_root() / ".github/workflows/build-desktop.yml").exists()
 
 
 def test_release_is_not_ready_without_enterprise_windows_and_macos(tmp_path: Path) -> None:
@@ -237,7 +229,7 @@ def test_release_workflow_uses_fhd_relative_download_verifier_path() -> None:
     assert 'grep -Fxq "buildSha: ${expected_sha}"' in workflow
     assert "Publish verified website download pointer" in workflow
     assert '.active_skus == ["enterprise"]' in workflow
-    assert 'root_target="/root/成都修茈科技有限公司/download-release.json"' in workflow
+    assert "public_site_pointer_targets.py" in workflow
     assert "if: ${{ inputs.verify_only != true }}" in workflow
     assert "--release-metadata-source config/download_release.json" in workflow
     assert "and .release_history[0].version == $manifest[0].version" in workflow
@@ -245,9 +237,9 @@ def test_release_workflow_uses_fhd_relative_download_verifier_path() -> None:
     assert "https://xiu-ci.com/download/releases?release-run=${GITHUB_RUN_ID}" in workflow
     assert "needs.verify-download-center.result == 'success'" in workflow
 
-    root_workflow = ROOT_RELEASE_WORKFLOW.read_text()
-    assert '-- "$remote_tmp" "$root_target"' in root_workflow
-    assert '"xc/$remote_tmp"' not in root_workflow
+    publish = workflow.split("  publish-website-pointer:", 1)[1].split("  verify-download-center:", 1)[0]
+    assert 'scp "${SSH_OPTS[@]}" "$pointer" "root@${HOST}:${remote_tmp}"' in publish
+    assert 'mv -f \'$remote_tmp\' \'$target\'' in publish
 
 
 def test_release_workflow_notarizes_outer_dmg_and_hard_fails_gatekeeper() -> None:

@@ -21,11 +21,11 @@ import json
 import sys
 from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_MODSTORE_DEPLOY = _REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
-sys.path.insert(0, str(_MODSTORE_DEPLOY))
+_FHD_ROOT = Path(__file__).resolve().parents[2]
+if str(_FHD_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FHD_ROOT))
 
-from modstore_server.evolution_ledger import append_event
+from scripts.dev.modstore_ledger import load_evolution_ledger
 
 
 def _parse_field(s: str) -> tuple[str, str]:
@@ -77,7 +77,7 @@ def main() -> int:
             print(f"ERROR: invalid --data JSON: {exc}", file=sys.stderr)
             return 2
 
-    record = append_event(event)
+    record = load_evolution_ledger().append_event(event)
     print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 

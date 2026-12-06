@@ -15,10 +15,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(REPO_ROOT))
+from scripts.dev.modstore_contract import contract_root
+
 APP_DIR = REPO_ROOT / "app"
-MODSTORE_SERVER_DIR = (
-    REPO_ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy" / "modstore_server"
-)
 
 MAX_FILE_LINES = 800
 BASELINE_FILE = Path(__file__).resolve().parent / "arch_fitness_baseline.txt"
@@ -335,15 +336,17 @@ def check_no_giant_files_in_app() -> None:
 
 
 def check_no_giant_files_in_modstore_server() -> None:
-    if not MODSTORE_SERVER_DIR.is_dir():
-        print(f"  [skip] modstore_server not found at {MODSTORE_SERVER_DIR}")
+    try:
+        server = contract_root() / "modstore_server"
+    except ValueError as exc:
+        print(f"  [skip] advisory modstore_server line count: {exc}")
         return
-    for py in MODSTORE_SERVER_DIR.rglob("*.py"):
+    for py in server.rglob("*.py"):
         if _is_excluded_path(py):
             continue
         line_count = _count_lines(py)
         if line_count > MAX_FILE_LINES:
-            rel = py.relative_to(REPO_ROOT.parent)
+            rel = py.relative_to(server.parent)
             WARNINGS.append(
                 f"[giant-file] {rel} — {line_count} lines "
                 f"(advisory cap {MAX_FILE_LINES} in modstore_server/)"

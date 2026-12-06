@@ -1,10 +1,12 @@
+import tarfile
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.fastapi_app.static_mounts import mount_xcmax_dashboard_static
+from app.fastapi_app.dashboard_assets import write_dashboard_archive
+from app.fastapi_app.static_mounts import mount_xcmax_dashboard_static, resolve_xcmax_dashboard_dir
 
 
 def test_xcmax_dashboard_pytest_coverage_compat_falls_back_to_root_file(
@@ -12,7 +14,7 @@ def test_xcmax_dashboard_pytest_coverage_compat_falls_back_to_root_file(
 ) -> None:
     (tmp_path / "XCAGI-Full-Pipeline.html").write_text("<html></html>", encoding="utf-8")
     (tmp_path / "xcmax-pytest-coverage.json").write_text('{"line_rate": 0.9}', encoding="utf-8")
-    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
+    monkeypatch.setenv("XCAGI_DASHBOARD_ASSETS_ROOT", str(tmp_path))
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
 
     app = FastAPI()
@@ -29,7 +31,7 @@ def dashboard(monkeypatch, tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     (root / "XCAGI-Full-Pipeline.html").write_text("<html>dashboard</html>")
-    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(root))
+    monkeypatch.setenv("XCAGI_DASHBOARD_ASSETS_ROOT", str(root))
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "0")
     app = FastAPI()
     mount_xcmax_dashboard_static(app)
@@ -132,3 +134,38 @@ def test_dashboard_coverage_compat_cannot_follow_symlinks(dashboard):
     response = client.get("/xcmax-dashboard/.cache/xcmax/xcmax-pytest-coverage.json")
     assert response.status_code == 404
     assert "synthetic_private" not in response.text
+
+
+def test_dashboard_ignores_checkout_and_validates_the_release(monkeypatch, tmp_path):
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    (repo / "XCAGI-Full-Pipeline.html").write_text("legacy content")
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(repo))
+    monkeypatch.delenv("XCAGI_DASHBOARD_ASSETS_ROOT", raising=False)
+    monkeypatch.setattr(
+        "app.fastapi_app.dashboard_assets.DEFAULT_DASHBOARD_ROOT", str(tmp_path / "missing")
+    )
+    assert resolve_xcmax_dashboard_dir() is None
+
+    release = tmp_path / "release"
+    release.mkdir()
+    monkeypatch.setenv("XCAGI_DASHBOARD_ASSETS_ROOT", str(release))
+    (release / "XCAGI-Full-Pipeline.html").symlink_to(repo / "XCAGI-Full-Pipeline.html")
+    assert resolve_xcmax_dashboard_dir() is None
+
+
+def test_publisher_packages_only_regular_release_files(tmp_path):
+    release = tmp_path / "release"
+    assets = release / "docs/xcagi-dashboard"
+    assets.mkdir(parents=True)
+    (release / "XCAGI-Full-Pipeline.html").write_text("public", encoding="utf-8")
+    archive = tmp_path / "dashboard.tgz"
+    with pytest.raises(ValueError, match="missing dashboard release file"):
+        write_dashboard_archive(release, archive)
+    assert not archive.exists()
+    (assets / "app.js").write_text("release", encoding="utf-8")
+    (assets / "private.json").write_text("private", encoding="utf-8")
+    (assets / "dashboard.css").symlink_to(assets / "private.json")
+    write_dashboard_archive(release, archive)
+    with tarfile.open(archive) as bundle:
+        assert set(bundle.getnames()) == {"XCAGI-Full-Pipeline.html", "docs/xcagi-dashboard/app.js"}

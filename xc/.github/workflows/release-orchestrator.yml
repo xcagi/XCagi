@@ -78,6 +78,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Refuse stale, mismatched, incomplete, or nonzero evidence
         env:
+          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
+          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
           GH_TOKEN: ${{ github.token }}
         run: >-
           python xc/scripts/security/verify_security_scan_pair.py

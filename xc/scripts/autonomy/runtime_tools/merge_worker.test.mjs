@@ -77,7 +77,7 @@ test('the final main receipt contains every PR even when subtask order differs',
     if (path === 'git/ref/heads/main') return { object: { sha: current } };
     return { status: 'ahead' };
   };
-  const result = await readIntegratedMainSha('42433422/XCMAX', [
+  const result = await readIntegratedMainSha('xcagi/XCagi', [
     { prNumber: 2, sha: last }, { prNumber: 1, sha: first },
   ], read);
   assert.equal(result, current);
@@ -89,23 +89,24 @@ test('the final main receipt contains every PR even when subtask order differs',
 test('a missing merge ancestor or malformed main never produces a completion receipt', async () => {
   const sha = 'a'.repeat(40);
   for (const status of ['behind', 'diverged', undefined]) {
-    await assert.rejects(readIntegratedMainSha('42433422/XCMAX', [{ prNumber: 1, sha }],
+    await assert.rejects(readIntegratedMainSha('xcagi/XCagi', [{ prNumber: 1, sha }],
       async (path) => path === 'git/ref/heads/main' ? { object: { sha } } : { status }),
     /merge-not-on-main/);
   }
-  await assert.rejects(readIntegratedMainSha('42433422/XCMAX', [{ prNumber: 1, sha }],
+  await assert.rejects(readIntegratedMainSha('xcagi/XCagi', [{ prNumber: 1, sha }],
     async () => ({ object: { sha: 'invalid' } })), /invalid-integrated-main-receipt/);
 });
 
-test('Para uses the Shanghai integration window for the canonical XCMAX main only', () => {
-  for (const repository of ['xcagi/XCMAX', 'XCAGI/xcmax', '42433422/XCMAX']) {
-    assert.equal(usesOrderedMainIntegration(repository), true, repository);
+test('Para uses the Shanghai integration window for the configured XCagi main only', () => {
+  for (const repository of ['xcagi/XCagi', 'XCAGI/XCAGI']) {
+    assert.equal(usesOrderedMainIntegration(repository), false, repository);
+    assert.equal(usesOrderedMainIntegration(repository, 'main', true), true, repository);
     for (const base of ['release', 'feature', 'main-other', '']) {
-      assert.equal(usesOrderedMainIntegration(repository, base), false, `${repository}:${base}`);
+      assert.equal(usesOrderedMainIntegration(repository, base, true), false, `${repository}:${base}`);
     }
   }
-  for (const repository of ['another/XCMAX', 'xcagi/XCMAX-fork', 'evil/xcagi/XCMAX', '', null]) {
-    assert.equal(usesOrderedMainIntegration(repository), false, String(repository));
+  for (const repository of ['xcagi/XCMAX', '42433422/XCMAX', 'another/XCMAX', 'xcagi/XCagi-fork', 'evil/xcagi/XCagi', '', null]) {
+    assert.equal(usesOrderedMainIntegration(repository, 'main', true), false, String(repository));
   }
   for (const [time, expected] of [
     ['2026-11-19T17:59:59Z', false],
@@ -198,12 +199,12 @@ test('merge review veto uses the Para merge-conflict API contract', () => {
 
 test('veto labels use the issue labels REST endpoint', () => {
   assert.equal(
-    githubIssueLabelsEndpoint('42433422/XCMAX', '555'),
-    'repos/42433422/XCMAX/issues/555/labels',
+    githubIssueLabelsEndpoint('xcagi/XCagi', '555'),
+    'repos/xcagi/XCagi/issues/555/labels',
   );
   assert.equal(
-    githubIssueLabelEndpoint('42433422/XCMAX', '555', 'hold-merge'),
-    'repos/42433422/XCMAX/issues/555/labels/hold-merge',
+    githubIssueLabelEndpoint('xcagi/XCagi', '555', 'hold-merge'),
+    'repos/xcagi/XCagi/issues/555/labels/hold-merge',
   );
 });
 
@@ -616,10 +617,10 @@ test('CI wait policy is explicit in code', () => {
   assert.equal(CI_WAIT_MODE, 'bot-merge-gate');
   assert.equal(CI_WAIT_TIMEOUT_MS >= 60 * 60 * 1000, true);
   assert.equal(['retry', 'fail', 'human'].includes(CI_TIMEOUT_POLICY), true);
-  const args = botMergeCheckArgs(801, '42433422/XCMAX');
+  const args = botMergeCheckArgs(801, 'xcagi/XCagi');
   assert.equal(args.includes('--required'), false);
   assert.deepEqual(args.slice(0, 3), ['pr', 'checks', '801']);
-  assert.deepEqual(args.slice(-2), ['--repo', '42433422/XCMAX']);
+  assert.deepEqual(args.slice(-2), ['--repo', 'xcagi/XCagi']);
 });
 
 
@@ -801,7 +802,7 @@ test('Para 401 只在首次和每 10 分钟记一条带恢复手册的日志，�
 
 function mergeLookupRow(patch = {}) {
   return { number: 7, state: 'OPEN', mergeCommit: null,
-    url: 'https://github.com/xcagi/XCMAX/pull/7', isCrossRepository: false,
+    url: 'https://github.com/xcagi/XCagi/pull/7', isCrossRepository: false,
     mergeable: 'MERGEABLE', headRefName: 'work', headRefOid: 'a'.repeat(40),
     baseRefName: 'main', ...patch };
 }
@@ -816,7 +817,7 @@ test('an empty or malformed PR lookup blocks publication instead of inventing ab
     JSON.stringify([mergeLookupRow({ headRefName: 'other' })]),
     JSON.stringify([mergeLookupRow(), mergeLookupRow()]),
   ];
-  for (const repository of ['xcagi/XCMAX', 'elsewhere/project']) {
+  for (const repository of ['xcagi/XCagi', 'elsewhere/project']) {
     for (const stdout of malformed) {
       await assert.rejects(checkExistingPR('/unused', 'work', 'main', repository,
         { run: async () => ({ stdout }) }));
@@ -829,7 +830,7 @@ test('an empty or malformed PR lookup blocks publication instead of inventing ab
 test('only explicit empty PR inventory allows creation and an exact open candidate is reused', async () => {
   for (const rows of [[], [mergeLookupRow()]]) {
     let calls = 0;
-    const actual = await checkExistingPR('/unused', 'work', 'main', 'xcagi/XCMAX', {
+    const actual = await checkExistingPR('/unused', 'work', 'main', 'xcagi/XCagi', {
       run: async (program, args) => {
         calls += 1;
         assert.equal(program, 'gh');
@@ -842,7 +843,7 @@ test('only explicit empty PR inventory allows creation and an exact open candida
     assert.equal(calls, 1);
   }
   const rows = Array.from({ length: 100 }, (_, i) => mergeLookupRow({ number: i + 1 }));
-  await assert.rejects(checkExistingPR('/unused', 'work', 'main', 'xcagi/XCMAX',
+  await assert.rejects(checkExistingPR('/unused', 'work', 'main', 'xcagi/XCagi',
     { run: async () => ({ stdout: JSON.stringify(rows) }) }), /incomplete/);
 });
 
@@ -856,10 +857,10 @@ test('a merged PR for a reused branch cannot acknowledge its new head', async ()
         ref: 'refs/heads/work', object: { type: 'commit', sha: current },
       }) };
     };
-    const result = checkExistingPR('/unused', 'work', 'main', 'xcagi/XCMAX', { run });
+    const result = checkExistingPR('/unused', 'work', 'main', 'xcagi/XCagi', { run });
     if (current === row.headRefOid) assert.deepEqual(await result, row);
     else await assert.rejects(result, /merged-pr-head-mismatch/);
-    assert.deepEqual(calls[1], ['api', 'repos/xcagi/XCMAX/git/ref/heads/work']);
+    assert.deepEqual(calls[1], ['api', 'repos/xcagi/XCagi/git/ref/heads/work']);
   }
 });
 
@@ -870,7 +871,7 @@ test('deleted branch reconciliation requires this tasks frozen PR and head, neve
     [404, receipt, true], [404, null, false], [404, { ...receipt, number: 8 }, false],
     [404, { ...receipt, headSha: 'c'.repeat(40) }, false], [403, receipt, false], [500, receipt, false],
   ]) {
-    const result = checkExistingPR('/unused', 'work', 'main', 'xcagi/XCMAX', {
+    const result = checkExistingPR('/unused', 'work', 'main', 'xcagi/XCagi', {
       receipt: prior,
       run: async (_, args) => {
         if (args[0] === 'pr') return { stdout: JSON.stringify([row]) };
@@ -892,7 +893,7 @@ test('merged receipts require both exact merge and source commits without substi
 });
 
 function reportTask() {
-  return { id: 'task-1', repo_url: 'https://github.com/xcagi/XCMAX.git', branch: 'main',
+  return { id: 'task-1', repo_url: 'https://github.com/xcagi/XCagi.git', branch: 'main',
     status: 'completed', subTasks: [{ id: 'sub-1', branch_name: 'work',
       status: 'completed', attempt_count: 1 }] };
 }
@@ -994,7 +995,7 @@ test('partial sibling completion and missing exact source evidence cannot queue 
 });
 
 function mergeEvidenceRead(record, change = () => {}) {
-  const owner = { id: 1262665373, full_name: 'xcagi/XCMAX' };
+  const owner = { id: 1484367460, full_name: 'xcagi/XCagi' };
   const pull = { number: 7, state: 'closed', merged: true, merge_commit_sha: 'b'.repeat(40),
     head: { ref: 'work', sha: 'a'.repeat(40), repo: { ...owner } },
     base: { ref: 'main', repo: { ...owner } } };
@@ -1026,10 +1027,18 @@ test('completion readback binds original PR, source head, repository identity an
     /incomplete-task-merge-receipt/);
 });
 
-test('legacy canonical repository name uses the verified stable repository identity', async () => {
-  const state = {}, task = { ...reportTask(), repo_url: 'https://github.com/42433422/XCMAX' };
-  queueMergeReport(task, state, 'c'.repeat(40), reportReceipts(), 'main', () => {});
-  await verifyMergeReport(state[task.id], mergeEvidenceRead(state[task.id]));
+test('retired repositories cannot be used for new tasks or pending receipts', async () => {
+  const receipts = reportReceipts(), sha = 'c'.repeat(40);
+  const state = {}, task = reportTask();
+  queueMergeReport(task, state, sha, receipts, 'main', () => {});
+  for (const repo of ['xcagi/XCMAX', '42433422/XCMAX']) {
+    assert.throws(() => queueMergeReport({ ...task, repo_url: `https://github.com/${repo}` },
+      {}, sha, receipts, 'main', () => {}), /retired-merge-repository/);
+    const record = structuredClone(state[task.id]);
+    record.source.repository = repo.toLowerCase();
+    await assert.rejects(verifyMergeReport(record, () => assert.fail('unexpected GitHub read')),
+      /retired-merge-repository/);
+  }
 });
 
 test('unavailable GitHub receipt evidence cannot acknowledge even a claimed successful server task', async () => {

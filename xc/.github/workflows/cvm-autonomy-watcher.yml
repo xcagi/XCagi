@@ -50,7 +50,7 @@ jobs:
           # - 失败时 escalate → approval_ledger → IncidentEvent(scope=website)
           # - 由 unified_autonomy_orchestrator → website_runner 触发 redeploy
           - target: website
-            deploy_root: /root/成都修茈科技有限公司
+            deploy_root: /opt/fhd-full
             manifest: ""
             required: "false"
             probe_mode: website
@@ -128,10 +128,6 @@ jobs:
           export FHD_API_BASE_URL="\${FHD_API_BASE_URL:-http://127.0.0.1:5100}"
           PROBE_ROOT="${PROBE_DEPLOY_ROOT}"
           PROBE_SCRIPT="${PROBE_DEPLOY_ROOT}/scripts/autonomy/corp_site_health_probe.py"
-          if [ ! -f "\$PROBE_SCRIPT" ]; then
-            PROBE_ROOT="/opt/xcmax/current/xc"
-            PROBE_SCRIPT="/opt/xcmax/current/xc/scripts/autonomy/corp_site_health_probe.py"
-          fi
           test -f "\$PROBE_SCRIPT"
           GITHUB_TOKEN='${CVM_INCIDENT_PAT}' \
           GITHUB_REPOSITORY='${GITHUB_REPOSITORY}' \
@@ -176,10 +172,6 @@ jobs:
           export FHD_API_BASE_URL="\${FHD_API_BASE_URL:-\$API_BASE}"
           WATCHER_ROOT="${DEPLOY_ROOT}"
           WATCHER_SCRIPT="${DEPLOY_ROOT}/scripts/autonomy/cvm_autonomy_watcher.py"
-          if [ ! -f "\$WATCHER_SCRIPT" ]; then
-            WATCHER_ROOT="/opt/xcmax/current/xc"
-            WATCHER_SCRIPT="/opt/xcmax/current/xc/scripts/autonomy/cvm_autonomy_watcher.py"
-          fi
           test -f "\$WATCHER_SCRIPT"
           GITHUB_TOKEN='${CVM_INCIDENT_PAT}' \
           GITHUB_REPOSITORY='${GITHUB_REPOSITORY}' \

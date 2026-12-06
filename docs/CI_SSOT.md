@@ -6,13 +6,13 @@ XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.gith
 
 XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。
 
-员工编制从 `xc/config/duty_roster.json` 与员工清单生成桌面、移动及宿主目录投影。账号检查默认可对照宿主、商店和官网，在本仓通过 `--host-only` 核对宿主授权、注册跳转与价格契约。官网与商店的跨仓验收需要其实际工程。
+员工编制从 `xc/config/duty_roster.json` 与员工清单生成桌面、移动及宿主目录投影。账号检查默认可对照宿主、商店和官网，在本仓通过 `--host-only` 核对宿主授权、注册跳转与价格契约。包含商店的联验需要其发布工件。
 
 工程检查在锁定依赖环境执行 `python scripts/dev/ssot_cli.py gate --product`，逐一检查登记在本产品仓的已启用域，遇到漂移即失败。输出同时列出官网团队负责的跨仓域。原有 `gate` 和 `drift` 保留全部已启用域的联验语义。
 
-使用独立部署检验三方账号契约时，可通过工程已有的 `XCMAX_REPO` 指向网站父工程，通过 `MODSTORE_DEPLOY_ROOT` 指向商店部署目录，再执行 `python scripts/dev/ssot_plugins/account_system.py check`。这两处路径只定位外部资料，宿主校验仍读取当前 XCagi 检出。
+三方账号契约检查从当前仓库读取宿主和官网组件。运行 `python scripts/dev/ssot_plugins/account_system.py check` 时，通过 `MODSTORE_DEPLOY_ROOT` 或 `XCAGI_MODSTORE_CONTRACT_ROOT` 指定包含商店服务、市场前端与 Java 镜像文件的完整商店契约目录。宿主独立验收使用 `--host-only`。
 
-Web 全量回归中的全景运维仪表盘由独立发布目录提供。测试沿用宿主的 `XCMAX_MONOREPO_ROOT`，目录须包含原始 `XCAGI-Full-Pipeline.html` 与 `docs/xcagi-dashboard/app.js`。验收需记录该工件的版本和两项 DOM 场景的运行回执。缺少工件时这两项测试报错；产品仓员工编制断言独立运行。
+Web 全量回归使用 `xc/scripts/ci/fetch_dashboard_contract.py` 从已发布的全景站点读取 HTML 和 JS，校验提交中固定的 SHA-256 后写入指定测试目录。设置 `XCAGI_DASHBOARD_ASSETS_ROOT` 指向该目录，运行 `xc/frontend/tests/xcmaxDashboardStatusEvidence.test.ts`。网页宿主默认从 `/var/lib/xcagi-dashboard/current` 提供完整发布工件，可用同一环境变量指定其他发布目录。站点更新时须审阅文件版本并更新对应摘要。
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
 

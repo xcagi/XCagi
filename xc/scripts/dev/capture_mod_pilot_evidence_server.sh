@@ -6,6 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
+CHECKLIST="${MODSTORE_PILOT_CHECKLIST:?Set MODSTORE_PILOT_CHECKLIST to the installed evidence checklist}"
+[[ -f "${CHECKLIST}" ]] || { echo "Missing evidence checklist: ${CHECKLIST}" >&2; exit 1; }
 export MOD_PILOT_MARKET_URL="${MOD_PILOT_MARKET_URL:-https://xiu-ci.com/market}"
 export MOD_PILOT_MARKET_API="${MOD_PILOT_MARKET_API:-https://xiu-ci.com}"
 export MOD_PILOT_FHD_URL="${MOD_PILOT_FHD_URL:-https://xiu-ci.com/sandbox}"
@@ -23,6 +25,6 @@ log "步骤 3 走生产支付宝（0.01 元真付）；需在浏览器完成付�
 cd "${FHD_ROOT}/frontend"
 npx playwright test e2e/mod-pilot-evidence.spec.ts --project=chromium
 
-bash "${FHD_ROOT}/MODstore/scripts/mod-pilot-checklist.sh" --verify
+bash "${CHECKLIST}" --verify
 "${FHD_ROOT}/.venv/bin/python" "${FHD_ROOT}/scripts/observability/sync_m0_evidence_manifest.py"
 log "完成 → ${FHD_ROOT}/docs/evidence/mod/01–04.png"

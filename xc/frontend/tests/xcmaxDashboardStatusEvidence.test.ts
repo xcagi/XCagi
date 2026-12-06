@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 import { Script } from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -9,8 +8,7 @@ let page: JSDOM | undefined
 
 // The host serves the original dashboard as HTML with a deferred classic script.
 async function loadDashboard(responseFor: (url: string) => unknown, prepare?: (doc: Document) => void) {
-  const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-  const requested = resolve(process.env.XCMAX_MONOREPO_ROOT?.trim() || productRoot)
+  const requested = resolve(process.env.XCAGI_DASHBOARD_ASSETS_ROOT?.trim() || '/var/lib/xcagi-dashboard/current')
   const root = existsSync(requested) ? realpathSync(requested) : requested
   const html = resolve(root, 'XCAGI-Full-Pipeline.html')
   const entry = resolve(root, 'docs/xcagi-dashboard/app.js')
@@ -18,7 +16,7 @@ async function loadDashboard(responseFor: (url: string) => unknown, prepare?: (d
     statSync(file, { throwIfNoEntry: false })?.isFile() && realpathSync(file) === file
   if (!originalFile(html) || !originalFile(entry)) {
     throw new Error(
-      `Dashboard evidence requires XCMAX_MONOREPO_ROOT with XCAGI-Full-Pipeline.html and docs/xcagi-dashboard/app.js (checked ${root})`,
+      `Dashboard evidence requires XCAGI_DASHBOARD_ASSETS_ROOT with XCAGI-Full-Pipeline.html and docs/xcagi-dashboard/app.js (checked ${root})`,
     )
   }
   page = new JSDOM(readFileSync(html, 'utf8'), {

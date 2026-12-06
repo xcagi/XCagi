@@ -1,13 +1,6 @@
-"""Local contract with the public xcagi/XCMAX MODstore service.
-
-Check out XCMAX at fe71b166845b80b6b13dd9f0fb9436925790167c. From xc/ run
-XCAGI_MODSTORE_CONTRACT_ROOT="/path/to/XCMAX/成都修茈科技有限公司/MODstore_deploy" \
-python -m pytest -q tests/test_application/test_mod_store_sibling_contract.py
-The ASGI transport and temporary SQLite database require no network or credentials.
-"""
+"""Verify host receipt replay against the explicitly supplied store package using ASGI and SQLite."""
 
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,15 +11,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.application import mod_delivery_receipt_outbox as outbox
+from scripts.dev.modstore_contract import contract_root
 from tests.test_application.test_mod_delivery_receipt_outbox import pending as pending
 
 
 @pytest.fixture
 def store_checkout(monkeypatch, tmp_path):
-    configured = os.environ.get("XCAGI_MODSTORE_CONTRACT_ROOT")
-    if not configured:
-        pytest.skip("Set XCAGI_MODSTORE_CONTRACT_ROOT to the public XCMAX MODstore checkout")
-    root = Path(configured).resolve()
+    root = contract_root()
     assert (root / "modstore_server/customer_service_delivery_api.py").is_file(), root
     monkeypatch.syspath_prepend(str(root))
     monkeypatch.setenv("MODSTORE_PYTEST_USE_SQLITE", "1")

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -26,16 +28,14 @@ _SOURCE_LABELS = {
 }
 
 
-def _repo_root() -> Path:
-    # xc/app/infrastructure/billing → XCMAX/
-    return Path(__file__).resolve().parents[4]
+_PUBLIC_SITE_ROOT = Path("/var/lib/xcmax-public")
 
 
 def public_snapshot_path() -> Path:
     configured = (os.environ.get("XIUCI_PLATFORM_MADE_TOKENS_PATH") or "").strip()
     if configured:
         return Path(configured).expanduser().resolve()
-    return _repo_root() / "成都修茈科技有限公司" / "data" / "platform_made_tokens.json"
+    return _PUBLIC_SITE_ROOT / "data" / "platform_made_tokens.json"
 
 
 def build_public_snapshot(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -73,8 +73,24 @@ def build_public_snapshot(summary: Mapping[str, Any]) -> dict[str, Any]:
 def write_public_snapshot(summary: Mapping[str, Any], *, path: Path | None = None) -> Path:
     target = path or public_snapshot_path()
     payload = build_public_snapshot(summary)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    destination = target.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # The private staging directory keeps incomplete bytes out of the public site.
+    # Creating the file normally preserves the process umask for a new snapshot.
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".token-snapshot-") as staging:
+        staged = Path(staging) / destination.name
+        with staged.open("w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            mode = stat.S_IMODE(destination.stat().st_mode)
+        except FileNotFoundError:
+            pass
+        else:
+            staged.chmod(mode)
+        staged.replace(destination)
     return target
 
 

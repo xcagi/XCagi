@@ -14,12 +14,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-XCMAX_ROOT="$(cd "${FHD_ROOT}/.." && pwd)"
 HOST="${XCMAX_REMOTE_HOST:-119.27.178.147}"
 USER="${DEPLOY_SSH_USER:-root}"
 PORT="${DEPLOY_SSH_PORT:-22}"
-MODSTORE_ROOT="${MODSTORE_API_ROOT:-/root/XCMAX/成都修茈科技有限公司/MODstore_deploy}"
-ENV_FILE="${MODSTORE_ROOT}/.env"
+MODSTORE_ROOT="${MODSTORE_API_ROOT:?Set MODSTORE_API_ROOT to the remote MODstore installation}"
+[[ "$MODSTORE_ROOT" =~ ^/[[:alnum:]_./-]+$ ]] || { echo "Invalid remote MODstore installation path" >&2; exit 1; }
 RT_LOCAL="${FHD_ROOT}/config/release_train.json"
 TAR_RT="/tmp/release_train_sync_$$.json"
 
@@ -39,10 +38,11 @@ REMOTE_SCRIPT=$(cat <<'REMOTE_EOF'
 set -e
 MODSTORE_ROOT="__MODSTORE_ROOT__"
 ENV_FILE="${MODSTORE_ROOT}/.env"
-RT_SERVER="${MODSTORE_ROOT}/../xc/config/release_train.json"
-mkdir -p "$(dirname "${RT_SERVER}")" 2>/dev/null || true
+test -d "${MODSTORE_ROOT}/modstore_server"
+RT_SERVER="${MODSTORE_ROOT}/config/release_train.json"
+mkdir -p "$(dirname "${RT_SERVER}")"
 if [[ -f /tmp/release_train_sync.json ]]; then
-  cp /tmp/release_train_sync.json "${RT_SERVER}" 2>/dev/null || cp /tmp/release_train_sync.json "${MODSTORE_ROOT}/config/release_train.json"
+  cp /tmp/release_train_sync.json "${RT_SERVER}"
   echo "[ok] release_train.json synced"
 fi
 touch "${ENV_FILE}"
@@ -66,8 +66,8 @@ upsert MODSTORE_RELEASE_TRAIN_ENABLED 0
 upsert MODSTORE_DAILY_ORCHESTRATOR_DIGEST_MODE off
 upsert MODSTORE_RUN_BACKGROUND_JOBS 1
 upsert MODSTORE_RELEASE_TRAIN_JSON "${RT_SERVER}"
-upsert XCMAX_MONOREPO_ROOT /root/XCMAX
-upsert MODSTORE_REPO_ROOT /root/XCMAX
+upsert XCMAX_MONOREPO_ROOT "${MODSTORE_ROOT}"
+upsert MODSTORE_REPO_ROOT "${MODSTORE_ROOT}"
 upsert MODSTORE_DEPLOY_HEALTH_URL http://127.0.0.1:9999/api/health
 upsert MODSTORE_SURFACE_AUDIT_AUTO_START 0
 upsert MODSTORE_SURFACE_AUDIT_PS_ENABLED 0

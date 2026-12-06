@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XCMAX structure gates — draft (phase-1止血).
+"""XCagi structure gates — draft (phase-1止血).
 
 Read-only scan of a local XCMAX checkout. Does NOT modify the repo.
 Wired into CI via source-governance (structure-gates job).
@@ -258,11 +258,11 @@ def check_tech_stack_doc(repo: Path) -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="XCMAX structure gates (draft, read-only)")
+    ap = argparse.ArgumentParser(description="XCagi structure gates (draft, read-only)")
     ap.add_argument(
         "--repo",
-        default=os.environ.get("XCMAX_REPO") or Path(__file__).resolve().parents[3],
-        help="Path to XCMAX repo root",
+        default=Path(__file__).resolve().parents[3],
+        help="Path to the XCagi checkout",
     )
     ap.add_argument(
         "--fail-on-warn",

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 import uuid
 from pathlib import Path
 
@@ -19,13 +18,9 @@ def employee_delivery(tmp_path, monkeypatch, mod_accounts):
 
     import app.fastapi_app.factory as host
     from app.infrastructure.mods import mod_manager, trusted_keys
+    from scripts.dev.modstore_contract import contract_root
 
-    repo = Path(__file__).resolve().parents[3]
-    store = Path(
-        os.environ.get(
-            "XCAGI_MODSTORE_CONTRACT_ROOT", repo / "成都修茈科技有限公司/MODstore_deploy"
-        )
-    )
+    store = contract_root()
     monkeypatch.syspath_prepend(str(store))
     from modstore_server import mod_scaffold_runner
     from modstore_server.customer_delivery_build import prepare_private_artifact

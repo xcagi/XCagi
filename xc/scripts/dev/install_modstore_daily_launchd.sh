@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-XCMAX_ROOT="$(cd "${FHD_ROOT}/.." && pwd)"
+PRODUCT_REPO="$(cd "${FHD_ROOT}/.." && pwd)"
 LABEL="com.xcmax.modstore-daily"
 SCHEDULER_LABEL="com.xcmax.modstore-scheduler"
 DIGEST_SYNC_LABEL="com.xcmax.modstore-digest-sync"
@@ -39,7 +39,7 @@ RUNTIME_PACKAGES_ROOT="${RUNTIME_ROOT}/packages"
 RUNTIME_YUANGON_ROOT="${RUNTIME_ROOT}/yuangon"
 RUNTIME_FHD_ROOT="${RUNTIME_ROOT}/xc"
 RUNTIME_FHD_CONFIG_ROOT="${RUNTIME_FHD_ROOT}/config"
-RUNTIME_GIT_MIRROR="${RUNTIME_ROOT}/XCMAX.git"
+RUNTIME_GIT_MIRROR="${RUNTIME_ROOT}/XCagi.git"
 RUNTIME_ANDROID_SDK_ROOT="${SUPPORT_DIR}/android-sdk"
 STATE_ROOT="${SUPPORT_DIR}/modstore-daily"
 RUNTIME_DB_PATH="${STATE_ROOT}/modstore.db"
@@ -90,15 +90,22 @@ _env_snapshot_append_file() {
 [[ -f "${SCHEDULER_PLIST_SRC}" ]] || { log "缺少 ${SCHEDULER_PLIST_SRC}"; exit 1; }
 [[ -x "${FHD_ROOT}/.venv/bin/python" ]] || { log "缺少 FHD venv"; exit 1; }
 
+if [[ "${MODSTORE_DAILY_SKIP_RUNTIME_SYNC:-0}" == "1" ]]; then
+  MODSTORE_DEPLOY_ROOT="${MODSTORE_DEPLOY_ROOT:-${RUNTIME_DEPLOY_ROOT}}"
+fi
+: "${MODSTORE_DEPLOY_ROOT:?Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution}"
+[[ -d "${MODSTORE_DEPLOY_ROOT}/modstore_server" ]] || { log "Missing modstore_server: ${MODSTORE_DEPLOY_ROOT}"; exit 1; }
+if [[ "${MODSTORE_DAILY_SKIP_RUNTIME_SYNC:-0}" != "1" ]]; then
+  YUANGON_SOURCE="${MODSTORE_YUANGON_ROOT:-$(dirname "${MODSTORE_DEPLOY_ROOT}")/yuangon}"
+  [[ -d "${YUANGON_SOURCE}" ]] || { log "Set MODSTORE_YUANGON_ROOT to installed employee definitions"; exit 1; }
+  [[ ! "${MODSTORE_DEPLOY_ROOT}" -ef "${RUNTIME_DEPLOY_ROOT}" ]] || { log "Source and runtime are identical; set MODSTORE_DAILY_SKIP_RUNTIME_SYNC=1"; exit 1; }
+fi
+
 mkdir -p "${LOG_DIR}" "${SUPPORT_DIR}" "${HOME}/Library/LaunchAgents" "${STATE_ROOT}" "${RUNTIME_VAR_ROOT}" "${RUNTIME_WEBHOOK_EVENTS_DIR}" "${SURFACE_AUDIT_STATE_ROOT}"
 cp "${RUN_SCRIPT}" "${RUNNER_COPY}"
 chmod +x "${RUNNER_COPY}"
 cp "${SCRIPT_DIR}/start_android_emulator.sh" "${ANDROID_START_COPY}"
 chmod +x "${ANDROID_START_COPY}"
-MODSTORE_DEPLOY_ROOT="${XCMAX_ROOT}/成都修茈科技有限公司/MODstore_deploy"
-if [[ ! -d "${MODSTORE_DEPLOY_ROOT}/modstore_server" ]]; then
-  MODSTORE_DEPLOY_ROOT="${XCMAX_ARCHIVE_ROOT:-$HOME/XCMAX-archives}/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy"
-fi
 mkdir -p "${RUNTIME_ROOT}"
 if [[ "${MODSTORE_DAILY_SKIP_RUNTIME_SYNC:-0}" != "1" ]]; then
   log "同步运行时镜像 → ${RUNTIME_DEPLOY_ROOT}"
@@ -112,21 +119,22 @@ if [[ "${MODSTORE_DAILY_SKIP_RUNTIME_SYNC:-0}" != "1" ]]; then
     "${MODSTORE_DEPLOY_ROOT}/" "${RUNTIME_DEPLOY_ROOT}/"
   log "同步共享 packages → ${RUNTIME_PACKAGES_ROOT}"
   mkdir -p "${RUNTIME_PACKAGES_ROOT}"
-  if [[ -d "${XCMAX_ROOT}/packages" ]]; then
-    rsync -a --delete --exclude xcagi_common "${XCMAX_ROOT}/packages/" "${RUNTIME_PACKAGES_ROOT}/"
+  shared_packages="${MODSTORE_PACKAGES_ROOT:-$(dirname "${MODSTORE_DEPLOY_ROOT}")/packages}"
+  if [[ -d "${shared_packages}" ]]; then
+    rsync -a --delete --exclude xcagi_common "${shared_packages}/" "${RUNTIME_PACKAGES_ROOT}/"
   fi
   rsync -a --delete "${FHD_ROOT}/packages/xcagi_common/" "${RUNTIME_PACKAGES_ROOT}/xcagi_common/"
   log "同步元工定义 → ${RUNTIME_YUANGON_ROOT}"
   mkdir -p "${RUNTIME_YUANGON_ROOT}"
-  rsync -a --delete "${XCMAX_ROOT}/成都修茈科技有限公司/yuangon/" "${RUNTIME_YUANGON_ROOT}/"
+  rsync -a --delete "${YUANGON_SOURCE}/" "${RUNTIME_YUANGON_ROOT}/"
   if command -v git >/dev/null 2>&1; then
     if [[ -d "${RUNTIME_GIT_MIRROR}/objects" ]]; then
       log "同步 git mirror → ${RUNTIME_GIT_MIRROR}"
-      git --git-dir="${RUNTIME_GIT_MIRROR}" fetch --prune "${XCMAX_ROOT}" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >/dev/null 2>&1 || true
+      git --git-dir="${RUNTIME_GIT_MIRROR}" fetch --prune "${PRODUCT_REPO}" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >/dev/null 2>&1 || true
     else
       log "创建 git mirror → ${RUNTIME_GIT_MIRROR}"
       rm -rf "${RUNTIME_GIT_MIRROR}"
-      git clone --mirror "${XCMAX_ROOT}" "${RUNTIME_GIT_MIRROR}" >/dev/null 2>&1 || true
+      git clone --mirror "${PRODUCT_REPO}" "${RUNTIME_GIT_MIRROR}" >/dev/null 2>&1 || true
     fi
   fi
   log "同步 FHD 配置 → ${RUNTIME_FHD_CONFIG_ROOT}"
@@ -244,7 +252,7 @@ _env_snapshot_put MODSTORE_RUNTIME_DIR "${RUNTIME_VAR_ROOT}"
 _env_snapshot_put MODSTORE_EVENT_OUTBOX_PATH "${RUNTIME_EVENT_OUTBOX_PATH}"
 _env_snapshot_put MODSTORE_WEBHOOK_EVENTS_DIR "${RUNTIME_WEBHOOK_EVENTS_DIR}"
 _env_snapshot_put MODSTORE_RUNTIME_CONFIG_ROOT "${RUNTIME_FHD_CONFIG_ROOT}"
-_env_snapshot_put MODSTORE_GIT_REPO_ROOT "${XCMAX_ROOT}"
+_env_snapshot_put MODSTORE_GIT_REPO_ROOT "${PRODUCT_REPO}"
 _env_snapshot_put MODSTORE_RELEASE_TRAIN_JSON "${RUNTIME_FHD_CONFIG_ROOT}/release_train.json"
 _env_snapshot_put MODSTORE_TIME_RAIL_GRAPH_JSON "${RUNTIME_FHD_CONFIG_ROOT}/time_rail_workflow_graph.json"
 _env_snapshot_put MODSTORE_TIME_RAIL_RUNTIME_JSON "${STATE_ROOT}/time_rail_runtime.json"
@@ -311,17 +319,14 @@ fi
 if [[ -f "${PARA_DB_FILE}" ]]; then
   _env_snapshot_put MODSTORE_PARA_DB_FILE "${PARA_DB_FILE}"
 fi
-PARA_EXISTING_BARE="${HOME}/XCMAX-runtime/git/XCMAX.bare.git"
-if [[ -d "${PARA_EXISTING_BARE}/objects" ]]; then
-  PARA_REPO_URL="${MODSTORE_PARA_REPO_URL:-file://${PARA_EXISTING_BARE}}"
-elif [[ -d "${RUNTIME_GIT_MIRROR}/objects" ]]; then
+if [[ -d "${RUNTIME_GIT_MIRROR}/objects" ]]; then
   PARA_REPO_URL="${MODSTORE_PARA_REPO_URL:-file://${RUNTIME_GIT_MIRROR}}"
 else
-  PARA_REPO_URL="${MODSTORE_PARA_REPO_URL:-file://${XCMAX_ROOT}}"
+  PARA_REPO_URL="${MODSTORE_PARA_REPO_URL:-file://${PRODUCT_REPO}}"
 fi
 PARA_BRANCH="${MODSTORE_PARA_BRANCH:-}"
-if [[ -z "${PARA_BRANCH}" && -d "${XCMAX_ROOT}/.git" ]] && command -v git >/dev/null 2>&1; then
-  PARA_BRANCH="$(git -C "${XCMAX_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+if [[ -z "${PARA_BRANCH}" && -d "${PRODUCT_REPO}/.git" ]] && command -v git >/dev/null 2>&1; then
+  PARA_BRANCH="$(git -C "${PRODUCT_REPO}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   [[ "${PARA_BRANCH}" == "HEAD" ]] && PARA_BRANCH=""
 fi
 _env_snapshot_put MODSTORE_PARA_REPO_URL "${PARA_REPO_URL}"
@@ -354,7 +359,7 @@ export MODSTORE_RUNTIME_DIR="${RUNTIME_VAR_ROOT}"
 export MODSTORE_EVENT_OUTBOX_PATH="${RUNTIME_EVENT_OUTBOX_PATH}"
 export MODSTORE_WEBHOOK_EVENTS_DIR="${RUNTIME_WEBHOOK_EVENTS_DIR}"
 export MODSTORE_RUNTIME_CONFIG_ROOT="${RUNTIME_FHD_CONFIG_ROOT}"
-export MODSTORE_GIT_REPO_ROOT="${XCMAX_ROOT}"
+export MODSTORE_GIT_REPO_ROOT="${PRODUCT_REPO}"
 export MODSTORE_RELEASE_TRAIN_JSON="${RUNTIME_FHD_CONFIG_ROOT}/release_train.json"
 export MODSTORE_TIME_RAIL_GRAPH_JSON="${RUNTIME_FHD_CONFIG_ROOT}/time_rail_workflow_graph.json"
 export MODSTORE_TIME_RAIL_RUNTIME_JSON="${STATE_ROOT}/time_rail_runtime.json"
@@ -425,7 +430,7 @@ _build_login_item_app() {
 }
 
 _on_desktop_or_documents() {
-  case "${XCMAX_ROOT}" in
+  case "${PRODUCT_REPO}" in
     "${HOME}/Desktop"/*|"${HOME}/Documents"/*) return 0 ;;
     *) return 1 ;;
   esac
@@ -545,10 +550,12 @@ fi
 if [[ -f "${DIGEST_SYNC_PLIST_SRC}" && -f "${DIGEST_SYNC_SCRIPT_SRC}" ]]; then
   mkdir -p "${LOG_DIR}"
   cp "${DIGEST_SYNC_SCRIPT_SRC}" "${DIGEST_SYNC_SCRIPT_COPY}"
+  printf -v digest_interpreter %q "${MODSTORE_REMOTE_PYTHON:-python3}"
   cat > "${DIGEST_SYNC_WRAPPER}" <<EOF
 #!/usr/bin/env bash
 # 由 install_modstore_daily_launchd.sh 生成 — 勿手改
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export MODSTORE_REMOTE_PYTHON=${digest_interpreter}
 exec /usr/bin/python3 "${DIGEST_SYNC_SCRIPT_COPY}"
 EOF
   chmod +x "${DIGEST_SYNC_WRAPPER}"

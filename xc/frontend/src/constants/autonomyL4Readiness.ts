@@ -62,7 +62,7 @@ export const AUTONOMY_L4_READINESS: AutonomyL4Readiness = {
       actions: [
         {
           label: 'AI Self-Heal workflow',
-          href: 'https://github.com/42433422/XCMAX/actions/workflows/fhd-ai-self-heal.yml',
+          href: 'https://github.com/xcagi/XCagi/actions/workflows/fhd-ai-self-heal.yml',
         },
       ],
     },
@@ -88,7 +88,7 @@ export const AUTONOMY_L4_READINESS: AutonomyL4Readiness = {
       actions: [
         {
           label: 'cvm-autonomy-watcher',
-          href: 'https://github.com/42433422/XCMAX/actions/workflows/fhd-cvm-autonomy-watcher.yml',
+          href: 'https://github.com/xcagi/XCagi/blob/main/xc/.github/workflows/cvm-autonomy-watcher.yml',
         },
       ],
     },

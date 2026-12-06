@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = (
-    REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "scripts" / "merge-nginx-xiu-ci-snippets.py"
-)
+from tests.public_site_contract import site_contract_root
 
 
 def _module():
-    spec = importlib.util.spec_from_file_location("merge_xiu_ci_snippets", SCRIPT)
+    script = site_contract_root() / "deploy/scripts/merge-nginx-xiu-ci-snippets.py"
+    spec = importlib.util.spec_from_file_location("merge_xiu_ci_snippets", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -130,7 +127,7 @@ server {
 
 def test_every_managed_snippet_location_has_a_direct_block_cleanup_contract() -> None:
     module = _module()
-    snippet_dir = REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "nginx" / "snippets"
+    snippet_dir = site_contract_root() / "deploy" / "nginx" / "snippets"
     managed_snippets = (
         "marketing-site-static.inc.conf",
         "corp-main-styles.inc.conf",

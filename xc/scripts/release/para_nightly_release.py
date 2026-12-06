@@ -67,7 +67,7 @@ def _checkout_repository(source: str) -> str:
         raise ValueError("release candidate must use the verified main checkout")
     origin = subprocess.check_output([*git, "remote", "get-url", "origin"], text=True).strip()
     match = re.fullmatch(
-        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(xcagi/(?:XCagi|XCMAX))(?:\.git)?/?",
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(xcagi/XCagi)(?:\.git)?/?",
         origin,
         re.IGNORECASE,
     )
@@ -76,7 +76,67 @@ def _checkout_repository(source: str) -> str:
     slug = match[1].casefold()
     if os.environ.get("GITHUB_REPOSITORY", slug).casefold() != slug:
         raise ValueError("workflow repository differs from the candidate checkout")
-    return REPOSITORY if slug == REPOSITORY.casefold() else "xcagi/XCagi"
+    return REPOSITORY
+
+
+def _candidate_workflow(source: str, current: str, candidate: str) -> str:
+    # Keep comments, other dispatch inputs and every release gate byte-for-byte.
+    # PyYAML is installed by the candidate preparation job, not the queue reader.
+    import yaml
+
+    node = yaml.compose(source, Loader=yaml.BaseLoader)
+    for key in ("on", "workflow_dispatch", "inputs", "version"):
+        if not isinstance(node, yaml.MappingNode) or source[node.start_mark.index] == "&":
+            raise ValueError("missing or aliased release workflow_dispatch version input")
+        children = [child for name, child in node.value if name.value == key]
+        if len(children) != 1:
+            raise ValueError("missing or ambiguous release workflow_dispatch version input")
+        node = children[0]
+    if not isinstance(node, yaml.MappingNode) or source[node.start_mark.index] == "&":
+        raise ValueError("invalid or aliased release version input")
+    fields = {key.value: value for key, value in node.value}
+    default, options = fields.get("default"), fields.get("options")
+    if (
+        len(fields) != len(node.value)
+        or getattr(fields.get("type"), "value", None) != "choice"
+        or not isinstance(default, yaml.ScalarNode)
+        or not isinstance(options, yaml.SequenceNode)
+        or not options.value
+    ):
+        raise ValueError("invalid release version choice input")
+
+    available = [option.value for option in options.value]
+    limit = tuple(map(int, current.split(".")))
+    if (
+        any(not isinstance(v, str) or not re.fullmatch(r"\d+(?:\.\d+){3}", v) for v in available)
+        or len(set(available)) != len(available)
+        or default.value not in available
+        or any(tuple(map(int, v.split("."))) > limit for v in available)
+    ):
+        raise ValueError("invalid or future release version choice")
+
+    if any(source[item.start_mark.index] == "&" for item in (default, options, *options.value)):
+        raise ValueError("release version choices must use independent YAML values")
+
+    first = options.value[0].start_mark
+    separator = ", "
+    if not options.flow_style:
+        line_start = source.rfind("\n", 0, first.index) + 1
+        prefix = source[line_start:first.index]
+        if not re.fullmatch(r" *- +", prefix):
+            raise ValueError("unsupported release version options indentation")
+        newline = "\r\n" if source[:line_start].endswith("\r\n") else "\n"
+        separator = newline + prefix
+
+    additions = [candidate] if current in available else [candidate, current]
+    insert = "".join(json.dumps(value) + separator for value in additions)
+    edits = [
+        (first.index, first.index, insert),
+        (default.start_mark.index, default.end_mark.index, json.dumps(candidate)),
+    ]
+    for start, end, value in sorted(edits, reverse=True):
+        source = source[:start] + value + source[end:]
+    return source
 
 
 def prepare_candidate(source: str, day: str) -> str:
@@ -91,10 +151,6 @@ def prepare_candidate(source: str, day: str) -> str:
     desktop = FHD / ".github/workflows/release-desktop.yml"
     mac = FHD / ".github/workflows/release-desktop-mac-ota.yml"
     paths = [version_file, changelog, desktop, mac, CATALOG]
-    # Only the original XCMAX layout has a second release-train consumer.
-    mirror = FHD.parent / "成都修茈科技有限公司/xc/config/release_train.json"
-    if repository == REPOSITORY:
-        paths.append(mirror)
     originals = {path: path.read_bytes() for path in paths}
     catalog = json.loads(originals[CATALOG])
     if any(
@@ -114,18 +170,8 @@ def prepare_candidate(source: str, day: str) -> str:
     updated[version_file] = "".join(lines)
 
     # Validate every dependent file before reserving a new candidate.
-    for path, option, replacement in (
-        (desktop, f'- "{current}"', f'- "{version}"\n          - "{current}"'),
-        (mac, f'options: ["{current}"', f'options: ["{version}", "{current}"'),
-    ):
-        default = f'default: "{current}"'
-        if default not in updated[path] or option not in updated[path]:
-            raise ValueError(f"missing current version choices in {path.name}")
-        updated[path] = (
-            updated[path]
-            .replace(default, f'default: "{version}"', 1)
-            .replace(option, replacement, 1)
-        )
+    for path in (desktop, mac):
+        updated[path] = _candidate_workflow(updated[path], current, version)
     updated[changelog], count = re.subn(
         r"(?m)^## Unreleased[ \t]*(\r?)$",
         lambda heading: f"{heading[0]}\n- Para 集成批次候选版本 {version}。{heading[1]}",
@@ -134,11 +180,6 @@ def prepare_candidate(source: str, day: str) -> str:
     )
     if not count:
         raise ValueError("candidate changelog must contain an Unreleased section")
-    if mirror in originals:
-        train = json.loads(updated[mirror])
-        train["current"] = version
-        updated[mirror] = json.dumps(train, ensure_ascii=False, indent=2) + "\n"
-
     # Version projections remain owned by sync; register only the new history and intent.
     catalog["release_ready"] = False
     catalog["release_history"].insert(

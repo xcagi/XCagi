@@ -23,7 +23,7 @@ concurrency:
 jobs:
   refresh-engineering-state:
     if: >-
-      github.repository == 'xcagi/XCMAX' &&
+      github.repository == 'xcagi/XCagi' &&
       (github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: xcagi/XCMAX
+          repository: xcagi/XCagi
           ref: main
           persist-credentials: false
       - name: Refresh the shared coordination view
@@ -57,7 +57,7 @@ jobs:
   pr-hygiene:
     needs: refresh-engineering-state
     if: >-
-      github.repository == 'xcagi/XCMAX' &&
+      github.repository == 'xcagi/XCagi' &&
       (github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: xcagi/XCMAX
+          repository: xcagi/XCagi
           ref: main
           persist-credentials: false
       - name: Read engineering state and retain unverified work

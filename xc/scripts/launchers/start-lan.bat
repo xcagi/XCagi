@@ -82,9 +82,7 @@ set "SCRIPT_DIR=%~dp0"
 set "REPO_ROOT="
 
 REM ---- Repo root resolution -------------------------------------------------
-REM 1) XCAGI_ROOT   2) Phase A: ancestors only \<ancestor>\XCAGI\run.py
-REM 3) Phase B: named FHD subfolders
-REM 4) %CD%   5) drive/profile candidates
+REM Prefer the containing installation, then an explicit XCAGI_ROOT or the current checkout.
 
 for %%I in (
     "%SCRIPT_DIR%."
@@ -102,39 +100,8 @@ for %%I in (
 REM XCAGI_ROOT is only a fallback. The launcher should prefer the repo that contains it.
 if not defined REPO_ROOT if defined XCAGI_ROOT if exist "%XCAGI_ROOT%\XCAGI\run.py" set "REPO_ROOT=%XCAGI_ROOT%"
 
-if not defined REPO_ROOT for %%I in (
-    "%SCRIPT_DIR%."
-    "%SCRIPT_DIR%.."
-    "%SCRIPT_DIR%..\.."
-    "%SCRIPT_DIR%..\..\.."
-    "%SCRIPT_DIR%..\..\..\.."
-    "%SCRIPT_DIR%..\..\..\..\.."
-    "%SCRIPT_DIR%..\..\..\..\..\.."
-    "%SCRIPT_DIR%..\..\..\..\..\..\.."
-) do (
-    if not defined REPO_ROOT if exist "%%~fI\FHD\XCAGI\run.py" set "REPO_ROOT=%%~fI\FHD"
-    if not defined REPO_ROOT if exist "%%~fI\XCMAX\FHD\XCAGI\run.py" set "REPO_ROOT=%%~fI\XCMAX\FHD"
-)
-
-if not defined REPO_ROOT (
-    if exist "%CD%\XCAGI\run.py" set "REPO_ROOT=%CD%"
-    if not defined REPO_ROOT if exist "%CD%\FHD\XCAGI\run.py" set "REPO_ROOT=%CD%\FHD"
-    if not defined REPO_ROOT if exist "%CD%\XCMAX\FHD\XCAGI\run.py" set "REPO_ROOT=%CD%\XCMAX\FHD"
-)
-
-if not defined REPO_ROOT (
-    for %%D in (
-        "%~d0\XCMAX\FHD"
-        "%~d0\FHD"
-        "%SystemDrive%\XCMAX\FHD"
-        "%SystemDrive%\FHD"
-        "%USERPROFILE%\XCMAX\FHD"
-        "%USERPROFILE%\Desktop\XCMAX\FHD"
-        "%USERPROFILE%\Documents\XCMAX\FHD"
-    ) do (
-        if not defined REPO_ROOT if exist "%%~fD\XCAGI\run.py" set "REPO_ROOT=%%~fD"
-    )
-)
+if not defined REPO_ROOT if exist "%CD%\XCAGI\run.py" set "REPO_ROOT=%CD%"
+if not defined REPO_ROOT if exist "%CD%\xc\XCAGI\run.py" set "REPO_ROOT=%CD%\xc"
 
 if not defined REPO_ROOT (
     echo [错误] 无法定位 XCAGI\run.py
@@ -144,7 +111,7 @@ if not defined REPO_ROOT (
     echo 解决方法 ^(任选其一^):
     echo   A^) 把 start-lan.bat 放回 仓库\scripts\launchers\ 下双击
     echo   B^) 设置环境变量 XCAGI_ROOT 指向包含 XCAGI\run.py 的目录, 例如:
-    echo        setx XCAGI_ROOT "E:\XCMAX\FHD"
+    echo        setx XCAGI_ROOT "E:\XCagi\xc"
     echo      然后重新打开本脚本
     echo   C^) 在命令行里 cd 到对应仓库根后再运行 start-lan.bat
     echo.

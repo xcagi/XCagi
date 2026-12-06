@@ -56,7 +56,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             xc/scripts/security
-            scripts/ci
 
       - uses: actions/setup-python@v7
         with:
@@ -90,6 +89,8 @@ jobs:
       - name: Enforce exact-SHA two-day security clearance
         shell: pwsh
         env:
+          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
+          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
           GH_TOKEN: ${{ github.token }}
           CONTROLLER_REF: ${{ github.ref }}
           CONTROLLER_SHA: ${{ github.sha }}

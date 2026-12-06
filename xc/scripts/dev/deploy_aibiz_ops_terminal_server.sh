@@ -46,7 +46,6 @@ ENV="__FHD_REMOTE_ENV__"
 test -f "${ENV}"
 grep -qE '^XCAGI_AIBIZ_MARKET_USER=.+$' "${ENV}" || { echo "Market account configuration missing" >&2; exit 1; }
 grep -qE '^XCAGI_AIBIZ_MARKET_PASSWORD=.+$' "${ENV}" || { echo "Market credential configuration missing" >&2; exit 1; }
-grep -qE '^XCMAX_MONOREPO_ROOT=.+$' "${ENV}" || { echo "Monorepo root configuration missing" >&2; exit 1; }
 mkdir -p "${FHD}/app/fastapi_routes" "${FHD}/app/application" "${FHD}/app/services" "${FHD}/config" "${FHD}/data"
 tar -xzf /tmp/aibiz-code-deploy.tar.gz -C "${FHD}"
 tar -xzf /tmp/aibiz-surface-deploy.tar.gz -C "${FHD}"

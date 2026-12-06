@@ -28,8 +28,25 @@ export function replaySpec({ directory, python }, env = process.env) {
   if (!python || !statSync(python).isFile() || !statSync(root).isDirectory() || root === dirname(root)) {
     throw new Error('training_replay_runtime_required');
   }
-  return { runtime, directory: root, python: resolve(python),
-    project: realpathSync(resolve(dirname(entry), '../../../../成都修茈科技有限公司/MODstore_deploy')) };
+  // Query the controller's installed packages with cwd and PYTHONPATH excluded.
+  const lookup = spawnSync(python, ['-I', '-B', '-c', [
+    'import json',
+    'from importlib.util import find_spec',
+    'from pathlib import Path',
+    'def package(name):',
+    '    spec = find_spec(name)',
+    '    if not spec or not spec.origin: raise SystemExit(1)',
+    '    return str(Path(spec.origin).resolve().parent)',
+    'print(json.dumps([package("modstore_server"), package("modman"), package("retort_engine")]))',
+  ].join('\n')], { encoding: 'utf8', timeout: 10000, maxBuffer: 16384 });
+  if (lookup.error || lookup.status !== 0) throw new Error('training_replay_source_packages_required');
+  const [store, modman, retortPackage] = JSON.parse(lookup.stdout);
+  const project = dirname(store);
+  if (store !== join(project, 'modstore_server') || modman !== join(project, 'modman')) {
+    throw new Error('training_replay_source_boundary_changed');
+  }
+  return { runtime, directory: root, python: resolve(python), project, retortPackage,
+    metadataHelper: join(store, 'workflow_training_sandbox.py') };
 }
 
 export function replayPolicy(spec) {
@@ -37,7 +54,7 @@ export function replayPolicy(spec) {
     process.execPath, new URL('https://replay.invalid'), false, spec.runtime.path);
   const repository = resolve(dirname(entry), '../../../..');
   const sourcePackages = [
-    join(repository, 'packages/retort_engine/retort_engine'),
+    spec.retortPackage,
     join(repository, 'xc/packages/xcagi_common/xcagi_common'),
     ...['core', 'checkpoint', 'prebuilt'].map(name =>
       join(repository, 'xc/packages', 'xcagi_langgraph_' + name, 'langgraph')),
@@ -65,8 +82,7 @@ export function replayPolicy(spec) {
         || resource.startsWith(path + sep))) return nonPrograms(path, namespacePackage);
     return item.isFile() && (item.name.endsWith('.py') || path === resource) ? [] : [path];
   });
-  const helper = resolve(dirname(entry),
-    '../../../../成都修茈科技有限公司/MODstore_deploy/modstore_server/workflow_training_sandbox.py');
+  const helper = spec.metadataHelper;
   if (realpathSync(helper) !== helper) throw new Error('training_replay_source_boundary_changed');
   const metadata = spawnSync(spec.python, ['-I', helper], {
     encoding: 'utf8', timeout: 10000, maxBuffer: 131072, stdio: ['ignore', 'pipe', 'pipe'],

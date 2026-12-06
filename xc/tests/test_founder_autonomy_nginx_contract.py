@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from tests.public_site_contract import market_contract_root, site_contract_root
 
 
 def test_founder_cockpit_nginx_snippet_preserves_auth_boundary() -> None:
     snippet = (
-        REPO_ROOT
-        / "成都修茈科技有限公司"
+        site_contract_root()
         / "deploy"
         / "nginx"
         / "snippets"
@@ -29,10 +26,10 @@ def test_founder_cockpit_nginx_snippet_preserves_auth_boundary() -> None:
 
 def test_nginx_sync_installs_founder_cockpit_snippet() -> None:
     sync_script = (
-        REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "scripts" / "sync-nginx-xiu-ci-snippets.sh"
+        site_contract_root() / "deploy" / "scripts" / "sync-nginx-xiu-ci-snippets.sh"
     ).read_text(encoding="utf-8")
     merge_script = (
-        REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "scripts" / "merge-nginx-xiu-ci-snippets.py"
+        site_contract_root() / "deploy" / "scripts" / "merge-nginx-xiu-ci-snippets.py"
     ).read_text(encoding="utf-8")
 
     assert "founder-autonomy-admin.inc.conf" in sync_script
@@ -40,7 +37,7 @@ def test_nginx_sync_installs_founder_cockpit_snippet() -> None:
 
 
 def test_www_admin_console_serves_compressed_immutable_assets() -> None:
-    snippets = REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "nginx" / "snippets"
+    snippets = site_contract_root() / "deploy" / "nginx" / "snippets"
     www = (snippets / "admin-console-www.inc.conf").read_text(encoding="utf-8")
     founder = (snippets / "founder-autonomy-admin.inc.conf").read_text(encoding="utf-8")
 
@@ -58,9 +55,7 @@ def test_www_admin_console_serves_compressed_immutable_assets() -> None:
 
 def test_immutable_release_preserves_public_founder_projection() -> None:
     release_script = (
-        REPO_ROOT
-        / "成都修茈科技有限公司"
-        / "MODstore_deploy"
+        market_contract_root()
         / "scripts"
         / "xcmax-immutable-release.sh"
     ).read_text(encoding="utf-8")

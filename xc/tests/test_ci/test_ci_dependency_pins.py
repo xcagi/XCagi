@@ -33,18 +33,19 @@ import yaml
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from tests.public_site_contract import contract_workflow, market_contract_root
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEPLOY = _REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
-_PYPROJECT = _DEPLOY / "pyproject.toml"
 
 # sqlalchemy 2.1.0 收紧 Query 类型推断，使 ~30 个既有模块被判 56 条错误
 _SQLALCHEMY_MAX_EXCLUSIVE = (2, 1)
 
 
 def _requirement(name: str) -> str:
-    text = _PYPROJECT.read_text(encoding="utf-8")
+    project = market_contract_root() / "pyproject.toml"
+    text = project.read_text(encoding="utf-8")
     match = re.search(rf'^\s*"{re.escape(name)}[^"]*",', text, re.MULTILINE)
-    assert match, f"{_PYPROJECT} 未声明 {name} 依赖"
+    assert match, f"{project} 未声明 {name} 依赖"
     return match.group(0).strip().strip(",").strip('"')
 
 
@@ -77,8 +78,8 @@ _INSTALL_WORKFLOWS = [
     ("xc/.github/workflows/test.yml", "xc"),
     ("xc/.github/workflows/mac-control-contract.yml", "xc"),
     (
-        "成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml",
-        "成都修茈科技有限公司/MODstore_deploy",
+        "market/.github/workflows/ci-backend-python.yml",
+        "contracts/market",
     ),
     (".github/workflows/customer-delivery-e2e.yml", "."),
     (".github/workflows/e2e-playwright-reusable.yml", "xc"),
@@ -199,7 +200,7 @@ if "--format=json" in sys.argv:
     env = {**os.environ, "GITHUB_WORKSPACE": str(workspace), "INSTALL_LOG": str(log)}
     env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
     env["PYTHONPATH"] = str(fakebin)
-    jobs = yaml.safe_load((_REPO_ROOT / workflow).read_text())["jobs"]
+    jobs = yaml.safe_load(contract_workflow(_REPO_ROOT, workflow).read_text())["jobs"]
     installs = [
         step
         for job in jobs.values()
@@ -267,7 +268,7 @@ if "--format=json" in sys.argv:
 def test_uv_installer_preserves_dependency_inputs_and_checks_the_target_interpreter(
     workflow, names, target
 ) -> None:
-    jobs = yaml.safe_load((_REPO_ROOT / workflow).read_text())["jobs"]
+    jobs = yaml.safe_load(contract_workflow(_REPO_ROOT, workflow).read_text())["jobs"]
     for name in names:
         steps = jobs[name]["steps"]
         setup = next(
@@ -328,7 +329,7 @@ def test_pip_runtime_install_supplies_all_vendored_sources() -> None:
         else:
             assert any('".[server-api]"' in line for line in installs)
             assert any('".[server-api,computer-use]"' in line for line in installs)
-    jobs = yaml.safe_load((_REPO_ROOT / ".github/workflows/fhd-alembic-ssot.yml").read_text())[
+    jobs = yaml.safe_load(contract_workflow(_REPO_ROOT, ".github/workflows/fhd-alembic-ssot.yml").read_text())[
         "jobs"
     ]
     install = next(

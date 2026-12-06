@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import runpy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -18,8 +17,8 @@ from scripts.ci.para_pr_coordination import GitHubAPIError, snapshot_digest, val
 
 NOW = datetime.now(UTC)
 MAIN, HEAD, NEW, OLD = (char * 40 for char in "abcd")
-REPOSITORY = "xcagi/XCMAX"
-REPOSITORY_ID = 1262665373
+REPOSITORY = "xcagi/XCagi"
+REPOSITORY_ID = 1484367460
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -444,11 +443,10 @@ def test_cli_records_expired_shared_snapshot_as_blocked(tmp_path):
     assert api.calls == [] and api.writes == []
 
 
-@pytest.mark.parametrize(
-    "relative", ["xc/.github/workflows/pr-hygiene.yml", ".github/workflows/fhd-pr-hygiene.yml"]
-)
-def test_workflow_reduces_write_permissions_and_preserves_readback_artifact(relative):
-    workflow = yaml.load((ROOT / relative).read_text(), Loader=yaml.BaseLoader)
+def test_workflow_reduces_write_permissions_and_preserves_readback_artifact():
+    workflow = yaml.load(
+        (ROOT / "xc/.github/workflows/pr-hygiene.yml").read_text(), Loader=yaml.BaseLoader
+    )
     read_permissions = {
         "contents": "read",
         "pull-requests": "read",
@@ -467,7 +465,7 @@ def test_workflow_reduces_write_permissions_and_preserves_readback_artifact(rela
     assert hygiene_job["needs"] == "refresh-engineering-state"
     for name, job in workflow["jobs"].items():
         assert job["if"] == (
-            "github.repository == 'xcagi/XCMAX' && "
+            "github.repository == 'xcagi/XCagi' && "
             "(github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main')"
         )
         assert "continue-on-error" not in job and not job["if"].startswith("always()")
@@ -506,8 +504,6 @@ def test_workflow_refreshes_scheduled_and_stacked_pr_events_without_pr_code():
     assert "github.event.pull_request" not in source
 
 
-def test_hygiene_root_mirror_is_generated_by_the_existing_publisher():
-    publisher = runpy.run_path(str(ROOT / "scripts/dev/publish_ci_workflows_to_root.py"))
-    name, expected = publisher["_render_fhd"](ROOT / "xc/.github/workflows/pr-hygiene.yml")
-    assert name == "fhd-pr-hygiene.yml"
-    assert (ROOT / ".github/workflows" / name).read_text() == expected
+def test_standalone_checkout_does_not_schedule_an_implicit_second_hygiene_writer():
+    for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+        assert "pr_hygiene.py --apply-labels" not in workflow.read_text()

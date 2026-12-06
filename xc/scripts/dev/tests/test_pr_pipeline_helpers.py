@@ -67,11 +67,16 @@ def test_create_branch_commit_pr_calls_git_in_order(monkeypatch, tmp_path):
     runs = []
 
     def fake_run(cmd, **kwargs):
+        assert kwargs["cwd"] == tmp_path
+        assert kwargs["check"] is True
         runs.append(cmd)
+        if cmd[1] == "remote":
+            return MagicMock(stdout="https://github.com/owner/repo.git")
         return MagicMock(returncode=0, stdout="https://github.com/x/y/pull/1\n", stderr="")
 
     monkeypatch.setattr("open_pr_for_employee_pack.subprocess.run", fake_run)
     monkeypatch.setenv("GITHUB_REPO", "owner/repo")
+    monkeypatch.setenv("MODSTORE_DEPLOY_ROOT", str(tmp_path))
 
     files_dir = tmp_path / "files"
     files_dir.mkdir()
@@ -84,11 +89,25 @@ def test_create_branch_commit_pr_calls_git_in_order(monkeypatch, tmp_path):
     )
     assert pr_url == "https://github.com/x/y/pull/1"
     # 验证调用顺序
-    assert runs[0][:2] == ["git", "checkout"]
-    assert runs[1][:2] == ["git", "add"]
-    assert runs[2][:2] == ["git", "commit"]
-    assert runs[3][:2] == ["git", "push"]
-    assert runs[4][0] == "gh"
+    assert [cmd[:2] for cmd in runs] == [
+        ["git", "remote"],
+        ["git", "checkout"],
+        ["git", "add"],
+        ["git", "commit"],
+        ["git", "push"],
+        ["gh", "pr"],
+    ]
+    assert (tmp_path / "catalog_data/files/x@1.0.0/prompt.txt").read_text() == "test"
+
+    monkeypatch.setenv("GITHUB_REPO", "someone/another-fork")
+    with pytest.raises(RuntimeError, match="origin"):
+        create_branch_commit_pr(
+            files_dir=files_dir,
+            branch_name="test/other",
+            proposal={"employee_pack": {"name": "other"}},
+        )
+    assert runs[-1][:2] == ["git", "remote"]
+    assert not (tmp_path / "catalog_data/files/other@1.0.0").exists()
 
 
 def test_is_pr_merged_returns_true_when_merged(monkeypatch):

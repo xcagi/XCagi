@@ -27,7 +27,7 @@ def ready_fixtures():
             "number": 41,
             "merged": True,
             "head": {"sha": REVIEWED},
-            "base": {"ref": "main", "repo": {"full_name": "xcagi/XCMAX"}},
+            "base": {"ref": "main", "repo": {"full_name": "xcagi/XCagi"}},
             "merge_commit_sha": MERGE,
             "merged_at": "2026-11-20T18:15:00Z",
             "created_at": "2026-11-19T17:00:00Z",
@@ -84,7 +84,7 @@ def test_github_clock_and_read_only_diagnostic():
     )
     assert workflow["on"]["schedule"] == [{"cron": "0 22 * * *"}]
     assert workflow["jobs"]["verify-integration"]["if"] == (
-        "github.ref == 'refs/heads/main' && github.repository == 'xcagi/XCMAX'"
+        "github.ref == 'refs/heads/main' && github.repository == 'xcagi/XCagi'"
     )
     assert "github.event_name == 'schedule'" in workflow["jobs"]["prepare-version"]["if"]
     proposal = workflow["jobs"]["prepare-version"]["steps"][-1]["run"]
@@ -298,9 +298,13 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
         [*git, "remote", "set-url", "origin", f"git@github.com:{repository}.git"], check=True
     )
     mirror = product.parent / "成都修茈科技有限公司/xc/config/release_train.json"
+    mirror.parent.mkdir(parents=True)
+    mirror.write_bytes(b"untouched")
     if repository == "xcagi/XCMAX":
-        mirror.parent.mkdir(parents=True)
-        mirror.write_text('{"current":"old","history":["unchanged"]}')
+        with pytest.raises(ValueError, match="unknown candidate source repository"):
+            release.prepare_candidate(head, "2026-12-05")
+        assert mirror.read_bytes() == b"untouched"
+        return
     before = json.loads(release.CATALOG.read_bytes())
     build_info = (product / "desktop/resources/build-info.json").read_bytes()
     prior = anchors.canonical_version()
@@ -330,10 +334,7 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
         version_choice = workflow["on"]["workflow_dispatch"]["inputs"]["version"]
         assert version_choice["default"] == expected
         assert version_choice["options"][:2] == [expected, prior]
-    if repository == "xcagi/XCMAX":
-        assert json.loads(mirror.read_bytes()) == {"current": expected, "history": ["unchanged"]}
-    else:
-        assert not mirror.exists()
+    assert mirror.read_bytes() == b"untouched"
     with pytest.raises(ValueError, match="awaiting completion"):
         release.prepare_candidate(head, "2026-12-05")
 
@@ -367,3 +368,60 @@ def test_failed_candidate_is_retryable_and_does_not_invent_provenance(
         release.prepare_candidate(head, "2026-12-05")
         == json.loads(release.CATALOG.read_bytes())["release_history"][0]["version"]
     )
+
+
+@pytest.mark.parametrize(
+    "options",
+    ['["2.0.0.4", "2.0.0.2"]', '\n          - "2.0.0.4" # previous\n          - "2.0.0.2"'],
+)
+@pytest.mark.parametrize("current", ["2.0.0.4", "2.0.0.5"])
+def test_candidate_keeps_previous_dispatch_choices_and_other_gates(options, current):
+    workflow = f"""on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: choice
+        default: "2.0.0.4"
+        options: {options}
+      unrelated:
+        default: "2.0.0.4"
+jobs:
+  release:
+    if: github.ref_protected
+"""
+    result = release._candidate_workflow(workflow, current, "2.0.0.6")
+    before = yaml.load(workflow, Loader=yaml.BaseLoader)
+    after = yaml.load(result, Loader=yaml.BaseLoader)
+    expected = ["2.0.0.6"] + (["2.0.0.5"] if current == "2.0.0.5" else []) + ["2.0.0.4", "2.0.0.2"]
+    choice = before["on"]["workflow_dispatch"]["inputs"]["version"]
+    choice.update(default="2.0.0.6", options=expected)
+    assert before == after
+    assert result[result.index("      unrelated:") :] == workflow[workflow.index("      unrelated:") :]
+    if "# previous" in workflow:
+        assert '- "2.0.0.4" # previous' in result
+    with pytest.raises(ValueError, match="future"):
+        release._candidate_workflow(workflow, "2.0.0.3", "2.0.0.4")
+
+
+def test_candidate_rejects_malformed_version_choices_without_changing_checkout(candidate_checkout):
+    product, _, head = candidate_checkout
+    workflow = product / ".github/workflows/release-desktop.yml"
+    workflow.write_text(workflow.read_text().replace("type: choice", "type: string", 1))
+    before = {path: path.read_bytes() for path in (workflow, product / "VERSION.md", release.CATALOG)}
+    with pytest.raises(ValueError, match="version choice input"):
+        release.prepare_candidate(head, "2026-12-05")
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def test_candidate_rejects_shared_yaml_values():
+    workflow = """shared: &shared "2.0.0.4"
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: choice
+        default: *shared
+        options: ["2.0.0.4"]
+"""
+    with pytest.raises(ValueError, match="independent YAML values"):
+        release._candidate_workflow(workflow, "2.0.0.4", "2.0.0.5")

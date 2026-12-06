@@ -49,7 +49,13 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 root = Path.cwd()
 ci = str(root / 'scripts/ci')
-modstore = os.environ.get('MODSTORE_DEPLOY_ROOT') or str(root.parent / '成都修茈科技有限公司/MODstore_deploy')
+configured = os.environ.get('MODSTORE_DEPLOY_ROOT')
+if configured:
+    modstore = str(Path(configured).resolve())
+else:
+    installed = PathFinder.find_spec('modstore_server')
+    assert installed and installed.origin, 'install modstore_server or configure MODSTORE_DEPLOY_ROOT'
+    modstore = str(Path(installed.origin).resolve().parents[1])
 sys.path.insert(0, str(root))
 if sys.argv[2] == 'existing':
     sys.path.extend([modstore, modstore])

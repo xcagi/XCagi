@@ -4,16 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-# Prefer in-repo MODstore; fall back to archive only if missing.
-_REPO_ROOT="$(cd "${FHD_ROOT}/.." && pwd)"
-_WS_MODSTORE="$(ls -d "${_REPO_ROOT}"/*修*/MODstore_deploy 2>/dev/null | head -1 || true)"
-if [[ -z "${MODSTORE_DEPLOY_ROOT:-}" ]]; then
-  if [[ -n "${_WS_MODSTORE}" && -d "${_WS_MODSTORE}/modstore_server" ]]; then
-    MODSTORE_DEPLOY_ROOT="${_WS_MODSTORE}"
-  else
-    MODSTORE_DEPLOY_ROOT="${XCMAX_ARCHIVE_ROOT:-$HOME/XCMAX-archives}/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy"
-  fi
-fi
+: "${MODSTORE_DEPLOY_ROOT:?Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution}"
 MODSTORE_PORT="${MODSTORE_PORT:-8788}"
 MARKET_PORT="${MARKET_PORT:-5176}"
 API_PORT="${API_PORT:-5000}"
@@ -104,8 +95,8 @@ log "=== 4/4 Playwright 截图 ==="
 cd "${FHD_ROOT}/frontend"
 npx playwright test e2e/mod-pilot-evidence.spec.ts --project=chromium
 
-if [[ -x "${FHD_ROOT}/MODstore/scripts/mod-pilot-checklist.sh" ]]; then
-  bash "${FHD_ROOT}/MODstore/scripts/mod-pilot-checklist.sh" --verify || true
+if [[ -n "${MODSTORE_PILOT_CHECKLIST:-}" ]]; then
+  bash "${MODSTORE_PILOT_CHECKLIST}" --verify
 fi
 if [[ -f "${FHD_ROOT}/scripts/observability/sync_m0_evidence_manifest.py" ]]; then
   "${PY}" "${FHD_ROOT}/scripts/observability/sync_m0_evidence_manifest.py" || true

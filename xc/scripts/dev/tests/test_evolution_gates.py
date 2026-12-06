@@ -40,8 +40,8 @@ def _run_script(script_name: str, *args: str) -> subprocess.CompletedProcess:
 def test_check_footprint_passes_low_risk_paths(tmp_path):
     """employee_pack 文件不在 HIGH_RISK_PATTERNS 时通过。"""
     changed_files = [
-        "成都修茈科技有限公司/MODstore_deploy/catalog_data/files/intent-clerk@1.0.0/prompt.txt",
-        "成都修茈科技有限公司/MODstore_deploy/catalog_data/files/intent-clerk@1.0.0/skills.json",
+        "catalog_data/files/intent-clerk@1.0.0/prompt.txt",
+        "catalog_data/files/intent-clerk@1.0.0/skills.json",
     ]
     files_list = tmp_path / "changed.txt"
     files_list.write_text("\n".join(changed_files), encoding="utf-8")

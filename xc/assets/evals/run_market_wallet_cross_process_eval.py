@@ -18,11 +18,6 @@ import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FHD_ROOT = REPO_ROOT / "xc"
-MARKET_ROOT = Path(
-    os.environ.get("XCAGI_MODSTORE_CONTRACT_ROOT")
-    or os.environ.get("MODSTORE_DEPLOY_ROOT")
-    or REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
-).resolve()
 XIUCI_COMMON_ROOT = FHD_ROOT / "packages" / "xcagi_common"
 
 if str(FHD_ROOT) not in sys.path:
@@ -35,10 +30,10 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _market_env(db_path: Path, jwt_secret: str) -> dict[str, str]:
+def _market_env(db_path: Path, jwt_secret: str, market_root: Path) -> dict[str, str]:
     pythonpath = os.pathsep.join(
         [
-            str(MARKET_ROOT),
+            str(market_root),
             str(XIUCI_COMMON_ROOT),
             os.environ.get("PYTHONPATH", ""),
         ]
@@ -47,6 +42,7 @@ def _market_env(db_path: Path, jwt_secret: str) -> dict[str, str]:
     env.update(
         {
             "PYTHONPATH": pythonpath,
+            "XCAGI_MODSTORE_CONTRACT_ROOT": str(market_root),
             "MODSTORE_DB_PATH": str(db_path),
             "MODSTORE_JWT_SECRET": jwt_secret,
             "MODSTORE_DISABLE_CSRF": "1",
@@ -89,7 +85,7 @@ print(json.dumps({"user_id": user.id, "username": user.username, "token": token}
 """
     proc = subprocess.run(
         [sys.executable, "-c", code],
-        cwd=str(MARKET_ROOT),
+        cwd=env["XCAGI_MODSTORE_CONTRACT_ROOT"],
         env=env,
         text=True,
         capture_output=True,
@@ -118,7 +114,7 @@ def _start_market_server(env: dict[str, str], port: int) -> subprocess.Popen[str
             "--log-level",
             "warning",
         ],
-        cwd=str(MARKET_ROOT),
+        cwd=env["XCAGI_MODSTORE_CONTRACT_ROOT"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -204,17 +200,19 @@ def run_cross_process_eval() -> dict[str, Any]:
     )
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from evals.run_agent_eval import _authenticated_route_fixture
+    from scripts.dev.modstore_contract import contract_root
 
     class WalletFailureFixtureExecutor(AgentToolExecutor):
         def execute_with_deadline(self, step, *, runtime_context, deadline_monotonic):
             return self.execute(step, runtime_context=runtime_context)
 
+    market_root = contract_root()
     with tempfile.TemporaryDirectory(prefix="xcmax_market_wallet_cross_process_") as tmp:
         tmp_path = Path(tmp)
         db_path = tmp_path / "market.sqlite"
         ledger_path = tmp_path / "fhd_model_usage.json"
         jwt_secret = "cross-process-market-wallet-secret-32"
-        market_env = _market_env(db_path, jwt_secret)
+        market_env = _market_env(db_path, jwt_secret, market_root)
         user = _run_market_setup(market_env)
         port = _free_port()
         base_url = f"http://127.0.0.1:{port}"

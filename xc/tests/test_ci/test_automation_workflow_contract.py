@@ -11,17 +11,19 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import ci_contract_root, contract_workflow
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
 def workflow(path):
-    return yaml.load((ROOT / path).read_text(), Loader=yaml.BaseLoader)
+    return yaml.load(contract_workflow(ROOT, path).read_text(), Loader=yaml.BaseLoader)
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        "成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml",
+        "market/.github/workflows/ci-backend-python.yml",
         ".github/workflows/modstore-ci-backend-python.yml",
     ],
 )
@@ -43,7 +45,7 @@ def test_post_merge_ci_checkout_and_title_share_the_explicit_target(source):
     "path,job,name,sha_env",
     [
         (
-            "成都修茈科技有限公司/MODstore_deploy/.github/workflows/ci-backend-python.yml",
+            "market/.github/workflows/ci-backend-python.yml",
             "release-gate",
             "Validate dispatched main commit",
             "RELEASE_SHA",
@@ -91,10 +93,10 @@ def test_dispatched_release_guard_rejects_unmerged_branch(tmp_path, path, job, n
     assert validate("main") != 0
 
 
-def test_pr_jobs_do_not_inherit_repository_write_defaults():
+def _privileged_pr_jobs(controller):
     privileged = set()
-    for path in (ROOT / ".github/workflows").glob("*.yml"):
-        data = workflow(str(path.relative_to(ROOT)))
+    for path in (controller / ".github/workflows").glob("*.yml"):
+        data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         if not isinstance(data.get("on"), dict) or "pull_request" not in data["on"]:
             continue
         for name, job in data["jobs"].items():
@@ -105,8 +107,15 @@ def test_pr_jobs_do_not_inherit_repository_write_defaults():
                 r"\$\{\{[^}]*\bsecrets\.", json.dumps(job)
             ):
                 privileged.add((path.name, name))
-    # Exhaustive inventory: a new privileged PR-capable job needs a trust review.
-    assert privileged == {
+    return privileged
+
+
+def test_native_pull_request_jobs_have_read_only_permissions():
+    assert not _privileged_pr_jobs(ROOT)
+
+
+def test_exported_pr_jobs_do_not_inherit_repository_write_defaults():
+    assert _privileged_pr_jobs(ci_contract_root()) == {
         ("codeql.yml", "analyze"),
         ("desktop-macos-smoke.yml", "macos-deliverable-build"),
         ("desktop-security-scan.yml", "upload-security-report"),
@@ -315,7 +324,7 @@ def test_poisoned_candidate_classifier_is_never_executed_by_codeql(tmp_path):
     controller = tmp_path / "controller"
     (controller / "scripts/dev").mkdir(parents=True)
     shutil.copyfile(
-        ROOT / "scripts/dev/change_classifier.py", controller / "scripts/dev/change_classifier.py"
+        ci_contract_root() / "scripts/dev/change_classifier.py", controller / "scripts/dev/change_classifier.py"
     )
     (controller / "legacy_product.py").write_text('version = "base"\n')
 
@@ -369,7 +378,7 @@ def test_codeql_filter_uses_candidate_semantics_without_loading_its_script(tmp_p
     trusted = tmp_path / "controller/.github/codeql"
     trusted.mkdir(parents=True)
     shutil.copyfile(
-        ROOT / ".github/codeql/strip_elt_dir_fd_path_injection_fps.py",
+        ci_contract_root() / ".github/codeql/strip_elt_dir_fd_path_injection_fps.py",
         trusted / "strip_elt_dir_fd_path_injection_fps.py",
     )
     candidate = tmp_path / "candidate"

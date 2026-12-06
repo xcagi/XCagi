@@ -167,7 +167,7 @@ def build_message(
     base_branch: str,
     *,
     cloud: bool = False,
-    repo: str = "42433422/XCMAX",
+    repo: str = "xcagi/XCagi",
 ) -> str:
     title = str(issue.get("title") or "")
     body = str(issue.get("body") or "")[:8000]
