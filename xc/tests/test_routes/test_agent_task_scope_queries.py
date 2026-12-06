@@ -444,6 +444,55 @@ def test_backfill_refuses_to_guess_between_conflicting_highest_attempts(legacy_s
     assert repository.get(second.run_id) is not None
 
 
+def test_repository_backfill_rejects_stale_attempt_without_route(legacy_store):
+    from app.application.agent_orchestrator.task_models import task_from_run
+
+    repository, clear_tasks = legacy_store
+    first = _persist_run(repository, "direct-retry")
+    newer = repository.save(
+        AgentRun(
+            user_id="u1",
+            message="direct-retry",
+            metadata={
+                "task_context": {"task_id": "direct-retry", "attempt": 2},
+                "runtime_context": {"tenant_id": "t1"},
+            },
+        )
+    )
+    # An unrelated tenant must not decide this task's authority.
+    repository.save(
+        AgentRun(
+            user_id="u1",
+            message="direct-retry",
+            metadata={
+                "task_context": {"task_id": "direct-retry", "attempt": 9},
+                "runtime_context": {"tenant_id": "another-tenant"},
+            },
+        )
+    )
+    clear_tasks()
+    with pytest.raises(ValueError, match="唯一最高执行轮次"):
+        repository.save_task(task_from_run(first))
+    assert repository.get_task(user_id="u1", tenant_id="t1", task_id="direct-retry") is None
+    assert repository.save_task(task_from_run(newer)).active_run_id == newer.run_id
+    assert repository.save_task(task_from_run(first)).active_run_id == newer.run_id
+    assert len(repository.list_tasks(user_id="u1", tenant_id="t1")) == 1
+
+
+def test_repository_backfill_rejects_ambiguous_attempt_without_route(legacy_store):
+    from app.application.agent_orchestrator.task_models import task_from_run
+
+    repository, clear_tasks = legacy_store
+    first = _persist_run(repository, "direct-conflict")
+    second = _persist_run(repository, "direct-conflict")
+    clear_tasks()
+    for run in (first, second):
+        with pytest.raises(ValueError, match="唯一最高执行轮次"):
+            repository.save_task(task_from_run(run))
+        assert repository.get(run.run_id) == run
+    assert repository.get_task(user_id="u1", tenant_id="t1", task_id="direct-conflict") is None
+
+
 def test_backfill_marks_success_only_and_retries_failed_scans(legacy_store, monkeypatch):
     repository, clear_tasks = legacy_store
     _persist_run(repository, "legacy-task")
