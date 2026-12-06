@@ -538,7 +538,9 @@ def verify_independent_result(
                 read_bound_chat_attachment,
             )
 
-            data = read_bound_chat_attachment(step.params["upload_id"], context)
+            data = read_bound_chat_attachment(
+                step.params["upload_id"], context, offset=step.params.get("offset")
+            )
             if output.get("data") != data:
                 return _report("failed", "result_attachment_mismatch", "owned_attachment")
             return _report(
