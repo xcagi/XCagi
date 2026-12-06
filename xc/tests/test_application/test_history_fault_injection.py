@@ -38,8 +38,7 @@ def test_delay_fault_is_finite_nonnegative_and_bounded(tmp_path, monkeypatch, va
 
 
 def test_history_fault_callers_use_sync_route_workers():
-    from app.fastapi_routes.domains.conversation import conversation_routes
-    from app.legacy.routes.conversation import compat_extra
+    from app.fastapi_routes.domains.conversation import compat_extra, conversation_routes
 
     for route in (
         conversation_routes.conversations_get,

@@ -79,7 +79,7 @@ def test_chat_stream_first_byte_metric_on_stream(client: TestClient):
         yield b'data: {"type":"token","text":"hi"}\n\n'
 
     # CI 默认跳过 legacy compat；chat/stream 在该 router 内，测试内按需挂载。
-    from app.legacy.routes.conversation.compat_routes import router as chat_router
+    from app.fastapi_routes.domains.conversation.compat_routes import router as chat_router
 
     client.app.include_router(chat_router, prefix="/api")
 
@@ -89,11 +89,11 @@ def test_chat_stream_first_byte_metric_on_stream(client: TestClient):
     before = _metrics_text(client)
 
     with patch(
-        "app.legacy.routes.conversation.compat_routes.compat_chat_stream_async",
+        "app.fastapi_routes.domains.conversation.compat_routes.compat_chat_stream_async",
         new=_fake_stream,
     ):
         with patch(
-            "app.legacy.routes.conversation.compat_routes.assert_p2_elevated_claim_or_raise",
+            "app.fastapi_routes.domains.conversation.compat_routes.assert_p2_elevated_claim_or_raise",
             return_value=None,
         ):
             r = client.post(

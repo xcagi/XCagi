@@ -223,7 +223,7 @@ def conversation_client(monkeypatch) -> TestClient:
         lambda request: SimpleNamespace(id=1),
     )
     monkeypatch.setattr(
-        "app.legacy.routes.conversation.compat_extra.task_conversation_store.get_conversation",
+        "app.fastapi_routes.domains.conversation.compat_extra.task_conversation_store.get_conversation",
         lambda **kwargs: {"session": None, "messages": []},
     )
     app = FastAPI()

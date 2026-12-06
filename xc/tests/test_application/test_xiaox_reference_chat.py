@@ -25,7 +25,7 @@ def reference_chat(dynamic_chat_runtime, monkeypatch):
     from app.application.ai_chat_app_service import AIChatApplicationService
     from app.application.facades.tools_facade import execute_registered_workflow_tool
     from app.db.models.product import Product
-    from app.legacy.routes.conversation.compat_routes import router
+    from app.fastapi_routes.domains.conversation.compat_routes import router
 
     state = dynamic_chat_runtime
     with state.actor.factory.begin() as db:

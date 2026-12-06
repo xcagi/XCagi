@@ -10,11 +10,11 @@ import logging
 
 from fastapi import APIRouter
 
+from app.fastapi_routes.domains.conversation.compat_extra import router as conversation_extra_router
+from app.fastapi_routes.domains.conversation.compat_routes import router as chat_router
 from app.fastapi_routes.domains.customer.customer_routes import router as customer_router
 from app.fastapi_routes.domains.misc.misc_routes import router as misc_router
 from app.fastapi_routes.domains.template.template_routes import router as template_router
-from app.legacy.routes.conversation.compat_extra import router as conversation_extra_router
-from app.legacy.routes.conversation.compat_routes import router as chat_router
 from app.legacy.routes.product.compat_routes import router as product_compat_router
 from app.neuro_bus.bus import get_neuro_bus
 from app.utils.operational_errors import RECOVERABLE_ERRORS

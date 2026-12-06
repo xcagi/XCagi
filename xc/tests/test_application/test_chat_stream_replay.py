@@ -14,8 +14,8 @@ from redis.exceptions import LockError
 from starlette.requests import Request
 
 from app.application import chat_stream_replay as replay
+from app.fastapi_routes.domains.conversation import compat_routes
 from app.infrastructure.auth.agent_principal import AgentPrincipal
-from app.legacy.routes.conversation import compat_routes
 from app.utils.performance import redis_cache as rc_mod
 from app.utils.performance.redis_cache import RedisCache
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
