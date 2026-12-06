@@ -232,8 +232,10 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         if not all(isinstance(value, dict) for value in (binding, summary, ui)):
             continue
         # A persisted or client-supplied projection is never historical evidence.
-        if "fileSources" in ui:
-            del ui["fileSources"]
+        projected_fields = {"fileSources", "intermediateArtifacts"}.intersection(ui)
+        if projected_fields:
+            for field in projected_fields:
+                del ui[field]
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         run_id, turn_id = binding.get("run_id"), binding.get("turn_id")
         if (
@@ -284,12 +286,28 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         if notes:
             ui = {**ui, "thinkingSteps": "\n".join(notes)}
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
+        key = canonical_digest({"turn_id": turn_id, "owner": owner})
+        # Only the original queued request may replay current child artifacts.
+        # A later turn can reuse the run; never attach its files to an old reply.
+        pending = run.metadata.get("_xiaox_queued_request") or {}
+        request = (run.metadata.get("runtime_requests") or {}).get(key) or {}
+        if (
+            summary.get("status") == "queued"
+            and queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context))
+            and pending.get("request_key") == key
+            and request.get("turn_id") == turn_id
+            and request.get("state") in {"queued", "returned"}
+        ):
+            from app.infrastructure.xiaox.receipts import intermediate_artifacts
+
+            if files := intermediate_artifacts(run, repository.get):
+                ui = {**ui, "intermediateArtifacts": files}
+                row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         if (
             (summary.get("status") == "queued" and ui.get("outputArtifacts"))
             or summary.get("status") not in {"completed", "queued"}
         ):
             continue
-        key = canonical_digest({"turn_id": turn_id, "owner": owner})
         if summary.get("status") == "queued":
             if queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context)) and (
                 files := _stopped_workbook_files(repository, run, key, turn_id)

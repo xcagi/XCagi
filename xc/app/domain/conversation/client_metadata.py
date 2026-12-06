@@ -18,7 +18,9 @@ def strip_client_recall_binding(metadata: str) -> str:
     employee_memory = is_employee_memory(payload)
     recall_bound = isinstance(binding, dict) and "recall_bound" in binding
     file_fields = (
-        {"outputArtifacts", "inputAttachments", "fileSources"}.intersection(ui)
+        {"outputArtifacts", "inputAttachments", "fileSources", "intermediateArtifacts"}.intersection(
+            ui
+        )
         if isinstance(ui, dict)
         else set()
     )
