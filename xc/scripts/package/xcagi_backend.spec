@@ -123,6 +123,9 @@ try:
 except Exception:
     pass
 
+# The non-GPL JSON Schema IRI validator reads its grammar relative to its module.
+datas.extend(collect_data_files("rfc3987_syntax", includes=["syntax_rfc3987.lark"]))
+
 hiddenimports = []
 # The standard executor must survive freezing with the upstream package layout.
 # bundled_codex_path() requires codex-package.json beside bin/codex[.exe]; keep
