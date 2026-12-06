@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from app.di.registry import get_service_registry
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,6 @@ def notify_contract_expiry_items(
     dry_run: bool = False,
     push: bool = False,
 ) -> dict[str, int]:
-    from app.di.registry import get_service_registry
     from app.domain.shared_services.user_cs_intake_notice import _primary_contact_name
     from app.domain.shared_services.user_cs_pipeline import load_pipeline
 
