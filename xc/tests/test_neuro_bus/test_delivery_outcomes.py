@@ -257,3 +257,53 @@ async def test_domain_publisher_receipt_requires_actual_queue_admission(isolated
         await bus.stop()
     assert _publish_event("demo.domain.receipt", {}, bus=bus) == ""
     assert seen == [receipt]
+
+
+@pytest.mark.asyncio
+async def test_public_inventory_alert_and_legacy_delivery_share_one_consumer(
+    isolated_bus, monkeypatch, caplog
+):
+    from app.neuro_bus.domains.inventory_domain import InventoryNeuroDomain
+    from app.neuro_bus.event_types_generated import InventoryEvents
+    from app.neuro_bus.neuro_trace_config import get_domain_handler_metrics
+
+    monkeypatch.setenv("XCAGI_NEURO_DOMAIN_METRICS", "1")
+    bus = isolated_bus()
+    domain = InventoryNeuroDomain(bus)
+    domain.register()
+    domain.register()
+    done = _completion(bus, monkeypatch)
+    metric = "inventory.low_stock"
+    before = get_domain_handler_metrics().get(metric, 0)
+    catalog = InventoryEvents.INVENTORY_LOW_STOCK_ALERT
+    accepted = []
+    original_publish = bus.publish
+
+    def publish(event):
+        accepted.append(event)
+        return original_publish(event)
+
+    monkeypatch.setattr(bus, "publish", publish)
+    counts = _snapshot()
+    await bus.start()
+    try:
+        assert bus.publish(
+            NeuroEvent(catalog, {"product_id": "global", "current_stock": 0, "threshold": 7})
+        )
+        await asyncio.wait_for(done.wait(), 3)
+        done.clear()
+        assert domain.emit_low_stock("domain", 3, 7)
+        await asyncio.wait_for(done.wait(), 3)
+        done.clear()
+        assert accepted[-1].event_type == catalog
+        assert accepted[-1].payload == {"product_id": "domain", "current_stock": 3, "threshold": 7}
+        old = NeuroEvent("inventory.low_stock", {"product_id": "queued", "current_quantity": 1})
+        assert bus.publish(old.with_domain("inventory"))
+        await asyncio.wait_for(done.wait(), 3)
+        assert _delta(counts)["unhandled"] == 0
+        assert get_domain_handler_metrics()[metric] - before == 3
+        assert "product=global, qty=0" in caplog.text
+        assert "product=domain, qty=3" in caplog.text
+        assert "product=queued, qty=1" in caplog.text
+    finally:
+        await bus.stop()
