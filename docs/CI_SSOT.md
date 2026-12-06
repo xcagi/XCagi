@@ -2,7 +2,7 @@
 
 XCagi 的 CI 调度入口以本仓根级 `.github/workflows/` 为准。`xc/.github/workflows/` 保存迁入的工作流源，GitHub 不会从该目录调度。现行入口为 [XCagi engineering checks](../.github/workflows/engineering-checks.yml)，使用本仓版本、产品线、依赖与工作流校验，运行 SQLite 迁移与模型比对、员工打包和运行时契约测试。NeuroBus 使用独立 Redis 实例测试跨进程投递、重试及死信恢复。每次 PR、合入 main 或手动运行均生成含检出提交 SHA 的 JUnit 回执，选定场景必须全部执行并通过。[Changelog gate](../.github/workflows/fhd-changelog-gate.yml) 与本地 `push_preflight.py` 共用产品路径范围及校验实现。
 
-[原仓 CI SSOT](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/CI_SSOT.md#共享工程状态与-pr-生命周期) 用于追溯迁入规则，原仓部署和共享台账仍归 XCMAX 管理。
+[原仓 CI SSOT](https://github.com/xcagi/XCMAX/blob/395bb8e15e93639bf68a933c0b01d73273dd5294/docs/CI_SSOT.md#共享工程状态与-pr-生命周期) 仅供历史追溯，不作为 XCagi 现行施工、部署或共享台账依据；现行工程事实以本仓 main、根级工作流及本仓工单和 PR 回执为准。
 
 XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部署镜像由部署方维护和核对。跨产品线证据生成需要官网工程。
 
