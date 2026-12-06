@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: runtime-interruption-original-causes
-            source: ed6ac11b2dd2cbca15f3c6cd90c9a7ce480293f6
+          - suite: main-runtime-interruption-original-causes
+            source: b9e0acd81ce66d059a79fc829ab5d680135fb5fd
             targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py tests/test_application/test_xiaox_lifecycle.py
     steps:
       - uses: actions/checkout@v4
