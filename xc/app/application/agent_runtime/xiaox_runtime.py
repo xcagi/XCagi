@@ -638,12 +638,15 @@ async def run_xiaox_agent(
                 "completed" if verification_interrupted else runtime_status,
             )
             from app.infrastructure.xiaox.lifecycle import (
-                native_attempt_unsettled,
                 native_item_completion_missing,
+                native_terminal_observed,
+                record_host_exit,
             )
 
             native_items_unsettled = native_item_completion_missing(binding.metadata)
-            native_end_missing = native_attempt_unsettled(binding.metadata) and not native_items_unsettled
+            native_end_missing = bool(binding.metadata.get("runtime_attempt")) and not native_terminal_observed(
+                binding.metadata
+            )
             native_items_missing = native_items_unsettled or bool(result.get("native_item_completion_missing"))
             if native_items_missing:
                 withhold_runtime_output(
@@ -655,22 +658,17 @@ async def run_xiaox_agent(
                     native_item_completion_missing=True,
                     error_code="runtime_event_reconciliation_required",
                 )
-            if native_end_missing and runtime_status in {"running", "failed", "interrupted"} and (
-                transport_outcome_unknown
-                or not result.get("error_code")
-                or result.get("error_code") in {
-                    "xiaox_connection_lost", "xiaox_timeout", "xiaox_request_failed",
-                    "xiaox_native_stream_incomplete", "runtime_event_conflict",
-                }
+            if native_end_missing and (
+                transport_outcome_unknown or runtime_status not in {"cancelled", "paused"}
             ):
-                failure_code = result.get("error_code") or "xiaox_native_stream_incomplete"
+                original_error = result.get("error_code") or "xiaox_native_stream_incomplete"
                 withhold_runtime_output(
                     result,
                     status="blocked",
-                    error="原生轮次结束回执缺失，已保留原任务及业务回执；不得重复执行未知效果。",
+                    error="原生轮次终态缺失，原任务与回执已保留；不得重复执行未知效果。",
                 )
                 result.update(
-                    native_failure_code=failure_code,
+                    native_failure_code=original_error,
                     error_code="runtime_event_reconciliation_required",
                 )
             if result.get("error_code") == "runtime_event_reconciliation_required":
@@ -945,6 +943,9 @@ async def run_xiaox_agent(
                 if result.get("reconciliation_required"):
                     run.metadata["non_retryable"] = True
                     run.metadata["recovery"] = {"state": "manual_reconciliation_required"}
+                # Close host observation in the same SQL CAS as the result; do not
+                # forge native item/turn completion or release the replay fence.
+                record_host_exit(run, metadata, runtime_status)
                 run.add_event(
                     "runtime.xiaox.finished",
                     (
@@ -956,7 +957,7 @@ async def run_xiaox_agent(
                     ),
                     {
                         "runtime_status": runtime_status,
-                        "native_terminal_observed": not native_end_missing,
+                        "native_terminal_observed": native_terminal_observed(metadata),
                         "native_item_completion_missing": native_items_missing,
                         "business_completed": result["business_completed"],
                         "receipt_count": len(rows),

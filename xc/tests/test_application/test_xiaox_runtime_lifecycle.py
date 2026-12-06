@@ -170,6 +170,15 @@ def test_missing_native_end_never_publishes_partial_message(setup_runtime):
     assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
     exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
     assert exit_event.data["native_terminal_observed"] is False
+    metadata = store.run.metadata["xiaox_runtime"]
+    turn = metadata["lifecycle"]["turns"]["turn-one"]
+    assert turn["state"] == "interrupted" and turn["native_status"] == "inProgress"
+    assert turn["items"]["message-one"]["state"] == "interrupted"
+    assert turn["items"]["message-one"]["native_status"] == "inProgress"
+    from app.infrastructure.xiaox.lifecycle import native_attempt_unsettled
+
+    assert native_attempt_unsettled(metadata)
+    assert any(row.event_type == "runtime.xiaox.attempt.interrupted" for row in store.run.events)
 
 
 def test_completed_turn_with_open_message_requires_original_readback(setup_runtime):
