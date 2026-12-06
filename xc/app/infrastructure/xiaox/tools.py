@@ -728,7 +728,7 @@ class XiaoxToolBridge:
                     }
                 review[WORKBOOK_WRITE_REVIEW] = reviewed
                 isolated_artifact = True
-                if changes and str(context.get("chat_approval_mode") or "").strip() == "auto":
+                if changes and str(context.get("chat_approval_mode") or "").strip() in {"auto", "full"}:
                     return {
                         "success": False,
                         "verified": False,

@@ -11,6 +11,7 @@ from typing import Any
 from app.domain.neuro.neuro_uow import NeuroUnitOfWork
 from app.neuro_bus import bus as neuro_bus
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
+from app.neuro_bus.event_publisher_mixin import publish_domain_event
 from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
 from app.neuro_bus.events.inventory_events import (
     InventoryCheckCompletedEvent,
@@ -35,20 +36,15 @@ def _publish_event(
     priority: EventPriority = EventPriority.NORMAL,
 ) -> str:
     """发布 NeuroBus 事件（失败只警告，不抛错）。"""
-    try:
-        if bus is None:
-            bus = neuro_bus.get_neuro_bus()
-        event = NeuroEvent(
-            event_type=event_type,
-            payload=payload,
-            source=source,
-            priority=priority,
-        )
-        bus.publish(event)
-        return event.metadata.event_id
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("发布事件失败 %s: %s", event_type, exc)
-        return ""
+    return publish_domain_event(
+        event_type,
+        payload,
+        source=source,
+        priority=priority,
+        bus_factory=neuro_bus.get_neuro_bus,
+        event_logger=logger,
+        bus=bus,
+    )
 
 
 def _resolve_purchase_service_cls():

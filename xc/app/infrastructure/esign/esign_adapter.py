@@ -1,18 +1,17 @@
-"""电子签适配器（WIP stub）。
-
-合同生命周期路由引用本模块，但实际实现尚未落地。
-所有函数 raise NotImplementedError，命中路由时显式报错而非 ImportError。
-落地实现时替换本文件即可。
-"""
+"""宿主电子签通道状态和待接入的供应商接口。"""
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
 def esign_channel_status() -> dict[str, Any]:
-    """返回当前电子签通道状态（provider / 是否可用等）。"""
-    raise NotImplementedError("esign_adapter 尚未实现：esign_channel_status")
+    """报告本机选择的通道；宿主尚未接入签署执行器。"""
+    provider = os.getenv("ESIGN_PROVIDER", "").strip().lower() or "unconfigured"
+    if provider not in {"unconfigured", "stub", "fadada"}:
+        provider = "unsupported"
+    return {"provider": provider, "needs_fadada": provider == "fadada", "available": False}
 
 
 def esign_provider_name() -> str:

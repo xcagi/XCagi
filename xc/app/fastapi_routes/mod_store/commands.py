@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import HTTPException, Request
 
-from app.application.mod_store.http_port_contracts import CatalogInstall, InstalledMods, LibrarySync
+from app.application.mod_store.protocols import CatalogInstall, InstalledMods, LibrarySync
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .schemas import ModStoreInstallResult, ModStoreSimpleResponse

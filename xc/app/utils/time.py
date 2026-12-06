@@ -11,10 +11,14 @@ def utc_now_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def utc_now_iso(*, timespec: str = "auto") -> str:
+    """当前 UTC ISO 8601 字符串，保留 +00:00 后缀及原有自动小数精度。"""
+    return datetime.now(UTC).isoformat(timespec=timespec)
+
+
 def utc_now_iso_z(*, timespec: str = "seconds") -> str:
     """当前 UTC 的 ISO 8601 字符串，固定以 ``Z`` 结尾（用于 JSON、日志文件名等）。"""
-    s = datetime.now(UTC).isoformat(timespec=timespec)
-    return s.replace("+00:00", "Z")
+    return utc_now_iso(timespec=timespec).replace("+00:00", "Z")
 
 
 def as_date(value: Any, default: date | None = None) -> date | None:
