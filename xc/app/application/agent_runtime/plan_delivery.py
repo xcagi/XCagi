@@ -253,6 +253,20 @@ def render_action_plan(binding: Any, output: str) -> PlanVerdict:
         calls = [
             step.model_dump(exclude={"kind"}) for step in plan.steps if isinstance(step, ToolStep)
         ]
+        # A numbered, mixed manual/tool plan is an ordered deliverable. A valid
+        # DAG alone cannot justify telling the customer to consume a later step.
+        positions = {
+            step.node_id: i
+            for i, step in enumerate(plan.steps, 1)
+            if isinstance(step, ToolStep)
+        }
+        if any(
+            positions[dependency] >= positions[call["node_id"]]
+            for call in calls
+            for dependency in call["depends_on"]
+            if dependency in positions
+        ):
+            return PlanVerdict(error="方案动作依赖必须先于使用它的步骤，请调整交付顺序。")
         proofs, error = (
             verify_plan_capabilities(binding, calls, require_documented_params=True)
             if calls
@@ -266,9 +280,15 @@ def render_action_plan(binding: Any, output: str) -> PlanVerdict:
             if isinstance(step, ToolStep):
                 args = _plan_arguments(step.params)
                 approvable = "需要审批" if step.approval_required else "无需业务审批"
-                dependency = f"。依赖 {', '.join(step.depends_on)}" if step.depends_on else ""
+                dependency = (
+                    f"。依赖第 {', '.join(str(positions[dep]) for dep in step.depends_on)} 步"
+                    if step.depends_on
+                    else ""
+                )
+                node = _plan_arguments({"node_id": step.node_id})
                 lines.append(
-                    f"{i}. `{step.tool_id}.{step.action}`，参数 `{args}`，{approvable}{dependency}。"
+                    f"{i}. `{step.tool_id}.{step.action}`，节点 `{node}`，"
+                    f"参数 `{args}`，{approvable}{dependency}。"
                 )
             else:
                 entry = nav.get(step.navigation_id)
