@@ -177,7 +177,7 @@ def test_deferred_diagnostics_run_after_spa_reorder(monkeypatch, caplog, skip_le
         monkeypatch.setattr(routes, stage, lambda app: None)
     selected = []
     monkeypatch.setenv("XCAGI_SKIP_LEGACY_COMPAT_ROUTES", skip_legacy)
-    monkeypatch.setattr(routes, "register_essential_compat_routes", lambda app: selected.append("essential"))
+    monkeypatch.setattr(routes, "register_essential_routes", lambda app: selected.append("essential"))
     monkeypatch.setattr(routes, "register_legacy_compat_routes", lambda app: selected.append("full"))
     routes.register_deferred_routes(application)
     assert selected == [expected]

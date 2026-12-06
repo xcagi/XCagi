@@ -3104,11 +3104,15 @@ class TestSimpleHelpers:
 
     def test_mobile_sync_runtime_contract(self, m):
         contract = m._mobile_sync_runtime_contract()
-        assert contract["source"] == "cloud"
-        assert contract["sync_mode"] == "cloud"
-        assert contract["standalone_supported"] is True
-        assert contract["desktop_required"] is False
-        assert contract["desktop_executor"]["required"] is False
+        assert contract["source"] == "host"
+        assert contract["sync_mode"] == "host"
+        assert contract["runtime_scope"] == "enterprise_life"
+        assert contract["standalone_supported"] is False
+        assert contract["desktop_required"] is True
+        assert contract["executor_required"] is True
+        assert contract["mobile_flow_parity"] is False
+        assert contract["desktop_executor"]["required"] is True
+        assert contract["desktop_executor"]["role"] == "primary_runtime"
 
 
 # ============================================================
