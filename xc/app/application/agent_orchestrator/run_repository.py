@@ -232,6 +232,7 @@ class InMemoryAgentRunRepository:
             ensure_terminal_business_result,
         )
         from app.application.agent_orchestrator.run_sql_repository import preserve_run_evidence
+        from app.application.agent_orchestrator.run_state_dimensions import assert_no_active_success
 
         with self._lock:
             previous = self._runs.get(run.run_id)
@@ -245,6 +246,7 @@ class InMemoryAgentRunRepository:
             )
             preserved_status = run.status
             ensure_terminal_business_result(run)
+            assert_no_active_success(run)
             if previous is not None and run.status != preserved_status:
                 assert_legacy_transition("agent", previous.status, run.status)
             if require_requested_status and run.status != requested_status:

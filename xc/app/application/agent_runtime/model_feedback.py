@@ -470,6 +470,7 @@ def account_task_routes(
     # original authorization even after a configuration switch changes.
     if not router.enabled:
         return settings
+    primary_fallbacks: list[RuntimeSettings] = []
     discovery = FailoverDiscovery(
         prepared.connection,
         lambda: discovery._fetch("/api/llm/catalog"),
@@ -490,7 +491,16 @@ def account_task_routes(
                 read_qualification_attempt(attempt_path, candidate.qualification_file)
             ):
                 continue
-            replace(settings, authorized_fallbacks=(*fallbacks, candidate))
+            try:
+                replace(settings, authorized_fallbacks=(*primary_fallbacks, candidate))
+                primary_fallbacks.append(candidate)
+            except RuntimePolicyError:
+                if routing_request is None:
+                    raise
+                # A smaller qualified route can be a primary, even though it
+                # cannot safely replace the larger route mid-task. Validate the
+                # reverse direction with the same account/runtime constraints.
+                replace(candidate, authorized_fallbacks=(settings,))
         except (RuntimeSetupError, RuntimePolicyError):
             continue
         fallbacks.append(candidate)
@@ -516,12 +526,12 @@ def account_task_routes(
                 "runtime_model_gateway_unavailable",
             }
         ):
-            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         # A confirmed refusal removes only the unqualified primary from this new task.
         candidates = fallbacks
     else:
         if routing_request is None:
-            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         candidates = [settings, *fallbacks]
 
     if routing_request is None:
@@ -555,6 +565,9 @@ def account_task_routes(
         try:
             if routing_request is not None:
                 candidate.require_capabilities(routing_request.required_capabilities)
+                assert candidate.route is not None
+                if not router.fits_task_budget(routing_request, candidate.route):
+                    continue
             replace(selected, authorized_fallbacks=(*compatible, candidate))
         except RuntimePolicyError:
             continue
