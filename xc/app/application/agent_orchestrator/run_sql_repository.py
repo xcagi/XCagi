@@ -981,9 +981,17 @@ class SQLAlchemyAgentRunRepository:
         allow_safe_retry: bool = False,
         skip_unchanged: bool = False,
         require_uncontrolled: bool = False,
+        require_unleased: bool = False,
     ) -> bool:
         """CAS the complete snapshot, retaining the row lock through task persistence."""
         with self.transaction() as db:
+            if require_unleased:
+                from app.application.agent_orchestrator.task_execution_sql_repository import (
+                    fence_unleased_observation,
+                )
+
+                if not fence_unleased_observation(db, run.run_id):
+                    return False
             if skip_unchanged or require_uncontrolled:
                 return self.save_if_unchanged_in_session(
                     db,

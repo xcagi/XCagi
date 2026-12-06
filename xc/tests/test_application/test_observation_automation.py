@@ -111,7 +111,9 @@ def test_observation_ack_preserves_canonical_run_and_task_state(world, request):
 def test_database_failure_does_not_acknowledge_pending_receipt(world, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(
-            world.repo, "save_if_unchanged", lambda *args: (_ for _ in ()).throw(OSError())
+            world.repo,
+            "save_if_unchanged",
+            lambda *args, **kwargs: (_ for _ in ()).throw(OSError()),
         )
         report = recovery.reconcile_pending_observations(repository=world.repo)
     assert report["errors"] == 1
@@ -154,6 +156,38 @@ def test_live_execution_lease_is_not_touched_by_receipt_recovery(world):
     assert recovery.reconcile_pending_observations(repository=world.repo)["recovered"] == 1
 
 
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_worker_claim_after_observer_selection_keeps_original_pending(
+    world, monkeypatch, read_fails
+):
+    from app.application.agent_orchestrator import observation_contract
+
+    world.queue.enqueue(world.run)
+    original = observation_contract.recover_tool_observations
+    before = world.repo.get(world.run.run_id).to_dict()
+    active = []
+
+    def claim_before_readback(run):
+        active.append(world.queue.claim("replacement", lease_seconds=60))
+        assert active[0] is not None
+        if read_fails:
+            raise OSError("receipt read temporarily unavailable")
+        return original(run)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(observation_contract, "recover_tool_observations", claim_before_readback)
+        result = recovery.reconcile_pending_observations(repository=world.repo)
+    assert result["recovered"] == 0
+    assert result["errors" if read_fails else "conflicts"] == 1
+    assert world.repo.get(world.run.run_id).to_dict() == before
+    assert world.queue.get(world.run.run_id) == active[0]
+    world.queue.finish(
+        world.run.run_id, "replacement", "blocked", execution_count=active[0].execution_count
+    )
+    assert recovery.reconcile_pending_observations(repository=world.repo)["recovered"] == 1
+    assert len(list_observations(world.repo.get(world.run.run_id))) == 1
+
+
 def test_concurrent_observers_commit_one_projection_and_no_tool_replay(world, monkeypatch):
     from app.application.agent_orchestrator import observation_contract
 
@@ -182,11 +216,11 @@ def test_concurrent_observers_commit_one_projection_and_no_tool_replay(world, mo
 def test_late_observer_cannot_overwrite_user_cancellation(world, monkeypatch):
     original = world.repo.save_if_unchanged
 
-    def cancel_first(run, previous):
+    def cancel_first(run, previous, **kwargs):
         changed = world.repo.get(run.run_id)
         changed.status = "cancelled"
         world.repo.save(changed)
-        return original(run, previous)
+        return original(run, previous, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(world.repo, "save_if_unchanged", cancel_first)
@@ -434,7 +468,19 @@ def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
             dispatcher._dispatch_available()
         assert counts == dict.fromkeys(entered, 1)
         assert dispatcher._outcome_workers == workers
-        assert len(workers) == 9
+        assert set(workers) == {
+            "cancel_propagation",
+            "goal_verification",
+            "verification",
+            "recovery_learning",
+            "billing_refund",
+            "terminal_memory",
+            "outcome",
+            "continuation",
+            "delivery",
+            "feedback",
+            "telemetry",
+        }
         health = dispatcher.snapshot()
         assert health["feedback"]["started_at"] > 0
         if blocked_kind in {"feedback", "all"}:
