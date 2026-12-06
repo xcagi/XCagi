@@ -1236,7 +1236,7 @@ class TestMobileAdminCursorSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_cursor_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 

@@ -1001,7 +1001,7 @@ class TestMobileAdminCodexSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_codex_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 
@@ -1114,7 +1114,7 @@ class TestMobileAdminClaudeSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_claude_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 
@@ -1289,7 +1289,10 @@ class TestMobileAiGroupPost:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_group_uid",
         ):
             result = await m.mobile_ai_group_post(
-                request=MagicMock(), group_id="g1", body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                group_id="g1",
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 401
 
