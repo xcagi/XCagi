@@ -19,6 +19,7 @@ from app.db.models.approval import (
     ApprovalStatus,
 )
 from app.db.models.user import User
+from app.neuro_bus.application_neuro_bridge import notify_committed_approval
 
 from .access import (
     FINAL_STATUSES,
@@ -132,6 +133,7 @@ class RequestLifecycle:
             )
             db.commit()
             db.refresh(req)
+            notify_committed_approval(req, actor_id=actor, action="created")
             return {"success": True, "data": self.view(req, include_records=True)}
 
     def cleanup_requests(
@@ -340,6 +342,7 @@ class RequestLifecycle:
             )
             db.commit()
             db.refresh(req)
+            notify_committed_approval(req, actor_id=actor)
             return {"success": True, "data": self.view(req, include_records=True)}
 
     def delete_request(

@@ -1,108 +1,126 @@
-"""
-运行时包装 Application 服务类的公开实例方法，发出 application.service.trace。
-
-跳过 __init__ / __new__ / __del__；不包装 classmethod/staticmethod（由各类自行处理）。
-"""
+"""Application 服务观测及两层共用的调用包装。"""
 
 from __future__ import annotations
 
 import inspect
-import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
+from uuid import uuid4
 
 from app.neuro_bus.application_neuro_bridge import neuro_trace_app_service_call
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-_tls = threading.local()
+_app_scope: ContextVar[tuple[int, bool]] = ContextVar("neuro_app_scope", default=(0, False))
 
 
-def _app_enter() -> bool:
-    d = getattr(_tls, "app_depth", 0) + 1
-    _tls.app_depth = d
-    if d == 1:
+def _enter_sample_scope(scope: ContextVar[tuple[int, bool]]) -> bool:
+    """Share a sampling decision only within the current logical call context."""
+    depth, emit = scope.get()
+    if depth == 0:
         try:
             from app.neuro_bus.neuro_trace_config import should_sample_app_service
 
-            _tls.app_emit = should_sample_app_service()
+            emit = should_sample_app_service()
         except RECOVERABLE_ERRORS:
-            _tls.app_emit = True
-    return bool(getattr(_tls, "app_emit", False))
+            emit = True
+    scope.set((depth + 1, emit))
+    return emit
+
+
+def _exit_sample_scope(scope: ContextVar[tuple[int, bool]]) -> None:
+    depth, emit = scope.get()
+    scope.set((depth - 1, emit) if depth > 1 else (0, False))
+
+
+def _app_enter() -> bool:
+    return _enter_sample_scope(_app_scope)
 
 
 def _app_exit() -> None:
-    _tls.app_depth = max(getattr(_tls, "app_depth", 1) - 1, 0)
-    if _tls.app_depth == 0:
-        _tls.app_emit = False
+    _exit_sample_scope(_app_scope)
+
+
+def _wrap_sampled_trace(
+    label: str,
+    method: str,
+    fn: Callable[..., Any],
+    enter: Callable[[], bool],
+    leave: Callable[[], None],
+    trace: Callable[..., None],
+) -> Callable[..., Any]:
+    """One observation per call, not a business identity or execution receipt."""
+    if inspect.iscoroutinefunction(fn):
+
+        async def awrapped(*args: Any, **kwargs: Any) -> Any:
+            emit = enter()
+            try:
+                t0 = time.perf_counter()
+                extra = {"observation_id": uuid4().hex} if emit else {}
+                if emit:
+                    trace(label, method, "start", extra=extra)
+                try:
+                    out = await fn(*args, **kwargs)
+                except RECOVERABLE_ERRORS as exc:
+                    if emit:
+                        trace(
+                            label, method, "error",
+                            duration_ms=(time.perf_counter() - t0) * 1000.0,
+                            error=str(exc), extra=extra,
+                        )
+                    raise
+                if emit:
+                    trace(
+                        label, method, "end",
+                        duration_ms=(time.perf_counter() - t0) * 1000.0,
+                        extra=extra,
+                    )
+                return out
+            finally:
+                leave()
+
+        return awrapped
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        emit = enter()
+        try:
+            t0 = time.perf_counter()
+            extra = {"observation_id": uuid4().hex} if emit else {}
+            if emit:
+                trace(label, method, "start", extra=extra)
+            try:
+                out = fn(*args, **kwargs)
+            except RECOVERABLE_ERRORS as exc:
+                if emit:
+                    trace(
+                        label, method, "error",
+                        duration_ms=(time.perf_counter() - t0) * 1000.0,
+                        error=str(exc), extra=extra,
+                    )
+                raise
+            if emit:
+                trace(
+                    label, method, "end",
+                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                    extra=extra,
+                )
+            return out
+        finally:
+            leave()
+
+    return wrapped
 
 
 def _wrap_function(
     service_label: str, method_name: str, fn: Callable[..., Any]
 ) -> Callable[..., Any]:
-    if inspect.iscoroutinefunction(fn):
-
-        async def awrapped(*args: Any, **kwargs: Any) -> Any:
-            emit = _app_enter()
-            t0 = time.perf_counter()
-            if emit:
-                neuro_trace_app_service_call(service_label, method_name, "start")
-            try:
-                out = await fn(*args, **kwargs)
-            except RECOVERABLE_ERRORS as exc:
-                if emit:
-                    neuro_trace_app_service_call(
-                        service_label,
-                        method_name,
-                        "error",
-                        duration_ms=(time.perf_counter() - t0) * 1000.0,
-                        error=str(exc),
-                    )
-                raise
-            else:
-                if emit:
-                    neuro_trace_app_service_call(
-                        service_label,
-                        method_name,
-                        "end",
-                        duration_ms=(time.perf_counter() - t0) * 1000.0,
-                    )
-                return out
-            finally:
-                _app_exit()
-
-        return awrapped
-
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        emit = _app_enter()
-        t0 = time.perf_counter()
-        if emit:
-            neuro_trace_app_service_call(service_label, method_name, "start")
-        try:
-            out = fn(*args, **kwargs)
-        except RECOVERABLE_ERRORS as exc:
-            if emit:
-                neuro_trace_app_service_call(
-                    service_label,
-                    method_name,
-                    "error",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
-                    error=str(exc),
-                )
-            raise
-        else:
-            if emit:
-                neuro_trace_app_service_call(
-                    service_label,
-                    method_name,
-                    "end",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
-                )
-            return out
-        finally:
-            _app_exit()
-
-    return wrapped
+    return _wrap_sampled_trace(
+        service_label, method_name, fn,
+        lambda: _app_enter(),
+        lambda: _app_exit(),
+        lambda *args, **kwargs: neuro_trace_app_service_call(*args, **kwargs),
+    )
 
 
 _SKIP_NAMES = frozenset({"__init__", "__new__", "__del__", "__repr__", "__str__"})

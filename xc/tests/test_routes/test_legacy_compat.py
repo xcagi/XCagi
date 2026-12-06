@@ -315,8 +315,7 @@ _OPTIONAL_MOUNTS = [
 
 @pytest.fixture
 def optional_mounts(monkeypatch):
-    from app.fastapi_routes.mounts import lan, neuro
-    from app.legacy.routes.mounts import essential_compat
+    from app.fastapi_routes.mounts import business, lan, neuro
 
     modules = {}
     for _, name, attribute, _ in [
@@ -333,7 +332,7 @@ def optional_mounts(monkeypatch):
     monkeypatch.setattr(legacy_compat, "is_ci_strict", lambda: False)
     monkeypatch.setattr(neuro, "is_ci_strict", lambda: False)
     return modules, {
-        "essential": essential_compat.register_essential_compat_routes,
+        "essential": business.register_essential_routes,
         "lan": lan.register_lan_routes,
         "approval": legacy_compat._register_approval_routes,
         "neuro": neuro.register_neuro_routes,
@@ -391,3 +390,32 @@ def test_required_ci_phase_records_failure_and_still_raises(
     assert _inventory_report(fresh_app)["failed_components"] == [
         f"route:{module}:{attribute}:{prefix}"
     ]
+
+def test_essential_mount_uses_real_auth_route_without_fallback(fresh_app, optional_mounts):
+    from app.http.route_inventory import iter_effective_routes
+
+    modules, register = optional_mounts
+    auth = modules["app.fastapi_routes.domains.auth.auth_routes"].router
+    auth.add_api_route(
+        "/api/auth/session/validate",
+        lambda: {"success": True, "valid": True},
+        methods=["GET"],
+    )
+    register["essential"](fresh_app)
+    matches = [
+        route for route in iter_effective_routes(fresh_app.routes)
+        if route.path == "/api/auth/session/validate"
+    ]
+    assert len(matches) == 1
+    with TestClient(fresh_app) as client:
+        assert client.get("/api/auth/session/validate").json() == {
+            "success": True, "valid": True,
+        }
+
+
+def test_retired_essential_mount_package_is_absent():
+    from pathlib import Path
+
+    old_package = Path(__file__).resolve().parents[2] / "app" / "legacy" / "routes" / "mounts"
+    assert not (old_package / "essential_compat.py").exists()
+    assert not (old_package / "__init__.py").exists()

@@ -22,6 +22,7 @@ from app.db.models.approval import (
     ApprovalStatus,
 )
 from app.db.models.user import User
+from app.neuro_bus.application_neuro_bridge import notify_committed_approval
 
 from .access import supported_approval_flow, unsupported_approval_policy
 from .outcomes import execution_handed_off, execution_outcome, persist_outcome
@@ -250,6 +251,7 @@ class ApprovalDecisions:
                     )
             db.commit()
             db.refresh(req)
+            notify_committed_approval(req, actor_id=actor)
             self.project_workflow(workflow_execution, req)
             if final_workflow and (handed_off or outcome["code"] == "outcome_unknown"):
                 handoff_message = outcome["message"]
@@ -420,6 +422,7 @@ class ApprovalDecisions:
             # Reject expired workflows too. Runtime cleanup follows the durable rejection.
             db.commit()
             db.refresh(req)
+            notify_committed_approval(req, actor_id=actor)
             workflow_execution = None
             if self.access.is_workflow(req):
                 workflow_execution = self.workflows.reject(
@@ -481,6 +484,7 @@ class ApprovalDecisions:
         )
         db.commit()
         db.refresh(req)
+        notify_committed_approval(req, actor_id=actor)
         if req.applicant_id:
             self.effects.notify(
                 int(req.applicant_id),
@@ -686,6 +690,7 @@ class ApprovalDecisions:
         notification = self.effects.completed_notification(req) if req.applicant_id else None
         db.commit()
         db.refresh(req)
+        notify_committed_approval(req, actor_id=actor)
         self.project_workflow(workflow_execution, req)
         if _execution_success and notification is not None:
             self.effects.notify(*notification)
