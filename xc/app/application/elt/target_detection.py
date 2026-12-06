@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, BinaryIO, Iterable
 
 from app.application.elt.parsers import KNOWLEDGE_ONLY_SUFFIXES
 from app.application.shipment_excel_elt_security import open_elt_input_file
@@ -373,6 +373,38 @@ def _infer_dynamic_schema(
     }
 
 
+def detect_workbook_target(stream: BinaryIO, *, suffix: str) -> dict[str, Any]:
+    """Classify visible sheets in the workbook supplied by the caller."""
+    from openpyxl import load_workbook
+
+    from app.application.elt.parser_structure import probe_sheet_rows
+
+    workbook = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
+    candidates: list[dict[str, Any]] = []
+    workbook_lines: list[str] = []
+    row_sets: list[list[list[Any]]] = []
+    try:
+        visible = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
+        for worksheet in visible[:30]:
+            sheet_rows, _first_row = probe_sheet_rows(worksheet, limit=60)
+            sheet_lines = [worksheet.title, *(_joined(row) for row in sheet_rows)]
+            row_sets.append(sheet_rows)
+            workbook_lines.extend(sheet_lines)
+            candidate = _classify(sheet_lines, suffix=suffix)
+            if float(candidate.get("confidence") or 0) > 0:
+                candidate["sheet_name"] = worksheet.title
+                candidates.append(candidate)
+    finally:
+        workbook.close()
+    # 先按工作表独立判定：多工作表文件里真正的业务页往往不是第一页，
+    # 合并成一个文本块会被备注/合同文字带偏。
+    best = _pick(candidates) if candidates else _classify(workbook_lines, suffix=suffix)
+    return {
+        **_escalate(best, workbook_lines, row_sets),
+        "evidence_scope": "bounded_visible_sheet_sample",
+    }
+
+
 def detect_elt_target(
     path: str | Path, *, suffix: str = "", owner_user_id: int | None = None
 ) -> dict[str, Any]:
@@ -429,35 +461,8 @@ def _detect_elt_target(
             "evidence_scope": "bounded_csv_sample",
         }
     if ext in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook
-
-        from app.application.elt.parser_structure import probe_sheet_rows
-
         with open_elt_input_file(source, owner_user_id=owner_user_id) as stream:
-            workbook = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
-            candidates: list[dict[str, Any]] = []
-            workbook_lines: list[str] = []
-            row_sets: list[list[list[Any]]] = []
-            try:
-                visible = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
-                for worksheet in visible[:30]:
-                    sheet_rows, _first_row = probe_sheet_rows(worksheet, limit=60)
-                    sheet_lines = [worksheet.title, *(_joined(row) for row in sheet_rows)]
-                    row_sets.append(sheet_rows)
-                    workbook_lines.extend(sheet_lines)
-                    candidate = _classify(sheet_lines, suffix=ext)
-                    if float(candidate.get("confidence") or 0) > 0:
-                        candidate["sheet_name"] = worksheet.title
-                        candidates.append(candidate)
-            finally:
-                workbook.close()
-        # 先按工作表独立判定：多工作表文件里真正的业务页往往不是第一页，
-        # 合并成一个文本块会被备注/合同文字带偏。
-        best = _pick(candidates) if candidates else _classify(workbook_lines, suffix=ext)
-        return {
-            **_escalate(best, workbook_lines, row_sets),
-            "evidence_scope": "bounded_visible_sheet_sample",
-        }
+            return detect_workbook_target(stream, suffix=ext)
     filename = source.name
     if _DELIVERY_RE.search(filename):
         return {
@@ -475,4 +480,4 @@ def _detect_elt_target(
     }
 
 
-__all__ = ["detect_elt_target"]
+__all__ = ["detect_elt_target", "detect_workbook_target"]
