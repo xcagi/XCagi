@@ -76,7 +76,7 @@ def test_analyze_same_content_retry_keeps_original_task_and_input(template_runti
 
 
 def test_analyze_reads_verified_snapshot_after_file_changes(template_runtime, monkeypatch):
-    from app.domain.shared_services import document_templates_service
+    from app.domain.shared_services import document_templates as document_templates_service
     from app.domain.shared_services.tools_workflow_shipments_docs import (
         _registered_router_business_docking_family,
     )

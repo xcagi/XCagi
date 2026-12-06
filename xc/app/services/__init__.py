@@ -95,7 +95,7 @@ from app.domain.shared_services import user_memory_service as user_memory_servic
 from app.domain.shared_services import printer_service as printer_service
 from app.domain.shared_services import tools_workflow_common as tools_workflow_common
 from app.domain.shared_services import kitten_ai_document as kitten_ai_document
-from app.domain.shared_services import document_templates_service as document_templates_service
+from app.domain.shared_services import document_templates as document_templates_service
 
 if TYPE_CHECKING:
     from app.domain.shared_services.materials_service import MaterialsService

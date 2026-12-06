@@ -172,7 +172,7 @@ def test_shared_template_adapters_reject_foreign_or_changed_staged_input(
         ingest,
     )
     monkeypatch.setattr(
-        "app.domain.shared_services.document_templates_service._extract_structured_excel_preview",
+        "app.domain.shared_services.document_templates._extract_structured_excel_preview",
         parse,
     )
     router = (
