@@ -45,29 +45,16 @@ class MessagingHandlers:
         return {"success": sent, "data": result}
 
     async def user_cs_send_connected_welcome(self, body: ConnectedWelcomeBody) -> Payload:
-        load_pipeline = self.records.load_pipeline
         maybe_send_connected_welcome = self.services.maybe_send_connected_welcome
-        save_pipeline = self.records.save_pipeline
         uid = int(body.market_user_id)
-        doc = load_pipeline(uid, username=body.username)
-        if str(doc.get("stage") or "idle") == "idle":
-            doc["stage"] = "connected"
-            save_pipeline(doc)
         out = maybe_send_connected_welcome(
             uid, username=body.username, contact_name=body.contact_name.strip(), force=body.force
         )
         return {"success": bool(out.get("sent")), "data": out}
 
     async def user_cs_send_intake_notice(self, body: IntakeNoticeBody) -> Payload:
-        load_pipeline = self.records.load_pipeline
         maybe_send_intake_form_notice = self.services.maybe_send_intake_form_notice
-        save_pipeline = self.records.save_pipeline
         uid = int(body.market_user_id)
-        doc = load_pipeline(uid, username=body.username)
-        stage = str(doc.get("stage") or "idle")
-        if stage in ("idle", "connected"):
-            doc["stage"] = "intake"
-            save_pipeline(doc)
         out = maybe_send_intake_form_notice(
             uid,
             username=body.username,

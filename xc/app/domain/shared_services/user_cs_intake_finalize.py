@@ -20,46 +20,55 @@ def finalize_intake_submission(
     notify_wechat: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     from app.domain.shared_services.user_cs_crm_store import sync_crm_from_pipeline_doc
-    from app.domain.shared_services.user_cs_pipeline import save_pipeline
+    from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
-    doc = dict(doc)
     uid = int(market_user_id)
-    intake = doc.get("intake_form") if isinstance(doc.get("intake_form"), dict) else {}
-    if not isinstance(intake, dict):
-        intake = {}
-    company = str(intake.get("company") or doc.get("erp_customer_name") or "").strip()
-    if company and not doc.get("erp_customer_name"):
-        doc["erp_customer_name"] = company
-    if company and not doc.get("erp_customer_id"):
-        doc["erp_customer_id"] = uid
-    if not doc.get("crm_opportunity_id"):
-        doc["crm_opportunity_id"] = uid
-    doc = sync_crm_from_pipeline_doc(doc)
-    doc["crm_funnel_synced_at"] = _now_iso()
-    doc = save_pipeline(doc)
 
+    def archive(current: dict[str, Any]) -> bool:
+        # A new, unsaved intake can carry archival input. A versioned snapshot
+        # cannot restore fields that have since been changed or removed.
+        if not doc.get("updated_at"):
+            for field in (
+                "intake_form",
+                "intake_submitted_at",
+                "erp_customer_name",
+                "erp_customer_id",
+                "crm_opportunity_id",
+            ):
+                if not current.get(field) and doc.get(field):
+                    current[field] = doc[field]
+        intake = current.get("intake_form")
+        intake = intake if isinstance(intake, dict) else {}
+        company = str(intake.get("company") or current.get("erp_customer_name") or "").strip()
+        if company and not current.get("erp_customer_name"):
+            current["erp_customer_name"] = company
+        if company and not current.get("erp_customer_id"):
+            current["erp_customer_id"] = uid
+        if not current.get("crm_opportunity_id"):
+            current["crm_opportunity_id"] = uid
+        current.update(sync_crm_from_pipeline_doc(current))
+        current["crm_funnel_synced_at"] = _now_iso()
+        return True
+
+    archived, _ = mutate_pipeline(uid, archive, username=username)
     meta: dict[str, Any] = {
-        "erp_linked": bool(doc.get("erp_customer_id") or doc.get("erp_customer_name")),
-        "erp_customer_id": doc.get("erp_customer_id"),
-        "erp_customer_name": doc.get("erp_customer_name"),
-        "crm_funnel_synced_at": doc.get("crm_funnel_synced_at"),
-        "crm_opportunity_id": doc.get("crm_opportunity_id"),
+        "erp_linked": bool(archived.get("erp_customer_id") or archived.get("erp_customer_name")),
+        "erp_customer_id": archived.get("erp_customer_id"),
+        "erp_customer_name": archived.get("erp_customer_name"),
+        "crm_funnel_synced_at": archived.get("crm_funnel_synced_at"),
+        "crm_opportunity_id": archived.get("crm_opportunity_id"),
         "wechat_notice": {"sent": False},
     }
     if notify_wechat:
-        try:
-            from app.domain.shared_services.user_cs_intake_notice import (
-                maybe_send_intake_form_notice,
-            )
+        from app.domain.shared_services.user_cs_intake_notice import maybe_send_intake_form_notice
 
-            contact = str(intake.get("name") or company or username or "")
-            out = maybe_send_intake_form_notice(
-                uid, username=username, contact_name=contact, brief="", force=False
+        try:
+            meta["wechat_notice"] = maybe_send_intake_form_notice(
+                uid,
+                username=username,
+                finalizing_submission_at=str(archived.get("intake_submitted_at") or ""),
             )
-            meta["wechat_notice"] = {"sent": bool(out.get("sent")), **out}
-            if out.get("sent"):
-                doc["intake_done_notice_sent"] = True
-                doc = save_pipeline(doc)
         except RECOVERABLE_ERRORS:
-            pass
-    return doc, meta
+            meta["wechat_notice"] = {"sent": False, "reconciliation_required": True}
+        archived = load_pipeline(uid, username=username)
+    return archived, meta

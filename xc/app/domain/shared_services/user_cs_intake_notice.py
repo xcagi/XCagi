@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -47,6 +50,22 @@ def build_intake_form_notice_message(
     return "\n".join(lines)
 
 
+def _record_delivery(doc: dict[str, Any]) -> bool:
+    advance = str(doc.get("stage") or "idle") in ("idle", "connected")
+    changed = advance or not (doc.get("intake_form_notice_sent") and doc.get("intake_sent"))
+    doc["intake_form_notice_sent"] = True
+    doc["intake_sent"] = True
+    if advance:
+        doc["stage"] = "intake"
+    return changed
+
+
+def _finalization_contact(doc: dict[str, Any], username: str) -> str:
+    intake = doc.get("intake_form")
+    name = intake.get("name") if isinstance(intake, dict) else ""
+    return str(name or doc.get("erp_customer_name") or username or "").strip()
+
+
 def maybe_send_intake_form_notice(
     market_user_id: int,
     *,
@@ -54,28 +73,101 @@ def maybe_send_intake_form_notice(
     contact_name: str = "",
     brief: str = "",
     force: bool = False,
+    finalizing_submission_at: str | None = None,
 ) -> dict[str, Any]:
     from app.domain.shared_services.user_cs_demand_form import build_intake_form_url
-    from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+    from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
     uid = int(market_user_id)
+    finalizing = finalizing_submission_at is not None
     doc = load_pipeline(uid, username=username)
-    if doc.get("intake_form_notice_sent") and not force:
-        return {"sent": False, "skipped": True, "reason": "already_sent"}
-    contact = (contact_name or _primary_contact_name(uid)).strip()
+    already_sent = {"sent": False, "skipped": True, "reason": "already_sent"}
+    unresolved = {
+        "sent": False,
+        "skipped": True,
+        "reason": "delivery_reconciliation_required",
+        "reconciliation_required": True,
+    }
+    if doc.get("intake_done_notice_pending"):
+        return unresolved
+    if (doc.get("intake_form_notice_sent") or doc.get("intake_done_notice_sent")) and not force:
+        return already_sent
+    if finalizing and str(doc.get("intake_submitted_at") or "") != finalizing_submission_at:
+        return {"sent": False, "skipped": True, "reason": "submission_changed"}
+    contact = (
+        _finalization_contact(doc, username)
+        if finalizing
+        else (contact_name or _primary_contact_name(uid)).strip()
+    )
     if not contact:
         return {"sent": False, "error": "未找到微信群联系人"}
     form_url = build_intake_form_url(uid, brief=brief, client_name=contact)
     text = build_intake_form_notice_message(contact_name=contact, form_url=form_url, brief=brief)
+
+    if finalizing:
+        fingerprint = hashlib.sha256(
+            json.dumps([contact, text], ensure_ascii=False).encode()
+        ).hexdigest()
+        attempt = {
+            "id": uuid.uuid4().hex,
+            "submitted_at": doc.get("intake_submitted_at"),
+            "request_sha256": fingerprint,
+        }
+
+        def claim(current: dict[str, Any]) -> bool:
+            if (
+                current.get("intake_done_notice_pending")
+                or current.get("intake_form_notice_sent")
+                or current.get("intake_done_notice_sent")
+                or current.get("intake_submitted_at") != attempt["submitted_at"]
+                or _finalization_contact(current, username) != contact
+            ):
+                return False
+            current["intake_done_notice_pending"] = attempt
+            return True
+
+        latest, claimed = mutate_pipeline(uid, claim, username=username)
+        if not claimed:
+            if latest.get("intake_form_notice_sent") or latest.get("intake_done_notice_sent"):
+                return already_sent
+            return unresolved
+
     try:
         from app.desktop_automation.service import get_desktop_automation_service
 
         result = get_desktop_automation_service().send_wechat_message(contact, text)
-        ok = bool(result.get("success")) and bool(result.get("message_sent", result.get("success")))
+        ok = result.get("success") is True and result.get("message_sent") is True
     except RECOVERABLE_ERRORS as exc:
-        return {"sent": False, "error": str(exc)[:300]}
-    if ok:
-        doc["intake_form_notice_sent"] = True
-        doc["intake_sent"] = True
-        save_pipeline(doc)
-    return {"sent": ok, "message": text, "form_url": form_url, "send_result": result}
+        return {
+            "sent": False,
+            "error": str(exc)[:300],
+            **({"reconciliation_required": True} if finalizing else {}),
+        }
+    outcome = {"sent": ok, "message": text, "form_url": form_url, "send_result": result}
+    if not finalizing:
+        if ok:
+            mutate_pipeline(uid, _record_delivery, username=username)
+        return outcome
+    if not ok and result.get("message_sent") is not False:
+        return {**outcome, "reconciliation_required": True}
+
+    def settle(current: dict[str, Any]) -> bool:
+        if current.get("intake_done_notice_pending") != attempt or (
+            ok
+            and (
+                current.get("intake_submitted_at") != attempt["submitted_at"]
+                or _finalization_contact(current, username) != contact
+            )
+        ):
+            return False
+        del current["intake_done_notice_pending"]
+        if ok:
+            _record_delivery(current)
+            current["intake_done_notice_sent"] = True
+        return True
+
+    try:
+        _, recorded = mutate_pipeline(uid, settle, username=username)
+    except RECOVERABLE_ERRORS:
+        recorded = False
+    return outcome if recorded else {**outcome, "reconciliation_required": True}
