@@ -347,6 +347,40 @@ def verify_independent_result(
     from app.application.agent_orchestrator.tool_spec import execution_tool_identity
 
     action = execution_tool_identity(step.tool_id, step.action, step.params)
+    if action == ("super_employee", "develop"):
+        from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+        from app.application.super_employee.engineering import verify_engineering
+        from app.application.super_employee.engineering_action import (
+            engineering_request_id,
+            original_engineering_call,
+        )
+
+        source = "engineering_git_receipt"
+        denied = actor_tool_denial(*action, context, step.params)
+        if denied is not None or not original_engineering_call(run, step, call, context):
+            return _report("inconclusive", "engineering_scope_unavailable", source)
+        if not verify_engineering(
+            workspace_id=step.params["workspace_id"],
+            request_id=engineering_request_id(run, step, call),
+            result=output,
+            operation=step.params.get("operation", "change"),
+            publish=step.params.get("publish", False),
+            open_pr=step.params.get("open_pr", False),
+        ):
+            return _report("failed", "engineering_receipt_mismatch", source)
+        return _report(
+            "verified",
+            "result_verified",
+            source,
+            workspace_id=step.params["workspace_id"],
+            operation=step.params.get("operation", "change"),
+            branch=output["branch"],
+            commit=output["commit"],
+            tree=output["tree"],
+            verification=output["verification"],
+            published=output["published"],
+            **({"pull_request": output["pull_request"]} if step.params.get("open_pr") else {}),
+        )
     if action == ("super_employee", "execute"):
         from app.application.super_employee.canonical import verify_receipt
 

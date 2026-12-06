@@ -216,7 +216,7 @@ class SubtaskContract(_StrictModel):
     parent_run_id: Identity
     root_run_id: Identity
     owner_id: Identity
-    tenant_id: Identity
+    tenant_id: Identity | Literal[""]
     mod_id: str = Field(default="", max_length=160)
     employee_id: str = Field(default="", max_length=160)
     objective: str = Field(min_length=1, max_length=65536)
@@ -254,7 +254,6 @@ class SubtaskContract(_StrictModel):
         "parent_run_id",
         "root_run_id",
         "owner_id",
-        "tenant_id",
     )
     @classmethod
     def exact_identity(cls, value: str) -> str:
@@ -287,6 +286,16 @@ class SubtaskContract(_StrictModel):
             or (self.relation == "continuation" and self.task_id != self.parent_task_id)
         ):
             raise ValueError("child identity must differ from its parent")
+        if self.tenant_id != self.tenant_id.strip() or (
+            not self.tenant_id
+            and (
+                self.relation != "subtask"
+                or self.mod_id
+                or self.allowed_actions != ["super_employee.develop"]
+                or self.required_capabilities != self.allowed_actions
+            )
+        ):
+            raise ValueError("tenantless scope requires a single management engineering action")
         if (self.revision == 1) != (self.previous_digest is None):
             raise ValueError("a revision must link its previous frozen digest")
         for values in (self.dependency_task_ids, self.allowed_actions, self.forbidden_actions):

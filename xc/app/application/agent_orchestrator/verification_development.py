@@ -827,17 +827,19 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
     from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
     from app.infrastructure.xiaox.binding import XiaoxBindingStore
 
+    def development_delivery(call: dict) -> bool:
+        action = (call.get("tool_id"), call.get("action"))
+        return action == ("super_employee", "develop") or (
+            action == ("employee", "execute")
+            and bool(development_action(call.get("params") or {})[1])
+        )
+
     relevant = [
         row
         for row in rows
-        if (
-            (row.get("tool_id"), row.get("action")) == ("employee", "execute")
-            and development_action(row.get("params") or {})[1]
-        )
+        if development_delivery(row)
         or any(
-            isinstance(call, dict)
-            and (call.get("tool_id"), call.get("action")) == ("employee", "execute")
-            and development_action(call.get("params") or {})[1]
+            isinstance(call, dict) and development_delivery(call)
             for call in (row.get("receipt") or {}).get("tool_calls") or []
         )
     ]
@@ -886,8 +888,13 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
         if child.run_id in checked:
             continue
         checked.add(child.run_id)
-        root = _root()
-        versions = _development_write_versions(child, root)
+        versions = {}
+        if any(
+            (call.tool_id, call.action) == ("employee", "execute")
+            and development_action(call.params)[1]
+            for call in child.tool_calls
+        ):
+            versions = _development_write_versions(child, _root())
         active = {step.step_id: step for step in active_plan_steps(child)}
         latest = {call.step_id: call for call in child.tool_calls}
         positions = {call.call_id: index for index, call in enumerate(child.tool_calls)}
@@ -897,7 +904,10 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
             if step is None or latest[call.step_id].call_id != call.call_id:
                 continue
             _, tool = development_action(call.params)
-            if (call.tool_id, call.action) != ("employee", "execute") or not tool:
+            engineering = (call.tool_id, call.action) == ("super_employee", "develop")
+            if not engineering and (
+                (call.tool_id, call.action) != ("employee", "execute") or not tool
+            ):
                 continue
             if (
                 call.status != "completed"
@@ -905,6 +915,9 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
                 or not _accepted_report_valid(child, step, call)
             ):
                 raise ValueError("active development delivery has no valid original report")
+            if engineering:
+                selected[("engineering", call.call_id)] = (step, call)
+                continue
             frozen = (call.metadata.get("verification_contract") or {}).get("development") or {}
             if tool in {"read_file", "write_file"}:
                 name = _params(call.params)["path"]
@@ -927,7 +940,16 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
                 "call_id": call.call_id,
                 **task_execution_context(child, step),
             }
-            report = verify_development(child, step, call, call.output, context)
+            if (step.tool_id, step.action) == ("super_employee", "develop"):
+                from app.application.agent_orchestrator.verification_readback import (
+                    verify_independent_result,
+                )
+
+                report = verify_independent_result(
+                    run=child, step=step, call=call, output=call.output, context=context
+                )
+            else:
+                report = verify_development(child, step, call, call.output, context)
             if report.get("status") != "verified":
                 raise ValueError(
                     "current development delivery failed independent readback: "

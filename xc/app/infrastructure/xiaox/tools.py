@@ -578,7 +578,10 @@ class XiaoxToolBridge:
             if isinstance(args.get("params"), dict):
                 denial = actor_tool_denial(tool, action, binding.context, args["params"])
                 if denial:
-                    raise XiaoxBindingError("permission_denied", str(denial["reason"]))
+                    raise XiaoxBindingError(
+                        "permission_denied",
+                        str(denial.get("reason") or denial.get("message") or "当前账号未获授权"),
+                    )
             raise XiaoxBindingError("permission_denied", "当前账号或员工未获授权使用该能力")
         return spec
 
@@ -696,6 +699,16 @@ class XiaoxToolBridge:
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
         review, approval_preview = {}, ""
         isolated_artifact = False
+        if (spec.tool_id, spec.action) == ("super_employee", "develop"):
+            if params.get("open_pr"):
+                delivery = "推送任务分支并创建 GitHub 草稿 PR"
+            elif params.get("publish"):
+                delivery = "推送任务分支至 origin"
+            elif params.get("operation") == "verify":
+                delivery = "验证现有提交"
+            else:
+                delivery = "仅保存本地任务分支"
+            approval_preview = f"软件工程 · {params['workspace_id']} · {delivery}\n{params['task']}"
         if (spec.tool_id, spec.action) == ("employee", "execute"):
             from app.application.agent_orchestrator.verification_development import (
                 trusted_development_reader,

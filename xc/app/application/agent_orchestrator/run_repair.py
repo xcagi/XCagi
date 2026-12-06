@@ -437,6 +437,8 @@ class RunRepair:
         """
         from app.application.agent_orchestrator.verification_development import development_action
 
+        if (step.tool_id, step.action) == ("super_employee", "develop"):
+            return None  # Repository execution binds a human decision to this workspace and task.
         if (step.tool_id, step.action) == ("employee", "execute") and development_action(
             step.params
         )[1] in {"write_file", "run_pytest"}:
