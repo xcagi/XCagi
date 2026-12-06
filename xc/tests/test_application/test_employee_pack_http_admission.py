@@ -620,3 +620,53 @@ def test_csv_employee_full_read_roundtrip_preserves_columns_and_record_widths(tm
         readback = list(csv.reader(handle))
     assert readback == records
     assert receipt["items"][0]["row_count"] == len(readback) - 1
+
+
+def test_csv_employee_honors_structured_order_rows_in_http_delivery(entry):
+    import csv
+    from io import StringIO
+
+    from app.application.agent_orchestrator.artifact_files import read_verified_run_file
+
+    request = {
+        "action": "convert",
+        "user_request": "请生成销售清单",
+        "table_json": {
+            "columns": ["订单号", "金额"],
+            "rows": [{"订单号": "A-007", "金额": "13.00"}, {"订单号": "B-002", "金额": 0}],
+        },
+    }
+    response = entry.client.post(entry.write, headers=entry.actor.headers, json=request)
+    assert response.status_code == 200, response.text
+    delivery = response.json()
+    assert delivery["success"] and delivery["data"]["ok"], delivery
+    [artifact] = delivery["artifacts"]
+    raw = read_verified_run_file(delivery["run_id"], artifact)
+    with StringIO(raw.decode("utf-8-sig"), newline="") as handle:
+        assert list(csv.reader(handle)) == [["订单号", "金额"], ["A-007", "13.00"], ["B-002", "0"]]
+
+
+@pytest.mark.parametrize(
+    "table", [None, {}, {"columns": "sku", "rows": []}, {"columns": [3], "rows": []}, {"rows": [1]}]
+)
+def test_csv_employee_rejects_invalid_explicit_table_before_text_fallback(tmp_path, table):
+    source = tmp_path / "request.txt"
+    source.write_text("请生成销售清单", encoding="utf-8")
+    destination = tmp_path / "order.csv"
+    destination.write_bytes(b"existing order")
+    result = _run_csv_employee("generate", source, destination, table_json=table)
+    assert result["ok"] is False and result["error"] and not result["items"]
+    assert destination.read_bytes() == b"existing order"
+
+
+def test_csv_employee_infers_columns_across_all_structured_rows(tmp_path):
+    import csv
+
+    source = tmp_path / "request.json"
+    source.write_text("{}", encoding="utf-8")
+    target = tmp_path / "sales.csv"
+    table = {"rows": [{"订单号": "A-007"}, {"订单号": "B-002", "备注": "次日付"}]}
+    result = _run_csv_employee("generate", source, target, table_json=table)
+    assert result["ok"]
+    with target.open(encoding="utf-8-sig", newline="") as handle:
+        assert list(csv.reader(handle)) == [["订单号", "备注"], ["A-007", ""], ["B-002", "次日付"]]
