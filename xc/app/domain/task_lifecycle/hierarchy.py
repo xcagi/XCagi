@@ -428,12 +428,22 @@ def revise_hierarchy(
                 row["source"] == original[row["requirement_id"]]["source"] for row in requirements
             )
         )
+        # A frozen inventory is authoritative, not a menu of optional source
+        # fragments. Keep the historical whole-request sentinel only when it
+        # actually includes every obligation's source (and no external source).
+        legacy_whole_request = requirements == [
+            {"requirement_id": "original", "source": original_goal}
+        ] and all(
+            row.get("source_id", "request") == "request" and row["source"] in original_goal
+            for row in original.values()
+        )
         if (
             not requirements
             or len({row["requirement_id"] for row in requirements}) != len(requirements)
-            or (not mapped and any(row["source"] not in original_goal for row in requirements))
+            or (bool(original) and not (mapped or legacy_whole_request))
+            or (not original and any(row["source"] not in original_goal for row in requirements))
         ):
-            _reject("hierarchy_requirement_invalid", "需求必须唯一且绑定原始目标连续原文")
+            _reject("hierarchy_requirement_invalid", "需求必须完整绑定冻结义务或原始目标连续原文")
         plan = {
             "protocol": PROTOCOL,
             "version": 0,
