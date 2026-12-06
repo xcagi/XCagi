@@ -122,16 +122,22 @@ def _grounded(query: str, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
 
 
 async def retrieve_product_knowledge(query: str) -> CitationTracker:
-    """Use a dedicated read-only key; never fall through to a tenant's private data."""
+    """Use the configured public dataset exclusively; otherwise use the shipped public guide."""
     from app.infrastructure.rag.citation_tracker import CitationTracker
-    from app.infrastructure.rag.enterprise_cs_knowledge import retrieve_public_product_guide
 
     query = query.strip()[:2000]
     if not query:
         return CitationTracker([])
     key = os.getenv("XCAGI_ENTERPRISE_CS_KB_KEY", "").strip()
-    evidence = await asyncio.to_thread(_published_dataset, key, query) if key else None
-    return evidence or CitationTracker(_grounded(query, retrieve_public_product_guide(query)))
+    if key:
+        evidence = await asyncio.to_thread(_published_dataset, key, query)
+        # A revoked key, an unavailable dataset or an ungrounded result must not
+        # silently switch the configured knowledge authority to another index.
+        return evidence if evidence is not None else CitationTracker([])
+
+    from app.infrastructure.rag.enterprise_cs_knowledge import retrieve_public_product_guide
+
+    return CitationTracker(_grounded(query, retrieve_public_product_guide(query)))
 
 
 def _published_dataset(key: str, query: str) -> CitationTracker | None:

@@ -616,6 +616,7 @@ jobs:
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
           tests/test_application/test_xiaox_knowledge_authority.py
+          tests/test_application/test_enterprise_cs_knowledge.py
           tests/test_application/test_partial_empty_withdraw.py
       - name: Verify intent, model selection and planning contracts
         run: >-
