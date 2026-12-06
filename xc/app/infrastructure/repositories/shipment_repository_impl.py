@@ -3,8 +3,8 @@ from typing import cast
 from app.db.models import ShipmentRecord
 from app.db.session import get_db
 from app.domain.shipment.aggregates import Shipment
+from app.domain.shipment.ports import ShipmentRepository
 from app.infrastructure.mappers.shipment_mapper import shipment_to_db, shipment_to_domain
-from app.infrastructure.repositories.shipment_repository import ShipmentRepository
 
 
 class SQLAlchemyShipmentRepository(ShipmentRepository):

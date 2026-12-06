@@ -2,7 +2,6 @@
 $FhdRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $env:FHD_REPO_ROOT = $FhdRoot
 $xcagi = Join-Path $FhdRoot 'XCAGI'
-$envFile = Join-Path $xcagi '.env'
 
 function Test-TcpPort([int]$Port) {
     try {
@@ -15,15 +14,19 @@ function Test-TcpPort([int]$Port) {
     }
 }
 
-if (-not $env:DATABASE_URL -and (Test-Path -LiteralPath $envFile)) {
-    Get-Content -LiteralPath $envFile | ForEach-Object {
-        if ($_ -match '^\s*DATABASE_URL\s*=') {
-            $env:DATABASE_URL = ($_.Split('=', 2)[1]).Trim()
-        }
-        if ($_ -match '^\s*VECTOR_DB_URL\s*=') {
-            $env:VECTOR_DB_URL = ($_.Split('=', 2)[1]).Trim()
-        }
+$python = Join-Path $FhdRoot '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $python)) { $python = Join-Path $xcagi '.venv\Scripts\python.exe' }
+if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
+Push-Location -LiteralPath $FhdRoot
+try {
+    $settings = & $python -c "import json, os; from app.utils.deployment import load_project_dotenv; load_project_dotenv(); print(json.dumps({k: os.environ[k] for k in ('DATABASE_URL', 'VECTOR_DB_URL') if k in os.environ}))"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read project database settings.' }
+    $settings = ConvertFrom-Json -InputObject $settings
+    foreach ($key in $settings.PSObject.Properties) {
+        [Environment]::SetEnvironmentVariable($key.Name, $key.Value, 'Process')
     }
+} finally {
+    Pop-Location
 }
 
 $p5433 = Test-TcpPort 5433

@@ -5,12 +5,12 @@ echo =============================================
 echo FHD ��������׼�������ݿ����� + ����������
 echo =============================================
 
-call "%~dp0scripts\docker-postgres-for-fhd.cmd"
+call "%~dp0..\docker-postgres-for-fhd.cmd"
 if errorlevel 1 (
     echo [WARN] Docker Postgres ����ʧ�ܣ����ֶ����� Postgres �����ԡ�
 )
 
-call "%~dp0scripts\fhd-set-database-url.cmd"
+call "%~dp0..\fhd-set-database-url.cmd"
 
 echo =============================================
 echo [OK] DATABASE_URL �� PYTHONPATH �������ڵ�ǰ���ڡ�
