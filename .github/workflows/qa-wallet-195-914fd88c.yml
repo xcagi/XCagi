@@ -1,0 +1,72 @@
+name: Isolated wallet source and external-store contract on 914fd88c
+on:
+  push:
+    branches: [qa/wallet-195-baseline-914fd88c]
+    paths: [.github/workflows/qa-wallet-195-914fd88c.yml]
+permissions:
+  contents: read
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 914fd88c826ab621748d4b57aecd6a2cabdf6d2c
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Reproduce the original clean-checkout path failure
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 914fd88c826ab621748d4b57aecd6a2cabdf6d2c
+          rc=0
+          uv run --no-sync pytest -q tests/test_application/test_market_wallet_cross_process_eval.py --junitxml="$RUNNER_TEMP/proof/original.xml" || rc=$?
+          test "$rc" = 1
+          python - <<'PY'
+          import os,xml.etree.ElementTree as E
+          from pathlib import Path
+          t,=E.parse(Path(os.environ['RUNNER_TEMP'])/'proof'/'original.xml').iter('testcase'); message=t.find('failure').get('message'); assert 'FileNotFoundError' in message and 'MODstore_deploy' in message
+          PY
+      - name: Check out the existing exact store dependency from root CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          persist-credentials: false
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/modstore_server
+            成都修茈科技有限公司/MODstore_deploy/modman
+      - name: Diagnose the original eval with the bound local service path
+        working-directory: xc
+        run: |
+          git -C ../sibling-xcmax rev-parse HEAD > "$RUNNER_TEMP/proof/store-commit.txt"
+          uv run --no-sync python - <<'PY'
+          import os,sys,json
+          from pathlib import Path
+          sys.path.insert(0,str(Path('assets').resolve()))
+          from evals import run_market_wallet_cross_process_eval as old
+          old.MARKET_ROOT = Path('../sibling-xcmax/成都修茈科技有限公司/MODstore_deploy').resolve()
+          try:
+              result = old.run_cross_process_eval()
+          except Exception as exc:
+              text=str(exc); relevant=[s for s in text.splitlines() if 'ModuleNotFoundError:' in s or 'ImportError:' in s or 'FileNotFoundError:' in s or 'RuntimeError:' in s]
+              info={'status':'failed','exception':type(exc).__name__,'reason':relevant[-2:]}
+              (Path(os.environ['RUNNER_TEMP'])/'proof'/'bound.json').write_text(json.dumps(info,indent=2)); print(info); raise SystemExit(1)
+          summary={k:result.get(k) for k in ('suite','execution_mode','passed','checks')}; (Path(os.environ['RUNNER_TEMP'])/'proof'/'bound.json').write_text(json.dumps(summary,indent=2)); print(summary); assert summary['passed'] is True
+          PY
+      - name: Preserve exact-source receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wallet-original-914fd88c
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
