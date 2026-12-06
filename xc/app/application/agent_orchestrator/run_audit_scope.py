@@ -631,12 +631,12 @@ def _result_source(run: Any) -> dict[str, Any]:
             for step in execution_steps
         )
     )
-    independent = (
+    execution_verified = (
         settled
         and bool(execution_steps)
-        and verification_supports_business_completion(summary)
         and all(verified_effect_receipt(run, step) for step in execution_steps)
     )
+    independent = execution_verified and verification_supports_business_completion(summary)
     native = run.metadata.get("runtime_type") == "xiaox"
     native_calls = (run.metadata.get("xiaox_runtime") or {}).get("calls", {}) if native else {}
     if native:
@@ -749,7 +749,7 @@ def _result_source(run: Any) -> dict[str, Any]:
     if (
         not native
         and run.status == "completed"
-        and independent
+        and execution_verified
         and execution_state in {"pending", "accepted", "queued", "running", "processing"}
     ):
         from app.application.agent_orchestrator.trace_payloads import _payload_status
