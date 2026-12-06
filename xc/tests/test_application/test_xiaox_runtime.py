@@ -433,6 +433,19 @@ def test_reply_delivers_final_answer_without_commentary(setup_runtime):
                 }
             },
         ),
+        event(
+            "item/completed",
+            {
+                "item": {
+                    "id": "tool-progress",
+                    "type": "mcpToolCall",
+                    "status": "completed",
+                    "server": "excel_analysis",
+                    "tool": "read",
+                    "result": {"content": [{"type": "text", "text": "must-stay-private"}]},
+                }
+            },
+        ),
         event("item/agentMessage/delta", {"delta": "我先检索"}, item_id="progress"),
         event(
             "item/completed",
@@ -459,7 +472,14 @@ def test_reply_delivers_final_answer_without_commentary(setup_runtime):
     assert len(started) == 1
     assert started[0].data["tool_id"] == "excel_analysis"
     assert started[0].data["item_id"] == "tool-progress"
-    assert "must-stay-private" not in repr(started)
+    finished = [
+        row
+        for row in store.run.events
+        if row.event_type == "runtime.xiaox.item.completed"
+        and row.data["item_id"] == "tool-progress"
+    ]
+    assert len(finished) == 1 and finished[0].data["status"] == "completed"
+    assert "must-stay-private" not in repr([*started, *finished])
     assert any(event["method"] == "turn/completed" for event in public_events)
     assert result["ok"] is True
     assert result["output"] == "第一天游故宫，第二天游颐和园。"
@@ -655,6 +675,7 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
     verifier, trusted_actor, tmp_path, monkeypatch
 ):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.domain.task_lifecycle.goal_review_models import goal_review_spans
     from app.infrastructure.xiaox.binding import XiaoxBindingStore
 
     # This real SQL test owns verifier retries, not the independent experience
@@ -669,51 +690,10 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     parent = AgentRun(str(actor.user_id), "请写一段总结", status="running")
     parent.metadata["runtime_context"] = actor.context
-    contract = build_goal_contract(parent)
-    parent.metadata.update(runtime_goal_contract=contract, runtime_goal_digest=contract["digest"])
-    parent.add_event("runtime.goal.bound", data={"goal_digest": contract["digest"]})
+    # Start a new task through normal admission and compute the expected original
+    # contract independently of the verifier's replies.
+    contract = build_goal_contract(parent, review_at_delivery=True)
     repository.save(parent)
-    from tests.fixtures.xiaox_goal_review import settle_inventory_response
-
-    def inventory_response(binding, _config):
-        job = binding.run.metadata["runtime_goal_inventory_task"]
-        payload = (
-            {
-                "obligations": [
-                    {
-                        "source_id": "request",
-                        "source": parent.message,
-                        "kind": "reply",
-                        "acceptance": parent.message,
-                    }
-                ],
-                "unresolved": [],
-            }
-            if job["phase"] == "extract"
-            else {
-                "obligations": [
-                    {
-                        "goal_id": item["goal_id"],
-                        "verdict": "supported",
-                        "reason": "Declared initial reply",
-                    }
-                    for item in json.loads(job["request"]["input"][1]["content"])[
-                        "candidate_obligations"
-                    ]
-                ],
-                "omissions": [],
-                "unresolved": [],
-            }
-        )
-        XiaoxBindingStore(repository).update(
-            parent.run_id,
-            lambda current, _metadata: settle_inventory_response(current, payload),
-            generation=binding.metadata["generation"],
-        )
-
-    monkeypatch.setattr(
-        "app.application.agent_runtime.goal_verifier.invoke_goal_inventory", inventory_response
-    )
     config = XiaoxTransportConfig(
         runtime_root=tmp_path.resolve(),
         scope_id="fixture",
@@ -746,8 +726,14 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
             runtime_config={"provider_id": "synthetic", "route_identity": "synthetic-route"},
         )
 
-    unmet = review(goal(parent.message, kind="reply", status="unmet", evidence_ids=["response"]))
-    positive = response(review(goal(parent.message, kind="reply", evidence_ids=["response"])))
+    (source_span,) = goal_review_spans(contract)
+    assert source_span["source_id"] == "request" and source_span["text"] == parent.message
+    reply_goal = {
+        **goal(parent.message, kind="reply", evidence_ids=["response"]),
+        "source_span_ids": [source_span["span_id"]],
+    }
+    unmet = review({**reply_goal, "status": "unmet"})
+    positive = response(review(reply_goal))
     verifier.replies = [
         response({}, text="{"),
         response(unmet),
@@ -781,9 +767,13 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
     assert len(verifier.requests) == 4 and len(verifier.replies) == 1
     assert reserved == [False, True, True, True], "reservation must precede the second HTTP request"
     saved = repository.get(parent.run_id)
-    assert all(item == frozen_contracts[0] for item in frozen_contracts)
-    assert frozen_contracts[0]["request"] == contract["request"]
-    contract = frozen_contracts[0]
+    assert all(item == contract for item in frozen_contracts)
+    turns = saved.metadata["xiaox_runtime"]["lifecycle"]["turns"]
+    assert {key: turn["state"] for key, turn in turns.items()} == {
+        "turn-one": "completed",
+        "turn-2": "completed",
+        "turn-3": "completed",
+    }
     assert saved.metadata["xiaox_runtime"]["goal_format_retry_used"] is True
     assert saved.metadata["runtime_goal_contract"] == contract
     # An unavailable review cannot reopen execution after a worker restart.
