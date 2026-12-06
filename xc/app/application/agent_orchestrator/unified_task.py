@@ -110,6 +110,7 @@ def scoped_tasks(
 
 
 def task_capabilities(run: AgentRun) -> dict[str, bool]:
+    from app.application.agent_orchestrator.approval_grant import waiting_step
     from app.application.agent_orchestrator.run_lifecycle import safe_continuation_error
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 
@@ -140,7 +141,8 @@ def task_capabilities(run: AgentRun) -> dict[str, bool]:
         in {"queued", "planning", "running", "retrying", "waiting_user", "paused", "blocked"},
         "retry": retryable,
         "approve": status == "waiting_user"
-        and run_state_dimensions(run)["approval_status"] == "pending",
+        and run_state_dimensions(run)["approval_status"] == "pending"
+        and waiting_step(run) is not None,
         "resume": status == "paused" and not xiaox_child,
         "evidence": True,
     }
