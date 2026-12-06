@@ -381,8 +381,6 @@ def test_unkeyed_office_read_cannot_switch_source_after_admission(entry, monkeyp
 def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monkeypatch, configured):
     import json
 
-    from app.application.agent_orchestrator.artifact_files import read_verified_run_file
-
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     platform = trusted_actor(role="admin", tier="admin", tenant_id=None)
     historical = entry.root / "mods" / "_employees" / "workspace"
@@ -400,8 +398,9 @@ def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monk
     first = created.json()
     assert first["success"] and first["data"]["ok"], first
     assert historical.is_dir()
-    [artifact] = first["artifacts"]
-    assert "开通工作区验收" in read_verified_run_file(first["run_id"], artifact).decode("utf-8-sig")
+    generated = historical / "outputs" / "output.csv"
+    assert first["data"]["items"][0]["output_path"] == str(generated)
+    assert "开通工作区验收" in generated.read_text(encoding="utf-8-sig")
 
     source = historical / "existing-order.json"
     source.write_text(json.dumps({"columns": ["order"], "rows": [{"order": "old-470"}]}))
