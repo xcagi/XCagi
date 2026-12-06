@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from starlette.requests import Request
 
-from app.legacy.lan import lan_compat
+from app.application import lan_app_service as lan_compat
 from app.mod_sdk import approval_compat, neuro_bus_compat, planner_compat
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -212,3 +212,27 @@ def test_mod_facade_env_disable_precedence(
     else:
         monkeypatch.setenv(disable_key, raw)
     assert getattr(module, function_name)(*args) is (not disabled)
+
+
+def test_lan_manifest_fallback_uses_existing_source_locator(tmp_path, monkeypatch):
+    from app.mod_sdk import mod_source_paths
+
+    monkeypatch.setattr(
+        mod_source_paths, "__file__", str(tmp_path / "app/mod_sdk/mod_source_paths.py")
+    )
+    monkeypatch.setattr(
+        "app.infrastructure.mods.mod_manager.get_mod_manager",
+        MagicMock(side_effect=FileNotFoundError("no installed registry")),
+    )
+    monkeypatch.delenv("XCAGI_DISABLE_LAN_MOD", raising=False)
+    monkeypatch.delenv("XCAGI_LAN_VIA_MOD", raising=False)
+    for relative in ("bridge", ""):
+        mod_dir = tmp_path / "mods" / relative / lan_compat.LAN_BRIDGE_MOD_ID
+        mod_dir.mkdir(parents=True)
+        manifest = mod_dir / "manifest.json"
+        manifest.write_text('{"config":{"lan_facade":true}}', encoding="utf-8")
+        assert lan_compat._resolve_mod_dir() == mod_dir
+        assert lan_compat.is_lan_via_mod_enabled() is True
+        manifest.unlink()
+    assert lan_compat._resolve_mod_dir() is None
+    assert lan_compat.is_lan_via_mod_enabled() is False

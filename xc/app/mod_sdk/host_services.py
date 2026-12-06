@@ -222,7 +222,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "list_field_schema": ("app.domain.shared_services.service_contract_fill", "list_field_schema"),
     "list_keys_endpoint": ("app.fastapi_routes.lan_admin_routes", "list_keys_endpoint"),
-    "list_lan_facade_registry": ("app.legacy.lan.lan_compat", "list_lan_facade_registry"),
+    "list_lan_facade_registry": ("app.application.lan_app_service", "list_lan_facade_registry"),
     "list_pipeline_client_summaries": (
         "app.domain.shared_services.user_cs_pipeline",
         "list_pipeline_client_summaries",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.application.lan_app_service import list_lan_facade_registry
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -56,11 +57,7 @@ def build_decoupling_progress_payload(installed_mod_ids: list[str] | None = None
                 "app.mod_sdk.approval_compat", fromlist=["list_approval_facade_registry"]
             ).list_approval_facade_registry()
         ),
-        "lan": _safe(
-            lambda: __import__(
-                "legacy-layer.lan.lan_compat", fromlist=["list_lan_facade_registry"]
-            ).list_lan_facade_registry()
-        ),
+        "lan": _safe(list_lan_facade_registry),
         "model_payment": _safe(
             lambda: __import__(
                 "app.mod_sdk.model_payment_compat", fromlist=["list_model_payment_facade_registry"]

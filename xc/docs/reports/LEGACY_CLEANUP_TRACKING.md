@@ -2,12 +2,12 @@
 
 ## 当前状态
 
-按提交 `40840387` 的代码树核对，`app/fastapi_routes/`、`app/routes/`、`app/services/` 下的 `archive_*.py` 已清退。`app/legacy/` 仍有 20 个 Python 模块（不含 `__init__.py`）。
+按提交 `40840387` 的历史代码树核对，`app/fastapi_routes/`、`app/routes/`、`app/services/` 下的 `archive_*.py` 已清退。当时 `app/legacy/` 有 20 个 Python 模块（不含 `__init__.py`）；下表保留未重新盘点目录的历史数量，并标明后续已删除的包。
 
 | 目录 | 模块数 | 当前调用或用途 |
 | --- | ---: | --- |
 | `routes/` | 17 | FastAPI 的 `register_deferred_routes` 默认注册兼容路由，Mod 宿主服务也引用其中的商品接口。 |
-| `lan/` | 2 | 提供 LAN 授权 API 和页面登记。Mod 宿主服务通过模块名加载 `list_lan_facade_registry`。 |
+| `lan/` | 0 | 旧包退役；LAN 门面登记由 `app/application/lan_app_service.py` 提供，Mod 宿主 SDK 与解耦状态共用该实现。 |
 | `documents/` | 1 | 发货单生成器调用 `load_legacy_shipment_document_generator` 加载旧版生成器。 |
 | `chat/`、`workflow/` | 0 | 空子包初始化文件已清退；保留禁止旧工作流执行器的负控检查。 |
 

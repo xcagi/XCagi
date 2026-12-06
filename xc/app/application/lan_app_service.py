@@ -1,25 +1,18 @@
-"""里程碑 J：LAN 授权 API 经 ``xcagi-lan-license-bridge`` 门面。"""
+"""LAN 授权门面登记：宿主与桥接 Mod 共用的应用服务。"""
 
 from __future__ import annotations
 
 import json
-import logging
-import os
 from pathlib import Path
 from typing import Any
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 LAN_BRIDGE_MOD_ID = "xcagi-lan-license-bridge"
 
-logger = logging.getLogger(__name__)
-
 HOST_PREFIX = "/api/lan"
 FACADE_PREFIX = f"/api/mod/{LAN_BRIDGE_MOD_ID}/lan"
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_mod_dir() -> Path | None:
@@ -31,8 +24,9 @@ def _resolve_mod_dir() -> Path | None:
             return Path(meta.mod_path)
     except RECOVERABLE_ERRORS:
         pass
-    trial = Path(__file__).resolve().parents[3] / "mods" / "bridge" / LAN_BRIDGE_MOD_ID
-    return trial if (trial / "manifest.json").is_file() else None
+    from app.mod_sdk.mod_source_paths import mod_source_dir
+
+    return mod_source_dir(LAN_BRIDGE_MOD_ID)
 
 
 def _read_manifest() -> dict[str, Any]:
@@ -61,9 +55,9 @@ def is_lan_mod_installed() -> bool:
 
 
 def is_lan_via_mod_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_LAN_MOD"):
+    if env_flag("XCAGI_DISABLE_LAN_MOD"):
         return False
-    if _truthy_env("XCAGI_LAN_VIA_MOD"):
+    if env_flag("XCAGI_LAN_VIA_MOD"):
         return True
     if not is_lan_mod_installed():
         return False
