@@ -444,3 +444,24 @@ class TestImportAttendanceWorkbook:
         assert conn.execute("SELECT COUNT(*) FROM attendance_departments").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM attendance_employees").fetchone()[0] == 0
         conn.close()
+
+
+def test_reserved_sync_source_preserves_historical_rows(tmp_path):
+    excel = _mingxi_xlsx(tmp_path / "legacy.xlsx")
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as conn:
+        svc._ensure_schema(conn)
+        conn.execute(
+            "INSERT INTO products (source_file, model_number, created_at, updated_at) "
+            "VALUES ('xcmax_sync', 'legacy-sentinel', 'old', 'old')"
+        )
+    original = db.read_bytes()
+
+    with pytest.raises(ValueError, match="Historical sync source is reserved"):
+        svc.import_attendance_workbook(excel, db, source_file_key=" xcmax_sync ")
+
+    assert db.read_bytes() == original
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT model_number FROM products").fetchall() == [
+            ("legacy-sentinel",)
+        ]
