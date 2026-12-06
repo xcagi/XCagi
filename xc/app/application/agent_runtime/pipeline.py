@@ -28,7 +28,7 @@ _SHORT_TERM_MAX_CHARS = 4000
 
 
 def agent_runtime_hooks_enabled() -> bool:
-    """主链路 hooks（记忆/RAG 召回与回写）总开关。
+    """终态任务回执的记忆写回开关。
 
     显式 on（``XCAGI_AGENT_RUNTIME_HOOKS=1/true/yes/on``）才启用；
     未配置或其它值默认关闭（灰度门控，与 langgraph legacy 默认门同一惯例）。

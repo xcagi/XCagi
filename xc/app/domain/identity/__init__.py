@@ -8,6 +8,7 @@ from pydantic import UUID4, AwareDatetime, BaseModel, ConfigDict, Field
 LIFE_IDENTITY_OWNER_PREFIX = "identity:account:"
 LIFE_IDENTITY_RESERVED_PREFIX = "identity:"
 LIFE_IDENTITY_KEY = "life_identity"
+LIFE_IDENTITY_ANCHOR_KEY = "life_id_anchor"
 
 
 class LifeIdentity(BaseModel):

@@ -696,7 +696,11 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
     monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
     outbox = ProactiveService(tenant_id=str(actor.tenant_id))
 
-    def changed(event_id):
+    event_times = {}
+
+    def changed(event_id, *, event_at=None):
+        if event_at is None:
+            event_at = event_times.setdefault(event_id, time.time())
         with tenant_scope(actor.tenant_id):
             return consume_entity_event(
                 NeuroEvent(
@@ -709,7 +713,7 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
                         "source_table": "sales_orders",
                         "state": {"paid_amount": 100},
                     },
-                    metadata=EventMetadata(event_id=event_id, timestamp=time.time()),
+                    metadata=EventMetadata(event_id=event_id, timestamp=event_at),
                     preserve_queue_identity=True,
                 )
             )
@@ -745,11 +749,32 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
         assert outbox.recent(user_id=actor.user_id) == []
     gates.clear()
     monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
-    assert changed("eligible") and not changed("eligible")
+    publish = ProactiveService.publish
+    attempts = []
+
+    def temporarily_unavailable(service, event):
+        attempts.append(event.event_id)
+        if len(attempts) == 1:
+            raise OSError("outbox temporarily unavailable before persistence")
+        return publish(service, event)
+
+    monkeypatch.setattr(ProactiveService, "publish", temporarily_unavailable)
+    assert changed("eligible")
+    assert outbox.recent(user_id=actor.user_id) == []
+    # The cursor was committed, but the review was not. Only the exact current
+    # event may retry discovery without advancing its projection generation.
+    assert not changed("eligible", event_at=event_times["eligible"] + 1)
+    assert len(attempts) == 1
+    assert not changed("eligible")
+    assert not changed("eligible")
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
         db.get(SalesOrder, int(order_id)).remark = "核对订单收款的无关备注"
     assert changed("same-balance")
-    assert gates == [(actor.user_id, 5, expected_scope)] * 4
+    assert not changed("eligible")  # superseded event cannot rediscover work
+    assert gates == [(actor.user_id, 5, expected_scope)] * 8
+    assert len(attempts) == 4
     assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     assert events[0].kind == "enterprise.invoice_collection_review"
     assert outbox.recent(user_id=actor.user_id + 1) == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
@@ -299,6 +300,51 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
     }
     current.updated_at = run.updated_at
     return current
+
+
+def acknowledge_task_projection(
+    current: AgentTask,
+    candidate: AgentTask,
+    run: AgentRun | None,
+    *,
+    session: Any = None,
+) -> AgentTask:
+    """Only acknowledge an existing authoritative result, never accept a new state."""
+    if (current.active_run_id, current.attempt, current.updated_at) != (
+        candidate.active_run_id,
+        candidate.attempt,
+        candidate.updated_at,
+    ):
+        return copy.deepcopy(current)
+    saved = copy.deepcopy(current)
+    if run is not None:
+        saved = task_from_run(run, existing=saved)
+    saved.updated_at = current.updated_at
+    read_at = candidate.metadata.get("read_at")
+    attention = current.attention_state
+    if (
+        run is not None
+        and run.status == "completed"
+        and attention == "approval_required"
+        and read_at
+    ):
+        from app.application.agent_orchestrator.cross_module_execution import settled_import_status
+
+        if settled_import_status(run, session) is not None:
+            attention = "result_unread"
+    if saved.status == current.status == "completed" and (
+        attention == ""
+        or (
+            attention == "result_unread"
+            and candidate.attention_state == ""
+            and isinstance(read_at, str)
+            and read_at
+        )
+    ):
+        saved.attention_state = ""
+        if attention == "result_unread":
+            saved.metadata["read_at"] = read_at
+    return saved
 
 
 def agent_task_from_dict(data: dict[str, Any]) -> AgentTask:

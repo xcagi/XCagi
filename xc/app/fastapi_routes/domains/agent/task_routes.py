@@ -53,6 +53,7 @@ from app.application.enterprise_cognition.service import (
     get_cognition_service,
 )
 from app.domain.enterprise_cognition.contracts import CognitionRequest
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
     internal_error_response,
@@ -156,19 +157,34 @@ def _cached_task_snapshot(key: _TaskCacheKey, build: Callable[[], str]) -> str:
 def _backfill_task_records(repository: AgentRunRepository, principal: AgentPrincipal) -> None:
     def backfill() -> None:
         known = repository.task_keys(user_id=principal.user_id)
-        for run_id, task_id, tenant_id in repository.recent_task_refs(
+        for _run_id, task_id, tenant_id in repository.recent_task_refs(
             user_id=principal.user_id, tenant_id=principal.tenant_id, limit=200
         ):
             if not task_id or tenant_id != principal.tenant_id or (tenant_id, task_id) in known:
                 continue
-            run = repository.get(run_id)
-            if (
-                run is not None
-                and run.user_id == principal.user_id
-                and tenant_id_of_run(run) == principal.tenant_id
-            ):
-                repository.save_task(task_from_run(run))
-                known.add((tenant_id, task_id))
+            known.add((tenant_id, task_id))
+            # Recency discovers missing tasks; only the complete scoped attempt
+            # history can identify their authority. A late older receipt must not
+            # become the current task merely because it was updated most recently.
+            runs = [
+                run
+                for run in repository.list_task_runs(user_id=principal.user_id, task_id=task_id)
+                if run.user_id == principal.user_id and tenant_id_of_run(run) == tenant_id
+            ]
+            if not runs:
+                continue
+            try:
+                attempts = [max(1, int(task_context_of(run).get("attempt") or 1)) for run in runs]
+            except (TypeError, ValueError):
+                continue
+            highest = max(attempts)
+            latest = [
+                run for run, attempt in zip(runs, attempts, strict=True) if attempt == highest
+            ]
+            # An absent projection cannot settle two conflicting highest attempts.
+            # Keep the records for reconciliation rather than guessing a winner.
+            if len(latest) == 1:
+                repository.save_task(task_from_run(latest[0]))
 
     try:
         _BACKFILL_DONE.get(_task_view_key(repository, principal), backfill)
@@ -242,6 +258,28 @@ def project_task_dimensions(
     )
 
 
+def _task_timeout_observation(run: Any, execution: Any) -> dict[str, Any] | None:
+    """Read existing timeout evidence; never grant replay or settle the task."""
+    from app.application.agent_orchestrator.run_diagnostics import diagnose_run
+    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+
+    if execution is not None and not _same_execution_run(run, execution):
+        return None
+    if execution is not None and execution.state == "timed_out":
+        return {"code": "timeout", "confirmed": True, "source": "queue"}
+    if run.status == "timed_out":
+        return {"code": "timeout", "confirmed": True, "source": "run"}
+    finding = diagnose_run(run, execution, now=time.time())
+    if finding and finding.get("kind") in {
+        "deadline_exceeded",
+        "lease_expired",
+        "queue_overdue",
+        "progress_stalled",
+    }:
+        return {"code": finding["code"], "confirmed": False, "source": "diagnostic"}
+    return None
+
+
 def _task_envelope(
     orchestrator: AgentOrchestrator,
     task: Any,
@@ -276,8 +314,10 @@ def _task_envelope(
             run_ids
         )
     execution = None
+    timeout_observation = None
     if active is not None:
         execution = executions.get(active.run_id)
+        timeout_observation = _task_timeout_observation(active, execution)
         progress = task_progress_snapshot(active, viewer=viewer)
         task = replace(
             task,
@@ -302,6 +342,7 @@ def _task_envelope(
     payload["capabilities"] = task_capabilities(active) if active is not None else {}
     command = orchestrator.latest_task_control(active.run_id) if active is not None else None
     payload["control_command"] = command.to_dict() if command is not None else None
+    payload["timeout_observation"] = timeout_observation
     payload["execution"] = execution.to_dict() if execution is not None else None
     return cast("dict[str, Any]", payload)
 
@@ -893,6 +934,6 @@ def cognition(
         raise HTTPException(422, "企业认知请求参数无效") from exc
     except ValueError as exc:
         raise HTTPException(409, "实体、目标、指标或原任务请求不一致") from exc
-    except RECOVERABLE_ERRORS as exc:
+    except (GoalDispatchReceiptError, *RECOVERABLE_ERRORS) as exc:
         logger.exception("enterprise cognition request unavailable")
         raise HTTPException(503, "企业状态或原任务回执暂不可用，请保留原请求编号核对") from exc

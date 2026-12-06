@@ -18,18 +18,8 @@ def _apply_ecosystem(item: dict[str, Any]) -> str | None:
     """智能生态配置变更：记录生态组件启停状态（写入 sync_meta 供前端查询）。"""
     payload = item.get("payload") or {}
     try:
-        import sqlite3 as _sqlite3
-
-        from app.db.xcmax_sync import _resolve_db_path
-
-        conn = _sqlite3.connect(str(_resolve_db_path()))
         key = f"ecosystem:{item.get('entity_id', 'default')}"
-        conn.execute(
-            "INSERT OR REPLACE INTO sync_meta (key, value) VALUES (?, ?)",
-            (key, _facade().json.dumps(payload, ensure_ascii=False, default=str)),
-        )
-        conn.commit()
-        conn.close()
+        _facade()._write_sync_meta(key, payload)
     except _facade().RECOVERABLE_ERRORS as exc:
         _facade().logger.debug("apply_ecosystem non-fatal: %s", exc)
         return type(exc).__name__
@@ -37,28 +27,20 @@ def _apply_ecosystem(item: dict[str, Any]) -> str | None:
 
 @_facade().register_entity_applier("workflow_employee")
 def _apply_workflow_employee(item: dict[str, Any]) -> str | None:
-    """员工工作流节点变更：更新本地 Mod manifest 的 workflow_employees 状态快照。"""
+    """员工工作流节点变更：仅保存传输状态快照，不修改权威员工包。"""
     payload = item.get("payload") or {}
     operation = item.get("operation", "sync")
     employee_id = str(payload.get("employee_id") or item.get("entity_id") or "").strip()
     if not employee_id:
         return "Missing employee identity"
     try:
-        import sqlite3 as _sqlite3
+        from app.db.xcmax_sync import SyncDb
 
-        from app.db.xcmax_sync import _resolve_db_path
-
-        conn = _sqlite3.connect(str(_resolve_db_path()))
         key = f"workflow_employee:{employee_id}"
         if operation == "delete":
-            conn.execute("DELETE FROM sync_meta WHERE key=?", (key,))
+            SyncDb.delete_meta(key)
         else:
-            conn.execute(
-                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES (?, ?)",
-                (key, _facade().json.dumps(payload, ensure_ascii=False, default=str)),
-            )
-        conn.commit()
-        conn.close()
+            _facade()._write_sync_meta(key, payload)
     except _facade().RECOVERABLE_ERRORS as exc:
         _facade().logger.debug("apply_workflow_employee non-fatal: %s", exc)
         return type(exc).__name__

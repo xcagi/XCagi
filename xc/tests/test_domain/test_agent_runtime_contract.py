@@ -452,3 +452,50 @@ def test_delivery_review_contract_uses_complete_attachment_without_preflight_inv
     assert "attachment:exam" not in goal_source_catalogue(legacy)
     with pytest.raises(ValueError, match="goal_inventory_missing"):
         review_obligations(legacy)
+
+
+def test_attachment_windows_join_exact_original_instead_of_certifying_preview():
+    import hashlib
+
+    from app.domain.task_lifecycle.attachment_coverage import aggregate_attachment_windows
+
+    original = "first " + " " * 5 + "last"
+    digest = hashlib.sha256(original.encode()).hexdigest()
+
+    def window(start, end):
+        return {
+            "name": "source.csv",
+            "sha256": "a" * 64,
+            "text": original[start:end],
+            "coverage": {
+                "start": start,
+                "end": end,
+                "parsed_chars": len(original),
+                "parsed_sha256": digest,
+                "parser_partial": False,
+                "parser_status": "complete",
+                "next_offset": end if end < len(original) else None,
+                "truncated": True,
+            },
+        }
+
+    first, middle, last = window(0, 6), window(6, 11), window(11, len(original))
+    pages = {"last": last, "middle": middle, "first": first}
+    source = aggregate_attachment_windows(pages)
+    assert source["text"] == original
+    assert source["coverage"]["status"] == "complete"
+    assert source["coverage"]["truncated"] is False
+    assert source["coverage"]["aggregated_from"] == ["first", "last", "middle"]
+    assert aggregate_attachment_windows({"first": first, "last": last}) is None
+    changed = copy.deepcopy(pages)
+    changed["middle"]["coverage"]["parser_partial"] = True
+    assert aggregate_attachment_windows(changed) is None
+    changed = copy.deepcopy(pages)
+    changed["middle"]["text"] = "wrong"
+    assert aggregate_attachment_windows(changed) is None
+    changed = copy.deepcopy(pages)
+    changed["middle"]["sha256"] = "b" * 64
+    assert aggregate_attachment_windows(changed) is None
+    changed = copy.deepcopy(pages)
+    changed["middle"]["coverage"]["start"] = 5
+    assert aggregate_attachment_windows(changed) is None

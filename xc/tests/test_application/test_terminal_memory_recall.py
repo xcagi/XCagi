@@ -3,20 +3,23 @@
 import json
 import sqlite3
 from contextlib import closing
-from types import SimpleNamespace
 
+from app.application import dataset_rag_app_service as datasets
 from app.application import user_memory_vector_app_service as vectors
 from app.application.agent_orchestrator.run_knowledge import RunKnowledge
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime.goal_admission import prepare_runtime_goal
+from app.application.agent_runtime.xiaox_runtime import _input_text
 from app.application.agent_task_context import scoped_personal_memory_id
 from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+from app.db.models.permission import Permission, Role
 from app.db.models.purchase_unit import PurchaseUnit
 from app.db.models.user import Session, User
 from app.domain.shared_services import user_memory_service as memories
 from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
 from app.infrastructure.tenant_scope import tenant_scope
+from app.infrastructure.xiaox.binding import XiaoxBinding
 from app.utils.json_safe import json_safe
 from tests.fixtures.backend_ci_isolation import bind_official_customer_readback
 from tests.fixtures.backend_ci_isolation import (
@@ -42,13 +45,16 @@ def _context(actor, conversation):
     return {**actor.context, "session_id": conversation, "conversation_id": conversation}
 
 
-def _recall(actor, conversation):
+def _goal(actor, conversation, message):
     context = _context(actor, conversation)
     run = AgentRun(
-        user_id=str(actor.user_id), message="customers.query", metadata={"runtime_context": context}
+        user_id=str(actor.user_id), message=message, metadata={"runtime_context": context}
     )
-    goal = prepare_runtime_goal(SimpleNamespace(run=run, context=context))
-    return goal.contract["request"]["context_evidence"]
+    return prepare_runtime_goal(XiaoxBinding(run)).contract
+
+
+def _recall(actor, conversation):
+    return _goal(actor, conversation, "customers.query")["request"]["context_evidence"]
 
 
 def _confirm(actor, memory_id):
@@ -159,6 +165,50 @@ def test_reviewed_terminal_feedback_is_recalled_only_in_its_authorized_scope(
         assert marker not in authority_file
         assert marker not in json.dumps(vector_rows)
         assert marker not in json.dumps(evidence)
+
+    # Grant actual dataset.read and persist a document visible only to the original actor.
+    with actor.factory.begin() as db:
+        role = db.query(Role).filter_by(name="admin").one()
+        role.permissions.append(db.query(Permission).filter_by(code="dataset.read").one())
+    dataset_options = {
+        "storage_path": tmp_path / "knowledge.json",
+        "vector_index_path": tmp_path / "knowledge.sqlite",
+        "vector_index_backend_name": "sqlite",
+        "rebuild_workers_enabled": False,
+    }
+    policy = "客户查询流程记录号 POLICY-7902"
+    document = datasets.DatasetRagApplicationService(**dataset_options).ingest_document(
+        dataset_id="procedures",
+        tenant_id=str(actor.tenant_id),
+        source="customer-policy.md",
+        text=policy,
+        metadata={"acl": {"allow_actors": [str(actor.user_id)]}},
+    )
+    assert document["success"]
+    monkeypatch.setattr(
+        datasets,
+        "_dataset_rag_app_service",
+        datasets.DatasetRagApplicationService(**dataset_options),
+    )
+    question = "客户查询流程是什么？"
+    contract = _goal(next_actor, "combined-recall", question)
+    sources = {item["source"]: item for item in contract["request"]["context_evidence"]}
+    [hit] = sources["user_memory_rag"]["hits"]
+    assert hit["metadata"]["source_memory_id"] == memory_id
+    [chunk] = sources["dataset_rag"]["chunks"]
+    [citation] = sources["dataset_rag"]["citations"]
+    assert citation["document_id"] == chunk["metadata"]["document_id"]
+    assert citation["document_id"] == document["document"]["document_id"]
+    assert citation["chunk_index"] == chunk["chunk_index"]
+    assert citation["char_range"] == [0, len(policy)]
+    prompt = _input_text(question, [], None, goal=contract)
+    assert json.dumps(citation, ensure_ascii=False) in prompt
+    assert all(
+        value in prompt for value in (policy, memory_id, "customers.query", "customer-policy.md")
+    )
+    assert all(value not in prompt for value in (request_marker, contact_marker))
+    unauthorized = _input_text(question, [], None, goal=_goal(other, "same-tenant", question))
+    assert all(value not in unauthorized for value in (policy, memory_id, "customer-policy.md"))
 
     assert _recall(other, "other-user") == []
     other_mod = trusted_actor(user_id=actor.user_id, tenant_id=actor.tenant_id, mod_id="finance")

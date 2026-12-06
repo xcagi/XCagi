@@ -281,6 +281,7 @@ jobs:
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential
           uv run --no-sync pytest -q \
+            tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
             tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
@@ -523,6 +524,7 @@ jobs:
           tests/test_application/test_agent_runtime_pipeline.py
           tests/test_application/test_terminal_memory_recall.py
           tests/test_application/test_terminal_memory_recovery.py
+          tests/domain/test_hierarchical_plan.py
           tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once
           tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
           tests/test_application/test_agent_run_diagnostics.py

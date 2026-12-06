@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import tls from 'node:tls';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { replayPolicy, replaySpec, trainerArguments, trainerEnvironment, trainerPolicy, trainerRequestFilter, trainerSpec } from './promptfoo_sandbox.mjs';
+import { replayPolicy, replaySpec, replayWorkerArguments, trainerArguments, trainerEnvironment, trainerPolicy, trainerRequestFilter, trainerSpec } from './promptfoo_sandbox.mjs';
 
 const wrapper = fileURLToPath(new URL('./promptfoo_sandbox.mjs', import.meta.url));
 const runtime = process.env.PROMPTFOO_SANDBOX_ENTRY;
@@ -68,6 +68,33 @@ function request(proxyPort, target, ca, body, path = '/v1/chat/completions') {
     tunnel.end();
   });
 }
+
+test('replay worker imports the installed package rather than cwd or PYTHONPATH', t => {
+  const root = mkdtempSync(join(tmpdir(), 'training-replay-import-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const venv = join(root, 'venv'), work = join(root, 'work'), shadow = join(root, 'shadow');
+  const hostPython = python || (process.platform === 'win32' ? 'python' : 'python3');
+  const created = spawnSync(hostPython, ['-I', '-m', 'venv', '--without-pip', venv],
+    { encoding: 'utf8', timeout: 20000 });
+  assert.equal(created.status, 0, created.stderr);
+  const executable = join(venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const site = spawnSync(executable, ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.equal(site.status, 0, site.stderr);
+  for (const [directory, marker] of [[site.stdout.trim(), 'installed'], [work, 'cwd'], [shadow, 'pythonpath']]) {
+    const pkg = join(directory, 'modstore_server');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, '__init__.py'), '');
+    writeFileSync(join(pkg, 'workflow_training_replay.py'), `print(${JSON.stringify(marker)})\n`);
+  }
+  const options = { cwd: work, env: { ...process.env, PYTHONPATH: shadow }, encoding: 'utf8', timeout: 10000 };
+  const baseline = spawnSync(executable, ['-B', '-m', 'modstore_server.workflow_training_replay', '--worker'], options);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  assert.equal(baseline.stdout.trim(), 'cwd');
+  const result = spawnSync(executable, replayWorkerArguments(), options);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'installed');
+});
 
 test('missing SRT never starts an unsandboxed CLI', async t => {
   const root = mkdtempSync(join(tmpdir(), 'training-missing-runtime-'));

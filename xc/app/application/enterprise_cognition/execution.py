@@ -16,6 +16,7 @@ from app.application.enterprise_cognition.goals import (
     get_goal_service,
     metric_value,
 )
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.domain.enterprise_cognition.world_observation import delivery_scenario, public_snapshot
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
@@ -135,6 +136,48 @@ class EnterpriseExecutionService:
             or binding.get("request_sha256") != digest
         ):
             raise GoalBindingError("request_id_already_bound")
+        # A run payload alone is not an admission receipt. Read the original
+        # task and its queue identity together from the shared SQL authority.
+        from sqlalchemy import select
+
+        from app.application.agent_orchestrator.run_sql_repository import (
+            SQLAlchemyAgentRunRepository,
+        )
+        from app.db.models.agent import AgentTaskExecutionRecord, AgentTaskRecord
+
+        repository = self.orchestrator._repo
+        if not isinstance(repository, SQLAlchemyAgentRunRepository):
+            raise GoalDispatchReceiptError("goal_dispatch_receipt_unverified")
+        with repository.transaction(read_only=True) as db:
+            receipt = db.execute(
+                select(
+                    AgentTaskRecord.active_run_id,
+                    AgentTaskExecutionRecord.task_id.label("execution_task_id"),
+                    AgentTaskExecutionRecord.user_id.label("execution_user_id"),
+                    AgentTaskExecutionRecord.tenant_id.label("execution_tenant_id"),
+                )
+                .outerjoin(
+                    AgentTaskExecutionRecord,
+                    AgentTaskExecutionRecord.run_id == AgentTaskRecord.active_run_id,
+                )
+                .where(
+                    AgentTaskRecord.tenant_id == str(tenant_id),
+                    AgentTaskRecord.user_id == actor_id,
+                    AgentTaskRecord.task_id == task_id,
+                )
+            ).one_or_none()
+        if (
+            receipt is None
+            or receipt.active_run_id != run.run_id
+            or run.status == "queued"
+            and (
+                receipt.execution_task_id,
+                receipt.execution_user_id,
+                receipt.execution_tenant_id,
+            )
+            != (task_id, actor_id, str(tenant_id))
+        ):
+            raise GoalDispatchReceiptError("goal_dispatch_receipt_unverified")
         parent_id = str(context.get("parent_run_id") or "")
         if parent_id:
             parent = self.orchestrator.get_run(parent_id)
@@ -210,7 +253,7 @@ class EnterpriseExecutionService:
         if current is not None:
             run = self.orchestrator.get_run(current.active_run_id)
             if run is None:
-                raise GoalBindingError("task_run_missing")
+                raise GoalDispatchReceiptError("task_run_missing")
             return self._verify_run(run, **binding_args)
         repository = self.orchestrator._repo
         if not isinstance(repository, SQLAlchemyAgentRunRepository):

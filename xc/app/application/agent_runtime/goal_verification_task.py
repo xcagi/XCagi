@@ -73,7 +73,17 @@ def file_citation_catalogue(
 ]:
     documents = {}
     sources: dict[str, tuple[str, str]] = {}
+    # Whole-source citations can replace duplicate window text on the model wire.
+    # Keep individual receipts in the deterministic catalogue for old citations.
+    aggregated = {
+        identity
+        for source in file_evidence.values()
+        if source["origin"] == "verified_attachment_segments"
+        for identity in source["coverage"]["aggregated_from"]
+    }
     for identity, source in file_evidence.items():
+        if identity in aggregated:
+            continue
         blocks = {}
         for block in verbatim_blocks(source["text"]):
             block_id = f"s{len(sources) + 1}"
