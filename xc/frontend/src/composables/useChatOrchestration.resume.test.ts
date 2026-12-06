@@ -563,6 +563,27 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(resumed[0].signal?.aborted).toBe(true)
   })
 
+  it('shows an evidence-backed stage summary on the original running turn without resubmitting', async () => {
+    const reply = originalReply()
+    const summary = '阶段性总结：已记录 1 次工具调用结束。小C正在继续原任务，业务结果尚未确认。'
+    readReceipt = async () => ({
+      success: true, id: 'original', durable: true, revision: 1, messages: [],
+      active_turn: { turn_id: 'original-turn', run_id: 'original-run', status: 'running',
+        stage_summary: summary, message: summary },
+    })
+    runStreams[0].emit({ event_id: 'stage-milestone', run_id: 'original-run',
+      event_type: 'runtime.xiaox.item.completed', data: { item_type: 'mcpToolCall', item_id: 'tool-1', status: 'completed' },
+    }, 'runtime.xiaox.item.completed', 'stage-milestone')
+    await flushPromises()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(reply.content).toContain(summary)
+    expect(reply.workflowAction).toBe('running')
+    expect(api.messages.value.filter(message => message.role === 'ai')).toEqual([reply])
+    expect(resumed).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('projects durable model and tool events onto the original chat message', async () => {
     const reply = originalReply()
     expect(runStreams).toHaveLength(1)
