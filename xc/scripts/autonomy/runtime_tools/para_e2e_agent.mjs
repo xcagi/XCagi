@@ -30,7 +30,7 @@ import {
   runCodexBudgetedAttempt,
   runWithModelFallback,
 } from './codex_model_gateway.mjs';
-import { createCredentialVault, GRANT_PROMPT_KEY, parseCredentialGrant } from './credential_vault.mjs';
+import { createCredentialVault, parseCredentialGrant } from './credential_vault.mjs';
 import { createReceiptOutbox, createParaReportOutbox, requestManagedParaSession } from './control_receipt_outbox.mjs';
 import { sourceIdentity } from './control_git_handoff.mjs';
 import { candidateBaseSha, candidateMode, exportCandidate, githubReadEnv } from './github_para_candidate.mjs';
@@ -78,16 +78,20 @@ const token = credentialVault.getCredential('DEVFLEET_DEVICE_TOKEN', {
   taskId: 'agent-session', purpose: 'para_device_ws', fallback: resolveDeviceToken, required: true,
 });
 // Model children receive only their model authentication; prompt grants may only narrow it.
-function toolEnv(prompt, tool, taskId = '', baseEnv = process.env) {
-  let grant;
-  try { grant = parseCredentialGrant(prompt); }
+function readTaskGrant(prompt, taskId, purpose) {
+  try { return parseCredentialGrant(prompt); }
   catch (error) {
     credentialVault.audit('child_env', {
-      task_id: taskId, purpose: `tool:${tool}`, grant_status: 'invalid', outcome: 'denied',
+      task_id: taskId, purpose, grant_status: 'invalid', outcome: 'denied',
     });
     throw error;
   }
-  return credentialVault.childEnv(baseEnv, grant, { tool, taskId });
+}
+
+function toolEnv(prompt, tool, task, baseEnv = process.env) {
+  const taskId = String(task?.task_id || '');
+  const grant = readTaskGrant(prompt, taskId, `tool:${tool}`);
+  return credentialVault.childEnv(baseEnv, grant, { tool, taskId, task });
 }
 const workspaceTaskGrants = new WeakMap();
 const apiBase = (process.env.DEVFLEET_API_URL || 'http://localhost:3001').replace(/\/$/, '');
@@ -547,7 +551,7 @@ function toolAvailable(tool) {
 
 function runToolOnce(tool, task, taskDir, prompt, log, reportOnly, workspaceGrant, runAgent = runOpenCodeAgent,
   signal = agentShutdown.signal, onReceipt) {
-  const env = toolEnv(task.description, tool, String(task.task_id || ''), workspaceGrant?.modelEnv);
+  const env = toolEnv(task.description, tool, task, workspaceGrant?.modelEnv);
   if (tool === 'opencode') {
     const remainingMs = workspaceGrant ? Date.parse(workspaceGrant.deadline) - Date.now() : Infinity;
     if (workspaceGrant && (!Number.isFinite(remainingMs) || remainingMs <= 0)) {
@@ -704,7 +708,10 @@ async function gitMaybe(cwd, args) {
 }
 
 async function postTaskReport(task, { progress = 0, status = 'running', content: rawContent, level = 'info' }) {
-  if (taskRuns.get(executionKey(task))?.cancellation && !['running', 'cancelled'].includes(status)) return;
+  if (taskRuns.get(executionKey(task))?.cancellation && !['running', 'cancelled'].includes(status)) {
+    throw new Error('remote_task_cancelled');
+  }
+  if (['completed', 'failed', 'cancelled'].includes(status)) credentialVault.finishAttempt(task);
   const receipt = taskExecutionReceipts.get(task);
   const reports = [];
   if (receipt && status !== 'running' && !taskExecutionReceiptsRecorded.has(task)) {
@@ -1359,6 +1366,12 @@ async function reportCodeIdentity(task, taskDir, baseHead, pushed, prUrl = '') {
 
 async function failTask(ws, task, content) {
   if (taskRuns.get(executionKey(task))?.cancellation) return;
+  try { credentialVault.finishAttempt(task); }
+  catch (error) {
+    await postTaskReport(task, { status: 'running', level: 'error',
+      content: 'credential_release_unconfirmed: 原执行结果待核对，禁止重放业务。' });
+    return;
+  }
   const message = String(content || 'E2E agent 执行失败').slice(0, 4000);
   send(ws, {
     type: 'task_log',
@@ -1384,7 +1397,6 @@ async function failTask(ws, task, content) {
     progress: 0,
     status: 'failed',
   });
-
 }
 
 async function checkTaskControl(task) {
@@ -1402,6 +1414,7 @@ async function reportCancellation(ws, task) {
   // Only the native adapter's awaited close, or never launching a native call,
   // proves stop. An aborted signal alone cannot acknowledge an executor stop.
   if (control && (notStarted || exited || finished)) {
+    credentialVault.finishAttempt(task);
     controlReceipts.record({ type: 'task_progress', task_id: task.task_id, subtask_id: task.subtask_id,
       status: 'cancelled', progress: 0, cancellation: {
         intent_id: control.intent_id, outcome: notStarted ? 'not_started' : 'process_exited',
@@ -1422,6 +1435,12 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
   const original = taskRuns.get(executionKey(task))?.signal || agentShutdown.signal;
   taskSignals.set(task, local ? AbortSignal.any([original, local]) : original);
   try {
+  const grant = readTaskGrant(task.description, task.task_id, 'claim_attempt');
+  if (!credentialVault.claimAttempt(task, grant)) {
+    await postTaskReport(task, { status: 'running', level: 'warn',
+      content: 'credential_attempt_requires_reconciliation: 已启动的授权尝试保留原回执，禁止重放业务。' });
+    return;
+  }
   await checkTaskControl(task);
   // Budget refusal precedes workspace fetches, credential grants and model probes.
   const reportOnly = isReportOnlyTask(task);
@@ -1728,10 +1747,6 @@ function drainToolQueue(tool) {
       taskExecutionStarted.delete(next.task);
       const subtaskId = String(next.task?.subtask_id || '').trim();
       if (subtaskId) knownSubtasks.delete(subtaskId);
-      if (String(next.task?.description || '').split(/\r?\n/).some(line => line.startsWith(`${GRANT_PROMPT_KEY}=`))) {
-        try { credentialVault.revokeTask(String(next.task.task_id), 'task_finished'); }
-        catch (error) { console.error('[e2e-agent] credential revocation not confirmed', error.message); }
-      }
       runningTools.delete(tool);
       runningTaskIdsByTool.delete(tool);
       publishToolStatus(next.ws);

@@ -1,0 +1,147 @@
+"""Two deliveries of a posted purchase produce one tenant-owned workbench request."""
+
+import json
+from contextlib import contextmanager
+from datetime import date
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.application import approval_workspace_app_service as workspace
+from app.application.workflow.approval_service import ApprovalService
+from app.db.db_base import Base
+from app.db.models.approval import ApprovalRequest
+from app.db.models.inventory import Warehouse
+from app.db.models.purchase import PurchaseInbound, PurchaseInboundEvent, Supplier
+from app.db.models.user import User
+from app.domain.context.current_request import owned_tenant_scope
+from app.domain.shared_services.purchase_event_delivery import stage_purchase_events
+from app.neuro_bus.domains import finance_domain_handlers as finance
+from app.neuro_bus.events.events_base import NeuroEvent
+
+
+@pytest.fixture
+def approval_case(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "purchase.db"))
+    Base.metadata.create_all(engine)
+
+    @contextmanager
+    def database():
+        with Session(engine) as db, db.begin():
+            yield db
+
+    monkeypatch.setattr("app.db.session.get_db", database)
+    monkeypatch.setattr(workspace, "get_db", database)
+    monkeypatch.setattr(finance, "get_approval_service", ApprovalService)
+    monkeypatch.setattr(
+        "app.neuro_bus.application_neuro_bridge.neuro_notify_approval_changed", lambda *a, **k: None
+    )
+    with owned_tenant_scope(7), database() as db:
+        db.add_all(
+            [
+                User(id=11, tenant_id=7, username="buyer", password="test"),
+                Supplier(id=1, tenant_id=7, code="S", name="Supplier"),
+                Warehouse(id=1, tenant_id=7, code="W", name="Warehouse"),
+            ]
+        )
+        db.flush()
+        inbound = PurchaseInbound(
+            id=5,
+            tenant_id=7,
+            inbound_no="N",
+            supplier_id=1,
+            warehouse_id=1,
+            inbound_date=date.today(),
+            total_amount=12,
+            status="completed",
+        )
+        db.add(inbound)
+        db.flush()
+        parent = NeuroEvent("inventory.auto_inbound_requested", {"applicant_id": 11})
+        _, event_id = stage_purchase_events(db, inbound, {"total_amount": 12}, parent, 11)
+        row = db.get(PurchaseInboundEvent, event_id)
+        row.state = "dispatching"
+        event = NeuroEvent.from_dict(json.loads(row.envelope), preserve_queue_identity=True)
+    yield event, database
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_same_original_approval_survives_redelivery_and_reads_back_in_workspace(
+    approval_case,
+):
+    event, database = approval_case
+    bus = Mock()
+    first = await finance.handle_approval_requested(event, bus=bus)
+    second = await finance.handle_approval_requested(event, bus=bus)
+    assert first["success"], first
+    assert second["success"] and second["replayed"], second
+    assert first["approval_id"] == second["approval_id"]
+    assert first["plan_id"] == second["plan_id"]
+    assert bus.publish.call_count == 1
+    with owned_tenant_scope(7):
+        detail = workspace.get_request_detail(first["workspace_request_id"])
+        assert detail["success"] and detail["data"]["applicant_id"] == 11
+        assert detail["data"]["request_no"] == first["approval_id"]
+    with owned_tenant_scope(8):
+        assert workspace.get_request_detail(first["workspace_request_id"]).status_code == 404
+    with owned_tenant_scope(7), database() as db:
+        row = db.query(ApprovalRequest).one()
+        assert (row.tenant_id, row.applicant_id) == (7, 11)
+        row.status = "rejected"
+    terminal = await finance.handle_approval_requested(event, bus=bus)
+    assert terminal["replayed"] and terminal["status"] == "rejected"
+    assert bus.publish.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["actor", "receipt", "unverified", "parent", "inactive"])
+async def test_purchase_receipt_conflicts_do_not_create_an_approval(approval_case, condition):
+    event, database = approval_case
+    if condition == "actor":
+        event.payload["applicant_id"] = 19
+    elif condition == "receipt":
+        with owned_tenant_scope(7), database() as db:
+            db.get(PurchaseInbound, 5).total_amount = 15
+    elif condition == "unverified":
+        with owned_tenant_scope(7), database() as db:
+            row = db.get(PurchaseInboundEvent, event.metadata.event_id)
+            envelope = json.loads(row.envelope)
+            envelope["payload"]["verified_applicant_id"] = None
+            row.envelope = json.dumps(envelope)
+        event.payload["verified_applicant_id"] = None
+    elif condition == "parent":
+        event.metadata.causation_id = "other-parent"
+    else:
+        with owned_tenant_scope(7), database() as db:
+            db.get(User, 11).is_active = False
+    result = await finance.handle_approval_requested(event, bus=Mock())
+    assert result["reconciliation_required"] and not result["success"]
+    with owned_tenant_scope(7), database() as db:
+        assert db.query(ApprovalRequest).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_unscoped_historical_request_is_not_rebooked(approval_case):
+    from sqlalchemy import update
+
+    event, database = approval_case
+    original = await finance.handle_approval_requested(event, bus=Mock())
+    assert original["success"]
+    with database() as db:
+        table = ApprovalRequest.__table__
+        db.execute(
+            update(table)
+            .where(table.c.request_no == original["approval_id"])
+            .values(
+                request_no="legacy",
+                tenant_id=None,
+                business_data='{"plan_id":"finance-purchase_inbound-5-legacy"}',
+            )
+        )
+    result = await finance.handle_approval_requested(event, bus=Mock())
+    assert result["reconciliation_required"] and not result["success"]
+    with database() as db:
+        assert db.execute(ApprovalRequest.__table__.select()).one().request_no == "legacy"

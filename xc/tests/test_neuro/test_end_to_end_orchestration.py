@@ -280,50 +280,18 @@ class TestInboundFailurePublishesFailedEvent:
 # ---------------------------------------------------------------------------
 class TestApprovalRequestedCallsCreateApprovalRequest:
     @pytest.mark.asyncio
-    async def test_calls_create_approval_request_with_business_payload(self, fake_bus):
+    async def test_purchase_approval_without_original_receipt_requires_reconciliation(self, fake_bus):
         from app.neuro_bus.domains.finance_domain_handlers import handle_approval_requested
 
         event = _make_event(
             "finance.approval_requested",
-            {
-                "business_type": "purchase_inbound",
-                "business_id": 42,
-                "amount": 500.0,
-                "applicant_id": 7,
-                "inbound_no": "PI20260701",
-                "supplier_id": 100,
-            },
+            {"business_type": "purchase_inbound", "business_id": 42, "amount": 500.0},
             domain="finance",
         )
-
-        with patch(
-            "app.neuro_bus.domains.finance_domain_handlers.get_approval_service"
-        ) as mock_get_svc:
-            mock_svc = MagicMock()
-            # ApprovalService.create_approval_request 接收 plan_id + node；返回 ApprovalRequest-like
-            fake_request = MagicMock()
-            fake_request.request_id = "approval-001"
-            fake_request.status.value = "pending"
-            mock_svc.create_approval_request.return_value = fake_request
-            mock_get_svc.return_value = mock_svc
-
+        with patch("app.neuro_bus.domains.finance_domain_handlers.get_approval_service") as service:
             result = await handle_approval_requested(event)
-
-        mock_svc.create_approval_request.assert_called_once()
-        # 校验传给 create_approval_request 的 plan_id 与 node
-        call_args = mock_svc.create_approval_request.call_args
-        plan_id = call_args[0][0] if call_args[0] else call_args[1]["plan_id"]
-        node = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]["node"]
-        assert plan_id  # 非空
-        assert node.tool_id == "purchase_inbound"  # 业务类型作为 tool_id
-        assert node.action == "approve"
-        assert node.params["business_id"] == 42
-        assert node.params["amount"] == 500.0
-
-        # 发布了 finance.approval_created 事件
-        published_types = [call.args[0].event_type for call in fake_bus.publish.call_args_list]
-        assert "finance.approval_created" in published_types
-        assert result["success"] is True
+        service.assert_not_called()
+        assert result["reconciliation_required"] and not result["success"]
 
 
 # ---------------------------------------------------------------------------

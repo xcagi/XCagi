@@ -122,7 +122,23 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
     payload = dict(event.payload or {})
     business_type = payload.get("business_type") or "general"
     business_id = payload.get("business_id")
-    amount = float(payload.get("amount") or 0)
+    purchase = (
+        business_type == "purchase_inbound" or event.metadata.source == "InventoryServiceDomain"
+    )
+    if purchase and (
+        business_type != "purchase_inbound" or event.metadata.source != "InventoryServiceDomain"
+    ):
+        return {
+            "success": False,
+            "reconciliation_required": True,
+            "stage": "purchase_approval",
+            "business_id": business_id,
+            "error": "缺少采购审批原始签发记录",
+        }
+    try:
+        amount = float(payload.get("amount") or 0)
+    except (ValueError, TypeError, OverflowError):
+        return {"success": False, "reconciliation_required": True, "error": "审批金额无法核实"}
     applicant_id = payload.get("applicant_id")
     inbound_no = payload.get("inbound_no") or ""
     supplier_id = payload.get("supplier_id")
@@ -151,39 +167,60 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
         description=f"自动审批请求: {business_type} #{business_id}",
     )
 
-    plan_id = f"finance-{business_type}-{business_id or 'x'}-{uuid.uuid4().hex[:8]}"
+    if purchase:
+        from app.application.approval_workspace.purchase_receipt import persist_purchase_approval
 
-    try:
-        approval_service_factory: Callable[..., Any] = _resolve_approval_service()
-        approval_service = approval_service_factory()
-        request = approval_service.create_approval_request(plan_id, node)
-    except RECOVERABLE_ERRORS as exc:
-        logger.exception("[FinanceServiceDomain] create_approval_request 失败: %s", exc)
-        _publish_event(
-            "finance.approval_failed",
-            {
-                "business_type": business_type,
+        try:
+            receipt = persist_purchase_approval(event, node, _resolve_approval_service()())
+        except RECOVERABLE_ERRORS as exc:
+            return {
+                "success": False,
+                "reconciliation_required": True,
+                "stage": "purchase_approval",
                 "business_id": business_id,
                 "error": str(exc),
-                "stage": "create_approval_request",
-            },
-            bus=bus,
-            parent=event,
-            priority=EventPriority.HIGH,
+            }
+        if receipt["replayed"]:
+            return {"success": True, **receipt}
+        approval_id, plan_id, status_value = (
+            receipt["approval_id"],
+            receipt["plan_id"],
+            receipt["status"],
         )
-        return {
-            "success": False,
-            "error": str(exc),
-            "stage": "create_approval_request",
-            "business_id": business_id,
-        }
+    else:
+        plan_id = f"finance-{business_type}-{business_id or 'x'}-{uuid.uuid4().hex[:8]}"
 
-    # request 可能是 ApprovalRequest dataclass 或 MagicMock（测试）
-    approval_id = getattr(request, "request_id", None) or str(getattr(request, "id", "") or "")
-    status_value = ""
-    status_attr = getattr(request, "status", None)
-    if status_attr is not None:
-        status_value = getattr(status_attr, "value", None) or str(status_attr) or ""
+        try:
+            approval_service_factory: Callable[..., Any] = _resolve_approval_service()
+            approval_service = approval_service_factory()
+            request = approval_service.create_approval_request(plan_id, node)
+        except RECOVERABLE_ERRORS as exc:
+            logger.exception("[FinanceServiceDomain] create_approval_request 失败: %s", exc)
+            _publish_event(
+                "finance.approval_failed",
+                {
+                    "business_type": business_type,
+                    "business_id": business_id,
+                    "error": str(exc),
+                    "stage": "create_approval_request",
+                },
+                bus=bus,
+                parent=event,
+                priority=EventPriority.HIGH,
+            )
+            return {
+                "success": False,
+                "error": str(exc),
+                "stage": "create_approval_request",
+                "business_id": business_id,
+            }
+
+        # request 可能是 ApprovalRequest dataclass 或 MagicMock（测试）
+        approval_id = getattr(request, "request_id", None) or str(getattr(request, "id", "") or "")
+        status_value = ""
+        status_attr = getattr(request, "status", None)
+        if status_attr is not None:
+            status_value = getattr(status_attr, "value", None) or str(status_attr) or ""
 
     approval_event_id = _publish_event(
         "finance.approval_created",
@@ -213,6 +250,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
         "plan_id": plan_id,
         "business_id": business_id,
         "approval_event_id": approval_event_id,
+        **({"workspace_request_id": receipt["workspace_request_id"]} if purchase else {}),
     }
 
 

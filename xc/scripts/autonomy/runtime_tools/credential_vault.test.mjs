@@ -231,3 +231,36 @@ test('a scoped task uses only its own current grant and persists access evidence
   const blocked = createCredentialVault({ env, auditPath: tmp() });
   assert.throws(() => blocked.getCredential('OPENAI_API_KEY', { taskId: 'boot', purpose: 'model' }), /audit_unavailable/);
 });
+
+test('release belongs to a dispatcher attempt and never disables sibling grants', () => {
+  const auditPath = path.join(tmp(), 'audit.jsonl');
+  const env = { OPENAI_API_KEY: fresh('model') };
+  const vault = createCredentialVault({ env, auditPath, now: () => 0 });
+  const parent = 'parent';
+  const grant = { task_id: parent, grant_id: 'shared', scopes: ['OPENAI_API_KEY'], expires_at: 90 };
+  const first = { task_id: parent, subtask_id: 'first', attempt: 1 };
+  const sibling = { ...first, subtask_id: 'sibling' };
+  const context = task => ({ taskId: parent, tool: 'codex', task });
+  assert.ok(vault.claimAttempt(first, grant));
+  assert.ok(vault.claimAttempt(sibling, grant));
+  assert.throws(() => vault.childEnv(env, null, context(first)), /grant_mismatch/);
+  vault.finishAttempt(first);
+  vault.finishAttempt(first);
+  assert.equal(rows(auditPath).filter(row => row.event === 'grant_release').length, 1);
+  const reopened = createCredentialVault({ env, auditPath, now: () => 0 });
+  assert.throws(() => reopened.finishAttempt({ ...first }), /release_unconfirmed/);
+  assert.equal(reopened.claimAttempt({ ...first }, null), false);
+  assert.equal(reopened.claimAttempt({ ...first }, grant), false);
+  assert.throws(() => reopened.childEnv(env, grant, context({ ...first })), /attempt_closed/);
+  assert.equal(vault.childEnv(env, grant, context(sibling)).OPENAI_API_KEY, env.OPENAI_API_KEY);
+  const retry = { ...first, attempt: 2 };
+  const freshGrant = { ...grant, grant_id: 'fresh' };
+  assert.ok(reopened.claimAttempt(retry, freshGrant));
+  assert.ok(reopened.childEnv(env, freshGrant, context(retry)).OPENAI_API_KEY);
+  vault.revokeTask(parent);
+  assert.throws(() => reopened.childEnv(env, freshGrant, context(retry)), /revoked/);
+  const another = { ...retry, attempt: 3 };
+  assert.throws(() => reopened.claimAttempt(another, freshGrant), /revoked/);
+  assert.throws(() => reopened.claimAttempt(another, null), /revoked/);
+  assert.equal(rows(auditPath).at(-1).outcome, 'denied');
+});

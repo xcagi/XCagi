@@ -139,6 +139,11 @@ export function createCredentialVault({
 } = {}) {
   const known = new Set();
   const revoked = new Set();
+  const leases = new WeakMap();
+  const attemptPath = task => {
+    const identity = JSON.stringify([String(task.task_id), String(task.subtask_id), String(task.attempt ?? 1)]);
+    return join(`${auditPath}.attempts`, createHash('sha256').update(identity).digest('hex'));
+  };
   const revocationPath = taskId => join(`${auditPath}.revoked`,
     createHash('sha256').update(String(taskId)).digest('hex'));
 
@@ -157,15 +162,72 @@ export function createCredentialVault({
     return record;
   }
 
-  function grantStatus(grant, taskId) {
+  function claimAttempt(task, grant) {
+    if (!task?.task_id || !task?.subtask_id) {
+      if (grant) throw new Error('credential_attempt_identity_required');
+      return true;
+    }
+    const path = attemptPath(task);
+    if (statSync(path, { throwIfNoEntry: false })) return false;
+    const status = grantStatus(grant, task.task_id);
+    const fields = { task_id: task.task_id, subtask_id: task.subtask_id, attempt: task.attempt ?? 1,
+      grant_id: grant?.grant_id, grant_status: status };
+    if (status !== 'none' && status !== 'active') {
+      audit('grant_claim', { ...fields, outcome: 'denied' });
+      throw new Error(`credential_grant_${status}`);
+    }
+    if (!grant) return true;
+    // Claim before touching the workspace. Other workers, including after a
+    // crash or a redelivery stripped of its grant, must reconcile this attempt.
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(path, JSON.stringify({ state: 'claimed', grant_id: grant.grant_id }) + '\n',
+        { mode: 0o600, flag: 'wx', flush: true });
+    } catch (error) {
+      if (error.code === 'EEXIST') return false;
+      throw error;
+    }
+    audit('grant_claim', { ...fields, outcome: 'allowed' });
+    leases.set(task, { grantId: grant.grant_id, state: 'active' });
+    return true;
+  }
+
+  function finishAttempt(task) {
+    const lease = leases.get(task);
+    if (!lease) {
+      if (task?.task_id && task?.subtask_id && statSync(attemptPath(task), { throwIfNoEntry: false })) {
+        throw new Error('credential_release_unconfirmed');
+      }
+      return;
+    }
+    if (lease.state === 'released') return;
+    if (lease.state !== 'active') throw new Error('credential_release_unconfirmed');
+    // Fence reads immediately. If the receipt fails, keep the original work
+    // and its claim, and never publish a terminal result for this attempt.
+    lease.state = 'release_unconfirmed';
+    audit('grant_release', { task_id: task.task_id, subtask_id: task.subtask_id,
+      attempt: task.attempt ?? 1, grant_id: lease.grantId, reason: 'attempt_finished' });
+    lease.state = 'released';
+  }
+
+  function grantStatus(grant, taskId, task) {
     if (taskId && (revoked.has(String(taskId))
         || statSync(revocationPath(taskId), { throwIfNoEntry: false }))) return 'revoked';
+    if (task && task.task_id && task.subtask_id) {
+      if (String(task.task_id) !== String(taskId)) return 'task_mismatch';
+      const lease = leases.get(task);
+      if (lease?.state === 'active') {
+        if (lease.grantId !== grant?.grant_id) return 'grant_mismatch';
+      } else if (lease || statSync(attemptPath(task), { throwIfNoEntry: false })) {
+        return 'attempt_closed';
+      }
+    }
     if (!grant) return 'none';
     if (!taskId || grant.task_id !== String(taskId)) return 'task_mismatch';
     return now() >= grant.expires_at * 1000 ? 'expired' : 'active';
   }
 
-  function getCredential(name, { taskId, purpose, aliases = [], grant = null, fallback = null, required = false } = {}) {
+  function getCredential(name, { taskId, task, purpose, aliases = [], grant = null, fallback = null, required = false } = {}) {
     if (!NAME_RE.test(name || '')) throw new Error('凭据名须为大写下划线变量名');
     if (!String(taskId || '').trim() || !String(purpose || '').trim()) {
       throw new Error('getCredential 需要 taskId 与 purpose 用于审计');
@@ -174,7 +236,7 @@ export function createCredentialVault({
       throw new Error('invalid_credential_alias');
     }
     const base = { credential: name, task_id: taskId, purpose, grant_id: grant?.grant_id };
-    const status = grantStatus(grant, taskId);
+    const status = grantStatus(grant, taskId, task);
     let reason = '';
     if (status !== 'none' && status !== 'active') reason = status;
     else if (grant && !grant.scopes.includes(name)) reason = 'out_of_scope';
@@ -207,8 +269,8 @@ export function createCredentialVault({
   }
 
   /** Model auth only by default; grants narrow, never add publisher/admin credentials. */
-  function childEnv(baseEnv, grant, { taskId = '', tool = '' } = {}) {
-    const status = grantStatus(grant, taskId);
+  function childEnv(baseEnv, grant, { taskId = '', tool = '', task } = {}) {
+    const status = grantStatus(grant, taskId, task);
     const scopes = !grant ? null : (status === 'active' ? grant.scopes : []);
     const out = modelChildEnv(baseEnv, { tool, scopes });
     let denial = '';
@@ -241,6 +303,8 @@ export function createCredentialVault({
   return {
     audit,
     childEnv,
+    claimAttempt,
+    finishAttempt,
     getCredential,
     grantStatus,
     revokeTask,

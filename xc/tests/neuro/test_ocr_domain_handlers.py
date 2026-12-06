@@ -81,9 +81,10 @@ class TestPublishEvent:
 
 
 class TestArchiveFinancialReceipt:
-    def test_returns_success_with_none_transaction_id(self) -> None:
+    def test_missing_transaction_requires_reconciliation(self) -> None:
         result = archive_financial_receipt({"amount": 100, "counterparty": "X"})
-        assert result["success"] is True
+        assert result["success"] is False
+        assert result["reconciliation_required"] is True
         assert result["transaction_id"] is None
 
 
@@ -328,3 +329,13 @@ class TestRegisterOCRDomainHandlers:
         register_ocr_domain_handlers(bus)
 
         assert bus.subscribe.call_count == 4
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doc_type", ["receipt", "invoice"])
+async def test_unconfirmed_ocr_followup_cannot_acknowledge_completion(doc_type):
+    bus = MagicMock()
+    bus.publish.return_value = False
+    result = await handle_ocr_completed(_make_event({"doc_type": doc_type}), bus=bus)
+    assert result["success"] is False
+    assert result["reconciliation_required"] is True
+    assert result["event_type"] != "financial_receipt.archived"

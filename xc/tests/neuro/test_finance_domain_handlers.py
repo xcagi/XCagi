@@ -55,7 +55,7 @@ def _make_approval_event(payload: dict | None = None) -> NeuroEvent:
         event_type="finance.approval_requested",
         payload=payload
         or {
-            "business_type": "purchase_inbound",
+            "business_type": "purchase_order",
             "business_id": 100,
             "amount": 500.0,
             "applicant_id": 7,
@@ -200,7 +200,7 @@ class TestHandleApprovalRequested:
         assert result["approval_event_id"] == "evt-id"
         assert published[0][0] == "finance.approval_created"
         assert published[0][1]["approval_id"] == "appr-1"
-        assert published[0][1]["business_type"] == "purchase_inbound"
+        assert published[0][1]["business_type"] == "purchase_order"
         assert published[0][1]["amount"] == 500.0
 
     @pytest.mark.asyncio
