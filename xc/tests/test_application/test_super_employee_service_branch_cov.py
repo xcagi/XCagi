@@ -184,6 +184,28 @@ class TestInvokeStream:
         assert events[-1]["type"] == "error"
         assert events[-1]["error_code"] == "cli_unavailable"
 
+    def test_workspace_refusal_yields_error_without_running_tools(self, tmp_path):
+        svc = _make_svc(tmp_path, cli_runner=subprocess.run)
+        failure = CliExecutionError(
+            svc._p.display_tool, "workspace_unavailable", stage="workspace", started=False
+        )
+        with (
+            patch.object(svc, "_cli_path", return_value="/fake/codex"),
+            patch.object(svc, "_direct_reply_body", return_value=""),
+            patch.object(svc, "_cli_workspace", side_effect=failure),
+            patch.object(svc, "_run_dev_task_loop") as dev,
+            patch.object(svc, "_run_cli_streaming") as stream,
+        ):
+            events = _run_agen(
+                svc._invoke_native_stream(user_id=1, message="修复 bug", context={"mode": "code"})
+            )
+        assert len(events) == 1
+        assert events[0]["type"] == "error"
+        assert events[0]["error_code"] == "development_workspace_unavailable"
+        assert events[0]["execution_started"] is False
+        dev.assert_not_called()
+        stream.assert_not_called()
+
     def test_dev_loop_task_yields_progress(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XCMAX_CODEX_DEV_LOOP", "1")
         svc = _make_svc(tmp_path, cli_runner=subprocess.run)
@@ -1365,25 +1387,30 @@ class TestCliWorkspace:
             cwd = svc._cli_workspace({})
             assert cwd == str(tmp_path / "ws")
 
-    def test_factory_workspace_error_fallback(self, tmp_path):
+    @pytest.mark.parametrize("failure_point", ["get", "checkout"])
+    def test_factory_workspace_error_never_falls_back(self, tmp_path, failure_point):
+        from app.application.workspaces import WorkspaceError
+
         svc = _make_svc(tmp_path)
-        svc._grant = CapabilityGrant(ExecutionScope.FACTORY, "unknown")
+        svc._grant = CapabilityGrant(ExecutionScope.FACTORY, "assigned")
         with patch("app.application.super_employee_service.get_workspace_registry") as reg:
-            from app.application.workspaces import WorkspaceError
-
             fake_reg = MagicMock()
-
-            def _get(ws):
-                if ws is None:  # 回退默认工作区
-                    m = MagicMock()
-                    m.root = Path("/fallback")
-                    return m
-                raise WorkspaceError("unknown workspace: unknown")
-
-            fake_reg.get.side_effect = _get
+            fake_reg.get.return_value = MagicMock(root=tmp_path / "assigned")
+            getattr(fake_reg, failure_point).side_effect = WorkspaceError("private diagnostic")
             reg.return_value = fake_reg
-            cwd = svc._cli_workspace({})
-        assert cwd == "/fallback"
+            with pytest.raises(CliExecutionError) as error:
+                svc._cli_workspace({"request_id": "original-task"})
+        fake_reg.get.assert_called_once_with("assigned")
+        if failure_point == "get":
+            fake_reg.checkout.assert_not_called()
+        else:
+            fake_reg.checkout.assert_called_once_with(
+                fake_reg.get.return_value, task_id="original-task"
+            )
+        assert error.value.receipt["error_code"] == "development_workspace_unavailable"
+        assert error.value.receipt["execution_started"] is False
+        assert error.value.receipt["reconciliation_required"] is False
+        assert "private diagnostic" not in json.dumps(error.value.receipt)
 
     def test_product_ephemeral(self, tmp_path):
         svc = _make_svc(tmp_path)
