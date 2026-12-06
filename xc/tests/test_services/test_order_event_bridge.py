@@ -35,19 +35,12 @@ _ENVELOPE = {
 }
 
 
-def _clear_dedup():
-    from app.services import order_event_bridge as m
-
-    m._seen_dedup().clear()
-
-
 @pytest.fixture(autouse=True)
-def _reset_dedup():
-    _clear_dedup()
-    yield
-    _clear_dedup()
+def _isolated_receipts(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
 
 
+@pytest.mark.usefixtures("running_order_bus")
 class TestParsePaidEnvelope:
     def test_parses_valid(self):
         data = parse_paid_envelope(_ENVELOPE)
@@ -158,6 +151,20 @@ class TestVerifySignature:
             assert verify_signature(b"{}", None) is False
 
 
+@pytest.fixture
+async def running_order_bus(monkeypatch):
+    from app.neuro_bus import bus as bus_module
+
+    bus = bus_module.NeuroBus()
+    monkeypatch.setattr(bus_module, "_neuro_bus", bus)
+    await bus.start()
+    try:
+        yield bus
+    finally:
+        await bus.stop()
+
+
+@pytest.mark.usefixtures("running_order_bus")
 class TestIngestPaidEvent:
     def test_accepts_and_dedups(self):
         with (
@@ -296,3 +303,27 @@ class TestRecordReconciliation:
             side_effect=PermissionError("reconciliation file is not writable"),
         ):
             _record_reconciliation_if_user(_ENVELOPE["data"])  # 不应抛异常
+
+
+async def test_unconfirmed_reconciliation_survives_reopen_without_republishing(running_order_bus):
+    import asyncio
+
+    from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+    seen = []
+    delivered = asyncio.Event()
+
+    async def receive(event):
+        seen.append(event.payload["out_trade_no"])
+        delivered.set()
+
+    running_order_bus.subscribe("order.paid", receive)
+    destination = _pipeline_file(42)
+    destination.mkdir()
+    first = ingest_paid_event(_ENVELOPE)
+    assert not first["accepted"] and first["emitted"] and first["reconciliation_required"]
+    await asyncio.wait_for(delivered.wait(), 5)
+    destination.rmdir()
+    retry = ingest_paid_event(_ENVELOPE)
+    assert retry["reason"] == "delivery_unknown" and retry["reconciliation_required"]
+    assert not destination.exists() and seen == ["MOD123"]

@@ -108,19 +108,119 @@ class TestModstorePaymentWebhook:
         digest = hmac.new(
             secret.encode(), f"{timestamp}.{event_id}.".encode() + raw, hashlib.sha256
         ).hexdigest()
+        from threading import Event
+
+        from app.neuro_bus import bus as bus_module
+
+        bus = bus_module.NeuroBus()
+        monkeypatch.setattr(bus_module, "_neuro_bus", bus)
+        delivered = Event()
+        deliveries = []
+
+        async def receive(event):
+            deliveries.append(event.payload["out_trade_no"])
+            delivered.set()
+
+        bus.subscribe("order.paid", receive)
+        headers = {
+            "Content-Type": "application/json",
+            "X-Modstore-Webhook-Id": event_id,
+            "X-Modstore-Webhook-Timestamp": timestamp,
+            "X-Modstore-Webhook-Signature": f"sha256={digest}",
+        }
+        path = "/api/xcmax/webhooks/modstore/payment"
         with _client() as client:
-            response = client.post(
-                "/api/xcmax/webhooks/modstore/payment",
-                content=raw,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Modstore-Webhook-Id": event_id,
-                    "X-Modstore-Webhook-Timestamp": timestamp,
-                    "X-Modstore-Webhook-Signature": f"sha256={digest}",
-                },
-            )
+            outage = client.post(path, content=raw, headers=headers)
+            assert outage.status_code == 503 and outage.json()["retryable"]
+            assert not _pipeline_file(42).is_file()
+            client.portal.call(bus.start)
+            try:
+                response = client.post(path, content=raw, headers=headers)
+                assert delivered.wait(timeout=5) and deliveries == [order_ref]
+            finally:
+                client.portal.call(bus.stop)
+            original = _pipeline_file(42).read_bytes()
+            replay = client.post(path, content=raw, headers=headers)
+            assert replay.status_code == 200 and replay.json()["data"]["deduped"]
+            assert _pipeline_file(42).read_bytes() == original
         assert response.status_code == 200
         receipt_path = _pipeline_file(42)
         assert receipt_path.is_relative_to(tmp_path)
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))["reconciliation"]
         assert (receipt["order_ref"], receipt["amount_yuan"]) == (order_ref, "99.00")
+
+
+def _deliver_in_worker(root, envelope, ready, start, results):
+    import asyncio
+    import os
+    from pathlib import Path
+
+    os.environ["XCAGI_DATA_DIR"] = str(root)
+    from app.domain.shared_services.order_event_bridge import ingest_paid_event
+    from app.neuro_bus.bus import get_neuro_bus
+
+    async def run():
+        bus = get_neuro_bus()
+
+        delivered = asyncio.Event()
+
+        async def received(event):
+            with (Path(root) / "deliveries.log").open("a", encoding="utf-8") as handle:
+                handle.write(event.payload["out_trade_no"] + "\n")
+            delivered.set()
+
+        bus.subscribe("order.paid", received)
+        await bus.start()
+        try:
+            ready.put(True)
+            assert start.wait(15)
+            result = ingest_paid_event(envelope)
+            if result.get("emitted") and not result.get("deduped"):
+                await asyncio.wait_for(delivered.wait(), timeout=5)
+            results.put(result)
+        finally:
+            await bus.stop()
+
+    asyncio.run(run())
+
+
+def test_concurrent_order_redeliveries_survive_process_restart(tmp_path, monkeypatch):
+    import multiprocessing
+
+    from app.domain.shared_services.order_event_bridge import ingest_paid_event
+    from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+    ctx = multiprocessing.get_context("spawn")
+    ready, results, start = ctx.Queue(), ctx.Queue(), ctx.Event()
+    envelope = _envelope()
+    processes = [
+        ctx.Process(target=_deliver_in_worker, args=(tmp_path, envelope, ready, start, results))
+        for _ in range(2)
+    ]
+    try:
+        for proc in processes:
+            proc.start()
+        for _ in processes:
+            assert ready.get(timeout=20)
+        start.set()
+        receipts = [results.get(timeout=20) for _ in processes]
+        for proc in processes:
+            proc.join(10)
+            assert proc.exitcode == 0
+    finally:
+        start.set()
+        for proc in processes:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(10)
+        ready.close()
+        results.close()
+    assert sum(r["accepted"] and not r["deduped"] for r in receipts) == 1
+    assert all(r["accepted"] or r["reason"] == "delivery_unknown" for r in receipts)
+    assert (tmp_path / "deliveries.log").read_text().splitlines() == ["MOD123"]
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    original = _pipeline_file(42).read_bytes()
+    assert ingest_paid_event(envelope)["deduped"]
+    changed = dict(envelope, data={**envelope["data"], "total_amount": "11.50"})
+    assert ingest_paid_event(changed)["reason"] == "event_identity_conflict"
+    assert _pipeline_file(42).read_bytes() == original
