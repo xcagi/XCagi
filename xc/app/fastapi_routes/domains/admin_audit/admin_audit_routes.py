@@ -29,7 +29,9 @@ def _require_admin_user(user=Depends(get_logged_in_user)):
 @router.get("/audit-logs")
 def admin_audit_logs(
     request: Request,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int | None = Query(
+        None, ge=1, le=2000, description="JSON 列表默认 50、最多 200 条。CSV 默认 500、最多 2000 条。"
+    ),
     offset: int = Query(0, ge=0),
     format: str = Query("json", alias="format"),
     _admin=Depends(_require_admin_user),
@@ -37,7 +39,7 @@ def admin_audit_logs(
     fmt = (format or "json").strip().lower()
     if fmt == "csv":
         try:
-            csv_text = export_audit_log_csv(limit=max(limit, 500))
+            csv_text = export_audit_log_csv(limit=limit if limit is not None else 500)
         except AuditSourceUnavailable as exc:
             return JSONResponse(
                 {"success": False, "source_status": str(exc), "message": "审计来源不完整或不可用"},
@@ -48,7 +50,9 @@ def admin_audit_logs(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'},
         )
-    data = list_audit_log_entries(limit=limit, offset=offset)
+    if limit is not None and limit > 200:
+        raise HTTPException(status_code=422, detail="审计列表每页最多 200 条")
+    data = list_audit_log_entries(limit=limit if limit is not None else 50, offset=offset)
     data["requested_by"] = getattr(_admin, "username", None)
     return JSONResponse({"success": True, "data": data})
 
