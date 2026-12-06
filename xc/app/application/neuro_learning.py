@@ -428,12 +428,7 @@ def _independent_run_outcome(run) -> dict[str, Any]:
 
 def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> dict[str, Any]:
     from app.application.agent_orchestrator.run_record_mapping import _record_to_run
-    from app.application.agent_orchestrator.task_context import task_context_of
-    from app.application.agent_orchestrator.task_models import (
-        mod_id_of_run,
-        task_from_run,
-        tenant_id_of_run,
-    )
+    from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.neuro_bus.routing.features import build_routing_features
 
     run = _record_to_run(record)
@@ -448,9 +443,7 @@ def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> d
     task = _source_task_context(run)
     runtime = _object(run.metadata.get("runtime_context"))
     routing = _object(run.metadata.get("routing_decision"))
-    task = task_context_of(run)
-    identity = task_from_run(run)
-    _replanning_decisions(run)
+    decisions = _replanning_decisions(run)
     outcome = _independent_run_outcome(run)
     report, quality, decomposition = (
         outcome[key] for key in ("report", "quality", "decomposition")
@@ -492,8 +485,8 @@ def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> d
     extra = {
         "source": "agent_run_sql_readback",
         "run_id": run.run_id,
-        "task_id": identity.task_id,
-        "root_run_id": identity.root_run_id,
+        "task_id": task["task_id"],
+        "root_run_id": task["root_run_id"],
         "turn_id": str(task.get("turn_id") or runtime.get("turn_id") or ""),
         "user_id": run.user_id,
         "tenant_id": tenant_id_of_run(run),
@@ -554,7 +547,7 @@ def _record_committed_run(store: LearningStore, db, record: AgentRunRecord) -> d
         else "",
     )
     replanning = _record_replanning_outcomes(
-        store, db, run, extra, verified=verified, failed=failed
+        store, db, run, extra, decisions=decisions, verified=verified, failed=failed
     )
     ack_module = _feedback_ack_module(db)
     insert_once(
