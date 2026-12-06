@@ -1,3 +1,6 @@
+import { apiUrl } from '@/utils/apiBase'
+import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   useXcmaxSync,
@@ -9,7 +12,9 @@ import {
 } from './useXcmaxSync'
 
 describe('useXcmaxSync', () => {
+  const storedCursorKey = `xcmax_sync_cursor:${JSON.stringify([new URL(apiUrl('/api/xcmax/sync/stream'), window.location.href).href, 7, 11, null, null])}`
   beforeEach(() => {
+    setRuntimeTenantStorageScopeInput({ localUserId: 7, tenantId: 11 })
     localStorage.clear()
     vi.clearAllMocks()
   })
@@ -29,19 +34,19 @@ describe('useXcmaxSync', () => {
   })
 
   it('readCursor returns stored value', () => {
-    localStorage.setItem('xcmax_sync_cursor', '42')
+    localStorage.setItem(storedCursorKey, '42')
     const sync = useXcmaxSync()
     expect(sync.readCursor()).toBe(42)
   })
 
   it('readCursor returns 0 for invalid stored value', () => {
-    localStorage.setItem('xcmax_sync_cursor', 'invalid')
+    localStorage.setItem(storedCursorKey, 'invalid')
     const sync = useXcmaxSync()
     expect(sync.readCursor()).toBe(0)
   })
 
   it('readCursor returns 0 for negative stored value', () => {
-    localStorage.setItem('xcmax_sync_cursor', '-5')
+    localStorage.setItem(storedCursorKey, '-5')
     const sync = useXcmaxSync()
     expect(sync.readCursor()).toBe(0)
   })
@@ -146,7 +151,7 @@ describe('useXcmaxSync', () => {
   })
 
   it('cursor is persisted to localStorage', () => {
-    localStorage.setItem('xcmax_sync_cursor', '123')
+    localStorage.setItem(storedCursorKey, '123')
     const sync = useXcmaxSync()
     expect(sync.readCursor()).toBe(123)
   })

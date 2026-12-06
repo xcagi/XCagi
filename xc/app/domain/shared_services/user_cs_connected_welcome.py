@@ -38,10 +38,10 @@ def maybe_send_connected_welcome(
         "后续需求采集、合同与交付进度都会在此群同步，请随时 @ 我。"
     )
     try:
-        from app.desktop_automation.service import get_desktop_automation_service
+        from app.domain.shared_services import wechat_delivery
 
-        result = get_desktop_automation_service().send_wechat_message(contact, text)
-        ok = result.get("success") is True and result.get("message_sent") is True
+        result = wechat_delivery.get_wechat_sender().send_wechat_message(contact, text)
+        ok = wechat_delivery.message_was_sent(result)
     except RECOVERABLE_ERRORS as exc:
         return {"sent": False, "error": str(exc)[:300]}
     if ok:

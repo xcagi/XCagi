@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
@@ -128,6 +130,59 @@ class _FakeSyncApi extends MobileApiClient {
     String sku = '',
   }) =>
       throw 'offline';
+}
+
+class _ProfileSyncApi extends _FakeSyncApi {
+  _ProfileSyncApi({int? confirmed})
+      : super(
+          cursor: 7,
+          acked: confirmed,
+          accountCursor: true,
+          changes: const [{'id': 7}],
+          conflicts: const [{'entity_type': '订单', 'entity_id': 7}],
+        );
+
+  final _sessions = StreamController<MobileSessionData>.broadcast();
+
+  @override
+  Stream<MobileSessionData> get sessionChanges => _sessions.stream;
+
+  void emitCurrentSession() => _sessions.add(session);
+
+  void switchAccount() {
+    beginLoginAttempt();
+    session = MobileSessionData.empty;
+    _sessions.add(session);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sessions.close());
+    super.dispose();
+  }
+
+  @override
+  Future<MobileAppConfigData> appConfig({
+    int currentVersionCode = 0,
+    String sku = '',
+  }) async =>
+      const MobileAppConfigData(
+        ok: true,
+        legalVersion: '1',
+        raw: {},
+        profilePage: MobileProfilePageConfig(
+          enabled: true,
+          revision: 'test',
+          heroVariant: '',
+          headline: '',
+          subtitle: '',
+          statusReady: '资料、头像和工作台状态已同步',
+          statusSyncing: '',
+          primaryChip: '',
+          secondaryChip: '',
+          accent: '',
+        ),
+      );
 }
 
 void main() {
@@ -280,4 +335,59 @@ void main() {
     expect(find.text('同步失败，点「同步」重试'), findsOneWidget);
     expect(find.text('拉取同步变更失败：同步服务暂不可用'), findsOneWidget);
   });
+
+  testWidgets('Android keeps same-account receipts and clears them after switching', (tester) async {
+    final api = _ProfileSyncApi(confirmed: 7);
+    addTearDown(api.dispose);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light().copyWith(platform: TargetPlatform.android),
+      home: Scaffold(body: ProfileScreen(api: api)),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+    expect(find.text('点「同步」核对数据'), findsOneWidget);
+    await tester.tap(find.text('同步'));
+    await tester.pumpAndSettle();
+    api.emitCurrentSession();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已同步：推送 0 条，拉取 1 条'), findsOneWidget);
+    expect(find.text('同步冲突 1 条'), findsOneWidget);
+    api.switchAccount();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已同步：推送'), findsNothing);
+    expect(find.text('同步冲突 1 条'), findsNothing);
+    expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+    expect(find.text('点「同步」核对数据'), findsOneWidget);
+  });
+
+  for (final confirmed in [6, 7]) {
+    testWidgets('iOS foreground sync displays only the host receipt (ack $confirmed)', (tester) async {
+      final api = _ProfileSyncApi(confirmed: confirmed);
+      addTearDown(api.dispose);
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light().copyWith(platform: TargetPlatform.iOS),
+        home: Scaffold(body: ProfileScreen(api: api)),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+      expect(find.text('在前台点「同步」核对数据'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(api.calls, isEmpty);
+      await tester.tap(find.text('同步'));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('ack'));
+      if (confirmed == 7) {
+        expect(find.textContaining('已同步：推送 0 条，拉取 1 条'), findsOneWidget);
+        api.switchAccount();
+        await tester.pumpAndSettle();
+        expect(find.text('在前台点「同步」核对数据'), findsOneWidget);
+        expect(find.textContaining('已同步：'), findsNothing);
+      } else {
+        expect(find.text('同步失败，点「同步」重试'), findsOneWidget);
+        expect(find.textContaining('已同步：'), findsNothing);
+      }
+    });
+  }
 }

@@ -68,6 +68,8 @@ def test_conflicting_item_completion_cannot_replace_original_candidate(setup_run
 
     assert result["ok"] is False and result["reply_completed"] is False
     assert result["retryable"] is False
+    assert result["reconciliation_required"] is True
+    assert result["native_failure_code"] == "runtime_event_conflict"
     assert "另一任务的伪造答复" not in result["output"]
     assert [row["method"] for row in published] == ["turn/started", "item/completed"]
     assert (
@@ -108,3 +110,30 @@ def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events
 
     assert result["ok"] is True and result["output"] == "哈哈"
     assert len(result["trajectory"]) == 2
+
+
+def test_missing_native_end_never_publishes_partial_message(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start = completed()[0]
+    message = event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
+    delta = event("item/agentMessage/delta", {"delta": "未核验的部分答复"}, item_id="message-one")
+    result = asyncio.run(invoke(store, Transport(store, [start, message, delta]), completion_mode="reply"))
+    assert not result["ok"] and not result["reply_completed"]
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]
+    assert "未核验的部分答复" not in result["output"]
+    assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
+    exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
+    assert exit_event.data["native_terminal_observed"] is False
+
+
+def test_completed_turn_with_open_message_requires_original_readback(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, finish = completed()
+    message = event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
+    result = asyncio.run(invoke(store, Transport(store, [start, message, finish]), completion_mode="reply"))
+    assert not result["ok"] and not result["reply_completed"]
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]

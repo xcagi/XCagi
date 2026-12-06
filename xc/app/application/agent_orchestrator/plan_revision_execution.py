@@ -24,8 +24,45 @@ def _execution_specs(plan: PlanGraph, context: dict[str, Any]) -> dict:
     return specs
 
 
+def _freeze_desktop_app_targets(plan: PlanGraph, previous: AgentRun | None = None) -> None:
+    # The profile is editable between submission and approval. Only the host
+    # may choose which application an approved logical app_id can launch.
+    plan.metadata.pop("desktop_app_targets", None)
+    opens = [
+        node
+        for node in plan.nodes
+        if (node.tool_id, node.action) == ("desktop_automation", "open_app")
+    ]
+    if not opens:
+        return
+    from app.application.computer_use import ComputerUseService
+    from app.desktop_automation.profiles import ProfileStoreUnavailable
+
+    original = (previous.metadata["plan"].get("metadata") or {}) if previous else {}
+    preserved = original.get("desktop_app_targets", {})
+    try:
+        profiles = {p["app_id"]: p for p in ComputerUseService().list_profiles()}
+    except ProfileStoreUnavailable:
+        # An unavailable registry cannot authorize a launch after it recovers.
+        profiles = {}
+    targets = {}
+    for node in opens:
+        app_id = node.params.get("app_id")
+        prior = preserved.get(node.node_id)
+        if prior and prior["app_id"] == app_id:
+            targets[node.node_id] = copy.deepcopy(prior)
+        else:
+            profile = profiles.get(app_id, {}) if isinstance(app_id, str) else {}
+            targets[node.node_id] = {
+                "app_id": app_id,
+                "mac_bundle_id": profile.get("mac_bundle_id", ""),
+            }
+    plan.metadata["desktop_app_targets"] = targets
+
+
 def freeze_plan_contracts(plan: PlanGraph, context: dict[str, Any] | None = None) -> None:
     """Freeze registered outputs and original acceptance without granting authority."""
+    _freeze_desktop_app_targets(plan)
     specs = _execution_specs(plan, context or {})
     contracts = plan.metadata.setdefault("node_contracts", {})
     if not isinstance(contracts, dict):
@@ -51,6 +88,7 @@ def freeze_revision_execution_contracts(previous: AgentRun, plan: PlanGraph) -> 
     """Bind revised nodes to current host schemas and effective execution policy."""
     from app.application.workflow.planning_graph_policy import effective_execution_policy
 
+    _freeze_desktop_app_targets(plan, previous)
     specs = _execution_specs(plan, previous.metadata.get("runtime_context") or {})
     old_steps = {step.node_id: step for step in active_plan_steps(previous)}
     old_digests = (previous.metadata["plan"].get("metadata") or {}).get("tool_schema_digests") or {}

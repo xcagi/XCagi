@@ -11,7 +11,7 @@
 #   - 版本口径唯一出口：xc/VERSION.md（version 域 SSOT，已被 verify_version_anchors.py 校验）
 #   - 下载/发布清单：xc/config/download_release.json（version 域派生锚点）
 #   - 发布火车内部流水：xc/config/release_train.json
-#   - 能力目录：成都修茈科技有限公司/data/capabilities/catalog.json（capability-center 域 SSOT）
+#   - 运行能力：ToolActionSpecV2 / AIOPEN 目录；公开能力证据另行核验，不得混用。
 #   - 覆盖率唯一数字：xc/metrics/coverage-dual-summary.json（coverage 域）
 #   - 平台发布事实快照：xc/docs/MACOS_RELEASE_SSOT.md / WINDOWS_RELEASE_SSOT.md
 version: 1
@@ -27,8 +27,8 @@ sources:
   coverage: xc/metrics/coverage-dual-summary.json
   desktop_platform_parity: xc/docs/desktop_platform_parity_ssot.md
 
-# 三条主线（+ 冻结线不入控制面数字）。capability_domains 是把能力目录
-# （catalog.json 的 10 个产品域）划归产品线的声明；同一域不得挂在两条线上。
+# 三条主线（+ 冻结线不入控制面数字）。capability_domains 为公开能力域归属声明，
+# 不是可执行能力或证据事实源；现行生成器不读取公开目录，不据此推断能力成熟度。
 lines:
   - id: desktop-erp
     name: XCAGI 桌面宿主

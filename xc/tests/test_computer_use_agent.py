@@ -163,3 +163,102 @@ def test_computer_use_runs_only_after_persisted_agent_approval(
     stored = repository.get(waiting.run_id)
     assert stored.status == completed.status
     assert len(stored.tool_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("retarget", "first_running", "confirmed_running"),
+    [
+        pytest.param(False, True, True, id="approved-app"),
+        pytest.param(False, False, True, id="delayed-start"),
+        pytest.param(False, None, True, id="first-probe-unavailable"),
+        pytest.param(False, False, False, id="accepted-but-not-running"),
+        pytest.param(True, False, False, id="profile-changed"),
+    ],
+)
+def test_open_app_uses_approved_profile_without_computer_input_opt_in(
+    agent_setup, monkeypatch, retarget, first_running, confirmed_running
+):
+    from app.application.agent_orchestrator import task_execution_repository
+    from app.application.agent_orchestrator.result_verification import verified_step_output
+    from app.application.agent_orchestrator.verification_recovery import reverify_run
+    from app.desktop_automation.drivers import MacDriver
+
+    agent, repository, context = agent_setup
+    queue = task_execution_repository.InMemoryTaskExecutionRepository(run_repository=repository)
+    monkeypatch.setattr(task_execution_repository, "get_task_execution_repository", lambda: queue)
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "0")
+    monkeypatch.delenv("XCAGI_COMPUTER_USE_USER_ID")
+    launched = []
+    probes = []
+    monkeypatch.setattr(MacDriver, "is_available", lambda self: True)
+    monkeypatch.setattr(MacDriver, "accessibility_trusted", lambda self: False)
+
+    def is_running(self, bundle):
+        assert launched == [bundle]
+        probes.append(bundle)
+        if len(probes) == 1:
+            if first_running is None:
+                raise OSError("process observation unavailable")
+            return first_running
+        return confirmed_running
+
+    def launch(self, bundle):
+        launched.append(bundle)
+        return {"success": True, "error": None}
+
+    monkeypatch.setattr(MacDriver, "open_app", launch)
+    monkeypatch.setattr(MacDriver, "is_running", is_running)
+    service = ComputerUseService()
+    params = {"app_id": "ledger"}
+    service.register_profile({**params, "mac_bundle_id": "com.example.Ledger"})
+    plan = PlanGraph(
+        plan_id="launch-ledger",
+        intent="desktop_app",
+        nodes=[
+            WorkflowNode(
+                node_id="launch",
+                tool_id="desktop_automation",
+                action="open_app",
+                params=params,
+                risk="medium",
+                idempotent=False,
+            )
+        ],
+    )
+    waiting = agent.start_run_from_plan(
+        user_id="7", message="打开已登记应用", plan=plan, runtime_context=context
+    )
+    assert waiting.status == "waiting_user" and not launched, waiting.to_dict()
+    step_id = waiting.steps[0].step_id
+    premature = service.invoke(
+        "open_app", params, {**context, "run_id": waiting.run_id, "step_id": step_id}
+    )
+    assert not premature["success"] and not launched
+    if retarget:
+        service.register_profile({**params, "mac_bundle_id": "com.example.Other"})
+    result = agent.continue_run(waiting.run_id, approved_by="reviewer", approved_step_id=step_id)
+    assert result is not None
+    if retarget:
+        assert not launched and not probes and result.status != "completed", result.to_dict()
+    else:
+        receipt = result.steps[0].output
+        assert receipt["success"] is True and receipt["launch_accepted"] is True
+        assert receipt["running"] is first_running
+        assert receipt["message"] == "系统已接收应用启动请求"
+        assert launched == ["com.example.Ledger"] and len(probes) >= 2
+        if confirmed_running:
+            assert result.status == "completed", result.to_dict()
+            verified = verified_step_output(result, result.steps[0])
+            assert verified["running"] is True
+            assert verified["execution_receipt"]["running"] is first_running
+        else:
+            assert result.status == "blocked", result.to_dict()
+            verification = result.tool_calls[0].metadata["verification"]
+            assert verification["status"] == "inconclusive"
+            assert verification["code"] == "result_surface_postcondition_unmet"
+            previous_probes = len(probes)
+            reread = reverify_run(repository, result.run_id, runtime_context=context)
+            assert reread.status == "blocked" and len(probes) > previous_probes
+            assert reread.tool_calls[0].metadata["verification"]["accepted"] is False
+    agent.continue_run(waiting.run_id, approved_by="reviewer", approved_step_id=step_id)
+    assert len(launched) == int(not retarget)

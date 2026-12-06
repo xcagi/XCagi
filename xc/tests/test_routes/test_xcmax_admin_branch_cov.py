@@ -1175,7 +1175,7 @@ class TestOpsStaffingCloseGap:
 class TestSyncStreamRoute:
     """Cover the sync_stream StreamingResponse."""
 
-    def test_returns_streaming_response(self, client: TestClient):
+    def test_returns_streaming_response(self, client: TestClient, sync_stream_request):
         """Line 1827: returns StreamingResponse.
 
         The underlying _sync_sse_generator loops forever waiting for

@@ -1,5 +1,7 @@
 # ADCDFG 全量完成计划
 
+> **历史计划**：本页保留迁移阶段记录，不作为当前构建或发行指令。现行实现见 [解耦与收敛路线图](DECOUPLING_ROADMAP.md) 及 [宿主边界](PLATFORM_SHELL.md)。
+>
 > **目标**：每家客户独立部署一份 XCAGI 宿主；从平台安装 MOD 后，该实例即变为对应垂直系统。你不代运营客户业务数据。  
 > **状态**：2026-05-22 起按本计划收尾；里程碑 A～S 已完成，本计划覆盖 **T～G** 交付收口。
 
@@ -60,4 +62,4 @@ curl -X POST http://127.0.0.1:5000/api/mod-store/bootstrap-edition-pack?edition=
 
 ---
 
-*与 [PLATFORM_SHELL.md](./PLATFORM_SHELL.md)、[DELIVERABLE_PRODUCT.md](../DELIVERABLE_PRODUCT.md)、[DECOUPLING_ROADMAP.md](../../../成都修茈科技有限公司/docs/DECOUPLING_ROADMAP.md) 配套。*
+*与 [PLATFORM_SHELL.md](./PLATFORM_SHELL.md)、[DELIVERABLE_PRODUCT.md](../DELIVERABLE_PRODUCT.md)、[DECOUPLING_ROADMAP.md](DECOUPLING_ROADMAP.md) 配套。*

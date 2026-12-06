@@ -120,7 +120,7 @@
 | capability-center | `成都修茈科技有限公司/data/capabilities/catalog.json` | blocking |
 | product-lines | `xc/config/product_lines.yaml` | blocking |
 
-维护入口说明：[`XCAGI/README.md`](../XCAGI/README.md) 记录桌面壳与运行资源边界，[`XCAGI/FRONTEND.md`](../XCAGI/FRONTEND.md) 指向现行前端，[`rasa/README.md`](../rasa/README.md) 记录可选模型训练入口；三者作为派生说明登记在 `docs-ssot`。
+维护入口说明：[`XCAGI/README.md`](../XCAGI/README.md) 记录桌面壳与运行资源边界，[`XCAGI/FRONTEND.md`](../XCAGI/FRONTEND.md) 指向现行前端；两者作为派生说明登记在 `docs-ssot`。原 `xc/rasa/README.md` 已不在现行树中，不作为训练配置依据。
 
 ## 已退役 SSOT（指针化）
 
@@ -128,4 +128,4 @@
 |--------|------|------|
 | reports/COVERAGE_GAP.md | reports/COVERAGE_RAMP.md | 覆盖率 SSOT 收敛 |
 | reports/FHD_DEPTH_ASSESSMENT_REVISED_2026-05-03.md（覆盖率章节） | reports/COVERAGE_RAMP.md | 覆盖率 SSOT 收敛 |
-| XCAGI/BUSINESS_MODEL.md | [account_system_ssot.md](account_system_ssot.md) + [saas_plans.json](../config/saas_plans.json) + PlanTemplate | 全文归档；恢复见 [ARCHIVE_POINTER.md](../../ARCHIVE_POINTER.md) |
+| XCAGI/BUSINESS_MODEL.md | [account_system_ssot.md](account_system_ssot.md) + [saas_plans.json](../config/saas_plans.json) + PlanTemplate | 历史全文已退役；原件归档位置尚未独立核验，现行契约只读本行所列来源 |

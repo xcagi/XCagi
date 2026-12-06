@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any, cast
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import utc_now_iso as _now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +92,6 @@ def load_stage_flow_from_ssot() -> dict[str, Any]:
 
 
 _STATE_LOCK = RLock()
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _state_path() -> Path:

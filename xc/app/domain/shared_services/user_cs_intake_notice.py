@@ -133,10 +133,10 @@ def maybe_send_intake_form_notice(
             return unresolved
 
     try:
-        from app.desktop_automation.service import get_desktop_automation_service
+        from app.domain.shared_services import wechat_delivery
 
-        result = get_desktop_automation_service().send_wechat_message(contact, text)
-        ok = result.get("success") is True and result.get("message_sent") is True
+        result = wechat_delivery.get_wechat_sender().send_wechat_message(contact, text)
+        ok = wechat_delivery.message_was_sent(result)
     except RECOVERABLE_ERRORS as exc:
         return {
             "sent": False,

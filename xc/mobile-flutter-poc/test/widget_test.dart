@@ -4385,7 +4385,8 @@ void main() {
     expect(find.text('admin'), findsOneWidget);
     expect(find.text('个人资料 · 软件内更新'), findsOneWidget);
     expect(find.text('账号、员工体系、工作台与执行端状态统一管理'), findsOneWidget);
-    expect(find.text('资料、头像和工作台状态已同步'), findsOneWidget);
+    expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+    expect(find.text('点「同步」核对数据'), findsOneWidget);
     expect(find.text('账户余额'), findsOneWidget);
     expect(find.text('10,070.30'), findsOneWidget);
     expect(find.text('扫码绑定'), findsOneWidget);

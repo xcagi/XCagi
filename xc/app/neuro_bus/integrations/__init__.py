@@ -21,7 +21,6 @@ from app.neuro_bus.integrations.intent_integration import (
     get_neuro_intent_recognizer,
     integrate_with_intent_system,
     is_neuro_stack_enabled,
-    try_neuro_reflex_intent,
 )
 
 __all__ = [
@@ -29,7 +28,6 @@ __all__ = [
     "get_neuro_intent_recognizer",
     "integrate_with_intent_system",
     "is_neuro_stack_enabled",
-    "try_neuro_reflex_intent",
     "add_neurobus_routes",
     "get_neurobus_health",
     "ProcessorCoordinator",

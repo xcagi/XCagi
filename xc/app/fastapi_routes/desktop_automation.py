@@ -1,13 +1,16 @@
-"""REST API：/api/desktop/automation/*"""
+"""Application profiles and authenticated Agent workflows for the desktop host."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.desktop_automation.service import get_desktop_automation_service
+from app.application.computer_use import ComputerUseService
+from app.desktop_automation.profiles import ProfileStoreUnavailable
+from app.fastapi_routes.tools_execute import run_tools_execute_agent
 from app.infrastructure.auth.dependencies import get_logged_in_user
 
 router = APIRouter(
@@ -19,101 +22,90 @@ router = APIRouter(
 
 class RunWorkflowBody(BaseModel):
     app_id: str = Field(..., min_length=1, max_length=64)
-    workflow: str = Field(..., min_length=1, max_length=64)
+    workflow: Literal["open_app", "app_status"]
     params: dict[str, Any] = Field(default_factory=dict)
-    driver: str = Field(default="", max_length=32)
-
-
-class SendMessageBody(BaseModel):
-    app_id: str = Field(default="wechat", max_length=64)
-    contact_name: str = Field(..., min_length=1, max_length=256)
-    message: str = Field(..., min_length=1, max_length=8000)
-    workflow: str = Field(default="open_and_send", max_length=64)
-
-
-class BootstrapBody(BaseModel):
-    app_id: str = Field(..., min_length=1, max_length=64)
-    use_vision_api: bool = False
+    driver: Literal["", "mac"] = ""
 
 
 class RegisterProfileBody(BaseModel):
     profile: dict[str, Any]
 
 
-@router.get("/status")
-def automation_status():
-    svc = get_desktop_automation_service()
-    from app.desktop_automation.drivers import MacDriver, MCPDriver, WindowsDriver
+_PROFILE_RESPONSES = {503: {"description": "Application profile store unavailable"}}
 
+
+def _profiles_unavailable():
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "desktop_profiles_unavailable",
+            "message": "无法读取或保存桌面应用档案",
+        },
+    )
+
+
+@router.get("/status", responses=_PROFILE_RESPONSES)
+def automation_status():
+    service = ComputerUseService()
+    try:
+        count = len(service.list_profiles())
+    except ProfileStoreUnavailable:
+        return _profiles_unavailable()
     return {
         "success": True,
         "data": {
-            "profiles": len(svc.list_profiles()),
+            "scope": "application_profiles",
+            "profiles": count,
             "drivers": {
-                "windows": WindowsDriver().is_available(),
-                "mac": MacDriver().is_available(),
-                "mcp_wechat": MCPDriver("wechat_cv").is_available(),
+                "windows": False,
+                "mac": service.profile_driver_available(),
+                "mcp_wechat": False,
             },
         },
     }
 
 
-@router.get("/profiles")
+@router.get("/profiles", responses=_PROFILE_RESPONSES)
 def list_profiles():
-    svc = get_desktop_automation_service()
-    return {"success": True, "data": {"profiles": svc.list_profiles()}}
+    try:
+        profiles = ComputerUseService().list_profiles()
+    except ProfileStoreUnavailable:
+        return _profiles_unavailable()
+    return {"success": True, "data": {"profiles": profiles}}
 
 
-@router.get("/profiles/{app_id}")
+@router.get("/profiles/{app_id}", responses=_PROFILE_RESPONSES)
 def get_profile(app_id: str):
-    svc = get_desktop_automation_service()
-    profile = svc.get_profile(app_id)
+    try:
+        profile = ComputerUseService().get_profile(app_id)
+    except ProfileStoreUnavailable:
+        return _profiles_unavailable()
     if not profile:
         raise HTTPException(status_code=404, detail="profile not found")
     return {"success": True, "data": profile}
 
 
-@router.post("/profiles")
+@router.post("/profiles", responses=_PROFILE_RESPONSES)
 def register_profile(body: RegisterProfileBody):
-    svc = get_desktop_automation_service()
-    result = svc.register_profile(body.profile)
+    result = ComputerUseService().register_profile(body.profile)
+    if result.get("error_code") == "desktop_profiles_unavailable":
+        return _profiles_unavailable()
     return {"success": result.get("success", False), "data": result}
 
 
-@router.post("/workflow/run")
-def run_workflow(body: RunWorkflowBody):
-    svc = get_desktop_automation_service()
-    result = svc.run_workflow(body.app_id, body.workflow, body.params, driver=body.driver)
-    return {"success": result.get("success", False), "data": result}
-
-
-@router.post("/send")
-def send_message(body: SendMessageBody):
-    svc = get_desktop_automation_service()
-    result = svc.run_workflow(
-        body.app_id,
-        body.workflow,
-        {"contact_name": body.contact_name, "message": body.message},
+@router.post("/workflow/run", responses={202: {"description": "Awaiting approval or completion"}})
+def run_workflow(body: RunWorkflowBody, request: Request, response: Response):
+    """Open a registered app or read its status. For open_app, send an Idempotency-Key header."""
+    receipt, status = run_tools_execute_agent(
+        request=request,
+        body={
+            "tool_id": "desktop_automation",
+            "action": body.workflow,
+            "params": {"app_id": body.app_id},
+        },
+        route_path="/api/desktop/automation/workflow/run",
     )
-    return {"success": result.get("success", False), "data": result}
-
-
-@router.get("/find-element")
-def find_element(app_id: str, element_id: str):
-    svc = get_desktop_automation_service()
-    result = svc.find_element(app_id, element_id)
-    return {"success": result.get("success", False), "data": result}
-
-
-@router.post("/bootstrap")
-async def bootstrap_app(body: BootstrapBody):
-    svc = get_desktop_automation_service()
-    result = await svc.bootstrap_app(body.app_id)
-    return {"success": result.get("success", False), "data": result}
-
-
-@router.post("/yolo/export")
-def export_yolo(app_id: str):
-    svc = get_desktop_automation_service()
-    result = svc.export_yolo(app_id)
-    return {"success": result.get("success", False), "data": result}
+    response.status_code = status
+    data = receipt.get("result", {"success": False, "error": receipt.get("message")})
+    return {**receipt, "data": data}

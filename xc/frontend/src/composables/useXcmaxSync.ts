@@ -1,6 +1,10 @@
+import { watch } from 'vue'
 import type { ImMessage } from '@/api/im'
+import { apiUrl } from '@/utils/apiBase'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 
-const CURSOR_STORAGE_KEY = 'xcmax_sync_cursor'
+const STREAM_PATH = '/api/xcmax/sync/stream'
 
 export const XCMAX_SYNC_IM_MESSAGE_EVENT = 'xcmax:sync:im-message'
 export const XCMAX_SYNC_IM_READ_EVENT = 'xcmax:sync:im-read-state'
@@ -41,23 +45,48 @@ let streamActive = false
 let streamCreatedAt = 0
 const MAX_SSE_RECONNECTS = 12
 
+let memoryCursor = 0
+let memoryKey: string | null = null
+let stopScopeWatch: (() => void) | undefined
+let activeEndpoint = ''
+
+function endpoint() {
+  return apiUrl(STREAM_PATH)
+}
+
+function cursorKey(): string | null {
+  if (typeof window === 'undefined') return null
+  const scope = getRuntimeTenantStorageScopeInput()
+  const owner = Number(scope?.localUserId)
+  if (!Number.isSafeInteger(owner) || owner <= 0) return null
+  const server = new URL(endpoint(), window.location.href).href
+  return `xcmax_sync_cursor:${JSON.stringify([server, owner, scope?.tenantId ?? null, scope?.marketUserId ?? null, scope?.accountKind ?? null])}`
+}
+
 function readStoredCursor(): number {
-  if (typeof window === 'undefined') return 0
+  const key = cursorKey()
+  const currentCursor = key === memoryKey && activeEndpoint === endpoint() ? memoryCursor : 0
+  if (!key) return currentCursor
   try {
-    const raw = window.localStorage.getItem(CURSOR_STORAGE_KEY)
-    const n = Number(raw)
-    return Number.isFinite(n) && n >= 0 ? n : 0
+    const stored = window.localStorage.getItem(key)
+    if (stored === null) return currentCursor
+    const n = Number(stored)
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
   } catch {
-    return 0
+    return currentCursor
   }
 }
 
 function writeStoredCursor(cursor: number): void {
-  if (typeof window === 'undefined') return
+  if (!Number.isSafeInteger(cursor) || cursor < 0) return
+  memoryCursor = cursor
+  const key = cursorKey()
+  memoryKey = key
+  if (!key) return
   try {
-    window.localStorage.setItem(CURSOR_STORAGE_KEY, String(Math.max(0, cursor)))
+    window.localStorage.setItem(key, String(cursor))
   } catch {
-    /* ignore */
+    /* The active session can still reconnect from its in-memory cursor. */
   }
 }
 
@@ -82,7 +111,7 @@ function parseImMessageFromPayload(payload: Record<string, unknown>): ImMessage 
 function parseImReadStateFromPayload(payload: Record<string, unknown>): XcmaxImReadStateDetail | null {
   const conversationId = Number(payload.conversation_id)
   const userId = Number(payload.user_id)
-  const lastMessageId = Number(payload.last_message_id)
+  const lastMessageId = Number(payload.last_read_message_id ?? payload.last_message_id)
   if (
     !Number.isFinite(conversationId) ||
     conversationId <= 0 ||
@@ -166,13 +195,21 @@ function scheduleReconnect(): void {
 
 function openEventSource(): void {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined' || eventSource) return
+  const server = endpoint()
+  if (server !== activeEndpoint) memoryCursor = 0
+  activeEndpoint = server
   const cursor = readStoredCursor()
-  const url = `/api/xcmax/sync/stream?since_cursor=${cursor}`
-  const source = new EventSource(url)
+  const url = `${server}?since_cursor=${cursor}&view=account`
+  const source = new EventSource(url, { withCredentials: true })
   eventSource = source
   streamCreatedAt = Date.now()
   source.onmessage = (e) => {
-    if (eventSource === source) handleSseData(String(e.data ?? ''))
+    if (eventSource !== source) return
+    if (endpoint() !== activeEndpoint) {
+      restartStream()
+      return
+    }
+    handleSseData(String(e.data ?? ''))
   }
   source.onerror = () => {
     if (eventSource !== source) return
@@ -216,15 +253,29 @@ function closeEventSource(): void {
   }
 }
 
+function restartStream(): void {
+  closeEventSource()
+  memoryCursor = 0
+  openEventSource()
+}
+
 export function useXcmaxSync() {
   function start(): void {
-    if (streamActive) return
+    if (streamActive) {
+      if (endpoint() !== activeEndpoint) restartStream()
+      return
+    }
     streamActive = true
+    memoryCursor = 0
+    stopScopeWatch = watch([cursorKey, getAuthSessionEpoch], restartStream, { flush: 'sync' })
     openEventSource()
   }
 
   function stop(): void {
     streamActive = false
+    stopScopeWatch?.()
+    stopScopeWatch = undefined
+    memoryCursor = 0
     closeEventSource()
   }
 

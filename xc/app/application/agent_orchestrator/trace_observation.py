@@ -292,8 +292,10 @@ def inspect_observation(run: AgentRun) -> dict[str, Any]:
                 fail("event_after_turn_completion", event.event_id)
             if event.event_type == "runtime.xiaox.turn.completed":
                 turn["completed"] = True
-                if turn["items"]:
+                if turn["items"] and data.get("status") not in {"interrupted", "failed"}:
                     fail("item_completion_missing", event.event_id)
+                elif data.get("status") in {"interrupted", "failed"}:
+                    turn["items"].clear()
             elif event.event_type == "runtime.xiaox.item.started":
                 turn["items"].add(data["item_id"])
             elif event.event_type == "runtime.xiaox.item.completed":
@@ -344,7 +346,7 @@ def inspect_observation(run: AgentRun) -> dict[str, Any]:
                 fail("native_round_evidence_missing", row.event_id)
             executing_thread = ""
     incomplete = any(
-        not turn["completed"] and identity not in closed for identity, turn in turns.items()
+        not turn["completed"] for turn in turns.values()
     )
     return {
         "protocol": OBSERVATION_PROTOCOL,

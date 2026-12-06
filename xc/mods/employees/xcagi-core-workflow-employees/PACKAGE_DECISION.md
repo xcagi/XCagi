@@ -1,4 +1,6 @@
-# 打包决策（Mod ≠ 员工）
+# 历史打包决策（Mod ≠ 员工）
+
+本页保留四员工历史设计，不是现行安装契约；以 [manifest.json](manifest.json) 及 [员工目录](../../../config/workflow_employee_catalog.json) 为准。
 
 ## 结论
 

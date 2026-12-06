@@ -470,7 +470,8 @@ def test_verified_child_cannot_complete_task_without_independent_goal_review(set
     assert result["ok"] is False and result["business_completed"] is False
     assert result["runtime_completed"] is False
     assert result["goal_coverage"]["completed"] is False
-    assert store.run.status == "failed" and len(transport.started) == 1
+    assert store.run.status == "blocked" and len(transport.started) == 1
+    assert result["reconciliation_required"] and not result["retryable"]
     for payload in (result, store.run.final_output["xiaox_result"]):
         assert "未核验的断线候选正文" not in payload["output"]
         assert all(message["role"] == "user" for message in payload["session_messages"])

@@ -172,8 +172,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "get_db": ("app.db.session", "get_db"),
     "get_desktop_automation_service": (
-        "app.desktop_automation.service",
-        "get_desktop_automation_service",
+        "app.domain.shared_services.wechat_delivery",
+        "get_wechat_sender",
     ),
     "get_domain_registry": ("app.neuro_bus.domains.domains_base", "get_domain_registry"),
     "get_enterprise_credentials": (

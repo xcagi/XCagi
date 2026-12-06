@@ -25,7 +25,7 @@
 
 ## 受保护客户 Mod
 
-`taiyangniao-pro`、`sz-qsm-pro` — 见平台 [PROTECTED_MODS.md](../../../成都修茈科技有限公司/mods/PROTECTED_MODS.md)。
+以 [宿主 Profile](../../config/host_profiles/_base.json) 的 `protected_client_mod_ids` 和 `client_mod_policies` 为配置依据；实际有效值由 [host_profile.py](../../app/mod_sdk/host_profile.py) 解析并通过 `/api/platform-shell/capabilities` 返回。不得因清退历史引用删除客户 Mod 或放宽保护。
 
 ## 查询能力清单
 

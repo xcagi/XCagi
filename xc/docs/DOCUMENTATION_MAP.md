@@ -13,8 +13,6 @@
 | [MIGRATION_REGISTRY.md](MIGRATION_REGISTRY.md) | 迁移与入口统一登记 |
 | [TECH_STACK.md](TECH_STACK.md) | 技术栈摘要 |
 | [SSOT_INDEX.md](SSOT_INDEX.md) | 发布与部署入口 |
-| [reports/capacity-planning.md](reports/capacity-planning.md) | 容量规划、k6 `scripts/loadtest` 基线与目标 SLO；MODstore 全链路数字见姊妹仓 `MODstore_deploy/docs/perf-benchmark-public.md` |
-| [reports/FHD_DEPTH_ASSESSMENT_REVISED_2026-05-03.md](reports/FHD_DEPTH_ASSESSMENT_REVISED_2026-05-03.md) | xc/XCAGI 深度评估（修订版，与源码核实对齐） |
 | [reports/COVERAGE_RAMP.md](reports/COVERAGE_RAMP.md) | 覆盖率 `fail_under` 分阶段目标与补测清单 |
 | [guides/RATE_LIMITING.md](guides/RATE_LIMITING.md) | 全站 / 路由级 / Redis 限流并存策略 |
 | [guides/DEPENDENCY_LOCKS.md](guides/DEPENDENCY_LOCKS.md) | uv / Poetry 依赖锁定与 CI 安装说明 |
@@ -33,8 +31,8 @@
 
 | 位置 | 内容 |
 |------|------|
-| [wxcc/](wxcc/) | 小程序历史修复笔记：`FIXES.md`、`IMAGE_FIX.md`、`IMAGE_FIX_V2.md`、`PATH_FIX.md` |
-| [reports/](reports/) | 迁移、测试、Neuro、Flask→FastAPI 等阶段性报告与评估（偏考古，非日常必读）；**容量与性能基线**见 `reports/capacity-planning.md` |
+| [reports/](reports/) | 阶段性报告与评估；完成态报告见 [reports/_completed/](reports/_completed/)，不覆盖现行规范。 |
+| [证据归档指针](evidence/ARCHIVE_POINTER.md) | 历史原件、清单及独立核验限制；未验证原件不得从主干清退。 |
 
 ## 工具与调试脚本说明
 
@@ -42,7 +40,6 @@
 |------|------|
 | [../tools/debug/README.md](../tools/debug/README.md) | 诊断脚本（如 `diagnose_pro_mode.py`、`diagnose_routes.py`） |
 | [../scripts/README.md](../scripts/README.md) | 根级脚本约定与 launchers |
-| [../tools/frontend-oneoffs/README.md](../tools/frontend-oneoffs/README.md) | 前端一次性修补历史说明 |
 
 ## Regression fixtures
 
