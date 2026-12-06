@@ -23,10 +23,6 @@ from filelock import FileLock
 from app.application.group_chat.storage import GroupChatRepository
 
 
-def _safe_json_line(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-
-
 class MessageRepository:
     """Persist super-employee conversation messages and dispatch outbox files."""
 

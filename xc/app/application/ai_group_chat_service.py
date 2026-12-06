@@ -89,7 +89,6 @@ from app.application.group_chat.employee_registry import (
 from app.application.group_chat.employee_registry import (
     _normalize_branch_context as _normalize_branch_context,
 )
-from app.application.group_chat.employee_registry import _safe_json_line as _safe_json_line
 from app.application.group_chat.employee_registry import _utc_now as _utc_now
 from app.application.group_chat.employee_registry import (
     _with_required_group_members as _with_required_group_members,
@@ -118,6 +117,7 @@ from app.application.group_chat.storage import GroupChatRepository, resolve_grou
 from app.application.group_chat.work_dispatch import WorkDispatch
 from app.application.group_chat.work_reports import WorkReports
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
+from app.utils.path_io.json_records import encode_json_line as _safe_json_line
 
 
 def _with_bound_tenant(func: Callable):
