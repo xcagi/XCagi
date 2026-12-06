@@ -625,3 +625,42 @@ class TestIsApprovalEnabled:
         svc = ApprovalService()
         svc._config = MagicMock(enabled=False)
         assert svc.is_approval_enabled() is False
+
+
+def test_timeout_observation_preserves_original_persisted_approval_identity():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(
+        id=23,
+        tenant_id=7,
+        flow_id=2,
+        applicant_id=3,
+        request_no="approval-1",
+        current_node_id=None,
+    )
+    db = MagicMock()
+    db.__enter__.return_value = db
+    db.query.return_value.filter.return_value.all.return_value = [row]
+    db.query.return_value.filter.return_value.first.return_value = None
+
+    def observe(*args, **kwargs):
+        db.commit.assert_called_once()
+        assert args == ("rejected",)
+        assert kwargs["approval_id"] == 23
+        assert kwargs["persisted_identity"]["approval_row_id"] == "23"
+        assert kwargs["persisted_identity"]["approval_request_no"] == "approval-1"
+        assert kwargs["persisted_identity"]["tenant_id"] == "7"
+        assert kwargs["persisted_identity"]["flow_id"] == "2"
+
+    with (
+        patch("app.db.session.get_db", return_value=db),
+        patch(
+            "app.neuro_bus.application_neuro_bridge.neuro_notify_approval_changed",
+            side_effect=observe,
+        ) as notify,
+    ):
+        result = process_approval_timeouts()
+    assert result["success"] is True
+    assert result["processed"] == 1
+    assert result["results"][0]["request_id"] == 23
+    notify.assert_called_once()

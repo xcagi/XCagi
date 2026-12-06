@@ -198,6 +198,15 @@ def neuro_notify_chat_completed(
 ) -> None:
     """Orchestration returned, not necessarily a completed business task."""
     history = response.get("history_persistence")
+    message_ids = history.get("message_ids") if isinstance(history, dict) else None
+    saved_messages = (
+        {"message_ids": message_ids}
+        if isinstance(history, dict)
+        and history.get("status") == "saved"
+        and isinstance(message_ids, list)
+        and all(type(message_id) is int and message_id > 0 for message_id in message_ids)
+        else {}
+    )
     _publish(
         "application.chat.completed",
         {
@@ -209,6 +218,7 @@ def neuro_notify_chat_completed(
             **_chat_event_identity(user_id, context),
             "run_id": str(response.get("run_id") or response.get("agent_run_id") or ""),
             "execution_state": status,
+            **saved_messages,
             "history_status": (
                 str(history.get("status") or "unknown")
                 if isinstance(history, dict)
@@ -224,8 +234,10 @@ def neuro_notify_conversation_message_saved(
     user_id: str,
     role: str,
     intent: str = "",
+    *,
+    message_id: int | None = None,
 ) -> None:
-    """对话落库（Application / 持久化边界）。"""
+    """Project the committed message row without inventing a turn identity."""
     _publish(
         "application.conversation.message_saved",
         {
@@ -233,6 +245,11 @@ def neuro_notify_conversation_message_saved(
             "user_id": user_id,
             "role": role,
             "intent": intent,
+            **(
+                {"message_id": message_id}
+                if type(message_id) is int and message_id > 0
+                else {}
+            ),
         },
         domain="ai_service",
     )
@@ -342,19 +359,50 @@ def neuro_notify_user_changed(
     )
 
 
+def approval_event_identity(row: Any) -> dict[str, Any]:
+    """Project persisted approval identity only; this is not an authorization check."""
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    identity: dict[str, Any] = {}
+    for source, target in (
+        ("id", "approval_row_id"),
+        ("tenant_id", "tenant_id"),
+        ("flow_id", "flow_id"),
+        ("applicant_id", "applicant_id"),
+    ):
+        value = getattr(row, source, None)
+        if type(value) is int and value > 0:
+            identity[target] = str(value)
+    request_no = getattr(row, "request_no", None)
+    if isinstance(request_no, str) and request_no.strip():
+        identity["approval_request_no"] = request_no
+    if all(key in identity for key in ("tenant_id", "approval_row_id", "approval_request_no")):
+        identity["request_id"] = canonical_digest(
+            {
+                "kind": "approval",
+                "tenant_id": identity["tenant_id"],
+                "request_no": identity["approval_request_no"],
+            }
+        )
+    return identity
+
+
 def neuro_notify_approval_changed(
     action: str,
     approval_id: str | int = "",
     flow_id: str | int = "",
     decision: str = "",
+    *,
+    persisted_identity: dict[str, Any] | None = None,
 ) -> None:
     """审批服务：审批请求创建/决议后广播（action=created|approved|rejected|timeout）。"""
     _publish(
         "application.approval.changed",
         {
+            "flow_id": str(flow_id),
+            **(persisted_identity or {}),
             "action": action,
             "approval_id": str(approval_id),
-            "flow_id": str(flow_id),
             "decision": decision,
         },
         domain="safety",

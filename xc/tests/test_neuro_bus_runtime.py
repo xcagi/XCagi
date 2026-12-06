@@ -182,6 +182,25 @@ def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(mo
     assert returned.payload["execution_state"] == "waiting_approval"
     assert returned.payload["history_status"] == "failed"
     assert returned.payload["success"] is False
+    assert "message_ids" not in returned.payload
+
+    bridge.neuro_notify_chat_completed(
+        "user",
+        "same",
+        {"success": True, "history_persistence": {"status": "saved", "message_ids": [41, 42]}},
+        dict(context),
+        "succeeded",
+    )
+    assert bus.events[-1].metadata.correlation_id == received.metadata.correlation_id
+    assert bus.events[-1].payload["message_ids"] == [41, 42]
+    bridge.neuro_notify_chat_completed(
+        "user",
+        "same",
+        {"history_persistence": {"status": "failed", "message_ids": [41, 42]}},
+        dict(context),
+        "unknown",
+    )
+    assert "message_ids" not in bus.events[-1].payload
 
     # Legacy unscoped observations must not manufacture a shared turn identity.
     bridge.neuro_notify_chat_received("user", "same")
@@ -191,3 +210,58 @@ def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(mo
         "unrelated.event", {"request_id": received.payload["request_id"]}, "ai_service"
     )
     assert bus.events[-1].metadata.correlation_id == bus.events[-1].metadata.event_id
+
+
+@pytest.mark.parametrize("via_mod", [False, True])
+def test_persisted_approval_correlation_and_message_row_identity(monkeypatch, via_mod):
+    from types import SimpleNamespace
+
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+    from app.mod_sdk import neuro_bus_runtime as rt
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_factory")
+    bundle = mod.create_bus_runtime_bundle()
+    events = []
+    bus = SimpleNamespace(is_running=True, publish=lambda event: events.append(event) or True)
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
+    monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: via_mod)
+    monkeypatch.setattr(rt, "_get_bundle", lambda: bundle)
+    monkeypatch.setattr(bridge, "_stack_on", lambda: True)
+
+    row = SimpleNamespace(id=23, tenant_id=7, flow_id=2, applicant_id=3, request_no="approval-1")
+    identity = bridge.approval_event_identity(row)
+    bridge.neuro_notify_approval_changed(
+        "created", approval_id=row.request_no, persisted_identity=identity
+    )
+    bridge.neuro_notify_approval_changed(
+        "rejected", approval_id=row.id, persisted_identity=bridge.approval_event_identity(row)
+    )
+    row.tenant_id = 8
+    bridge.neuro_notify_approval_changed(
+        "created", approval_id=row.request_no, persisted_identity=bridge.approval_event_identity(row)
+    )
+    row.tenant_id = None
+    bridge.neuro_notify_approval_changed(
+        "created", approval_id=row.request_no, persisted_identity=bridge.approval_event_identity(row)
+    )
+    created, rejected, other_tenant, unscoped = events
+    assert created.metadata.correlation_id == rejected.metadata.correlation_id
+    assert created.metadata.event_id != rejected.metadata.event_id
+    assert created.metadata.correlation_id != other_tenant.metadata.correlation_id
+    assert unscoped.metadata.correlation_id == unscoped.metadata.event_id
+    assert created.payload["approval_id"] == "approval-1"
+    assert rejected.payload["approval_id"] == "23"
+    assert created.payload["approval_request_no"] == rejected.payload["approval_request_no"]
+    assert rejected.payload["approval_row_id"] == "23"
+    assert rejected.payload["flow_id"] == "2"
+    assert rejected.payload["tenant_id"] == "7"
+
+    bridge.neuro_notify_conversation_message_saved("session", "3", "user", message_id=41)
+    bridge.neuro_notify_conversation_message_saved("session", "3", "user", message_id=42)
+    bridge.neuro_notify_conversation_message_saved("session", "3", "user")
+    assert events[-3].payload["message_id"] == 41
+    assert events[-2].payload["message_id"] == 42
+    assert events[-3].metadata.correlation_id != events[-2].metadata.correlation_id
+    assert "message_id" not in events[-1].payload
+    assert "turn_id" not in events[-3].payload

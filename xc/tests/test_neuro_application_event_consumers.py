@@ -10,6 +10,7 @@ DB 后端无关：测试将 ``app.db.SessionLocal`` 指向临时 SQLite（消费
 from __future__ import annotations
 
 import asyncio
+import json
 from uuid import uuid4
 
 import pytest
@@ -109,6 +110,13 @@ async def test_real_startup_registration_wires_consumer(sqlite_sessionlocal):
             f"(handlers_via_mod={is_neuro_bus_handlers_via_mod_enabled()}, result={result})"
         )
 
+        for event_type in (
+            "application.chat.received",
+            "application.chat.completed",
+            "application.approval.changed",
+        ):
+            assert event_type in bus._handlers
+
         nonce = uuid4().hex
         _publish_event(
             bus,
@@ -148,3 +156,143 @@ async def test_consumer_persists_original_event_envelope(sqlite_sessionlocal):
         assert row.trace_id == "technical-trace"
         assert row.span_id == child.metadata.span_id
         assert row.parent_span_id == parent.metadata.span_id
+
+
+@pytest.mark.asyncio
+async def test_chat_and_approval_observations_persist_scoped_identity(sqlite_sessionlocal):
+    from app.db.models.neuro_event_log import NeuroEventLog
+
+    bus = NeuroBus(enable_metrics=False)
+    register_application_event_consumers(bus)
+    register_application_event_consumers(bus)
+    first = NeuroEvent(
+        "application.chat.received",
+        {"tenant_id": "1", "turn_id": "turn-a", "task_id": "task-a", "message_preview": "private"},
+        metadata=EventMetadata(domain="ai_service", correlation_id="chat-a"),
+    )
+    completed = NeuroEvent(
+        "application.chat.completed",
+        {
+            "tenant_id": "1",
+            "turn_id": "turn-a",
+            "task_id": "task-a",
+            "run_id": "run-a",
+            "execution_state": "awaiting_approval",
+            "history_status": "saved",
+            "message_ids": [41, 42],
+            "success": True,
+            "message_preview": "private",
+            "response_keys": ["private"],
+        },
+        metadata=first.metadata.child(),
+    )
+    other = NeuroEvent(
+        "application.chat.received",
+        {"tenant_id": "2", "turn_id": "turn-a", "task_id": "task-b"},
+        metadata=EventMetadata(domain="ai_service", correlation_id="chat-b"),
+    )
+    approval = NeuroEvent(
+        "application.approval.changed",
+        {
+            "tenant_id": "1",
+            "approval_request_no": "A-1",
+            "approval_row_id": "7",
+            "action": "created",
+            "decision": "private",
+        },
+        metadata=EventMetadata(domain="safety", correlation_id="approval-a"),
+    )
+    decided = NeuroEvent(
+        "application.approval.changed",
+        {
+            "tenant_id": "1",
+            "approval_request_no": "A-1",
+            "approval_row_id": "7",
+            "action": "rejected",
+        },
+        metadata=approval.metadata.child(),
+    )
+    events = (first, completed, other, approval, decided)
+    await bus.start()
+    try:
+        for event in events:
+            assert bus.publish(event)
+        for _ in range(100):
+            with sqlite_sessionlocal() as db:
+                if db.query(NeuroEventLog).count() == len(events):
+                    break
+            await asyncio.sleep(0.02)
+    finally:
+        await bus.stop()
+
+    with sqlite_sessionlocal() as db:
+        rows = db.query(NeuroEventLog).all()
+        assert len(rows) == len(events)
+        by_id = {row.event_id: row for row in rows}
+        for event in events:
+            row = by_id[event.metadata.event_id]
+            assert row.correlation_id == event.metadata.correlation_id
+            assert row.causation_id == event.metadata.causation_id
+            assert "private" not in row.payload
+        payload = json.loads(by_id[completed.metadata.event_id].payload)
+        assert payload["task_id"] == "task-a"
+        assert payload["run_id"] == "run-a"
+        assert payload["message_ids"] == [41, 42]
+        assert payload["execution_state"] == "awaiting_approval"
+        assert payload["history_status"] == "saved"
+        assert json.loads(by_id[other.metadata.event_id].payload)["tenant_id"] == "2"
+        assert json.loads(by_id[decided.metadata.event_id].payload)["action"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_oversized_audit_retains_parseable_identity(sqlite_sessionlocal):
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.neuro_bus.domains.application_event_consumers import handle_conversation_message_saved
+
+    event = NeuroEvent(
+        "application.conversation.message_saved",
+        {"session_id": "session-a", "message_id": 41, "intent": "x" * 5000},
+    )
+    result = await handle_conversation_message_saved(event)
+    with sqlite_sessionlocal() as db:
+        row = db.get(NeuroEventLog, result["event_log_id"])
+        assert len(row.payload) <= 4000
+        assert json.loads(row.payload) == {
+            "_audit_truncated": True,
+            "session_id": "session-a",
+            "message_id": 41,
+        }
+
+
+@pytest.mark.asyncio
+async def test_audit_database_failure_is_not_acknowledged(sqlite_sessionlocal):
+    from app.db.models.neuro_event_log import NeuroEventLog
+
+    bus = NeuroBus(enable_metrics=False)
+    register_application_event_consumers(bus)
+    event = NeuroEvent(
+        "application.approval.changed",
+        {"approval_id": "7", "action": "created"},
+        metadata=EventMetadata(domain="safety"),
+    )
+    assert await bus._dispatch_event(event) == "handled"
+    engine = sqlite_sessionlocal.kw["bind"]
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE neuro_event_log RENAME TO temporarily_unavailable")
+    failed = NeuroEvent(
+        "application.approval.changed",
+        {"approval_id": "7", "action": "rejected"},
+        metadata=event.metadata.child(),
+    )
+    try:
+        assert await bus._dispatch_event(failed) == "handler_failed"
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE temporarily_unavailable RENAME TO neuro_event_log"
+            )
+    with sqlite_sessionlocal() as db:
+        assert db.query(NeuroEventLog).count() == 1
+    assert await bus._dispatch_event(failed) == "handled"
+    with sqlite_sessionlocal() as db:
+        assert db.query(NeuroEventLog).count() == 2

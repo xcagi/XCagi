@@ -47,7 +47,9 @@ class ConversationApplicationService:
                     neuro_notify_conversation_message_saved,
                 )
 
-                neuro_notify_conversation_message_saved(session_id, user_id, role, intent)
+                neuro_notify_conversation_message_saved(
+                    session_id, user_id, role, intent, message_id=message.id
+                )
             except RECOVERABLE_ERRORS:
                 logger.debug("neuro_notify_conversation_message_saved skipped", exc_info=True)
             return message.id
