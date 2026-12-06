@@ -193,6 +193,10 @@ jobs:
           -k 'transfer_overlap_preserves_workspace or transfer_same_file_symlink_preserves_original or TestMoveResponse or TestCopyResponse'
       - name: Verify registered inventory writes against the shared enterprise ledger
         run: uv run --no-sync pytest -q tests/test_application/test_inventory_background_mod.py
+      - name: Verify native essential route registration and startup ordering
+        run: >-
+          uv run --no-sync pytest -q tests/test_routes/test_legacy_compat.py
+          tests/test_routes/test_route_registry.py
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
