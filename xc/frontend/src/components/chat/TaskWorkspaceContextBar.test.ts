@@ -29,7 +29,7 @@ describe('TaskWorkspaceContextBar', () => {
     expect(wrapper.text()).toContain('暂停')
     await wrapper.get('.chat-workspace-context__actions button').trigger('click')
     expect(wrapper.emitted('control')).toEqual([['approve']])
-    expect(wrapper.get('[aria-label="客户B销售开票工作区统一进度"]').attributes('aria-valuenow')).toBe('45')
+    expect(wrapper.get('[aria-label="客户B销售开票任务统一进度"]').attributes('aria-valuenow')).toBe('45')
     wrapper.unmount()
   })
 
