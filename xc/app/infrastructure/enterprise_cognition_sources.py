@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -162,6 +163,35 @@ def json_value(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
     return value
+
+
+def _bounded_details(state: dict[str, Any], key: str, rows, fields: tuple[str, ...]) -> None:
+    """Keep the existing 200-row read view and bind its entire scoped source.
+
+    An edit outside the visible page must change the entity version too.
+    Hash only the authorized, allowlisted detail fields, in original ID order.
+    The omitted rows themselves are never returned to the model.
+    """
+    limit = 200
+    state[key] = [
+        {field: json_value(getattr(row, field)) for field in fields} for row in rows[:limit]
+    ]
+    state[f"{key}_truncated"] = len(rows) > limit
+    if len(rows) > limit:
+        # Incremental digest avoids retaining an unbounded second projection.
+        digest = hashlib.sha256()
+        for row in rows:
+            encoded = json.dumps(
+                {field: json_value(getattr(row, field)) for field in fields},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+        state[f"{key}_total_count"] = len(rows)
+        state[f"{key}_full_sha256"] = digest.hexdigest()
 
 
 def _matches_source_id(column, entity_id: str | int):
@@ -368,10 +398,7 @@ class AuthorityReader:
                     (line for line in row.lines if line.tenant_id == scope.tenant_id),
                     key=lambda line: line.id,
                 )
-                state["lines"] = [
-                    {key: json_value(getattr(line, key)) for key in fields} for line in lines[:200]
-                ]
-                state["lines_truncated"] = len(lines) > 200
+                _bounded_details(state, "lines", lines, fields)
                 # Raw journal lines are evidence, not a cash or receivables balance.
             elif definition.entity_type in {"purchase_order", "purchase_inbound"}:
                 fields = (
@@ -383,10 +410,7 @@ class AuthorityReader:
                     (item for item in row.items if item.tenant_id == scope.tenant_id),
                     key=lambda item: item.id,
                 )
-                state["items"] = [
-                    {key: json_value(getattr(item, key)) for key in fields} for item in items[:200]
-                ]
-                state["items_truncated"] = len(items) > 200
+                _bounded_details(state, "items", items, fields)
                 # Read document lines, never manufacture accounts payable or stock balances.
             elif definition.entity_type == "production":
                 fields = ("id", "product_id", "quantity", "consumed_quantity", "unit")
