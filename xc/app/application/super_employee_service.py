@@ -301,18 +301,33 @@ class SuperEmployeeService:
         return submit(self, user_id=user_id, message=message, context=context)
 
     def _invoke_native(
-        self, *, user_id: int, message: str, context: dict[str, Any] | None = None
+        self,
+        *,
+        user_id: int,
+        message: str,
+        context: dict[str, Any] | None = None,
+        host_only: bool = False,
     ) -> dict[str, Any]:
         """One external attempt, called only inside the registered core tool handler."""
         ctx = dict(context) if isinstance(context, dict) else {}
         request_id = str(ctx.get("request_id") or uuid.uuid4().hex)
         with self._messages.dispatch_lock(user_id, request_id):
             return self._invoke_once(
-                user_id=user_id, message=message, context=ctx, request_id=request_id
+                user_id=user_id,
+                message=message,
+                context=ctx,
+                request_id=request_id,
+                host_only=host_only,
             )
 
     def _invoke_once(
-        self, *, user_id: int, message: str, context: dict[str, Any], request_id: str
+        self,
+        *,
+        user_id: int,
+        message: str,
+        context: dict[str, Any],
+        request_id: str,
+        host_only: bool = False,
     ) -> dict[str, Any]:
         text = (message or "").strip()
         if not text:
@@ -367,7 +382,7 @@ class SuperEmployeeService:
                 if previous_request.get("raw_context", {}).get(key) != ctx.get(key):
                     raise ValueError(f"request_id 已绑定其他任务参数：{key}")
             dispatch_request = previous_request
-        if not previous_request and self._should_reply_with_cli(text, ctx):
+        if not previous_request and (host_only or self._should_reply_with_cli(text, ctx)):
             self._dispatching._persist_receipt(
                 dispatch_request, {"status": "dispatching", "dispatcher": "local_cli"}
             )
@@ -382,8 +397,21 @@ class SuperEmployeeService:
             return self._local_reply_result(
                 user_msg, body=body, dispatcher=dispatcher, dispatch_request=dispatch_request
             )
-        dispatch = self._dispatch(dispatch_request)
-        if dispatch.get("accepted") is not True and dispatch.get("safe_to_fallback", True):
+        if host_only:
+            # A host attempt writes its original receipt before launching the CLI.
+            # Re-entry observes that attempt, even when the low-level error permitted a retry.
+            dispatch = self._dispatching.reconcile(
+                dispatch_request
+            ) or self._dispatching._unknown_dispatch(
+                dispatch_request, "原宿主执行回执不完整，需核对原任务"
+            )
+        else:
+            dispatch = self._dispatch(dispatch_request)
+        if (
+            not host_only
+            and dispatch.get("accepted") is not True
+            and dispatch.get("safe_to_fallback", True)
+        ):
             self._dispatching._persist_receipt(
                 dispatch_request, {"status": "dispatching", "dispatcher": "local_cli"}
             )

@@ -333,6 +333,7 @@
                 "enum": [
                   "dispatch",
                   "cli_stream",
+                  "host_cli",
                   "encrypted_relay"
                 ]
               },
