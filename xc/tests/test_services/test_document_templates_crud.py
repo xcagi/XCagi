@@ -474,7 +474,7 @@ class TestUpdateTemplateWithPayload:
 
     def test_none_payload_uses_empty_dict(self):
         with patch(
-            "app.domain.shared_services.document_templates.crud._update_template_with_payload_inner"
+            "app.application.document_template_operations._update_template_with_payload_inner"
         ) as mock_inner:
             mock_inner.return_value = MagicMock()
             update_template_with_payload(None)
