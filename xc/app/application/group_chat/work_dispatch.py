@@ -423,6 +423,147 @@ class WorkDispatch:
         except (AgentModAuthorizationError,) + RECOVERABLE_ERRORS:
             return unavailable
 
+    def _append_contract_progress_summary(
+        self, *, order: dict, reports: list[dict[str, Any]], rows: list[dict[str, Any]]
+    ) -> None:
+        """Project one team snapshot from the existing independently checked SQL reports."""
+        assignments = order["payload"]["assignments"]
+        if len(assignments) < 2:
+            return
+        labels = {
+            "verified": "已核验",
+            "running": "执行中",
+            "queued": "排队中",
+            "waiting_approval": "等待审批",
+            "waiting_input": "等待补充信息",
+            "retrying": "等待重试",
+            "needs_review": "待核验",
+            "blocked": "受阻",
+            "failed": "失败",
+            "cancelled": "已取消",
+            "unknown": "状态待核对",
+        }
+        aliases = {
+            "pending": "queued",
+            "assigned": "queued",
+            "accepted": "queued",
+            "processing": "running",
+            "in_progress": "running",
+            "waiting_user": "waiting_approval",
+            "canceled": "cancelled",
+            "completed": "needs_review",
+            "done": "needs_review",
+        }
+        by_employee = {report["employee_id"]: report for report in reports}
+        counts = dict.fromkeys(labels, 0)
+        members: list[dict[str, Any]] = []
+        parent_states: set[str] = set()
+        for assignment in assignments:
+            employee_id = assignment["employee_id"]
+            report = by_employee.get(employee_id, {})
+            raw = report.get("raw") or {}
+            trusted = raw.get("verification_source") == "original_sql"
+            source_status = str(report.get("status") or "")
+            if trusted:
+                parent_states.add(str(raw.get("parent_status") or "unknown"))
+                state = aliases.get(source_status, source_status)
+                if (
+                    source_status in {"done", "completed"}
+                    and report.get("success") is True
+                    and report.get("business_success") is True
+                ):
+                    state = "verified"
+                elif state not in labels or state == "verified":
+                    state = "unknown"
+                detail = ChatFormatting.chat_friendly_summary(
+                    str(report.get("summary") or ""), limit=90, include_detail_note=False
+                )
+            else:
+                state = "unknown"
+                detail = "原工单回执暂不可核验"
+            counts[state] += 1
+            members.append(
+                {
+                    "employee_id": employee_id,
+                    "employee_name": assignment["employee_name"],
+                    "focus": assignment["focus"],
+                    "status": state,
+                    "summary": detail,
+                    "task_id": str(raw.get("task_id") or "") if trusted else "",
+                }
+            )
+        parent_status = next(iter(parent_states)) if len(parent_states) == 1 else "unknown"
+        ready = counts["verified"] == len(members) and parent_status == "completed"
+        if counts["unknown"]:
+            status, next_step = "needs_review", "核对原任务回执，不重新派工。"
+        elif counts["waiting_approval"]:
+            status, next_step = "waiting_approval", "处理原任务待审批事项，其他分工按原状态处理。"
+        elif counts["waiting_input"]:
+            status, next_step = "waiting_input", "补充原任务所需信息，不重新派工。"
+        elif counts["blocked"] or counts["failed"] or counts["cancelled"]:
+            status, next_step = "blocked", "处理失败、取消或阻塞原因，再核对原任务。"
+        elif counts["needs_review"]:
+            status, next_step = "needs_review", "核验待确认的业务结果，不把执行回执当成交付。"
+        elif ready:
+            status, next_step = "needs_review", "所有分工已核验，查看小C的独立验收结论。"
+        elif counts["verified"] == len(members):
+            status, next_step = "needs_review", "子任务已核验，原父任务尚未确认完成。"
+        else:
+            status, next_step = "in_progress", "继续执行原任务，状态变化时更新进展。"
+        snapshot = {
+            "protocol": GROUP_CONTRACT_PROTOCOL,
+            "work_order_id": order["work_order_id"],
+            "task_id": order["payload"]["task_id"],
+            "status": status,
+            "parent_status": parent_status,
+            "total": len(members),
+            "verified": counts["verified"],
+            "counts": counts,
+            "members": members,
+            "ready_for_acceptance": ready,
+            "next_step": next_step,
+        }
+        previous = next(
+            (
+                row
+                for row in reversed(rows)
+                if row.get("kind") == "work_progress_summary"
+                and row.get("work_order_id") == order["work_order_id"]
+                and str(row.get("user_id")) == str(order["user_id"])
+                and row.get("group_id") == order["group_id"]
+            ),
+            None,
+        )
+        if previous is not None and previous.get("payload") == snapshot:
+            return
+        body = [
+            "【小C多员工进度汇总】",
+            f"已核验 {counts['verified']}/{len(members)} 个分工",
+            "当前：" + "、".join(f"{labels[key]} {n}" for key, n in counts.items() if n),
+        ]
+        for member in members:
+            focus = f"（{member['focus']}）" if member["focus"] else ""
+            body.append(
+                f"- {member['employee_name']}{focus}：{labels[member['status']]}。"
+                f"{member['summary']}"
+            )
+        body.append(f"下一步：{next_step}")
+        row = self.make_row(
+            user_id=order["user_id"],
+            group_id=order["group_id"],
+            role="ai",
+            sender_id="xcagi-assistant",
+            sender_name=self.assistant_name,
+            sender_avatar="",
+            body="\n".join(body),
+            kind="work_progress_summary",
+            status=status,
+            work_order_id=order["work_order_id"],
+            payload=snapshot,
+        )
+        self.messages.append([row])
+        rows.append(row)
+
     def sync_contract_progress_for_group(self, *, user_id: int, group_id: str) -> None:
         rows = self.messages.read()
         for order in rows:
@@ -464,6 +605,7 @@ class WorkDispatch:
                 )
                 self.messages.append([row])
                 rows.append(row)
+            self._append_contract_progress_summary(order=order, reports=reports, rows=rows)
             if (
                 reports
                 and all(
