@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   pullSync: vi.fn(),
   checkDeployUpdates: vi.fn(),
 }))
+vi.mock('@/constants/adminOperatorNav', async () => await import('../../../admin-console/src/constants/adminOperatorNav'))
 vi.mock('@/api/xcmaxAdmin', () => ({ xcmaxAdminApi: api }))
 
 let wrapper: VueWrapper | undefined
@@ -40,6 +41,7 @@ afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 async function openSidebar(activeView = 'chat') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: { template: '<div />' } }] })
@@ -135,4 +137,45 @@ it('expands a selected child route and routes parent and leaf clicks through the
   expect(view.emitted('change-view')!.at(-1)).toEqual(['chat'])
   await view.get('button[data-view="chat"]').trigger('keydown', { key: 'Tab' })
   expect(view.emitted('change-view')).toHaveLength(3)
+})
+
+describe('administrator navigation areas', () => {
+  it('opens the current area, preserves nested route keys and offers six primary entries', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const account = useAccountProfileStore()
+    account.accountKind = 'admin'
+    account.marketIsAdmin = true
+    account.tenantId = null
+    const view = await openSidebar('workflow-employee-space')
+    const nav = view.get('nav[aria-label="主导航"]')
+    const sections = nav.findAll('button.sidebar-section-toggle')
+    const chat = nav.get('button[data-view="chat"]')
+    expect([chat.text(), ...sections.map(button => button.text())]).toEqual(['小X对话', '经营', '工单', '工程', '交付', '系统'])
+    expect(sections.map(button => button.attributes('aria-expanded'))).toEqual(['false', 'false', 'true', 'false', 'false'])
+    await nav.get('button[data-view="workflow-employee-space"]').trigger('click')
+    expect(view.emitted('change-view')?.at(-1)).toEqual(['workflow-employee-space'])
+    await sections[2].trigger('click')
+    expect(nav.find('button[data-view="workflow-employee-space"]').exists()).toBe(false)
+
+    await view.setProps({ activeView: 'customer-service-tickets' })
+    expect(sections[1].attributes('aria-expanded')).toBe('true')
+    const ticketButton = nav.get('button[data-view="customer-service-tickets"]')
+    expect(ticketButton.attributes('aria-current')).toBe('page')
+    await ticketButton.trigger('click')
+    expect(view.emitted('change-view')?.at(-1)).toEqual(['customer-service-tickets'])
+    await chat.trigger('keydown', { key: 'End' })
+    expect(document.activeElement).toBe(sections[4].element)
+    await sections[4].trigger('click')
+    await nav.get('button[data-view="settings"]').trigger('click')
+    expect(view.emitted('change-view')?.at(-1)).toEqual(['settings'])
+    expect(view.findAll('button[data-view="settings"]')).toHaveLength(1)
+  })
+
+  it('keeps an account without administrator access in its original navigation', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const view = await openSidebar()
+    expect(view.find('.sidebar-section-toggle').exists()).toBe(false)
+    expect(view.find('button[data-view="xcmax-admin"]').exists()).toBe(false)
+    expect(view.get('.sidebar-menu-bottom button').attributes('data-view')).toBe('settings')
+  })
 })

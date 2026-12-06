@@ -2,6 +2,57 @@
   "schema": 1,
   "groups": [
     {
+      "name": "management-native-acceptance",
+      "reason": "Exercise the existing native Mac sandbox, original management approval and handoff, and original work-order closeout when their macOS workflow changes.",
+      "paths": [
+        ".github/workflows/xiaox-engineering-macos.yml"
+      ],
+      "backend": [
+        "xc/tests/test_application/test_engineering_macos.py",
+        "xc/tests/test_application/test_xiaox_admin_engineering.py",
+        "xc/tests/test_application/test_employee_handoff_e25.py",
+        "xc/tests/test_dev/test_mainline_closed_loop_e2e.py"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/Sidebar.test.ts",
+        "xc/frontend/src/domain/yuangonDutyRoster.test.ts",
+        "xc/frontend/src/components/DutyGap.admin-console.test.ts"
+      ]
+    },
+    {
+      "name": "management-duty-assignment",
+      "reason": "Check the original employee roster, deployment locations and tenant isolation for changes to the existing task assignment selector or the shared duty roster.",
+      "paths": [
+        "xc/admin-console/src/components/workflow/dutyRoster/DutyRunPanel.vue",
+        "xc/config/duty_roster.json"
+      ],
+      "frontend": [
+        "xc/frontend/src/domain/yuangonDutyRoster.test.ts",
+        "xc/frontend/src/components/Duty*.admin-console.test.ts"
+      ],
+      "backend": [
+        "xc/tests/test_mod_sdk/test_employee_pack_locations.py",
+        "xc/tests/test_routes/test_duty_roster_isolation.py"
+      ]
+    },
+    {
+      "name": "management-sidebar-sections",
+      "reason": "Verify existing menu visibility, route identity, keyboard navigation and reorder boundaries for the management sidebar.",
+      "paths": [
+        "xc/frontend/src/components/Sidebar.css",
+        "xc/frontend/src/components/Sidebar.vue",
+        "xc/frontend/src/components/sidebar/useSidebarMenuReorder.js",
+        "xc/frontend/src/constants/adminOperatorNav.ts"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/Sidebar.test.ts",
+        "xc/frontend/src/components/SidebarMenuItem.test.ts",
+        "xc/frontend/src/components/sidebar/SidebarMenuReorder.test.js",
+        "xc/frontend/src/composables/useVisibleNavItems.adminAux.test.ts",
+        "xc/frontend/src/router/sidebar-navigation.integration.test.ts"
+      ]
+    },
+    {
       "name": "admin-retirement-market-entitlement",
       "reason": "Independently register the exact orphaned UI and metric retirement, including deleted original paths, archives and configuration aliases. Keep live market, user management and entitlement authorization tests; no broad fallback or mandatory control changes.",
       "paths": [

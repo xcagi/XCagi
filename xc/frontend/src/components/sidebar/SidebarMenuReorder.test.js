@@ -114,6 +114,31 @@ describe('Sidebar menu pointer reorder', () => {
     expect(layout.resetOrder).toHaveBeenCalledExactlyOnceWith(['chat', 'customers', 'orders', 'products'])
   })
 
+  it('only drops on a peer in the original administrator area, even after a valid preview', async () => {
+    const section = document.createElement('div')
+    section.dataset.reorderSection = 'engineering'
+    const [source, peer, outside] = root.children
+    section.append(source, peer)
+    root.append(section)
+    for (const [key, top] of [['settings', 90], ['nested', 100]]) {
+      const button = document.createElement('button')
+      button.className = key === 'nested' ? 'menu-item submenu-item' : 'menu-item'
+      button.dataset.view = key
+      button.getBoundingClientRect = () => bounds(top, 10)
+      section.append(button)
+    }
+    expect(outside.dataset.view).toBe('orders')
+    for (const clientY of [85, 95, 105, 60]) {
+      ui.onReorderPointerDown(pointer('pointerdown'), 'products', 'engineering')
+      await vi.advanceTimersByTimeAsync(1000)
+      await move({ clientY: 60 })
+      expect(ui.dragOverKey.value).toBe('customers')
+      window.dispatchEvent(pointer('pointerup', { clientY }))
+      if (clientY !== 60) expect(layout.resetOrder).not.toHaveBeenCalled()
+    }
+    expect(layout.resetOrder).toHaveBeenCalledExactlyOnceWith(['customers', 'products', 'orders'])
+  })
+
   it('handles a menu removed during the gesture without saving an invented destination', async () => {
     const menuRef = ref(null)
     ui.clearReorderGesture()
