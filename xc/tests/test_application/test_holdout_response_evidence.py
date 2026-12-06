@@ -140,41 +140,175 @@ def test_protected_run_preserves_source_bound_raw_evidence_on_failure(protected_
 
 
 @pytest.mark.parametrize(
-    "http_status,schema,source_sha,expected",
+    "statuses,changes,expected",
     [
-        (401, "xcmax.runtime-qualification-evidence.v1", "current", "AUTH_BLOCKED"),
-        (429, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
-        (500, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
-        ("401", "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
-        (401, "unrelated", "current", "BLOCKED"),
-        (401, "xcmax.runtime-qualification-evidence.v1", "stale", "BLOCKED"),
-        (None, "xcmax.runtime-qualification-evidence.v1", "current", "BLOCKED"),
+        ((401,), {}, "AUTH_BLOCKED"),
+        ((200, 401), {}, "AUTH_BLOCKED"),
+        ((500, 401), {}, "AUTH_BLOCKED"),
+        ((401, 500), {}, "BLOCKED"),
+        ((401, 200), {}, "BLOCKED"),
+        ((401, None), {}, "BLOCKED"),
+        ((429,), {}, "BLOCKED"),
+        (("401",), {}, "BLOCKED"),
+        ((401.0,), {}, "BLOCKED"),
+        ((401,), {"schema": "unrelated"}, "BLOCKED"),
+        ((401,), {"source_sha": "stale"}, "BLOCKED"),
+        ((401,), {"outcome": "skipped"}, "BLOCKED"),
+        ((401,), {"ci_run_attempt": "2"}, "BLOCKED"),
+        ((401,), {"failed_model_route": None}, "BLOCKED"),
+        ((401,), {"route_identity": "different"}, "BLOCKED"),
+        ((401,), {"host_identity": {"git_sha": "stale"}}, "BLOCKED"),
+        ((401,), {"extra_attempt": True}, "BLOCKED"),
+        ((401,), {"ok": True}, "BLOCKED"),
+        ((), {}, "BLOCKED"),
     ],
 )
 def test_protected_run_classifies_preflight_auth_evidence(
-    protected_holdout_steps, tmp_path, http_status, schema, source_sha, expected
+    protected_holdout_steps, tmp_path, statuses, changes, expected
 ):
-    marker = next(s for s in protected_holdout_steps if "holdout_13x3_status.json" in s.get("run", ""))
+    marker = next(
+        s for s in protected_holdout_steps if "holdout_13x3_status.json" in s.get("run", "")
+    )
     script = marker["run"].split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
     reports = tmp_path / "test_reports"
     reports.mkdir()
-    (reports / "holdout_runtime_preflight.json").write_text(json.dumps({
-        "source_sha": source_sha,
+    setup = {
+        "source_sha": "current",
         "status": "BLOCKED",
         "reason": "independent_deployment_qualification_failed",
-    }))
-    attempt = tmp_path / "xcagi-holdout-runtime-123-1" / "attempt-test"
+        "ci_run_id": "123",
+        "ci_run_attempt": "1",
+        "failed_model_route": "route-1",
+    }
+    setup.update(
+        {
+            key: changes[key]
+            for key in ("source_sha", "ci_run_attempt", "failed_model_route")
+            if key in changes
+        }
+    )
+    (reports / "holdout_runtime_preflight.json").write_text(json.dumps(setup))
+    root = tmp_path / "xcagi-holdout-runtime-123-1"
+    attempt = root / ("attempt-" + "a" * 32)
     attempt.mkdir(parents=True)
-    if http_status is not None:
-        (attempt / "evidence.json").write_text(json.dumps({
-            "schema": schema, "ok": False, "models": [{"gateway_http_status": http_status}],
-        }))
+    if changes.get("extra_attempt"):
+        (root / ("attempt-" + "b" * 32)).mkdir()
+    if statuses:
+        evidence = {
+            "schema": "xcmax.runtime-qualification-evidence.v1",
+            "ok": False,
+            "route_identity": "route-1",
+            "error_code": "runtime_model_probe_failed",
+            "host_identity": {"git_sha": "current"},
+            "models": [
+                {"completed": True, "gateway_http_status": status}
+                if status == 200
+                else {
+                    "completed": False,
+                    "gateway_http_status": status,
+                    "error_type": "HTTPStatusError",
+                    "error_code": "runtime_model_probe_failed",
+                }
+                for status in statuses
+            ],
+        }
+        evidence.update(
+            {
+                key: changes[key]
+                for key in ("schema", "route_identity", "host_identity", "ok")
+                if key in changes
+            }
+        )
+        (attempt / "evidence.json").write_text(json.dumps(evidence))
     env = {
-        **os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_SHA": "current",
-        "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
-        "QUALIFICATION": "failure", "VERIFICATION": "skipped",
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_SHA": "current",
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "QUALIFICATION": changes.get("outcome", "failure"),
+        "VERIFICATION": "skipped",
     }
     subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, check=True)
+    result = json.loads((reports / "holdout_13x3_status.json").read_text())
+    assert result["status"] == expected
+    assert result["passed_all_trials"] is None
+
+
+@pytest.mark.parametrize(
+    "statuses,expected", [([401, 500], "BLOCKED"), ([500, 401], "AUTH_BLOCKED")]
+)
+def test_classifier_uses_terminal_observation_from_runtime_qualifier(
+    protected_holdout_steps, tmp_path, monkeypatch, statuses, expected
+):
+    import httpx
+
+    from app.build_identity import verified_source_sha
+    from app.infrastructure.xiaox import qualification
+
+    observed = iter(statuses)
+
+    class LocalGateway(qualification.IndependentModelTransport):
+        def __init__(self, route):
+            super().__init__(route)
+            self._http = httpx.MockTransport(lambda request: httpx.Response(next(observed)))
+
+    async def run_probe(settings, owner_hash, probe):
+        app = qualification._probe_app(settings.route, probe, "test-token", "test-mcp")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test"
+        ) as client:
+            for _ in statuses:
+                response = await client.post(
+                    "/v1/responses",
+                    headers={"Authorization": "Bearer test-token"},
+                    json={"stream": True, "model": "fixture", "input": "probe", "tools": []},
+                )
+                assert response.status_code == 502
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(qualification, "verify_installation", lambda: None)
+    monkeypatch.setattr(qualification, "IndependentModelTransport", LocalGateway)
+    monkeypatch.setattr(qualification, "_run_probe", run_probe)
+    for key, value in {
+        "GITHUB_SHA": verified_source_sha(),
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(tmp_path),
+        "OPENAI_BASE_URL": "http://127.0.0.1:43981/v1",
+        "OPENAI_MODEL": "fixture",
+        "OPENAI_API_KEY": "synthetic",
+        "QUALIFICATION": "failure",
+        "VERIFICATION": "skipped",
+        "HOLDOUT_ROUTE_METADATA": json.dumps(
+            {
+                "provider_id": "fixture",
+                "upstream_vendor": "fixture",
+                "context_window": 32000,
+                "max_output_tokens": 4000,
+                "response_model": "fixture",
+                "gateway_kind": "litellm",
+            }
+        ),
+    }.items():
+        monkeypatch.setenv(key, value)
+    qualify = next(s for s in protected_holdout_steps if s.get("id") == "qualify")
+    marker = next(
+        s for s in protected_holdout_steps if "holdout_13x3_status.json" in s.get("run", "")
+    )
+    # The workflow sets this only within the preflight interpreter.
+    with monkeypatch.context() as scoped:
+        scoped.setenv("XCAGI_AGENT_RUNTIME_CONFIG", "")
+        with pytest.raises(SystemExit) as failure:
+            exec(qualify["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0], {})
+        assert failure.value.code == 1
+    script = marker["run"].split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    subprocess.run([sys.executable, "-c", script], check=True)
+    reports = tmp_path / "test_reports"
+    (original,) = (reports / "holdout_runtime_evidence").glob("attempt-*/evidence.json")
+    assert [
+        model["gateway_http_status"] for model in json.loads(original.read_text())["models"]
+    ] == statuses
     result = json.loads((reports / "holdout_13x3_status.json").read_text())
     assert result["status"] == expected
     assert result["passed_all_trials"] is None
