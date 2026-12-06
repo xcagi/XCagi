@@ -35,6 +35,40 @@ def test_unreadable_record_survives_load_and_save(tmp_path, monkeypatch, raw):
     ] == [74]
 
 
+def test_legacy_record_without_id_is_readable_but_a_conflicting_record_is_preserved(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    path = pipelines._pipeline_file(51)
+    path.write_text('{"stage":"quoted"}', encoding="utf-8")
+    assert pipelines.load_pipeline(51)["market_user_id"] == 51
+    assert pipelines.save_pipeline({"market_user_id": " 51 ", "stage": "quoted"})["stage"] == "quoted"
+    for identity in (51.5, True):
+        with pytest.raises(ValueError):
+            pipelines.save_pipeline({"market_user_id": identity})
+    for identity in ("invalid-record-id", None, False, 51.5, 76):
+        raw = json.dumps({"market_user_id": identity, "stage": "quoted"}).encode()
+        path.write_bytes(raw)
+        with pytest.raises(OSError):
+            pipelines.load_pipeline(51)
+        assert path.read_bytes() == raw
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits and unprivileged symlink creation")
+def test_lost_link_and_existing_shared_read_permissions_survive(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    link = pipelines._pipeline_file(52)
+    link.symlink_to(tmp_path / "unavailable-volume")
+    with pytest.raises(OSError):
+        pipelines.load_pipeline(52)
+    assert link.is_symlink() and not link.exists()
+    doc = pipelines.load_pipeline(53)
+    path = pipelines._pipeline_file(53)
+    path.chmod(0o640)
+    pipelines.save_pipeline({**doc, "stage": "quoted"})
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
 def test_failed_replace_keeps_original_and_removes_uncommitted_file(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     original = pipelines.load_pipeline(31)

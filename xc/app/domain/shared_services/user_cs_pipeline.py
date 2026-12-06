@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
+import stat
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -127,13 +128,26 @@ class PipelineStorageError(OSError):
     """An existing customer record could not be read safely."""
 
 
+def _pipeline_identity_matches(record: dict[str, Any], path: Path) -> bool:
+    if "market_user_id" not in record or not path.stem.isdecimal():
+        return True
+    owner = record["market_user_id"]
+    if isinstance(owner, bool) or isinstance(owner, float) and not owner.is_integer():
+        return False
+    try:
+        return int(owner) == int(path.stem)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _read_pipeline_file(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
+        if isinstance(raw, dict) and _pipeline_identity_matches(raw, path):
             return raw
     except FileNotFoundError:
-        return None
+        if not path.is_symlink():
+            return None
     except (OSError, UnicodeError, json.JSONDecodeError):
         pass
     if strict:
@@ -147,15 +161,26 @@ def _write_pipeline_file(path: Path, doc: dict[str, Any]) -> dict[str, Any]:
     doc = dict(doc)
     doc["updated_at"] = _now_iso()
     payload = json.dumps(doc, ensure_ascii=False, indent=2)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        original_mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+    except FileNotFoundError:
+        original_mode = None
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(
+        temporary,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+        0o666 if original_mode is None else original_mode,
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(payload)
             stream.flush()
+            if original_mode is not None and os.name == "posix":
+                os.fchmod(stream.fileno(), original_mode)
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
-        Path(temporary).unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
     return doc
 
 
@@ -165,7 +190,7 @@ def load_pipeline(market_user_id: int, username: str = "") -> dict[str, Any]:
     doc = _read_pipeline_file(path, strict=True)
     if doc is None:
         # A writer may have installed a real record since the first read.
-        with FileLock(str(path) + ".lock", mode=0o600):
+        with FileLock(str(path) + ".lock"):
             doc = _read_pipeline_file(path, strict=True)
             if doc is None:
                 return _write_pipeline_file(path, _default_pipeline(uid, username=username))
@@ -183,7 +208,9 @@ def save_pipeline(doc: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     if uid <= 0:
         raise ValueError("pipeline 缺少 market_user_id")
     path = _pipeline_file(uid)
-    with FileLock(str(path) + ".lock", mode=0o600):
+    if not _pipeline_identity_matches(doc, path):
+        raise ValueError("pipeline market_user_id 无效")
+    with FileLock(str(path) + ".lock"):
         _read_pipeline_file(path, strict=True)
         return _write_pipeline_file(path, doc)
 
