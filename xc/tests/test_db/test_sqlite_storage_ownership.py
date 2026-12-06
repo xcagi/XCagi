@@ -11,7 +11,7 @@ from app.utils.path_io.external_sqlite import connect_sqlite, sqlite_conn
 
 
 def test_external_source_is_read_only_and_never_created(tmp_path):
-    path = tmp_path / "source #?.sqlite3"
+    path = tmp_path / "source # space.sqlite3"
     with closing(connect_sqlite(str(path))) as db:
         db.execute("CREATE TABLE facts (value TEXT)")
         db.execute("INSERT INTO facts VALUES ('original')")
