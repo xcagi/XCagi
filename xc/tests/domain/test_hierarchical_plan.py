@@ -221,6 +221,48 @@ def test_parent_tree_and_execution_graph_are_distinct_with_recursive_dependencie
     assert validate_hierarchy_call(plan, calls, node_id="b", **CAPABILITY)["node_id"] == "b"
 
 
+@pytest.mark.parametrize("upstream_state", ["unknown", "failed", "cancelled", "claimed"])
+def test_transitive_dependency_rechecks_upstream_receipt_without_blocking_independent_branch(
+    upstream_state,
+):
+    plan = revise(
+        [
+            node("source"),
+            node("middle", depends_on=["source"]),
+            node("delivery", depends_on=["middle"]),
+            node("independent"),
+        ]
+    )
+    calls = {
+        "source": receipt("source", state=upstream_state),
+        "middle": receipt("middle"),
+    }
+    assert hierarchy_snapshot(plan, calls)["nodes"]["middle"]["state"] == "verified"
+    assert_error(
+        "hierarchy_dependency_pending",
+        lambda: validate_hierarchy_call(plan, calls, node_id="delivery", **CAPABILITY),
+    )
+    assert validate_hierarchy_call(plan, calls, node_id="independent", **CAPABILITY)
+    calls["source"] = receipt("source")
+    assert validate_hierarchy_call(plan, calls, node_id="delivery", **CAPABILITY)
+
+
+def test_composite_prerequisite_must_not_bypass_blocked_ancestor_with_leaf_receipt():
+    plan = revise(
+        [
+            node("source", kind="composite", blocked_on="Source not available"),
+            node("delivery", depends_on=["source"]),
+        ]
+    )
+    plan = revise([node("leaf")], plan, parent="source")
+    calls = {"leaf": receipt("leaf", 2)}
+    assert hierarchy_snapshot(plan, calls)["nodes"]["source"]["state"] == "blocked"
+    assert_error(
+        "hierarchy_dependency_pending",
+        lambda: validate_hierarchy_call(plan, calls, node_id="delivery", **CAPABILITY),
+    )
+
+
 @pytest.mark.parametrize("state", ["claimed", "completed"])
 def test_refining_composite_prerequisite_cannot_rewrite_started_leaf_dependencies(state):
     plan = revise([node("a", kind="composite"), node("b", depends_on=["a"])])
