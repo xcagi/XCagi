@@ -1,4 +1,5 @@
 """Business correlation is independent of queue identity and trace identity."""
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -118,3 +119,61 @@ def test_sqlite_reopen_and_replay_preserve_correlation(tmp_path):
         assert duplicate.event_sha256 == receipt.event_sha256
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("mode", [EventStoreMode.MEMORY, EventStoreMode.SQLITE])
+def test_scoped_replay_and_audit_respect_stored_time(mode, tmp_path, monkeypatch):
+    start = datetime(2026, 12, 1, 12)
+    times = [start + timedelta(minutes=n) for n in range(5)]
+    event_time = iter(times)
+
+    class StorageClock(datetime):
+        @classmethod
+        def now(cls):
+            return next(event_time)
+
+    monkeypatch.setattr("app.neuro_bus.event_store.datetime", StorageClock)
+    path = str(tmp_path / "stream-window.sqlite")
+    store = EventStore(mode, path)
+    events = []
+    try:
+        # A neighboring stream and two event types occur within the selected window.
+        for stream, kind in [
+            ("a", "keep"),
+            ("a", "keep"),
+            ("b", "keep"),
+            ("a", "other"),
+            ("a", "keep"),
+        ]:
+            event = NeuroEvent(kind, {"stream": stream})
+            events.append(event)
+            store.append(event, stream_id=stream)
+        if mode == EventStoreMode.SQLITE:
+            store.close()
+            store = EventStore(mode, path)
+
+        windows = [
+            (times[1], times[3], [1, 3]),
+            (times[1], times[1], [1]),
+            (times[3], None, [3, 4]),
+            (None, times[1], [0, 1]),
+            (times[3], times[1], []),
+            (None, None, [0, 1, 3, 4]),
+        ]
+        for lower, upper, indices in windows:
+            expected = [events[i].metadata.event_id for i in indices]
+            audit = store.get_audit_log(stream_id="a", start_time=lower, end_time=upper)
+            assert [row["event_id"] for row in audit] == expected
+            replayed = []
+            assert store.replay(lower, upper, stream_id="a", callback=replayed.append) == len(
+                expected
+            )
+            assert [event.metadata.event_id for event in replayed] == expected
+        filtered = []
+        assert store.replay(times[1], times[3], ["keep"], "a", filtered.append) == 1
+        assert filtered[0].metadata.event_id == events[1].metadata.event_id
+        assert [
+            row["event_id"] for row in store.get_audit_log(start_time=times[1], end_time=times[3])
+        ] == [event.metadata.event_id for event in events[1:4]]
+    finally:
+        store.close()
