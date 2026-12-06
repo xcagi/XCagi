@@ -249,9 +249,41 @@ def test_all_packages_uploads_exact_harmony_evidence():
         "xc/dist/XCAGI-harmony-unsigned.hap",
         "xc/dist/XCAGI-harmony-unsigned.hap.sha256",
         "xc/dist/XCAGI-harmony-unsigned.hap.build-info.json",
-        "xc/dist/XCAGI-harmony-signed.hap",
+        "xc/dist/XCAGI-harmony-signed.hap.sha256",
     ]
     assert config["if-no-files-found"] == "error"
+    private = [s for s in steps if s.get("with", {}).get("path") == "xc/dist/XCAGI-harmony-signed.hap"]
+    assert len(private) == 1
+    assert private[0]["if"] == "github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''"
+    assert "scripts/release/verify_harmony_candidate.sh" in steps[sign]["run"]
+
+
+@pytest.mark.parametrize("mode", ["verified", "failed", "missing_chain", "missing_profile"])
+def test_signed_hap_receipt_requires_native_verification(tmp_path, mode):
+    package = tmp_path / "candidate.hap"
+    package.write_bytes(b"test package")
+    receipt = package.with_suffix(".hap.sha256")
+    receipt.write_text("obsolete")
+    java = tmp_path / "java"
+    java.write_text(
+        "#!/usr/bin/env bash\nset -eu\n"
+        '[[ "$1" == -jar && "$2" == sdk.jar && "$3" == verify-app && "$4" == -inFile ]]\n'
+        '[[ -s "$5" && "$6" == -outCertchain && "$8" == -outProfile ]]\n'
+        '[[ "$MODE" != failed ]]\n'
+        'if [[ "$MODE" != missing_chain ]]; then echo chain > "$7"; fi\n'
+        'if [[ "$MODE" != missing_profile ]]; then echo profile > "$9"; fi\n'
+    )
+    java.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/release/verify_harmony_candidate.sh"), "sdk.jar", str(package)],
+        env={**os.environ, "MODE": mode, "RUNNER_TEMP": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True, text=True,
+    )
+    assert (result.returncode == 0) == (mode == "verified"), result.stderr
+    assert receipt.exists() == (mode == "verified")
+    if receipt.exists():
+        assert receipt.read_text() == f"{hashlib.sha256(package.read_bytes()).hexdigest()}  candidate.hap\n"
+    assert list(tmp_path.glob("xcagi-hap-verify.*")) == []
 
 
 @pytest.mark.parametrize(
