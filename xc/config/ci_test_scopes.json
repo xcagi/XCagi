@@ -560,6 +560,7 @@
       "paths": [
         "xc/mobile-flutter-poc/lib/src/api/mobile_api.dart",
         "xc/mobile-flutter-poc/lib/src/api/mobile_api_feedback.part.dart",
+        "xc/mobile-flutter-poc/lib/src/api/mobile_api_transport.part.dart",
         "xc/mobile-flutter-poc/lib/src/data/mobile_repository_chat.part.dart",
         "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen.dart",
         "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen_bubble.part.dart",
