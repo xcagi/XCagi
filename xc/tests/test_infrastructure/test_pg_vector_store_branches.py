@@ -13,18 +13,17 @@ import pytest
 
 def _make_store():
     """Create a PgVectorStore with mocked engine (no real DB)."""
-    with (
-        patch("app.infrastructure.persistence.pg_vector_store.create_engine") as mock_create,
-        patch(
-            "app.infrastructure.persistence.pg_vector_store.PgVectorStore._ensure_tables",
-            return_value=None,
-        ),
-    ):
-        mock_engine = MagicMock()
-        mock_create.return_value = mock_engine
-        from app.infrastructure.persistence.pg_vector_store import PgVectorStore
+    from app.infrastructure.persistence.pg_vector_store import PgVectorStore
 
-        store = PgVectorStore("postgresql://u:p@localhost/db")
+    mock_engine = MagicMock()
+
+    class MockStore(PgVectorStore):
+        @property
+        def _engine(self):
+            return mock_engine
+
+    with patch.object(PgVectorStore, "_ensure_tables", return_value=None):
+        store = MockStore("postgresql://u:p@localhost/db")
     return store, mock_engine
 
 

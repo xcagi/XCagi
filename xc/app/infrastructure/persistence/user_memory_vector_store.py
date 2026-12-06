@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.domain.excel.ports import VectorStorePort
@@ -32,8 +32,14 @@ class PgUserMemoryVectorStore(VectorStorePort):
 
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
-        self._engine: Engine = create_engine(database_url, pool_pre_ping=True, echo=False)
         self._ensure_tables()
+
+    @property
+    def _engine(self) -> Engine:
+        # Resolve on use so an authoritative pool refresh cannot leave a stale borrower.
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(self._database_url)
 
     def _ensure_tables(self) -> None:
         with self._engine.begin() as conn:
@@ -704,10 +710,7 @@ def get_user_memory_pg_vector_store() -> PgUserMemoryVectorStore:
     want = database_url_for_active_extension(base)
     if _user_memory_pg_vector_store_instance is None or (_user_memory_pg_bound_url or "") != want:
         if _user_memory_pg_vector_store_instance is not None:
-            try:
-                _user_memory_pg_vector_store_instance._engine.dispose()
-            except RECOVERABLE_ERRORS:
-                logger.debug("user_memory pg vector engine dispose failed", exc_info=True)
+            # The old store only borrowed its pool; other consumers may still use it.
             _clear_user_memory_vector_app_singletons()
         _user_memory_pg_vector_store_instance = PgUserMemoryVectorStore(database_url=want)
         _user_memory_pg_bound_url = want

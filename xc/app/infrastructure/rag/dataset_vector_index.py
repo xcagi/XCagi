@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any, Protocol, runtime_checkable
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.infrastructure.rag.dataset_vector_index_utils import (
@@ -92,8 +92,14 @@ class DatasetVectorPgIndex:
             raise ValueError("DATASET_RAG_PGVECTOR_DATABASE_URL is required")
         self._database_url = configured_url
         self._dimension = max(1, int(dimension or 256))
-        self._engine: Engine = create_engine(configured_url, pool_pre_ping=True, echo=False)
         self._ensure_tables()
+
+    @property
+    def _engine(self) -> Engine:
+        # Resolve on use so an authoritative pool refresh cannot leave a stale borrower.
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(self._database_url)
 
     @property
     def database_url(self) -> str:
