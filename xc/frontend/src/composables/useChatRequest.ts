@@ -121,8 +121,9 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       task_title: String(message || '')
         .trim()
         .slice(0, 80),
-      ...(approvalModeState.enabled && approvalModeState.mode === 'auto'
-        ? { chat_approval_mode: 'auto' }
+      ...(approvalModeState.enabled &&
+      (approvalModeState.mode === 'auto' || approvalModeState.mode === 'full')
+        ? { chat_approval_mode: approvalModeState.mode }
         : {}),
       ...(plannerOpts?.expectedWorkflowPlanId ? { expected_workflow_plan_id: plannerOpts.expectedWorkflowPlanId } : {}),
       ...(plannerOpts?.retryOf ? { retry_of: plannerOpts.retryOf, idempotency_key: plannerOpts.idempotencyKey || plannerOpts.retryOf } : {}),
