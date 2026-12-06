@@ -544,6 +544,55 @@ class XiaoxTransport:
         self.thread_id = thread_id
         return thread_id
 
+    async def _read_terminal_turn(self, turn_id: str) -> dict[str, Any] | None:
+        """Read the original scoped turn, never start a second execution."""
+        from openai_codex.generated.v2_all import ThreadReadResponse
+
+        try:
+            response = await self._call(
+                self._client.request,
+                "thread/read",
+                {"threadId": self.thread_id, "includeTurns": True},
+                response_model=ThreadReadResponse,
+                timeout=min(self.config.timeout_seconds, 5.0),
+            )
+        except XiaoxTransportError:
+            return None
+        thread = response.thread.model_dump(by_alias=True, mode="json", exclude_unset=True)
+        if thread.get("id") != self.thread_id:
+            raise XiaoxTransportError("xiaox_scope_mismatch", "Readback belongs to another thread")
+        matches = [row for row in thread.get("turns", []) if row.get("id") == turn_id]
+        if len(matches) != 1 or matches[0].get("status") not in {"completed", "failed", "interrupted"}:
+            return None
+        return matches[0]
+
+    def _readback_messages(self, turn: dict[str, Any], open_messages: set[str]):
+        """Recover only actual final item bodies from a complete original snapshot."""
+        if turn.get("status") != "completed" or turn.get("itemsView") != "full":
+            return
+        items = turn.get("items") or []
+        for identity in sorted(open_messages):
+            matches = [item for item in items if item.get("id") == identity]
+            if len(matches) != 1:
+                continue
+            item = matches[0]
+            if (
+                item.get("type") != "agentMessage"
+                or not isinstance(item.get("text"), str)
+                or not item["text"].strip()
+                or item.get("status", "completed") != "completed"
+            ):
+                continue
+            yield {
+                "method": "item/completed",
+                "thread_id": self.thread_id,
+                "turn_id": self.turn_id,
+                "item_id": identity,
+                "observation_source": "native_snapshot",
+                "payload": {"threadId": self.thread_id, "turnId": self.turn_id, "item": item},
+            }
+            open_messages.discard(identity)
+
     async def stream_turn(
         self,
         text: str | None,
@@ -560,6 +609,7 @@ class XiaoxTransport:
         self._streaming = True
         completed = False
         client = self._client
+        open_messages: set[str] = set()
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
                 if goal_feedback is None:
@@ -624,12 +674,30 @@ class XiaoxTransport:
                     # A notification wait covers real model latency; the turn budget
                     # below is the only ceiling. A short per-call limit would turn a
                     # slow model into an unsettled (unknown) business outcome.
-                    notice = await self._call(
-                        client.next_turn_notification,
-                        self.turn_id,
-                        outcome_unknown=True,
-                        timeout=self.config.turn_timeout_seconds,
-                    )
+                    try:
+                        notice = await self._call(
+                            client.next_turn_notification,
+                            self.turn_id,
+                            outcome_unknown=True,
+                            timeout=self.config.turn_timeout_seconds,
+                        )
+                    except XiaoxTransportError as exc:
+                        if exc.code not in {"xiaox_connection_lost", "xiaox_request_failed", "xiaox_timeout"}:
+                            raise
+                        terminal = await self._read_terminal_turn(self.turn_id)
+                        if terminal is None:
+                            raise
+                        for recovered in self._readback_messages(terminal, open_messages):
+                            yield recovered
+                        completed = True
+                        yield {
+                            "method": "turn/completed",
+                            "thread_id": self.thread_id,
+                            "turn_id": self.turn_id,
+                            "observation_source": "native_snapshot",
+                            "payload": {"threadId": self.thread_id, "turn": terminal},
+                        }
+                        break
                     payload = notice.payload
                     if hasattr(payload, "model_dump"):
                         payload = payload.model_dump(by_alias=True, mode="json", exclude_unset=True)
@@ -648,6 +716,11 @@ class XiaoxTransport:
                         event["item_id"] = payload["item"].get("id")
                     elif "itemId" in payload:
                         event["item_id"] = payload["itemId"]
+                    if payload.get("item", {}).get("type") == "agentMessage":
+                        if notice.method == "item/started":
+                            open_messages.add(event["item_id"])
+                        elif notice.method == "item/completed":
+                            open_messages.discard(event["item_id"])
                     if notice.method == "turn/completed":
                         turn = payload.get("turn", {})
                         if turn.get("id") != self.turn_id or turn.get("status") not in {
@@ -660,6 +733,14 @@ class XiaoxTransport:
                                 "Runtime completion is invalid",
                                 outcome_unknown=True,
                             )
+                        if turn["status"] == "completed" and open_messages:
+                            for recovered in self._readback_messages(turn, open_messages):
+                                yield recovered
+                            if open_messages:
+                                terminal = await self._read_terminal_turn(self.turn_id)
+                                if terminal and terminal["status"] == turn["status"]:
+                                    for recovered in self._readback_messages(terminal, open_messages):
+                                        yield recovered
                         completed = True
                     yield event
                     if completed:
