@@ -620,7 +620,10 @@ def control_xiaox_run(
             gate=gate,
             completion_mode=run.metadata.get("runtime_completion_mode", "business"),
             start_queued=True,
-            answer_to_waiting_input=bool(message and binding.metadata.get("waiting_input")),
+            # An explicitly supplied correction must reach the same goal evidence
+            # even when a safe resume did not originate from request_input.
+            # Keep this stable across retries after a question has been consumed.
+            answer_to_waiting_input=bool(message),
         )
         response = run_response(store.repository.get(run.run_id), principal=principal)
         response["runtime_result"] = result
