@@ -759,3 +759,73 @@ def test_save_fixture_restores_providers_and_consumer_alias_on_failure(tmp_path,
         docking_approval.submit_docking_write,
         docking_approval.get_auto_ingest_service,
     ) == original
+
+
+def test_legacy_attendance_confirmation_reuses_scoped_elt_approval(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.application import office_parse_app_service
+    from app.application import attendance_import_app_service
+    from app.fastapi_routes.platform_shell_routes import router
+
+    actor = None
+    parsed_target = "attendance"
+    saved = []
+    direct_writes = []
+
+    def parse(path):
+        return {"file_path": path, "target_type": parsed_target, "template_candidate": False}
+
+    def save(path, **kwargs):
+        saved.append((path, kwargs))
+        return {"status": "awaiting_approval", "batch_id": "b1", "approval_request_id": "a1"}
+
+    def legacy_write(*args, **kwargs):
+        direct_writes.append((args, kwargs))
+        raise AssertionError("legacy attendance write must not be called")
+
+    monkeypatch.setattr("app.infrastructure.auth.dependencies.resolve_session_user", lambda _: actor)
+    monkeypatch.setattr(office_parse_app_service, "parse_office_file_elt", parse)
+    monkeypatch.setattr(office_parse_app_service, "save_office_file_elt", save)
+    monkeypatch.setattr(attendance_import_app_service, "import_attendance_workbook", legacy_write)
+    app = FastAPI()
+    app.include_router(router)
+    payload = {
+        "intent": "attendance",
+        "file_path": "uploads/attendance.xlsx",
+        "source_name": "untrusted-source",
+        "template_index": 1,
+        "expected_sheet": "考勤",
+    }
+    with TestClient(app) as client:
+        url = "/api/platform-shell/office/confirm"
+        assert client.post(url, json=payload).status_code == 401
+        assert not saved and not direct_writes
+        actor = SimpleNamespace(id=4, tenant_id=3)
+        parsed_target = "products"
+        assert client.post(url, json=payload).status_code == 409
+        assert not saved and not direct_writes
+        parsed_target = "attendance"
+        response = client.post(url, json=payload)
+        assert response.status_code == 200
+        assert response.json()["data"]["status"] == "awaiting_approval"
+        assert saved == [
+            (
+                payload["file_path"],
+                {
+                    "tenant_id": 3,
+                    "owner_user_id": 4,
+                    "template_index": 1,
+                    "expected_sheet": "考勤",
+                    "parsed": {
+                        "file_path": payload["file_path"],
+                        "target_type": "attendance",
+                        "template_candidate": False,
+                    },
+                },
+            )
+        ]
+        assert not direct_writes

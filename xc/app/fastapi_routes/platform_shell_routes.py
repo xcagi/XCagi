@@ -240,7 +240,7 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
     from fastapi import HTTPException
 
     intent = str(body.intent or "").strip().lower()
-    if intent in {"elt_parse", "elt_save"}:
+    if intent in {"elt_parse", "elt_save", "attendance"}:
         import asyncio
 
         from app.application.elt.errors import EltError
@@ -277,6 +277,14 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
             if intent == "elt_parse":
                 result = await asyncio.to_thread(parse_office_file_elt, body.file_path)
             else:
+                parsed = None
+                if intent == "attendance":
+                    parsed = await asyncio.to_thread(parse_office_file_elt, body.file_path)
+                    if parsed.get("target_type") != "attendance" or parsed.get("template_candidate"):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="文件未识别为考勤表，请通过数据对接重新解析并确认目标",
+                        )
                 result = await asyncio.to_thread(
                     save_office_file_elt,
                     body.file_path,
@@ -284,6 +292,7 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
                     owner_user_id=int(user.id),
                     template_index=int(body.template_index),
                     expected_sheet=body.expected_sheet,
+                    **({"parsed": parsed} if parsed is not None else {}),
                 )
         except EltError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
@@ -302,30 +311,6 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
             text=text,
         )
         return {"success": True, "data": {"intent": intent, "document": doc}}
-    if intent == "attendance":
-        if not body.file_path:
-            raise HTTPException(status_code=400, detail="file_path 不能为空")
-        from pathlib import Path
-
-        from app.application.attendance_import_app_service import (
-            HistoricalSyncSourceError,
-            import_attendance_workbook,
-        )
-        from app.mod_sdk.workspace import resolve_existing_workspace_file
-        from app.utils.path_io.path_utils import get_app_data_dir
-
-        excel_path = resolve_existing_workspace_file(body.file_path)
-        db_path = Path(get_app_data_dir()) / "data" / "mod_dbs" / "taiyangniao-pro.db"
-        try:
-            result = import_attendance_workbook(
-                excel_path,
-                db_path,
-                source_file_key=body.source_name or body.file_path,
-                sync_ui_tables=True,
-            )
-        except HistoricalSyncSourceError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        return {"success": True, "data": result}
     if intent == "erp_products":
         return {
             "success": True,
