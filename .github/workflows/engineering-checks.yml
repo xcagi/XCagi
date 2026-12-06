@@ -447,6 +447,8 @@ jobs:
           tests/test_desktop/test_support_bundle_customer_redaction.py
           tests/test_ci/test_browser_workflow_evidence.py
           tests/test_ci/test_frontend_workflow_deduplication.py
+          tests/test_dev/test_service_topology_ssot.py::test_local_web_and_desktop_processes_use_separate_data_roots
+          tests/test_utils/test_listen_port.py
           tests/release_gate/test_upgrade_rollback_evidence.py
           tests/test_application/test_run_trace_quality.py
           tests/test_application/test_loop_observation.py
@@ -577,9 +579,12 @@ jobs:
           cache-dependency-path: xc/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
-      - run: npm run tokens:check && npm run build:strict
+      - name: Verify public site and independent console entries
+        run: npm run test:product-entries
         working-directory: xc/frontend
       - run: npm run build
         working-directory: xc/admin-console
+      - run: npm run tokens:check && npm run build:strict
+        working-directory: xc/frontend
       - run: npm run build
         working-directory: xc/sunbird-console

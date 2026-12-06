@@ -5,9 +5,14 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 FHD = Path(__file__).resolve().parents[2]
 SCRIPT = FHD / "scripts" / "dev" / "service_topology_ssot.py"
@@ -67,3 +72,69 @@ def test_service_topology_generate_is_idempotent():
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the development launcher requires Bash")
+@pytest.mark.parametrize("postgres_ready", [True, False])
+def test_local_web_and_desktop_processes_use_separate_data_roots(tmp_path, postgres_ready):
+    scripts = tmp_path / "scripts/dev"
+    scripts.mkdir(parents=True)
+    launcher = scripts / "start-enterprise-dev.sh"
+    shutil.copy(FHD / "scripts/dev" / launcher.name, launcher)
+    shutil.copy(FHD / "scripts/dev/ensure_dev_proxy_bypass.sh", scripts)
+    for directory in ("XCAGI", "frontend", "admin-console", "bin"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "frontend/package.json").write_text("{}")
+
+    def executable(file, command):
+        file.write_text("#!/bin/sh\n" + command + "\n")
+        file.chmod(0o755)
+
+    # Exercise the launcher with real files, without stopping processes or opening ports.
+    executable(scripts / "stop-dev-ports.sh", "exit 0")
+    for name, command in {
+        "pg_isready": "exit 0" if postgres_ready else "exit 1",
+        "lsof": "exit 1",
+        "sleep": "exit 0",
+        "npm": "exit 0",
+        "curl": "echo 200",
+        "python3": """case "$1" in
+  run.py|run_fastapi.py) printf '%s\\n' "$XCAGI_DATA_DIR" "$DATABASE_URL" "$VECTOR_DB_URL" > "$CAPTURE/$1" ;;
+  */e2e_supervise.py) [ "$2" = "--wait-web-port" ] && echo 42422 || exit 1 ;;
+  -) exit 1 ;;
+esac""",
+    }.items():
+        executable(tmp_path / "bin" / name, command)
+
+    desktop, admin = tmp_path / "desktop data", tmp_path / "admin data"
+    desktop_db = desktop / "data/xcagi.db"
+    desktop_db.parent.mkdir(parents=True)
+    with sqlite3.connect(desktop_db) as conn:
+        conn.execute("CREATE TABLE private_desktop_record (id INTEGER)")
+    original = desktop_db.read_bytes()
+    pg_url = "postgresql://localhost/management"
+    vector_url = "postgresql://localhost/vectors"
+    subprocess.run(
+        ["bash", str(launcher)],
+        check=True,
+        timeout=15,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "CAPTURE": str(tmp_path),
+            "XCAGI_DATA_DIR": str(desktop),
+            "XCAGI_ADMIN_DATA_DIR": str(admin),
+            "DATABASE_URL": pg_url,
+            "VECTOR_DB_URL": vector_url,
+        },
+    )
+    sqlite_url = f"sqlite:///{admin}/data/xcagi.db"
+    assert (tmp_path / "run_fastapi.py").read_text().splitlines() == [str(desktop), "", ""]
+    assert (tmp_path / "run.py").read_text().splitlines() == [
+        str(admin),
+        pg_url if postgres_ready else sqlite_url,
+        vector_url if postgres_ready else sqlite_url,
+    ]
+    assert not (admin / "data/xcagi.db").exists(), "only the web backend initializes its database"
+    assert desktop_db.read_bytes() == original

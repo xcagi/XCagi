@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -53,7 +55,7 @@ def test_probe_skips_real_occupied_port_and_reports_exhaustion():
             listen_port.find_available_port("127.0.0.1", preferred, [])
 
 
-def test_development_entry_publishes_its_selected_port(monkeypatch):
+def test_development_entry_publishes_its_selected_port(monkeypatch, tmp_path):
     factory = ModuleType("app.fastapi_app")
     factory.get_fastapi_app = lambda: object()
     monkeypatch.setitem(sys.modules, "app.fastapi_app", factory)
@@ -75,3 +77,47 @@ def test_development_entry_publishes_its_selected_port(monkeypatch):
     assert entry._resolve_port("127.0.0.1") == 42423
     assert probes == [("127.0.0.1", 42422, list(range(42423, 42523)))]
     assert listen_port.resolve_listen_port() == 42423
+
+    entry.__file__ = str(tmp_path / "run.py")
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    desktop = runtime / "api.port"
+    desktop.write_text("5000")
+    entry._write_runtime_port(42423)
+    assert (runtime / "admin-api.port").read_text() == "42423"
+    assert desktop.read_text() == "5000"
+
+
+def test_admin_launcher_accepts_only_its_childs_published_listener(monkeypatch, tmp_path):
+    scripts = Path(__file__).resolve().parents[2] / "scripts/dev"
+    monkeypatch.syspath_prepend(str(scripts))
+    from e2e_supervise import wait_for_web_port
+
+    marker = tmp_path / "admin-api.port"
+    with socket.socket() as unrelated:
+        unrelated.bind(("127.0.0.1", 0))
+        unrelated.listen()
+        marker.write_text(str(unrelated.getsockname()[1]))
+        child_script = """
+import socket, time
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    print(sock.getsockname()[1], flush=True)
+    time.sleep(60)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", child_script], stdout=subprocess.PIPE, text=True
+        ) as child:
+            try:
+                owned = child.stdout.readline().strip()
+                monkeypatch.setattr(time, "sleep", lambda _: marker.write_text(owned))
+                assert wait_for_web_port(child.pid, marker) == int(owned)
+                result = subprocess.run(
+                    [sys.executable, str(scripts / "e2e_supervise.py"),
+                     "--wait-web-port", str(child.pid), str(marker)],
+                    check=True, capture_output=True, text=True, timeout=5,
+                )
+                assert result.stdout.strip() == owned
+            finally:
+                child.terminate()
