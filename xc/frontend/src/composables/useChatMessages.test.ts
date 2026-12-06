@@ -1472,3 +1472,53 @@ describe('scoped intermediate artifact history', () => {
     } }).intermediateArtifacts).toBeUndefined()
   })
 })
+
+
+it('restores approved draft metadata only for an authenticated assistant history row', () => {
+  const draft = { run_id: 'child', artifact_id: 'v1', name: '工作稿.docx',
+    uri: '/api/agent/runs/child/artifacts/v1', artifact_type: 'office_document',
+    metadata: { sha256: 'a'.repeat(64) }, publication_status: 'draft', version: 1, previous_version: null }
+  const meta = { ui: { draftArtifacts: [draft], intermediateArtifacts: [draft], outputArtifacts: [draft] } }
+  const extras = chatMessageExtrasFromServerRow({ role: 'assistant', metadata: meta })
+  expect(extras.draftArtifacts).toEqual([draft])
+  expect(extras.outputArtifacts).toBeUndefined()
+  expect(extras.intermediateArtifacts).toBeUndefined()
+  expect(chatMessageExtrasFromServerRow({ role: 'user', metadata: meta }).draftArtifacts).toBeUndefined()
+})
+
+describe('current authorization for downloadable chat files', () => {
+  const file = { run_id: 'child', artifact_id: 'file', name: 'final.docx',
+    uri: '/api/agent/runs/child/artifacts/file', artifact_type: 'file', metadata: { sha256: 'a'.repeat(64) } }
+  const server = (id: string, files: unknown[] | undefined) => ({
+    success: true, id, durable: true, revision: 2, messages: [
+      { id: 11, role: 'assistant', content: 'verified reply', metadata: { ui: files ? { outputArtifacts: files } : {} } },
+    ],
+  })
+
+  it.each([401, 403, 404, 'empty', 'withdrawn', 'temporary'] as const)('retires links for current history response %s', async result => {
+    const chatApi = (await import('@/api/chat')).default
+    const id = 'file-access-' + result, chat = useChatMessages(ref(id))
+    vi.mocked(chatApi.getConversation).mockResolvedValueOnce(server(id, [file]) as never)
+    await chat.syncFromServer({ required: true })
+    expect(chat.messages.value[0]?.outputArtifacts).toEqual([file])
+    if (result === 'withdrawn') vi.mocked(chatApi.getConversation).mockResolvedValueOnce(server(id, undefined) as never)
+    else if (result === 'empty') vi.mocked(chatApi.getConversation).mockResolvedValueOnce({ success: true, id, messages: [] } as never)
+    else vi.mocked(chatApi.getConversation).mockRejectedValueOnce(Object.assign(new Error('history'), { status: result === 'temporary' ? 503 : result }))
+    await chat.syncFromServer()
+    expect(chat.messages.value[0]?.outputArtifacts).toEqual(result === 'temporary' ? [file] : undefined)
+  })
+
+  it('keeps the new conversation links when an older read is denied', async () => {
+    const chatApi = (await import('@/api/chat')).default
+    const sid = ref('old-file-session'), chat = useChatMessages(sid)
+    let rejectOld!: (err: Error) => void
+    vi.mocked(chatApi.getConversation).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject }))
+    const old = chat.syncFromServer()
+    sid.value = 'new-file-session'
+    vi.mocked(chatApi.getConversation).mockResolvedValueOnce(server(sid.value, [file]) as never)
+    await chat.syncFromServer({ required: true })
+    rejectOld(Object.assign(new Error('old session'), { status: 403 }))
+    await old
+    expect(chat.messages.value[0]?.outputArtifacts).toEqual([file])
+  })
+})

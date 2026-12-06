@@ -239,7 +239,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         if not all(isinstance(value, dict) for value in (binding, summary, ui)):
             continue
         # A persisted or client-supplied projection is never historical evidence.
-        projected_fields = {"fileSources", "intermediateArtifacts"}.intersection(ui)
+        projected_fields = {"fileSources", "intermediateArtifacts", "draftArtifacts"}.intersection(ui)
         if projected_fields:
             for field in projected_fields:
                 del ui[field]
@@ -294,6 +294,16 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             ui = {**ui, "thinkingSteps": "\n".join(notes)}
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         key = canonical_digest({"turn_id": turn_id, "owner": owner})
+        if queued_chat_binding(metadata) == (
+            turn_id,
+            run_id,
+            conversation_key(context),
+        ):
+            from app.infrastructure.xiaox.receipts import published_drafts
+
+            if drafts := published_drafts(run, repository.get, source_key=key):
+                ui = {**ui, "draftArtifacts": drafts}
+                row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         # Only the original queued request may replay current child artifacts.
         # A later turn can reuse the run; never attach its files to an old reply.
         pending = run.metadata.get("_xiaox_queued_request") or {}

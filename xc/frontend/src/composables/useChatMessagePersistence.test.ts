@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { UiChatMessage } from '@/types/chat-ui'
-import { boundedChatMessageCache, localMessagePersistence, samePersistedMessage, useChatMessagePersistence } from './useChatMessagePersistence'
+import { boundedChatMessageCache, localChatCacheRows, localMessagePersistence, samePersistedMessage, useChatMessagePersistence } from './useChatMessagePersistence'
 const { save, retryTurn } = vi.hoisted(() => ({ save: vi.fn(), retryTurn: vi.fn() }))
 vi.mock('@/api/chat', () => ({ default: { saveMessage: save, retryTurnPersistence: retryTurn } }))
 beforeEach(() => save.mockReset())
@@ -155,4 +155,18 @@ it('repairs the original whole turn without calling message save or the planner'
   expect(retryTurn).toHaveBeenCalledWith('session-a', 'turn-1', 7)
   expect(save).not.toHaveBeenCalled()
   expect(message.persistence.status).toBe('saved')
+})
+
+
+it('retains the original live message but does not persist authenticated draft receipts in local cache', () => {
+  const row = { role: 'ai', content: '处理中', draftArtifacts: [{ name: '私有草稿.docx' }] }
+  expect(localChatCacheRows([row], 'anonymous', 'conversation')).toEqual([{ role: 'ai', content: '处理中' }])
+  expect(row.draftArtifacts).toHaveLength(1)
+})
+
+it.each(['anonymous', 'local', 'user:17'])('omits all server-authorized file links from the %s browser cache', scope => {
+  const token = { name: 'final.docx', uri: '/api/agent/runs/run/artifacts/file' }
+  const row = { role: 'ai', content: 'ready', draftArtifacts: [token], intermediateArtifacts: [token], outputArtifacts: [token] }
+  expect(localChatCacheRows([row], scope, 'session')).toEqual([{ role: 'ai', content: 'ready' }])
+  expect(row.outputArtifacts).toEqual([token])
 })

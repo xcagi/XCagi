@@ -191,13 +191,20 @@ def released_runtime_artifacts(result: dict[str, Any]) -> list[dict[str, Any]]:
     return verified_receipt_artifacts(result.get("business_receipts") or [])
 
 
-def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def verified_receipt_artifacts(rows: list[dict[str, Any]], *, drafts: bool = False) -> list[dict[str, Any]]:
     """Extract individually proven artifacts without deciding the parent outcome."""
+    from app.domain.office_draft import (
+        DRAFT,
+        content_digest,
+        draft_action,
+        draft_proposal,
+    )
+
     files: dict[tuple[str, str], dict[str, Any]] = {}
     conflicts: set[tuple[str, str]] = set()
     protocol = "xcagi.result-verification.v1"
     for row in rows:
-        if not isinstance(row, dict) or not receipt_verified(row):
+        if not isinstance(row, dict) or draft_action(row) != drafts or not receipt_verified(row):
             continue
         receipt, run_id = row["receipt"], row["child_run_id"]
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", run_id):
@@ -210,7 +217,7 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
         ):
             continue
         checked = {
-            (evidence.get("artifact_id"), evidence.get("sha256"))
+            (evidence.get("artifact_id"), evidence.get("sha256"), evidence.get("draft_sha256"))
             for step in verification.get("steps") or []
             if isinstance(step, dict) and step.get("protocol", protocol) == protocol
             for check in step.get("checks") or []
@@ -221,6 +228,7 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
             and evidence.get("run_id") == run_id
             and isinstance(evidence.get("artifact_id"), str)
             and isinstance(evidence.get("sha256"), str)
+            and isinstance(evidence.get("draft_sha256", ""), str)
         }
         for artifact in receipt.get("artifacts") or []:
             if not isinstance(artifact, dict) or artifact.get("artifact_type") not in {
@@ -238,8 +246,39 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
                 or not name.strip()
                 or not isinstance(digest, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or (artifact_id, digest) not in checked
             ):
+                continue
+            marker = metadata.get(DRAFT)
+            publication = {}
+            if drafts:
+                try:
+                    proposal = draft_proposal(row["params"])
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    not isinstance(marker, dict)
+                    or marker
+                    != {
+                        **row["draft_scope"],
+                        "previous_version": proposal["previous_version"],
+                        "content_sha256": content_digest(proposal),
+                    }
+                    or type(marker.get("version")) is not int
+                    or marker["version"] < 1
+                ):
+                    continue
+                publication = {
+                    "publication_status": "draft",
+                    "version": marker["version"],
+                    "previous_version": marker["previous_version"],
+                }
+            elif marker is not None:
+                continue
+            if (
+                artifact_id,
+                digest,
+                canonical_digest(marker) if drafts else None,
+            ) not in checked:
                 continue
             uri = f"/api/agent/runs/{run_id}/artifacts/{artifact_id}"
             if artifact.get("uri") != uri:
@@ -260,6 +299,7 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
                 "uri": uri,
                 "artifact_type": artifact["artifact_type"],
                 "metadata": {"sha256": digest},
+                **publication,
             }
     return [file for identity, file in files.items() if identity not in conflicts]
 
