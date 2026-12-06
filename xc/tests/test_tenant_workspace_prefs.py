@@ -617,6 +617,9 @@ def test_life_identity_reserved_store_and_scope_cannot_be_replaced(tmp_path, mon
         before = workspace_life_identity(1)
         service = UserPreferenceService()
         key = f"{LIFE_IDENTITY_OWNER_PREFIX}1"
+        profile = select(UserPreference).where(
+            UserPreference.user_id == key, UserPreference.preference_key == LIFE_IDENTITY_KEY
+        )
         for operation in (
             lambda: service.set_preference(key, LIFE_IDENTITY_KEY, "{}"),
             lambda: service.delete_preference(key, LIFE_IDENTITY_KEY),
@@ -642,16 +645,16 @@ def test_life_identity_reserved_store_and_scope_cannot_be_replaced(tmp_path, mon
         with pytest.raises(ValueError, match="life_identity_scope_conflict"):
             workspace_life_identity(1)
         with factory() as db:
-            stored = db.scalar(select(UserPreference).where(UserPreference.user_id == key))
+            stored = db.scalar(profile)
             assert json.loads(stored.preference_value) == before
         with factory.begin() as db:
             db.get(User, 1).tenant_id = 3
-            row = db.scalar(select(UserPreference).where(UserPreference.user_id == key))
+            row = db.scalar(profile)
             row.preference_value = "corrupt-identity"
         with pytest.raises(ValueError):
             workspace_life_identity(1)
         with factory() as db:
-            stored = db.scalar(select(UserPreference).where(UserPreference.user_id == key))
+            stored = db.scalar(profile)
             assert stored.preference_value == "corrupt-identity"
     finally:
         engine.dispose()

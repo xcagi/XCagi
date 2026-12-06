@@ -22,6 +22,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 logger = logging.getLogger("work_order_knowledge")
 
@@ -66,19 +67,29 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def compose_case(dedup_key: str) -> dict[str, Any] | None:
+def compose_case(dedup_key: str, *, attempt_id: UUID | None = None) -> dict[str, Any] | None:
     """组合三件套为一条知识案例；诊断缺失返回 None（无签名即无案例价值）。"""
     key = str(dedup_key or "")[:64]
     if not key:
         return None
     diagnosis = _read_json(_diagnosis_path(key))
-    if not diagnosis:
+    if not diagnosis or diagnosis.get("dedup_key") != key:
         return None
     errors = diagnosis.get("errors") or []
     fixes = diagnosis.get("fixes") or []
     first_error = errors[0] if errors and isinstance(errors[0], dict) else {}
     repro = _read_json(_repro_path(key)) or {}
-    retest = _read_json(_retest_path(key)) or {}
+    retest_path = _retest_path(key)
+    if attempt_id is not None:
+        retest_path = retest_path.with_name(f"attempt-{attempt_id}.json")
+    retest = _read_json(retest_path) or {}
+    if attempt_id is not None and retest.get("attempt_id") != str(attempt_id):
+        return None
+    for evidence in (repro, retest):
+        if evidence and (
+            evidence.get("dedup_key") != key or evidence.get("wo_id") != diagnosis.get("wo_id")
+        ):
+            return None
     return {
         "dedup_key": key,
         "wo_id": str(diagnosis.get("wo_id") or ""),
@@ -101,7 +112,8 @@ def compose_case(dedup_key: str) -> dict[str, Any] | None:
         "retest": {
             "verdict": str(retest.get("verdict") or "pending"),
             "app_version": str(retest.get("app_version") or ""),
-            "path": str(_retest_path(key)) if retest else "",
+            "path": str(retest_path) if retest else "",
+            **({"attempt_id": retest["attempt_id"]} if retest.get("attempt_id") else {}),
         },
         "diagnosis_path": str(_diagnosis_path(key)),
     }
@@ -211,13 +223,13 @@ def run(args: argparse.Namespace) -> int:
             print(case.get("wo_id"), case.get("dedup_key", "")[:12], case.get("recorded_at"))
         return 0
     key = str(args.record or "")
-    case = compose_case(key)
+    case = compose_case(key, attempt_id=getattr(args, "attempt_id", None))
     if case is None:
         logger.error("no diagnosis for %s; nothing to record", key[:12])
         return 1
     total = upsert_case(case)
     logger.info("knowledge case recorded: %s (total=%d)", case["wo_id"], total)
-    if case["retest"]["verdict"] == "pass" and case["wo_id"]:
+    if case["retest"]["verdict"] == "pass" and case["wo_id"] and not case["retest"].get("attempt_id"):
         close_work_order(case["wo_id"])
     if args.close_issue:
         ok = close_github_issue(int(args.close_issue), case)
@@ -228,6 +240,7 @@ def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", default="", help="按 dedup_key 组合并写入知识案例")
+    parser.add_argument("--attempt-id", type=UUID, help="原工单闭环负责结算的复验回执")
     parser.add_argument("--search", default=None, help='按 "tool:code" 检索历史案例')
     parser.add_argument("--list", action="store_true", help="列出全部案例")
     parser.add_argument("--close-issue", default="", help="记录后关闭指定 GitHub issue")

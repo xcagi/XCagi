@@ -708,6 +708,7 @@ def _failures(scope, version="v1", epoch="epoch-current", *, start=0):
 def test_crash_after_ingestion_replays_evaluation_before_rollback(ledger, monkeypatch):
     store, factory = ledger
     scope = storage.scope_for(observation()["extra"])
+    monkeypatch.setattr(consumer, "reviewed_release", lambda scope, policy, stage: True)
     for row in _failures(scope):
         with store.transaction() as db:
             store.append(row, session=db, attested=True)
@@ -752,7 +753,8 @@ def test_failed_evaluation_does_not_commit_partial_policy_state(ledger, monkeypa
     assert state["evaluation_offset"] == 0 and state["offset"] == 5
 
 
-def test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential():
+def test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential(monkeypatch):
+    monkeypatch.setattr(consumer, "reviewed_release", lambda scope, policy, stage: True)
     scope = storage.scope_for(observation()["extra"])
     shadow = {
         "version": "v2",
@@ -775,9 +777,11 @@ def test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_refer
     assert state["active_policy"] is None and state["canary_ratio"] == 0
 
 
-def test_late_previous_release_outcomes_do_not_advance_current_canary():
+def test_late_previous_release_outcomes_do_not_advance_current_canary(monkeypatch):
+    monkeypatch.setattr(consumer, "reviewed_release", lambda scope, policy, stage: True)
     scope = storage.scope_for(observation()["extra"])
     state = _policy_state(scope)
+    state["active_policy"]["stage"] = "canary"
     state.update(mode="canary", canary_ratio=0.1)
     old = _failures(scope, epoch="previous-epoch")
     consumer._advance_active_policy(scope, state, old)
@@ -1102,3 +1106,12 @@ def test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grant
     consumer._advance_candidate(scope, state, [])
     assert state["mode"] == "shadow" and state["active_policy"] is None
     assert state["last_rollback"]["reason"] == "policy_release_authorization_withdrawn"
+
+
+def test_revocation_cannot_restore_an_unreviewed_legacy_previous_policy():
+    scope = storage.scope_for(observation()["extra"])
+    previous = {"version": "legacy", "stage": "full", "baseline_success_rate": 1.0}
+    state = _policy_state(scope, version="current", previous=previous)
+    consumer._rollback(scope, state, state["active_policy"], "policy_release_authorization_withdrawn")
+    assert state["active_policy"] is None
+    assert state["mode"] == "shadow" and state["canary_ratio"] == 0
