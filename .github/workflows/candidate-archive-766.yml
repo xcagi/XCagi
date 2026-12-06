@@ -1,0 +1,91 @@
+name: Signed candidate archive readback
+on:
+  push:
+    branches: [verify/766-android-macos-archive-20261207]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  archive-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SOURCE_SHA: f055481f72826b1c0da979cd183f42f585146448
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run the complete original gate and version suites
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/receipt.xml" tests/test_ci/test_workflow_gate_contracts.py tests/test_dev/test_build_all_candidate_version.py
+          uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "receipt.xml").iter("testsuite")
+          assert suite.attrib["name"] == os.environ["SOURCE_SHA"]
+          assert int(suite.attrib["tests"]) == 136
+          assert all(int(suite.attrib[k]) == 0 for k in ("failures","errors","skipped"))
+          PY
+      - name: Read the immutable original Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 16005055004
+          merge-multiple: true
+          path: ${{ runner.temp }}/readback-source-android
+          github-token: ${{ github.token }}
+          run-id: 47689027402
+      - name: Verify original release-signed APK and run the tested public archival step
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/readback-source-android/app-release.apk"
+          (cd "$RUNNER_TEMP/readback-source-android" && sha256sum -c SHA256SUMS)
+          test "$(wc -c < "$apk")" = 97174305
+          test "$(sha256sum "$apk" | cut -d ' ' -f1)" = c580d3e0f4ff39c1bf5e017e1af82ff6cbcf7b122fd997f56783be2185a67a5a
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/readback-signer.txt"
+          uv run --no-sync python - <<'PY'
+          import hashlib, json, os, pathlib, re, shutil, subprocess, yaml
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          old = tmp / "readback-source-android"
+          source_sha = old.joinpath("source-commit.txt").read_text().strip()
+          assert source_sha == "81e5ba8198fa45d2b715eb31c9891fc106c52313"
+          signing = json.loads(old.joinpath("signing.json").read_text())
+          assert signing["signing"] == "release-signed"
+          signer = tmp.joinpath("readback-signer.txt").read_text()
+          assert re.search(r"(?m)^Number of signers: 1$", signer)
+          assert signing["signer_sha256"] in signer.lower()
+          workflow = yaml.safe_load(pathlib.Path("../.github/workflows/build-all-packages.yml").read_text())
+          step = next(s for s in workflow["jobs"]["mobile-android"]["steps"] if s.get("name") == "Stage verified Android candidate for archival")
+          root = tmp / "archiving-original"
+          apk_dir = root / "build/app/outputs/flutter-apk"
+          apk_dir.mkdir(parents=True)
+          os.link(old / "app-release.apk", apk_dir / "app-release.apk")
+          shutil.copyfile(old / "signing.json", root / "android-candidate-signing.json")
+          env = dict(os.environ, RUNNER_TEMP=str(root), GITHUB_SHA=source_sha, GITHUB_RUN_ID="47689027402", GITHUB_RUN_ATTEMPT="1", PRODUCT_VERSION="1.0.0.8", PRIVATE_REPOSITORY="false")
+          subprocess.run(["bash", "-c", step["run"]], cwd=root, env=env, check=True)
+          result = root / "android-candidate"
+          assert sorted(p.name for p in result.iterdir()) == ["SHA256SUMS", "build-info.txt", "signing.json", "source-commit.txt"]
+          assert old.joinpath("SHA256SUMS").read_bytes() == result.joinpath("SHA256SUMS").read_bytes()
+          assert signing == json.loads(result.joinpath("signing.json").read_text())
+          assert result.joinpath("source-commit.txt").read_text().strip() == source_sha
+          assert result.joinpath("build-info.txt").read_text().splitlines() == ["version=1.0.0.8", "run_id=47689027402", "run_attempt=1"]
+          print("Verified signed original 97,174,305 bytes; public receipt directory contains only the four expected files.")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: candidate-archive-junit-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/receipt.xml
+          if-no-files-found: error
+          retention-days: 7
