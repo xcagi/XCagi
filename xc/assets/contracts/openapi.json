@@ -8801,6 +8801,7 @@
         ],
         "summary": "Inventory Alert",
         "operationId": "inventory_alert_api_inventory_inventory_alert_get",
+        "deprecated": true,
         "responses": {
           "200": {
             "description": "Successful Response",
