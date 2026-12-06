@@ -802,6 +802,7 @@ def test_failed_evaluation_does_not_commit_partial_policy_state(ledger, monkeypa
 
 def test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential(monkeypatch):
     monkeypatch.setattr(consumer, "reviewed_release", lambda scope, policy, stage: True)
+    monkeypatch.setattr(consumer, "load_learned_policy", lambda scope, policy: object())
     scope = storage.scope_for(observation()["extra"])
     shadow = {
         "version": "v2",
@@ -1148,6 +1149,15 @@ def test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grant
     assert (
         policy_nn.get_policy(scope=scope).policy_identity["weights_sha256"] == candidate["sha256"]
     )
+    previous = copy.deepcopy(state["active_policy"])
+    rollback = _policy_state(scope, version="withdrawn", previous=previous)
+    consumer._advance_candidate(scope, rollback, [])
+    assert rollback["active_policy"] == previous and rollback["mode"] == "full"
+    weights = policy_dir / "learned" / scope / f"{previous['sha256']}.pt"
+    weights.write_bytes(b"damaged artifact")
+    rollback = _policy_state(scope, version="withdrawn", previous=previous)
+    consumer._advance_candidate(scope, rollback, [])
+    assert rollback["active_policy"] is None and rollback["mode"] == "shadow"
     monkeypatch.setattr(policy_release, "REVIEWED_RELEASE_SHA256", frozenset())
     assert policy_nn.get_policy(scope=scope, release=frozen) is None
     consumer._advance_candidate(scope, state, [])
@@ -1162,3 +1172,29 @@ def test_revocation_cannot_restore_an_unreviewed_legacy_previous_policy():
     consumer._rollback(scope, state, state["active_policy"], "policy_release_authorization_withdrawn")
     assert state["active_policy"] is None
     assert state["mode"] == "shadow" and state["canary_ratio"] == 0
+
+
+@pytest.mark.parametrize("failure", [None, FileNotFoundError, ValueError])
+def test_rollback_never_persists_an_unloadable_previous_policy(ledger, monkeypatch, failure):
+    store, factory = ledger
+    scope = storage.scope_for(observation()["extra"])
+    previous = {"version": "previous", "stage": "full"}
+    state = _policy_state(scope, version="withdrawn", previous=previous)
+    monkeypatch.setattr(
+        consumer, "reviewed_release", lambda scope, policy, stage: policy["version"] == "previous"
+    )
+
+    def load_previous(requested_scope, policy):
+        assert requested_scope == scope and policy == previous
+        if failure is not None:
+            raise failure("unavailable previous artifact")
+        return None
+
+    monkeypatch.setattr(consumer, "load_learned_policy", load_previous)
+    token, _ = store.claim(scope)
+    consumer._advance_candidate(scope, state, [])
+    store.checkpoint(scope, token, state, release=True)
+    recovered = storage.LearningStore(factory).state(scope)
+    assert recovered["mode"] == "shadow" and recovered["canary_ratio"] == 0
+    assert recovered["active_policy"] is None and recovered["previous_policy"] is None
+    assert recovered["last_rollback"]["reason"] == "policy_release_authorization_withdrawn"
