@@ -1,15 +1,14 @@
-name: Daily security metrics
+name: Verify exact-source daily security metrics
 
 on:
-  schedule:
-    - cron: "30 0 * * *"
-  workflow_dispatch:
+  push:
+    branches: [verify/daily-public-metrics-404]
 
 permissions:
   contents: read
 
 concurrency:
-  group: security-metrics-collect
+  group: verify-daily-security-metrics-404
   cancel-in-progress: false
 
 jobs:
@@ -19,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 24343f46a34843758c6384d9fe7d7a50aac88ac9
           fetch-depth: 0
           persist-credentials: false
 
@@ -50,7 +50,7 @@ jobs:
           "$SCAN_DIR/gitleaks" detect --source . --config .github/gitleaks-config.toml \
             --redact --no-banner --exit-code 10 --report-format sarif \
             --report-path "$SCAN_DIR/private/gitleaks.json" >"$SCAN_DIR/private/gitleaks.log" 2>&1 || status=$?
-          python3 xc/scripts/security/daily_scan_counts.py gitleaks "$status"
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 xc/scripts/security/daily_scan_counts.py gitleaks "$status"
 
       - name: Collect Trivy counts
         id: trivy
@@ -61,7 +61,7 @@ jobs:
           "$SCAN_DIR/trivy" fs --quiet --scanners vuln,secret --severity CRITICAL,HIGH,MEDIUM \
             --exit-code 10 --format json --output "$SCAN_DIR/private/trivy.json" . \
             >"$SCAN_DIR/private/trivy.log" 2>&1 || status=$?
-          python3 xc/scripts/security/daily_scan_counts.py trivy "$status"
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 xc/scripts/security/daily_scan_counts.py trivy "$status"
 
       - name: Upload public counts
         if: always() && steps.install.outcome == 'success'
