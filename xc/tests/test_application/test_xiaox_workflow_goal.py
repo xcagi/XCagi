@@ -114,7 +114,6 @@ def test_discovery_is_authorized_paginated_and_returns_the_exact_contract(dynami
     assert state.store.get(state.parent.run_id).metadata["calls"] == {}
 
 
-
 def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, monkeypatch):
     from app.application.agent_orchestrator import tool_permission
 
@@ -142,9 +141,7 @@ def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, m
             for spec in all_visible
             if query in f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
         ]
-        actual = [
-            identity(spec) for spec in state.bridge.visible_actions(binding, [query])
-        ]
+        actual = [identity(spec) for spec in state.bridge.visible_actions(binding, [query])]
         assert actual == expected
         assert any(row[:2] == ("products", "query") for row in actual)
         assert 0 < len(checks) < full_checks
