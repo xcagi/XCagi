@@ -11,21 +11,20 @@ import UIKit
   private var pendingDeepLinkRoute: String?
   private var deepLinkReady = false
 
-  private static let backgroundSyncTaskId = "com.xcagi.mobile.sync"
+  private lazy var hostRefresh = HostBackgroundRefresh(
+    readSession: { [weak self] in
+      guard let path = self?.sessionFilePath(),
+            let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+      return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    },
+    decrypt: { (try? AppDelegate.decryptCredential($0)) ?? "" }
+  )
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    BGTaskScheduler.shared.register(
-      forTaskWithIdentifier: Self.backgroundSyncTaskId,
-      using: nil
-    ) { task in
-      // An earlier app version may already have submitted this identifier.
-      // It has no account-scoped delivery or host receipt to complete.
-      task.setTaskCompleted(success: false)
-    }
-    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundSyncTaskId)
+    hostRefresh.register()
     if let url = launchOptions?[.url] as? URL {
       pendingDeepLinkRoute = Self.deepLinkRoute(for: url)
     }
@@ -138,12 +137,13 @@ import UIKit
     FlutterMethodChannel(
       name: "xcagi/background_work",
       binaryMessenger: messenger
-    ).setMethodCallHandler { call, result in
-      guard call.method == "reconcile" else {
-        result(FlutterMethodNotImplemented)
-        return
+    ).setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(nil); return }
+      switch call.method {
+      case "reconcile": self.hostRefresh.reconcile(call.arguments as? [String: Any] ?? [:]) { result($0) }
+      case "cancel": self.hostRefresh.cancel(); result(nil)
+      default: result(FlutterMethodNotImplemented)
       }
-      result(["platform": "ios", "available": false, "mode": "foreground_only"])
     }
 
     FlutterMethodChannel(
