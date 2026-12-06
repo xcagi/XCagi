@@ -3,10 +3,10 @@
 Mocks all SQLAlchemy / DB / filesystem deps — never connects to a real DB.
 Targets missing branches from coverage_new.json.
 
-Key insight: init_db functions use `from app.db import _create_engine_for_url` /
+Key insight: init_db functions use `from app.db import _get_engine_for_url` /
 `from app.db import _get_engine` inside their bodies. We must patch
-`app.db._create_engine_for_url` (the attribute on the app.db module), not
-`app.db.init_db._create_engine_for_url` which does not exist at module scope.
+`app.db._get_engine_for_url` (the attribute on the app.db module), not
+`app.db.init_db._get_engine_for_url` which does not exist at module scope.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _make_mock_engine(dialect_name: str = "sqlite") -> MagicMock:
 def _patch_engine(eng: MagicMock):
     """Patch both the create-engine and get-engine callables inside app.db."""
     with (
-        patch.object(_app_db_module, "_create_engine_for_url", return_value=eng, create=True),
+        patch.object(_app_db_module, "_get_engine_for_url", return_value=eng, create=True),
         patch.object(_app_db_module, "_get_engine", return_value=eng, create=True),
     ):
         yield eng
@@ -171,7 +171,7 @@ class TestResolveAuthBootstrapEngine:
 
         with (
             patch.object(
-                _app_db_module, "_create_engine_for_url", side_effect=ImportError, create=True
+                _app_db_module, "_get_engine_for_url", side_effect=ImportError, create=True
             ),
             patch.object(_app_db_module, "_get_engine", side_effect=ImportError, create=True),
         ):
@@ -182,7 +182,7 @@ class TestResolveAuthBootstrapEngine:
         from app.db.init_db import _resolve_auth_bootstrap_engine
 
         eng = _make_mock_engine()
-        with patch.object(_app_db_module, "_create_engine_for_url", return_value=eng, create=True):
+        with patch.object(_app_db_module, "_get_engine_for_url", return_value=eng, create=True):
             result = _resolve_auth_bootstrap_engine(database_url="sqlite:///x")
         assert result is eng
 
@@ -202,7 +202,7 @@ class TestResolveAuthBootstrapEngine:
         eng = _make_mock_engine()
         with (
             patch.object(
-                _app_db_module, "_create_engine_for_url", side_effect=Exception, create=True
+                _app_db_module, "_get_engine_for_url", side_effect=Exception, create=True
             ),
             patch.object(_app_db_module, "_get_engine", return_value=eng, create=True),
         ):

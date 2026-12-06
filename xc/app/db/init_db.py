@@ -49,9 +49,9 @@ def _orm_table(model: type[Base]) -> Table:
 
 
 def _engine_selection() -> EngineSelection:
-    from app.db import _create_engine_for_url, _get_engine
+    from app.db import _get_engine, _get_engine_for_url
 
-    return EngineSelection(_create_engine_for_url, _get_engine, logger)
+    return EngineSelection(_get_engine_for_url, _get_engine, logger)
 
 
 def _orm_bootstrap() -> OrmBootstrap:
