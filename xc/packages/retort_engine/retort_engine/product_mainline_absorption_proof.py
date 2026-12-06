@@ -11,32 +11,38 @@ def build_product_mainline_absorption_proof(
 ) -> dict[str, Any]:
     root = Path(project).expanduser().resolve()
     git_root = _git(["rev-parse", "--show-toplevel"], root)["stdout"].strip()
-    repo = Path(git_root) if git_root else root
+    repo = Path(git_root).resolve() if git_root else root
+    package_path = root.relative_to(repo).as_posix()
+    prefix = "" if package_path == "." else f"{package_path}/"
     commit_sha = _git(["rev-parse", commit], repo)["stdout"].strip()
     parents = (
         _git(["show", "-s", "--format=%P", commit_sha], repo)["stdout"].strip().split()
     )
     parent = parents[0] if parents else f"{commit_sha}^"
     changed_files = _git(
-        ["diff", "--name-only", parent, commit_sha, "--", "packages/retort_engine"],
+        [
+            "--literal-pathspecs",
+            "diff",
+            "--name-only",
+            parent,
+            commit_sha,
+            "--",
+            package_path,
+        ],
         repo,
     )["stdout"].splitlines()
     source_files = [
         item
         for item in changed_files
-        if item.startswith("packages/retort_engine/retort_engine/")
-        and item.endswith(".py")
+        if item.startswith(f"{prefix}retort_engine/") and item.endswith(".py")
     ]
     test_files = [
         item
         for item in changed_files
-        if item.startswith("packages/retort_engine/tests/test_")
-        and item.endswith(".py")
+        if item.startswith(f"{prefix}tests/test_") and item.endswith(".py")
     ]
     docs_files = [
-        item
-        for item in changed_files
-        if item.startswith("packages/retort_engine/docs/")
+        item for item in changed_files if item.startswith(f"{prefix}docs/")
     ]
     quality = _read_json(root / "docs" / "retort_quality_gate_bundle.json")
     quality_summary = cast(

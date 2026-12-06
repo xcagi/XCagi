@@ -22,6 +22,7 @@ from app.application.agent_orchestrator.run_audit_scope import (
 )
 from app.application.agent_orchestrator.run_audit_scope import mutate_run_audit as mutate_run_audit
 from app.application.agent_orchestrator.run_audit_scope import read_run_audit as read_run_audit
+from app.application.agent_orchestrator.runtime_context import EMPLOYEE_AUTHORITY_FIELDS
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, get_tool_action_spec
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -56,8 +57,7 @@ _SERVER_FIELDS = frozenset(
         "workspace_root",
         "tenant_id",
         "user_id",
-        "employee_id",
-        "employee_tool_allowlist",
+        *EMPLOYEE_AUTHORITY_FIELDS,
         "mutation_policy",
         "service_source",
         "template_base_dir",
@@ -1589,7 +1589,7 @@ def overlay_resume_context(
     merged = dict(stored or {})
     validate_conversation_context(merged, dict(incoming or {}))
     for key, value in dict(incoming or {}).items():
-        if key in CONVERSATION_CONTEXT_FIELDS:
+        if key in CONVERSATION_CONTEXT_FIELDS or key in EMPLOYEE_AUTHORITY_FIELDS:
             continue
         if key in _SERVER_FIELDS and merged.get(key) not in (None, "", [], {}):
             continue

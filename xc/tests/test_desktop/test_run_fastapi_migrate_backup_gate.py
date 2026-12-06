@@ -14,6 +14,67 @@ import pytest
 from XCAGI import run_fastapi
 
 
+@pytest.mark.parametrize("old_checkout_exists", [False, True])
+def test_desktop_entry_prefers_current_checkout_from_external_cwd(tmp_path, old_checkout_exists):
+    entry = Path(run_fastapi.__file__).resolve()
+    current = entry.parent.parent
+    old = tmp_path / "retired" / "FHD"
+    if old_checkout_exists:
+        (old / "app").mkdir(parents=True)
+        (old / "app" / "__init__.py").write_text(
+            'raise RuntimeError("retired runtime imported")\n', encoding="utf-8"
+        )
+    # Both roots are already present. The old launcher left their order unchanged.
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(old), str(current), str(entry.parent)]),
+    }
+    probe = (
+        "import runpy, sys; from pathlib import Path; "
+        "ns = runpy.run_path(sys.argv[1]); "
+        "ns['_ensure_sys_path'](); ns['_ensure_sys_path'](); "
+        "import app; "
+        "assert Path(app.__file__).resolve() == Path(sys.argv[2]) / 'app/__init__.py'; "
+        "assert sys.path.count(sys.argv[2]) == 1"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(entry), str(current)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_desktop_cli_verifies_backup_without_importing_retired_checkout(tmp_path):
+    entry = Path(run_fastapi.__file__).resolve()
+    old = tmp_path / "retired" / "FHD"
+    (old / "app").mkdir(parents=True)
+    (old / "app" / "__init__.py").write_text(
+        'raise RuntimeError("retired runtime imported")\n', encoding="utf-8"
+    )
+    backup = tmp_path / "backup.db"
+    with closing(sqlite3.connect(backup)) as db, db:
+        db.execute("CREATE TABLE evidence (id INTEGER)")
+    before = backup.read_bytes()
+    result = subprocess.run(
+        [sys.executable, str(entry), "--verify-backup", str(backup)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(old), str(entry.parent.parent)]),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"XCAGI_BACKUP_VALID={backup}" in result.stdout
+    assert backup.read_bytes() == before
+
+
 def test_ledger_handoff_does_not_start_or_migrate_the_backend(monkeypatch, tmp_path):
     from app.infrastructure.billing import model_usage_export
 

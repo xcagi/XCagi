@@ -99,7 +99,8 @@ def test_empty_tenant_cannot_access_scoped_task(method, path):
         status="completed",
         attention_state="result_unread",
     )
-    repo.save_task(task)
+    # Seed a retained historical row, not a new authoritative execution.
+    repo._tasks[(task.tenant_id, task.user_id, task.task_id)] = task
     before = repo.get_task(user_id="u1", task_id=task.task_id, tenant_id="other").to_dict()
     response = _client().request(method, path)
     assert response.status_code == 404
@@ -112,15 +113,16 @@ def test_empty_tenant_task_feeds_exclude_scoped_tasks(path):
     from app.application.agent_orchestrator.task_models import AgentTask
 
     repo = get_agent_run_repository()
-    repo.save_task(
+    for task in (
         AgentTask(
             task_id="private-task",
             user_id="u1",
             tenant_id="other",
             title="private tenant result",
-        )
-    )
-    repo.save_task(AgentTask(task_id="public-task", user_id="u1", title="own unscoped task"))
+        ),
+        AgentTask(task_id="public-task", user_id="u1", title="own unscoped task"),
+    ):
+        repo._tasks[(task.tenant_id, task.user_id, task.task_id)] = task
     response = _client().get(path)
     assert response.status_code == 200
     assert "private tenant result" not in response.text

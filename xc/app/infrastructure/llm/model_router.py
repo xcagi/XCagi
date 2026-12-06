@@ -35,7 +35,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
-    from app.infrastructure.xiaox.policy import RuntimeSettings
+    from app.infrastructure.xiaox.policy import ModelRoute, RuntimeSettings
 
 from app.domain.task_lifecycle.task_complexity import validated_complexity_level
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -91,6 +91,7 @@ class RoutingRequest:
         conversation_history_len: 当前会话历史轮次数（用于上下文长度判定）。
         profile: 强制画像；``"reasoning"`` 强制 large，``"fast"`` 强制 small，``None`` 走规则。
         task_complexity: 宿主核对后传入的统一评估；不包含或授予模型、工具权限。
+        cost_budget_units: 新任务的宿主费用上限；None 表示没有显式上限。
     """
 
     message: str
@@ -100,6 +101,7 @@ class RoutingRequest:
     profile: str | None = None
     required_capabilities: tuple[str, ...] = ()
     task_complexity: dict[str, Any] | None = None
+    cost_budget_units: int | None = None
 
     def __post_init__(self) -> None:
         if any(
@@ -309,6 +311,20 @@ class ModelRouter:
             **activity,
         }
 
+    @staticmethod
+    def fits_task_budget(request: RoutingRequest, route: ModelRoute) -> bool:
+        """Use the existing ledger's conservative ceiling, not a guessed provider price."""
+        if request.cost_budget_units is None:
+            return True
+        from app.domain.task_lifecycle.budget import parse_cost_units
+        from app.infrastructure.billing.model_usage import estimate_llm_cost_units
+
+        budget = parse_cost_units(request.cost_budget_units)
+        per_call = estimate_llm_cost_units(total_tokens=route.context_window)
+        # The runtime's independent review must retain at least one call.
+        # Exact multi-batch review and concurrent commitments remain runtime gates.
+        return budget is not None and budget >= 2 * per_call
+
     def select_qualified(
         self,
         request: RoutingRequest,
@@ -340,7 +356,21 @@ class ModelRouter:
                     "No authorized route has qualified the required capabilities"
                 )
             candidates = compatible
-        routes = [candidate.require_qualified() for candidate in candidates]
+        qualified = [(candidate, candidate.require_qualified()) for candidate in candidates]
+        affordable = [
+            (candidate, route)
+            for candidate, route in qualified
+            if self.fits_task_budget(request, route)
+        ]
+        if not affordable:
+            from app.infrastructure.xiaox.policy import RuntimePolicyError
+
+            raise RuntimePolicyError(
+                "No authorized qualified route fits the task execution and review budget"
+            )
+        budget_filtered = len(affordable) != len(qualified)
+        candidates = [candidate for candidate, _ in affordable]
+        routes = [route for _, route in affordable]
         decision = self.route(request)
         selected = 0
         reason = "explicitly_disabled"
@@ -381,6 +411,8 @@ class ModelRouter:
                 ):
                     selected = max(peers, key=lambda index: scores[routes[index].identity])
                     reason += "_observed_task_outcomes"
+        if budget_filtered:
+            reason += "_within_task_budget"
         with self._observation_lock:
             self._selections += 1
             self._switches += int(candidates[selected] is not primary)
