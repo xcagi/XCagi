@@ -70,14 +70,18 @@ from app.application.aiopen.service import (
 from app.domain.aiopen.principal import ScreenPrincipal
 from app.fastapi_routes.aiopen_access_dependency import bind_aiopen_principal
 from app.fastapi_routes.aiopen_route_support import (
+    DENY_STATUS as _DENY_STATUS,
+)
+from app.fastapi_routes.aiopen_route_support import (
     create_client_router,
     handle_mcp_message,
-    DENY_STATUS as _DENY_STATUS,
-    denied_response as _denied_response,
     retired_openclaw_chat_response,
     safe_control_payload,
     trace_control_result,
     trace_tool_call,
+)
+from app.fastapi_routes.aiopen_route_support import (
+    denied_response as _denied_response,
 )
 from app.fastapi_routes.aiopen_route_support import (
     jsonrpc_error as _jsonrpc_error,

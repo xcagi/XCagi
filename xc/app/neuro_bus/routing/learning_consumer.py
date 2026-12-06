@@ -348,7 +348,8 @@ def _rollback(scope: str, state: dict[str, Any], candidate: dict[str, Any], reas
     if previous and (
         previous.get("version") == candidate["version"]
         or previous.get("lineage_status") == "INVALID"
-        or ("release_request_sha256" in previous and not reviewed_release(scope, previous, "full"))
+        or previous.get("stage") != "full"
+        or not reviewed_release(scope, previous, "full")
     ):
         previous = None
     state.update(
@@ -375,7 +376,7 @@ def _advance_active_policy(scope: str, state: dict[str, Any], rows: list[dict[st
     candidate = state.get("active_policy")
     if not candidate or state.get("mode") not in {"canary", "full"}:
         return
-    if "release_request_sha256" in candidate and not reviewed_release(
+    if candidate.get("stage") != state["mode"] or not reviewed_release(
         scope, candidate, state["mode"]
     ):
         _rollback(scope, state, candidate, "policy_release_authorization_withdrawn")

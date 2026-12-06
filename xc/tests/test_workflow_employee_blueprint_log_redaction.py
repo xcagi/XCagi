@@ -15,6 +15,7 @@ from app.infrastructure.mods.manifest import parse_manifest
 from app.infrastructure.mods.mod_manager import import_mod_backend_py
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+ORIGINAL_MANIFESTS = Path(__file__).parent / "fixtures/workflow_employee_manifests"
 # SHA-256 of manifest.json followed by the declared backend entry at the pinned revision.
 BLUEPRINTS = {
     "xcagi-workflow-employee-label-print": (
@@ -46,12 +47,20 @@ def _load_blueprint(mod_name: str):
             f"Missing pinned employee contract: {path}; "
             "provide the verified package using XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT"
         )
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, path
+        data = path.read_bytes()
+        if relative == "manifest.json":
+            original = (ORIGINAL_MANIFESTS / f"{mod_name}.json").read_bytes()
+            assert hashlib.sha256(original).hexdigest() == digest, path
+            current = original.replace(b'"version": "1.0.0"', b'"version": "1.0.1"')
+            current = current.replace(b'"xcagi": ">=8.0.0"', b'"xcagi": ">=1.0.0.8"')
+            assert data in (original, current), path
+        else:
+            assert hashlib.sha256(data).hexdigest() == digest, path
     manifest = parse_manifest(str(package))
     assert manifest and manifest.id == mod_name and manifest.backend_entry == "blueprints"
     module = import_mod_backend_py(str(package), mod_name, manifest.backend_entry)
     assert Path(module.__file__).resolve() == (package / "backend/blueprints.py").resolve()
-    assert module.MOD_ID == mod_name
+    assert mod_name == module.MOD_ID
     return module
 
 

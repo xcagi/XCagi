@@ -651,28 +651,80 @@ def _record_usage_entry(
 
 
 def list_model_usage_entries(
-    *, limit: int = 50, run_id: str = "", user_id: str = ""
+    *, limit: int = 50, run_id: str = "", user_id: str = "", tenant_id: str | None = None
 ) -> list[dict[str, Any]]:
-    run_id, user_id = (str(value or "").strip() for value in (run_id, user_id))
-    query = {
-        (False, False): "SELECT payload FROM entries ORDER BY created_at DESC LIMIT ?",
-        (
-            True,
-            False,
-        ): "SELECT payload FROM entries WHERE run_id = ? ORDER BY created_at DESC LIMIT ?",
-        (
-            False,
-            True,
-        ): "SELECT payload FROM entries WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-        (
-            True,
-            True,
-        ): "SELECT payload FROM entries WHERE run_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?",
-    }[bool(run_id), bool(user_id)]
-    params = [value for value in (run_id, user_id) if value]
+    clauses, params = [], []
+    for column, value in (("run_id", run_id), ("user_id", user_id)):
+        if value := str(value or "").strip():
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    if tenant_id is not None:
+        # Personal history may predate attribution. Never expose rows already
+        # bound to a different tenant after a user's membership has changed.
+        clauses.append(
+            "COALESCE(json_extract(payload, '$.metadata.usage_scope.tenant_id'), '') IN ('', ?)"
+        )
+        params.append(tenant_id)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with _usage_db() as db:
         rows = db.execute(
-            query,
+            "SELECT payload FROM entries" + where + " ORDER BY created_at DESC LIMIT ?",
             (*params, max(0, int(limit or 0))),
         ).fetchall()
     return [json.loads(row[0]) for row in rows]
+
+
+def tenant_usage_summary(tenant_id: str) -> dict[str, Any]:
+    """Read all attributed usage, including unsettled rows, from the original ledger."""
+    if not tenant_id:
+        raise ValueError("A tenant is required for the usage summary")
+    with _usage_db() as db:
+        rows = db.execute(
+            """
+            WITH charges AS (
+                SELECT json_extract(payload, '$.metadata.usage_scope.task_id') AS task_id,
+                       json_extract(payload, '$.metadata.usage_scope.employee_id') AS employee_id,
+                       json_extract(payload, '$.entry_type') AS entry_type,
+                       json_extract(payload, '$.cost_units') AS units,
+                       CASE WHEN state != 'complete'
+                                  OR json_extract(payload, '$.metadata.usage_status') IN ('reserved','settlement_pending')
+                            THEN 'pending'
+                            WHEN json_extract(payload, '$.billing_status') IN ('debited','metered','unmetered')
+                            THEN 'settled' ELSE 'unconfirmed' END AS outcome,
+                       CASE WHEN json_extract(payload, '$.refund.status') = 'refunded'
+                            THEN json_extract(payload, '$.refund.cost_units') ELSE 0 END AS refunded
+                FROM entries
+                WHERE json_extract(payload, '$.metadata.usage_scope.tenant_id') = ?
+                  AND json_extract(payload, '$.source') IN
+                      ('xiaox.model_gateway','agent_run.llm_trace','agent_orchestrator.tool_call')
+            )
+            SELECT task_id, employee_id, entry_type, outcome, COUNT(*), SUM(units), SUM(refunded)
+            FROM charges GROUP BY task_id, employee_id, entry_type, outcome
+            ORDER BY task_id, employee_id, entry_type, outcome
+            """,
+            (tenant_id,),
+        ).fetchall()
+    groups = [
+        {
+            "task_id": task,
+            "employee_id": employee,
+            "entry_type": kind,
+            "outcome": outcome,
+            "count": count,
+            "cost_units": units,
+            "refunded_units": refunds,
+        }
+        for task, employee, kind, outcome, count, units, refunds in rows
+    ]
+    return {
+        "tenant_id": tenant_id,
+        "attributed_entries": sum(group["count"] for group in groups),
+        "settled_usage_units": sum(
+            group["cost_units"] for group in groups if group["outcome"] == "settled"
+        ),
+        "pending_units": sum(
+            group["cost_units"] for group in groups if group["outcome"] == "pending"
+        ),
+        "refunded_units": sum(group["refunded_units"] for group in groups),
+        "groups": groups,
+    }

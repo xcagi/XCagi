@@ -10,8 +10,12 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from app.infrastructure.mods import trusted_keys
+from app.infrastructure.mods.install_receipts import read_verified_install
+from app.infrastructure.mods.mod_manager import ModManager, load_mod_routes
 from app.infrastructure.mods.package import ModPackage, ModSignatureError
 from app.infrastructure.mods.package_signing import verify_signed_package_bytes
 
@@ -119,3 +123,47 @@ def test_developer_unsigned_switch_cannot_create_trusted_release(tmp_path, monke
     monkeypatch.setenv("XCAGI_REQUIRE_SIGNED_MODS", "0")
     with pytest.raises(ModSignatureError, match="missing its signature"):
         verify_signed_package_bytes(package.read_bytes())
+
+
+@pytest.mark.parametrize("employee", ["label-print", "real-phone", "receipt-confirm", "shipment-mgmt"])
+def test_workflow_employee_signed_install_and_dispatch(tmp_path, signing_fixture, employee):
+    mod_id = f"xcagi-workflow-employee-{employee}"
+    employee_id = employee.replace("-", "_")
+    source_dir = SCRIPT.parents[1] / "mods/employees" / mod_id
+    package, metadata = builder.build_xcemp(
+        source_dir, tmp_path / "build", sign=True, private_key=signing_fixture
+    )
+    verified = verify_signed_package_bytes(package.read_bytes())
+    assert verified["package_sha256"] == metadata["sha256"]
+    assert set(verified["files_sha256"]) == {
+        "README.md",
+        "manifest.json",
+        "backend/__init__.py",
+        "backend/blueprints.py",
+        "backend/employees/__init__.py",
+        f"backend/employees/{employee_id}.py",
+        "frontend/routes.js",
+    }
+    installed = tmp_path / "installed"
+    manager = ModManager(str(installed))
+    ok, message, loaded = manager.install_mod_package(
+        str(package), verify_signature=True, activate=True
+    )
+    assert ok, message
+    assert loaded and loaded.id == mod_id
+    try:
+        app = FastAPI()
+        load_mod_routes(app, manager)
+        with TestClient(app) as client:
+            status = client.get(f"/api/mod/{mod_id}/status")
+            assert status.status_code == 200 and status.json()["data"]["mod_id"] == mod_id
+            run = client.post(
+                f"/api/mod/{mod_id}/employees/{employee_id}/run", json={"action": "status"}
+            )
+            assert run.status_code == 200 and run.json()["success"]
+            assert run.json()["data"]["meta"]["employee_id"] == employee_id
+        receipt = read_verified_install(mod_id, mods_root=str(installed))
+        assert receipt and receipt["runtime_status"] == "running"
+        assert receipt["package_sha256"] == metadata["sha256"]
+    finally:
+        manager.unload_mod(mod_id)

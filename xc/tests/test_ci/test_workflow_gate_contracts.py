@@ -523,6 +523,8 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
     matches = [step for step in employee_steps if target in step.get("run", "").split()]
     assert len(matches) == 1
     verify = matches[0]
+    signed = "tests/test_dev/test_signed_mod_build.py::test_workflow_employee_signed_install_and_dispatch"
+    assert signed in verify["run"].split()
     assert not verify.get("if") and not verify.get("continue-on-error")
     assert verify["env"]["XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT"] == (
         "${{ github.workspace }}/xc/mods/employees"

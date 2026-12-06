@@ -37,7 +37,16 @@ SKIP_SUFFIXES = frozenset({".xlsx", ".xls", ".csv.gz"})
 
 # Legacy flat installations can request these projections with sync. The host,
 # Vite, and the desktop packager all read the editing sources directly.
-ON_DEMAND_EXPORT_MODS = frozenset({"attendance-industry", "kellai"})
+ON_DEMAND_EXPORT_MODS = frozenset(
+    {
+        "attendance-industry",
+        "kellai",
+        "xcagi-workflow-employee-label-print",
+        "xcagi-workflow-employee-real-phone",
+        "xcagi-workflow-employee-receipt-confirm",
+        "xcagi-workflow-employee-shipment-mgmt",
+    }
+)
 SOURCE_ONLY_MODS = frozenset({"sunbird-attendance-custom"})
 
 # debt19 (#2631): XCAGI dual-tree shrink — SSOT remains xc/mods; these mods intentionally

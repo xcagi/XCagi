@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -393,17 +393,37 @@ def entitlements():
 
 
 @router.get("/usage")
-def usage(limit: int = 50, run_id: str = "", user_id: str = ""):
+def usage(
+    request: Request,
+    limit: int = 50,
+    run_id: str = "",
+    user_id: str = "",
+    scope: Literal["user", "tenant"] = "user",
+):
     """AI 用量账本：AgentRun/XCauto/工具/员工成本审计与钱包扣费对账入口。"""
+    from app.infrastructure.auth.dependencies import get_logged_in_user, require_admin_user
     from app.infrastructure.billing.model_usage import (
         get_model_wallet,
         list_model_usage_entries,
         model_usage_database_path,
         model_usage_wallet_backend,
+        tenant_usage_summary,
     )
 
-    items = list_model_usage_entries(limit=limit, run_id=run_id, user_id=user_id)
-    wallet = get_model_wallet(user_id) if user_id else None
+    if scope == "tenant":
+        user = require_admin_user(request)
+        tenant = str(user.tenant_id or "")
+        if not tenant:
+            raise HTTPException(403, "需要已授权的企业身份")
+        return JSONResponse({"success": True, "data": tenant_usage_summary(tenant)})
+    user = get_logged_in_user(request)
+    owner = str(user.id)
+    if user_id and user_id != owner:
+        raise HTTPException(403, "只能查询当前账号的用量")
+    items = list_model_usage_entries(
+        limit=limit, run_id=run_id, user_id=owner, tenant_id=str(user.tenant_id or "")
+    )
+    wallet = get_model_wallet(owner) if user_id else None
     return JSONResponse(
         {
             "success": True,

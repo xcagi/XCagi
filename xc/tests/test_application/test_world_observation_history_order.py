@@ -188,3 +188,19 @@ def test_conditional_scenario_never_promotes_hypotheses_to_facts() -> None:
     missing = public_snapshot({**snapshot, "evidence": []})
     assert missing["knowledge_kind"] == "unknown"
     assert delivery_scenario(missing, "3")["knowledge_kind"] == "unknown"
+
+
+@pytest.mark.parametrize("kind", ["inference", "prediction", "hypothesis", "unknown"])
+def test_derived_observations_do_not_enter_or_replay_as_fact(kind):
+    first = "2026-11-25T00:00:00+00:00"
+    second = "2026-11-25T00:01:00+00:00"
+    snapshot = _snapshot("8", first)
+    derived = {**snapshot, "knowledge_kind": kind}
+    assert public_snapshot(derived)["knowledge_kind"] == kind
+    with pytest.raises(ValueError, match="observation_requires_fact"):
+        record_observation(None, derived)
+    stored, _ = record_observation(None, snapshot)
+    stored, _ = record_observation(json.dumps(stored), _snapshot("5", second))
+    stored["_observation_history"][0]["knowledge_kind"] = kind
+    with pytest.raises(ValueError, match="observation_requires_fact"):
+        historical_observation(json.dumps(stored), first, _SCOPE)

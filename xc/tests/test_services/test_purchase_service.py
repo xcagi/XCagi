@@ -950,10 +950,9 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
     from app.db.db_base import Base
     from app.db.models import InventoryLedger, InventoryTransaction, Product, Supplier, Warehouse
     from app.db.models.purchase import PurchaseInbound
+    from app.domain.context.current_request import tenant_scope
     from app.neuro_bus.domains.inventory_domain_handlers import handle_auto_inbound_requested
     from app.neuro_bus.events.events_base import NeuroEvent
-
-    from app.domain.context.current_request import tenant_scope
 
     engine = create_engine(f"sqlite:///{tmp_path / 'auto-receipt.db'}")
     try:

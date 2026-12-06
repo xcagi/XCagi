@@ -43,18 +43,20 @@ from app.application.market_llm.protocols import (
     StreamPorts,
 )
 from app.application.market_llm.responses import (
-    neuro_notify_ai_model_roundtrip as neuro_notify_ai_model_roundtrip,
-)
-from app.infrastructure import modstore_transport as _transport
-from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
-from app.application.market_llm.responses import (
     _market_sse_payload_has_content as _market_sse_payload_has_content,
 )
-from app.application.market_llm.responses import _normalize_stream_choice as _normalize_stream_choice
+from app.application.market_llm.responses import (
+    _normalize_stream_choice as _normalize_stream_choice,
+)
 from app.application.market_llm.responses import (
     _platform_stream_payload_to_openai_chunk as _platform_stream_payload_to_openai_chunk,
 )
 from app.application.market_llm.responses import _to_openai_object as _to_openai_object
+from app.application.market_llm.responses import (
+    neuro_notify_ai_model_roundtrip as neuro_notify_ai_model_roundtrip,
+)
+from app.infrastructure import modstore_transport as _transport
+from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
 from .stream_content_guard import _stream_payload_has_content

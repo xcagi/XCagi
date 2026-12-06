@@ -9,9 +9,11 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 _FHD_ROOT = Path(__file__).resolve().parents[2]
 if str(_FHD_ROOT) not in sys.path:
@@ -19,6 +21,7 @@ if str(_FHD_ROOT) not in sys.path:
 
 from app.domain.shared_services.gate import gate_receipts, record_gate
 from app.domain.shared_services.ssot import (
+    derive_wo_id,
     get_work_order,
     record_transition,
 )
@@ -200,32 +203,67 @@ def cmd_retest(args: argparse.Namespace) -> int:
     wo_id = args.wo
     _require_gate(wo_id, "customer_retest")
     script = _FHD_ROOT / "scripts" / "dev" / "customer_retest.py"
-    command = [
-        sys.executable,
-        str(script),
-        "--spec",
-        str(args.spec),
-        "--base-url",
-        str(args.base_url),
-    ]
-    if args.expect_version:
-        command += ["--expect-version", str(args.expect_version)]
-    if args.issue_comment:
-        command += ["--issue-comment", str(args.issue_comment)]
-    completed = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
-    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-    key12 = str(spec.get("dedup_key") or Path(args.spec).stem.removeprefix("repro-"))[:12]
-    receipt_path = _retest_dir() / f"receipt-{key12}.json"
-    verdict = "fail"
-    if receipt_path.is_file():
-        verdict = str(json.loads(receipt_path.read_text(encoding="utf-8")).get("verdict") or "fail")
-    passed = completed.returncode == 0 and verdict == "pass"
+    spec_bytes = Path(args.spec).read_bytes()
+    spec = json.loads(spec_bytes)
+    key = spec.get("dedup_key") if isinstance(spec, dict) else None
+    if (
+        not isinstance(key, str)
+        or not key.strip()
+        or derive_wo_id(key) != wo_id
+        or spec.get("wo_id") not in (None, "", wo_id)
+    ):
+        raise SystemExit("复验规格与原工单不一致")
+    attempt = str(uuid4())
+    with tempfile.TemporaryDirectory() as folder:
+        frozen = Path(folder) / "spec.json"
+        frozen.write_bytes(spec_bytes)
+        command = [
+            sys.executable,
+            str(script),
+            "--spec",
+            str(frozen),
+            "--base-url",
+            str(args.base_url),
+            "--attempt-id",
+            attempt,
+        ]
+        if args.expect_version:
+            command += ["--expect-version", str(args.expect_version)]
+        if args.issue_comment:
+            command += ["--issue-comment", str(args.issue_comment)]
+        completed = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
+    receipt_path = _retest_dir() / f"attempt-{attempt}.json"
+    try:
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
+    except (OSError, ValueError, UnicodeError):
+        receipt = None
+    if not (
+        isinstance(receipt, dict)
+        and receipt.get("attempt_id") == attempt
+        and receipt.get("dedup_key") == key
+        and receipt.get("wo_id") == spec.get("wo_id")
+        and receipt.get("base_url") == args.base_url
+        and (completed.returncode, receipt.get("verdict")) in ((0, "pass"), (2, "fail"))
+    ):
+        _receipt(
+            wo_id, "customer_retest", "UNKNOWN", note="本次复验缺少可核对的原工单回执",
+            evidence={"attempt_id": attempt},
+        )
+        return 1
+    verdict = receipt["verdict"]
+    passed = verdict == "pass"
     _receipt(
         wo_id,
         "customer_retest",
         "PASS" if passed else "FAIL",
         note="客户机自动重测原失败场景",
-        evidence={"receipt": str(receipt_path), "verdict": verdict},
+        evidence={
+            "receipt": str(receipt_path),
+            "verdict": verdict,
+            "attempt_id": attempt,
+            "customer_receipt_sha256": _sha256_bytes(receipt_bytes),
+        },
     )
     if passed:
         _advance(wo_id, "verifying")

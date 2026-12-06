@@ -117,18 +117,65 @@ class TestGuardrailFlow:
         gr.reset_sensitive_words()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["allowed", "output_blocked", "observability_disabled", "input_blocked"]
+)
+async def test_platform_usage_follows_provider_receipt(tmp_path, monkeypatch, mode):
+    from app.infrastructure.billing import model_usage as ledger
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "wallet.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    ledger.set_model_wallet_balance("71", 100)
+    monkeypatch.setenv("XCAGI_GENAI_TRACE_ENABLED", "0")
+    monkeypatch.setenv("XCAGI_GUARDRAILS_ENABLED", "0" if mode == "observability_disabled" else "1")
+    monkeypatch.setenv("XCAGI_GUARDRAILS_OUTPUT_MODE", "strict")
+    words = tmp_path / "sensitive.txt"
+    words.write_text("filtered-word\n", encoding="utf-8")
+    monkeypatch.setenv("XCAGI_GUARDRAILS_WORDS_FILE", str(words))
+    ip.guardrails.reset_sensitive_words()
+    payload = _payload("filtered-word" if mode == "output_blocked" else "ok")
+    payload["_xcagi_billing"] = {
+        "provider": "example",
+        "model": "chosen",
+        "request_id": "provider-1",
+        "billed": True,
+        "charge_amount_cny": 0.01,
+    }
+    from app.domain.shared_services.conversation.modstore_adapter import ModstorePlatformAdapter
+    from app.infrastructure.llm.providers.modstore_provider import ModstoreProvider
+
+    raw = ModstorePlatformAdapter(auth_token="test-only")
+    raw.chat_completion = AsyncMock(return_value=payload)
+    try:
+        provider = ip.wrap_provider(ModstoreProvider(raw))
+        result = await provider.chat_completion(
+            [{"role": "user", "content": "filtered-word" if mode == "input_blocked" else "hi"}],
+            run_id="run-1",
+            user_id="71",
+        )
+    finally:
+        ip.guardrails.reset_sensitive_words()
+    assert (result is None) == (mode in {"input_blocked", "output_blocked"})
+    entries = ledger.list_model_usage_entries(run_id="run-1", user_id="71")
+    if mode == "input_blocked":
+        raw.chat_completion.assert_not_awaited()
+        assert entries == []
+    else:
+        raw.chat_completion.assert_awaited_once()
+        assert len(entries) == 1
+        assert entries[0]["usage_key"] == "provider-1"
+        assert entries[0]["total_tokens"] == 5
+        assert entries[0]["wallet_backend"] == "audit"
+    assert ledger.get_model_wallet("71")["balance_units"] == 100
+
+
 class TestWrapProvider:
     def test_wrap_marks_and_avoids_double_wrap(self):
         raw = FakeProvider()
         wrapped = ip.wrap_provider(raw)
         assert wrapped is not raw
         assert ip.wrap_provider(wrapped) is wrapped
-
-    def test_wrap_passthrough_when_all_disabled(self, monkeypatch):
-        monkeypatch.setenv("XCAGI_GENAI_TRACE_ENABLED", "0")
-        monkeypatch.setenv("XCAGI_GUARDRAILS_ENABLED", "0")
-        raw = FakeProvider()
-        assert ip.wrap_provider(raw) is raw
 
     def test_registry_returns_instrumented_provider(self):
         from app.infrastructure.llm.providers.registry import LLMProviderRegistry

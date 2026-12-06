@@ -221,26 +221,26 @@ def test_autogenerate_retains_only_optin_table_without_masking_unrelated_diff(tm
         engine.dispose()
 
 
-def test_actual_desktop_bootstrap_does_not_create_or_modify_ledger(tmp_path, monkeypatch):
-    import app.db as host_db
+def test_actual_desktop_migration_does_not_create_or_modify_ledger(tmp_path, monkeypatch):
     from app.db.db_base import Base
     from app.desktop_runtime import migrate
 
-    engine = sa.create_engine(f"sqlite:///{tmp_path / 'bootstrap.sqlite'}")
-    # Inject only the explicitly selected synthetic engine/config path; execute
-    # real bootstrap import and unrestricted Base.metadata.create_all unchanged.
+    database = migrate.ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    url = "sqlite:///" + database.as_posix()
+    engine = sa.create_engine(url)
+    # Use the real canonical chain against the isolated test file, never the
+    # previous ORM-only bootstrap or an existing customer database.
     monkeypatch.setattr(migrate, "configure_desktop_environment", lambda path: None)
-    monkeypatch.setattr(host_db, "dispose_and_recreate_engine", lambda: None)
-    monkeypatch.setattr(host_db, "get_runtime_engine", lambda: engine)
+    monkeypatch.setenv("DATABASE_URL", url)
     try:
-        migrate.bootstrap_sqlite_schema(tmp_path)
+        migrate.run_alembic_upgrade(tmp_path)
         assert schema.TABLE_NAME not in sa.inspect(engine).get_table_names()
         assert schema.TABLE_NAME not in Base.metadata.tables
         with engine.begin() as conn:
             schema.prepare_business_action_schema(operations(conn), opt_in=True)
             seed(conn)
             receipt = conn.exec_driver_sql("SELECT * FROM agent_business_actions").all()
-        migrate.bootstrap_sqlite_schema(tmp_path)
+        migrate.run_alembic_upgrade(tmp_path)
         with engine.begin() as conn:
             assert conn.exec_driver_sql("SELECT * FROM agent_business_actions").all() == receipt
             schema.validate_business_action_schema(operations(conn))

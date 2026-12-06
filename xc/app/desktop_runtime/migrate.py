@@ -294,18 +294,34 @@ def _run_alembic_cli(*args: str) -> None:
 _REVISION_DATE_RE = re.compile(r"^(\d{4}_\d{2}_\d{2})_")
 
 
-def _read_stamped_revision(db_path: Path) -> str | None:
-    """读取 alembic_version 中的当前版本戳；表缺失或为空返回 None。"""
-    conn = None
+def _read_stamped_revisions(db_path: Path) -> tuple[str, ...]:
+    """Read every recorded head without creating or mutating a database."""
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return ()
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+        ).fetchone()
+        if not exists:
+            return ()
+        return tuple(row[0] for row in conn.execute("SELECT version_num FROM alembic_version"))
+
+
+def _uses_postgresql() -> bool:
+    return os.environ.get("DATABASE_URL", "").startswith("postgresql")
+
+
+def _postgresql_stamped_revisions() -> tuple[str, ...]:
+    from alembic.migration import MigrationContext
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
     try:
-        conn = sqlite3.connect(str(db_path))
-        row = conn.execute("select version_num from alembic_version").fetchone()
-    except sqlite3.Error:
-        return None
+        with engine.connect() as connection:
+            return MigrationContext.configure(connection).get_current_heads()
     finally:
-        if conn is not None:
-            conn.close()
-    return row[0] if row and row[0] else None
+        engine.dispose()
 
 
 def _known_alembic_revisions() -> set[str]:
@@ -382,12 +398,15 @@ def repair_unknown_stamped_revision(
     db = dirs["data"] / "xcagi.db"
     if not db.exists():
         return None
-    stamped = _read_stamped_revision(db)
-    if not stamped:
+    stamps = _read_stamped_revisions(db)
+    if not stamps:
         return None
     known = _known_alembic_revisions()
-    if stamped in known:
+    if all(stamp in known for stamp in stamps):
         return None
+    if len(stamps) != 1:
+        raise RuntimeError("unknown revision among multiple stamps; refusing automatic restamp")
+    stamped = stamps[0]
     # 库内戳比当前包的迁移链更新：说明该库来自更新版本的安装包。
     # 此时把它回退（restamp）到旧链头会导致后续升级重复/漏跑迁移，
     # 必须保持原戳并跳过 upgrade，等用户装回较新版本时再继续。
@@ -434,11 +453,9 @@ def run_alembic_upgrade(
             and os.environ.get("XCAGI_DESKTOP_DB_RECOVERY") == "corrupt_no_backup"
         ):
             raise RuntimeError("migration database recovery required; refusing to continue")
-        if _should_bootstrap_sqlite(data_dir):
-            bootstrap_sqlite_schema(data_dir)
-            _run_alembic_cli("stamp", "heads")
-            return
-        repair = repair_unknown_stamped_revision(data_dir)
+        # PostgreSQL is never inspected or restamped through the local SQLite file.
+        # Fresh SQLite databases also execute the canonical migration chain.
+        repair = None if _uses_postgresql() else repair_unknown_stamped_revision(data_dir)
         if repair and repair.get("action") == "newer_than_package":
             logger.warning(
                 "skip alembic upgrade: database stamped %s belongs to a newer build "
@@ -469,47 +486,22 @@ def _known_alembic_heads() -> list[str]:
 
 
 def _current_head_revision() -> str | None:
-    """当前包迁移链的 head revision（ScriptDirectory 解析，不依赖数据库）。
-
-    多 head 分支并存时返回第一个 head；调用方如需严格单 head 请用 get_heads()。
-    """
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
-    ini = _resolve_alembic_ini()
-    if not ini.is_file():
-        raise FileNotFoundError(f"alembic.ini not found: {ini}")
-    script = ScriptDirectory.from_config(Config(str(ini)))
-    heads = script.get_heads()
-    return heads[0] if heads else None
+    """Return the head only when the chain has exactly one head."""
+    heads = _known_alembic_heads()
+    return heads[0] if len(heads) == 1 else None
 
 
-def is_schema_current(data_dir: str | os.PathLike[str] | None = None) -> bool | None:
-    """判断存量库 schema 是否已在 head。
-
-    返回 True 表示已在 head（可零开销跳过）；False 表示需要升级（含首启、
-    链外版本戳待修复、版本戳缺失三种情况，均交给 run_alembic_upgrade 处理）。
-    """
-    dirs = ensure_desktop_dirs(data_dir)
-    db = dirs["data"] / "xcagi.db"
-    if not db.exists() or db.stat().st_size == 0:
+def is_schema_current(data_dir: str | os.PathLike[str] | None = None) -> bool:
+    """All recorded revisions must exactly match all packaged heads."""
+    if _uses_postgresql():
+        stamps = _postgresql_stamped_revisions()
+    else:
+        db = ensure_desktop_dirs(data_dir)["data"] / "xcagi.db"
+        stamps = _read_stamped_revisions(db)
+    if not stamps:
         return False
-    stamped = _read_stamped_revision(db)
-    if not stamped:
-        return False
-    if stamped not in _known_alembic_revisions():
-        return False
-    # 多 head 分支并存时，只要 stamp 在任一 head 上即视为 current，避免启动即崩。
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
-    ini = _resolve_alembic_ini()
-    if ini.is_file():
-        script = ScriptDirectory.from_config(Config(str(ini)))
-        heads = script.get_heads()
-        if stamped in heads:
-            return True
-    return stamped == _current_head_revision()
+    heads = _known_alembic_heads()
+    return len(stamps) == len(heads) and set(stamps) == set(heads)
 
 
 def ensure_startup_migration(
@@ -532,6 +524,13 @@ def ensure_startup_migration(
         # 拿到锁后再确认一次：并发启动的另一个进程可能刚完成迁移，无需重复备份。
         if is_schema_current(data_dir):
             return {"action": "skipped", "detail": "schema already at head"}
+        if _uses_postgresql():
+            # Local SQLite hot backups cannot protect a customer-managed PG database.
+            # Require the explicit Alembic upgrade path after its operator's backup.
+            raise RuntimeError(
+                "PostgreSQL schema migration required; back up PostgreSQL and run "
+                "the canonical Alembic upgrade before desktop startup"
+            )
         dirs = ensure_desktop_dirs(data_dir)
         db = dirs["data"] / "xcagi.db"
         if db.exists() and db.stat().st_size > 0:
@@ -545,31 +544,6 @@ def ensure_startup_migration(
                 raise RuntimeError("migration backup failed; refusing to continue")
         run_alembic_upgrade(data_dir)
     return {"action": "upgraded", "detail": "schema migrated at startup"}
-
-
-def _should_bootstrap_sqlite(data_dir: str | os.PathLike[str] | None = None) -> bool:
-    db_path = ensure_desktop_dirs(data_dir)["data"] / "xcagi.db"
-    if not db_path.exists() or db_path.stat().st_size == 0:
-        return True
-    try:
-        with sqlite3.connect(db_path) as conn:
-            rows = conn.execute(
-                "select name from sqlite_master where type='table' and name not like 'sqlite_%'"
-            ).fetchall()
-        return not rows
-    except sqlite3.DatabaseError:
-        return True
-
-
-def bootstrap_sqlite_schema(data_dir: str | os.PathLike[str] | None = None) -> None:
-    configure_desktop_environment(data_dir)
-    # Import model modules so Base.metadata contains the full schema.
-    import app.db.models  # noqa: F401
-    from app.db import dispose_and_recreate_engine, get_runtime_engine
-    from app.db.db_base import Base
-
-    dispose_and_recreate_engine()
-    Base.metadata.create_all(bind=get_runtime_engine())
 
 
 def export_config(data_dir: str | os.PathLike[str] | None = None) -> dict[str, str]:

@@ -302,6 +302,10 @@ class TestCheckout:
             usage_key="run-usage:llm-1",
         )
 
+        monkeypatch.setattr(
+            "app.infrastructure.auth.dependencies.get_logged_in_user",
+            lambda _: SimpleNamespace(id="u1", tenant_id=1),
+        )
         r = client_mp.get("/api/model-payment/usage?run_id=run-usage&user_id=u1")
         assert r.status_code == 200
         body = r.json()
@@ -331,6 +335,10 @@ class TestCheckout:
             usage_key="run-tool-usage:call-tool-1",
         )
 
+        monkeypatch.setattr(
+            "app.infrastructure.auth.dependencies.get_logged_in_user",
+            lambda _: SimpleNamespace(id="u1", tenant_id=1),
+        )
         r = client_mp.get("/api/model-payment/usage?run_id=run-tool-usage&user_id=u1")
         assert r.status_code == 200
         body = r.json()
@@ -634,3 +642,81 @@ class TestEntitlements:
             body = r.json()
             assert body["success"] is True
             assert len(body["data"]["entitlements"]) == 1
+
+
+def test_company_usage_report_reads_only_original_tenant_receipts(client_mp, tmp_path, monkeypatch):
+    from app.infrastructure.billing import model_usage as ledger
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "ledger.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    principal = SimpleNamespace(id="admin", tenant_id=21, tier="admin")
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.get_logged_in_user", lambda _: principal
+    )
+    for tenant, task, employee, units in (
+        ("21", "t1", "buyer", 2),
+        ("21", "t2", "manager", 4),
+        ("22", "other", "other", 8),
+    ):
+        ledger.record_model_usage(
+            user_id="admin",
+            run_id=task,
+            cost_units=units,
+            source="agent_run.llm_trace",
+            metadata={
+                "usage_scope": {"tenant_id": tenant, "task_id": task, "employee_id": employee}
+            },
+        )
+    ledger.record_model_usage(user_id="admin", run_id="legacy", cost_units=16)
+
+    def report():
+        return client_mp.get("/api/model-payment/usage?scope=tenant&tenant_id=22&limit=1")
+
+    data = report().json()["data"]
+    assert data["tenant_id"] == "21" and data["settled_usage_units"] == 6
+    assert {g["task_id"] for g in data["groups"]} == {"t1", "t2"}
+    principal.tenant_id = 22
+    assert report().json()["data"]["settled_usage_units"] == 8
+    principal.tier = "enterprise"
+    assert report().status_code == 403
+    assert client_mp.get("/api/model-payment/usage?user_id=foreign").status_code == 403
+    own = client_mp.get("/api/model-payment/usage").json()["data"]
+    assert {e["run_id"] for e in own["entries"]} == {"legacy", "other"}
+
+
+def test_tenant_units_separate_reservations_refunds_and_denied_spend(tmp_path, monkeypatch):
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.billing.model_reservation import reserve_model_usage
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "ledger.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    scope = {"task_id": "work", "tenant_id": "1", "employee_id": "buyer"}
+    ledger.set_model_wallet_balance("u", 10)
+    reserve_model_usage(
+        usage_key="res",
+        run_id="r",
+        user_id="u",
+        provider_id="local",
+        model="m",
+        token_ceiling=3000,
+        usage_scope=scope,
+    )
+    args = {
+        "run_id": "r",
+        "user_id": "u",
+        "tool_id": "buy",
+        "action": "check",
+        "source": "agent_orchestrator.tool_call",
+        "metadata": {"usage_scope": scope},
+    }
+    ledger.record_tool_usage(usage_key="tool", cost_units=2, **args)
+    ledger.refund_tool_usage(usage_key="tool", reason="cancelled")
+    ledger.record_tool_usage(usage_key="denied", cost_units=100, **args)
+    report = ledger.tenant_usage_summary("1")
+    assert report["settled_usage_units"] == report["refunded_units"] == 2
+    assert report["pending_units"] == 3
+    assert {(g["outcome"], g["cost_units"]) for g in report["groups"]} == {
+        ("settled", 2),
+        ("pending", 3),
+        ("unconfirmed", 100),
+    }

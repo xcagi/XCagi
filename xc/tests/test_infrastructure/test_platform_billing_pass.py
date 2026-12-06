@@ -104,3 +104,66 @@ def test_provider_metadata_cannot_disable_wallet_debit(tmp_path, monkeypatch, cl
     assert entry["usage_key"] != "receipt"
     assert record_platform_billing(result, user_id="u1")["usage_id"] == entry["usage_id"]
     assert ledger.get_model_wallet("u1")["balance_units"] == 7
+
+
+def test_platform_receipts_only_observe_and_do_not_rebind(tmp_path, monkeypatch):
+    from app.domain.shared_services.conversation.billing_metadata import (
+        AuthenticatedPlatformCompletion,
+    )
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.llm.platform_billing_pass import record_platform_billing
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    ledger.set_model_wallet_balance("71", 100)
+    receipt = {
+        "usage": {"prompt_tokens": 1500, "completion_tokens": 500, "total_tokens": 2000},
+        "xcagi": {
+            "provider": "platform",
+            "model": "chosen",
+            "request_id": "r-1",
+            "key_source": "user_override",
+            "billed": False,
+            "charge_amount_cny": 0,
+        },
+    }
+    receipt = AuthenticatedPlatformCompletion(receipt)
+    recorded = record_platform_billing(receipt, run_id="run-1", user_id="71")
+    assert recorded is not None and recorded["wallet_backend"] == "audit"
+    assert record_platform_billing(receipt, run_id="run-1", user_id="71") == recorded
+    assert record_platform_billing(receipt, run_id="run-2", user_id="72") is None
+    assert ledger.list_model_usage_entries() == [recorded]
+    assert ledger.get_model_wallet("71")["balance_units"] == 100
+
+
+def test_chat_receipt_cannot_resume_an_existing_pending_market_charge(tmp_path, monkeypatch):
+    from app.domain.shared_services.conversation.billing_metadata import (
+        AuthenticatedPlatformCompletion,
+    )
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.llm.platform_billing_pass import record_platform_billing
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+    calls = []
+
+    def pending(**request):
+        calls.append(request)
+        return "market_debit_pending", {"outcome_unknown": True}
+
+    monkeypatch.setattr(ledger, "_apply_market_wallet_debit", pending)
+    original = ledger.record_model_usage(
+        usage_key="overlap",
+        run_id="run-1",
+        user_id="71",
+        total_tokens=2000,
+    )
+    assert len(calls) == 1
+    receipt = {
+        "usage": {"total_tokens": 2000},
+        "xcagi": {"provider": "p", "model": "m", "request_id": "overlap", "billed": True},
+    }
+    receipt = AuthenticatedPlatformCompletion(receipt)
+    assert record_platform_billing(receipt, run_id="run-1", user_id="71") is None
+    assert len(calls) == 1
+    assert ledger.list_model_usage_entries() == [original]

@@ -25,6 +25,46 @@ from app.utils.path_io.path_utils import get_app_data_dir
 logger = logging.getLogger(__name__)
 
 
+_TEMPLATE_MUTABLE_FIELDS = frozenset(
+    {
+        "template_name",
+        "template_type",
+        "original_file_path",
+        "editable_config",
+        "zone_config",
+        "analyzed_data",
+        "business_rules",
+        "updated_at",
+    }
+)
+
+
+def update_template_fields(db: Any, template_id: int, fields: dict[str, Any]) -> bool:
+    """Update a visible template through the existing DAL, in the caller's transaction."""
+    from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
+
+    if "updated_at" not in fields or not fields.keys() <= _TEMPLATE_MUTABLE_FIELDS:
+        raise ValueError("invalid template update fields")
+    tenant_sql, tenant_bind = templates_tenant_where_sql()
+    assignments = ", ".join(column + " = :" + column for column in fields)
+    statement = text(
+        "UPDATE templates SET " + assignments + " WHERE id = :id AND (" + tenant_sql + ") RETURNING id"
+    ).bindparams(bindparam("updated_at", type_=DateTime()))
+    result = db.execute(statement, {"id": template_id, **fields, **tenant_bind})
+    return result.fetchone() is not None
+
+
+def append_template_update_log(db: Any, template_id: int) -> None:
+    """Stage the existing usage receipt without opening or committing a transaction."""
+    db.execute(
+        text(
+            "INSERT INTO template_usage_log (template_id, action, result) "
+            "VALUES (:template_id, 'update', :result)"
+        ),
+        {"template_id": template_id, "result": "更新模板配置"},
+    )
+
+
 class FileSystemTemplateStore(TemplateStorePort):
     """
     模板库实现：

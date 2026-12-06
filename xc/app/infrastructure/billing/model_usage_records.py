@@ -29,8 +29,8 @@ def record_model_usage(
     source: str = "",
     usage_key: str = "",
     metadata: dict[str, Any] | None = None,
-    audit_only: bool = False,
     validate_existing: Callable[[dict[str, Any]], None] | None = None,
+    audit_only: bool = False,
 ) -> dict[str, Any]:
     """Persist one model usage record for audit and future wallet debit reconciliation."""
     total = _facade()._coerce_int(total_tokens)

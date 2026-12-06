@@ -86,65 +86,6 @@ class TestBackupDatabase:
         assert result.exists()
 
 
-class TestShouldBootstrapSqlite:
-    def test_no_db_file(self, tmp_path):
-        from app.desktop_runtime.migrate import _should_bootstrap_sqlite
-
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        dirs = {"data": data_dir}
-        with patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs):
-            assert _should_bootstrap_sqlite(tmp_path) is True
-
-    def test_empty_db_file(self, tmp_path):
-        from app.desktop_runtime.migrate import _should_bootstrap_sqlite
-
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        db = data_dir / "xcagi.db"
-        db.write_bytes(b"")  # size=0
-        dirs = {"data": data_dir}
-        with patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs):
-            assert _should_bootstrap_sqlite(tmp_path) is True
-
-    def test_db_no_tables(self, tmp_path):
-        from app.desktop_runtime.migrate import _should_bootstrap_sqlite
-
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        db_path = data_dir / "xcagi.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.close()
-        dirs = {"data": data_dir}
-        with patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs):
-            assert _should_bootstrap_sqlite(tmp_path) is True
-
-    def test_db_with_tables(self, tmp_path):
-        from app.desktop_runtime.migrate import _should_bootstrap_sqlite
-
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        db_path = data_dir / "xcagi.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
-        conn.commit()
-        conn.close()
-        dirs = {"data": data_dir}
-        with patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs):
-            assert _should_bootstrap_sqlite(tmp_path) is False
-
-    def test_corrupted_db_returns_true(self, tmp_path):
-        from app.desktop_runtime.migrate import _should_bootstrap_sqlite
-
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        db_path = data_dir / "xcagi.db"
-        db_path.write_bytes(b"not a valid sqlite file" * 100)
-        dirs = {"data": data_dir}
-        with patch("app.desktop_runtime.migrate.ensure_desktop_dirs", return_value=dirs):
-            assert _should_bootstrap_sqlite(tmp_path) is True
-
-
 class TestExportConfig:
     def test_export_config(self, tmp_path):
         from app.desktop_runtime.migrate import export_config
