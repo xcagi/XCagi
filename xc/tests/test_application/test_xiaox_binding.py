@@ -605,7 +605,13 @@ def test_delegated_key_revocation_invalidates_both_runtime_audiences(
         now[0] = 200.0
     else:
         entries = json.loads(path.read_text(encoding="utf-8"))
-        entries[issued["key"]]["scopes"] = ["capability.customers.create"]
+        assert issued["key"] not in entries
+        credential_id = context["_credential_authorization"]["credential_id"]
+        (delegated_entry,) = (
+            row for row in entries.values() if row.get("credential_id") == credential_id
+        )
+        assert delegated_entry["scopes"] == ["capability.customers.list"]
+        delegated_entry["scopes"] = ["capability.customers.create"]
         path.write_text(json.dumps(entries), encoding="utf-8")
 
     assert not verifier.execution_context_current(context)
