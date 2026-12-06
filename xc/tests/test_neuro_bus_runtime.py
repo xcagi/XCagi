@@ -88,3 +88,36 @@ def test_get_neuro_bus_health_runtime_no_recursion(monkeypatch):
     monkeypatch.setattr("app.neuro_bus.bus_setup.get_neuro_bus_manager", lambda: _Mgr())
     health = rt.get_neuro_bus_health_runtime()
     assert health.get("source") == "host_manager"
+
+
+def test_host_and_mod_share_same_publish_implementation(monkeypatch):
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+    from app.mod_sdk import neuro_bus_runtime as rt
+
+    mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_adapters")
+    adapter = mod.ModNeuroBusRuntimeAdapter()
+
+    class Bus:
+        is_running = True
+
+        def __init__(self):
+            self.events = []
+
+        def publish(self, event):
+            self.events.append(event)
+            return True
+
+    bus = Bus()
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
+    monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: False)
+    assert rt.publish_neuro_event_runtime("test.evt", {"x": 1}, "test")
+    assert adapter.publish("test.evt", {"x": 1}, "test")
+    assert len(bus.events) == 2
+    for event in bus.events:
+        assert event.metadata.correlation_id == event.metadata.event_id
+        assert event.metadata.domain == "test"
+    assert bus.events[0].metadata.event_id != bus.events[1].metadata.event_id
+    bus.is_running = False
+    assert not rt.publish_neuro_event_runtime("test.evt", {"x": 1}, "test")
+    assert not adapter.publish("test.evt", {"x": 1}, "test")
+    assert len(bus.events) == 2

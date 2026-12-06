@@ -60,6 +60,11 @@ def _persist_event_log(event: NeuroEvent, *, side_effect: str = "") -> int | Non
                 domain=(getattr(meta, "domain", "") or ""),
                 source=(getattr(meta, "source", "") or ""),
                 correlation_id=(getattr(meta, "correlation_id", "") or ""),
+                event_id=meta.event_id,
+                causation_id=meta.causation_id,
+                trace_id=meta.trace_id,
+                span_id=meta.span_id,
+                parent_span_id=meta.parent_span_id,
                 payload=json.dumps(event.payload, ensure_ascii=False, default=str)[:4000],
                 side_effect=side_effect,
             )

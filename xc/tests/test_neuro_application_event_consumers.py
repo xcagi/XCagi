@@ -124,3 +124,27 @@ async def test_real_startup_registration_wires_consumer(sqlite_sessionlocal):
     assert any(r.event_type == "application.products.imported" for r in rows), (
         "real startup registration path did not deliver event to durable consumer"
     )
+
+
+@pytest.mark.asyncio
+async def test_consumer_persists_original_event_envelope(sqlite_sessionlocal):
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.neuro_bus.domains.application_event_consumers import handle_conversation_message_saved
+
+    parent = NeuroEvent("conversation.parent", {}).with_trace("technical-trace")
+    child = NeuroEvent(
+        "application.conversation.message_saved",
+        {"session_id": "conversation-test"},
+        metadata=parent.metadata.child(),
+    )
+    result = await handle_conversation_message_saved(child)
+    assert result["success"] is True
+    with sqlite_sessionlocal() as db:
+        row = db.get(NeuroEventLog, result["event_log_id"])
+        assert row is not None
+        assert row.event_id == child.metadata.event_id
+        assert row.correlation_id == parent.metadata.correlation_id
+        assert row.causation_id == parent.metadata.event_id
+        assert row.trace_id == "technical-trace"
+        assert row.span_id == child.metadata.span_id
+        assert row.parent_span_id == parent.metadata.span_id
