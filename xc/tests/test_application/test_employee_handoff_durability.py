@@ -1362,3 +1362,75 @@ def test_inflight_handoff_rechecks_original_session_after_role_revocation(
         )
         == before
     )
+
+
+@pytest.mark.parametrize("allowlist", [[], ["sales.query"], ["handoff_commit.execute"]])
+def test_handoff_cannot_expand_live_employee_scope(handoff_env, allowlist):
+    result = _commit(
+        handoff_env,
+        context={**handoff_env.context, "employee_tool_allowlist": allowlist},
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "handoff_unauthorized"
+    assert not handoff_env.repository().list_recent(user_id="11")
+
+
+def test_handoff_cannot_replace_frozen_employee_scope(handoff_env):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.task_context import apply_task_context
+
+    parent = AgentRun(user_id="11", message="original execution", status="running")
+    parent.metadata["runtime_context"] = {
+        **handoff_env.context,
+        "workspace_path": str(handoff_env.workspace),
+        "employee_tool_allowlist": ["sales.query"],
+    }
+    apply_task_context(parent, parent.metadata["runtime_context"])
+    handoff_env.repository().save(parent)
+    result = _commit(
+        handoff_env,
+        context={
+            **handoff_env.context,
+            "run_id": parent.run_id,
+            "employee_tool_allowlist": ["business_db.read"],
+        },
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "handoff_unauthorized"
+    assert [row.run_id for row in handoff_env.repository().list_recent(user_id="11")] == [
+        parent.run_id
+    ]
+
+
+@pytest.mark.parametrize("target_grant", [[], ["sales.query"], "business_db.read"])
+def test_handoff_cannot_expand_registered_target_grant(handoff_env, target_grant):
+    from app.application.employee_runtime.task_continuity import (
+        ledger_path,
+        load_employee_task_ledger,
+    )
+
+    ledger = load_employee_task_ledger(handoff_env.workspace)
+    ledger["tasks"][handoff_env.context["task_id"]]["grants"]["employee-b"] = target_grant
+    ledger_path(handoff_env.workspace).write_text(json.dumps(ledger))
+    result = _commit(handoff_env)
+    assert result["success"] is False
+    assert result["error_code"] == "handoff_unauthorized"
+    assert not handoff_env.repository().list_recent(user_id="11")
+
+
+def test_handoff_freezes_trusted_budget_on_original_and_child(handoff_env):
+    result = _commit(
+        handoff_env,
+        context={
+            **handoff_env.context,
+            "employee_tool_allowlist": ["business_db.read"],
+            "ai_cost_budget_units": 7,
+        },
+    )
+    assert result["success"], result
+    repository = handoff_env.repository()
+    parent = repository.get(result["parent_run_id"])
+    child = repository.get(result["child_run_id"])
+    assert parent.metadata["ai_cost_budget_units"] == 7
+    assert child.metadata["ai_cost_budget_units"] == 7
+    assert child.metadata["runtime_context"]["ai_cost_budget_units"] == 7
