@@ -377,6 +377,27 @@ class ProjectionService:
             return True
 
 
+    def is_current_event(
+        self, *, tenant_id, mod_id, entity_type, entity_id, event_id, event_at, source
+    ) -> bool:
+        """Recognize an exact replay without advancing the projection generation."""
+        if not event_id or not 0 < event_at <= self.clock() + 300:
+            return False
+        with self.session_factory() as db:
+            return db.scalar(
+                select(EnterpriseEventCursor.generation).where(
+                    EnterpriseEventCursor.tenant_id == tenant_id,
+                    EnterpriseEventCursor.mod_id == mod_id,
+                    EnterpriseEventCursor.entity_type == entity_type,
+                    EnterpriseEventCursor.entity_id == entity_id,
+                    EnterpriseEventCursor.event_id == event_id,
+                    EnterpriseEventCursor.event_at == event_at,
+                    EnterpriseEventCursor.source == source,
+                    EnterpriseEventCursor.generation > 0,
+                )
+            ) is not None
+
+
 def get_projection_service() -> ProjectionService:
     return ProjectionService()
 
@@ -428,7 +449,7 @@ def consume_entity_event(event, *, service=None) -> bool:
     request_token = set_current_http_request(None)
     try:
         service = service or get_projection_service()
-        invalidated = service.invalidate(
+        event_scope = dict(
             tenant_id=int(str(tenant)),
             mod_id=mod_id,
             entity_type=entity_type,
@@ -437,17 +458,20 @@ def consume_entity_event(event, *, service=None) -> bool:
             event_at=float(event.metadata.timestamp),
             source=definition.source,
         )
+        invalidated = service.invalidate(**event_scope)
         if (
-            invalidated
-            and event.event_type == "enterprise.entity_changed"
+            event.event_type == "enterprise.entity_changed"
             and entity_type == "order"
             and not mod_id
+            and (invalidated or service.is_current_event(**event_scope))
         ):
             from app.application.enterprise_cognition.perception import notify_changed_receivable
             from app.utils.operational_errors import RECOVERABLE_ERRORS
 
             try:
-                notify_changed_receivable(service, int(str(tenant)), entity_id)
+                notify_changed_receivable(
+                    service, int(str(tenant)), entity_id, event_id=event_scope["event_id"]
+                )
             except RECOVERABLE_ERRORS:
                 logger.info("Order signal unavailable for enterprise owner", exc_info=True)
         if event.event_type == "enterprise.entity_changed" and entity_type == "inventory":
