@@ -1,0 +1,78 @@
+name: Nonprivileged install root original on 8647efb6
+on:
+  push:
+    branches: [qa/install-201-original-8647efb6]
+    paths: [.github/workflows/qa-install-201-8647efb6.yml]
+permissions:
+  contents: read
+jobs:
+  install-resolver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Run the exact installation directory contract on an ordinary Linux filesystem
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+          id -u > "$RUNNER_TEMP/proof/euid.txt"
+          test "$(id -u)" != 0
+          test ! -w /
+          test ! -e /custom
+          rc=0
+          uv run --no-sync pytest -q tests/test_infrastructure/test_install_resolver.py::TestInstallResolver::test_init_custom_root --junitxml="$RUNNER_TEMP/proof/install.xml" || rc=$?
+          test "$rc" = 1
+          test ! -e /custom
+          python - <<'PY'
+          import os, xml.etree.ElementTree as E
+          from pathlib import Path
+          tests=list(E.parse(Path(os.environ["RUNNER_TEMP"])/"proof"/"install.xml").iter("testcase"))
+          [case] = tests
+          message = case.find("failure").get("message")
+          assert "PermissionError" in message and "'/custom'" in message, message
+          PY
+      - name: Independently read back the actual explicit directory and intact collision
+        working-directory: xc
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json, os, tempfile
+          from pathlib import Path
+          from app.infrastructure.mods.install_resolver import InstallResolver
+          proof = Path(os.environ["RUNNER_TEMP"]) / "proof" / "filesystem.json"
+          with tempfile.TemporaryDirectory() as tmp:
+              os.chdir(tmp)
+              parent = Path(tmp)
+              target = parent / "relative" / "nested" / "mods"
+              assert not target.exists()
+              resolver = InstallResolver(str(target.relative_to(parent)))
+              assert target == Path(resolver.mods_root) and target.is_dir()
+              marker = parent / "existing-file"
+              marker.write_bytes(b"preserve-me")
+              try:
+                  InstallResolver(str(marker))
+              except FileExistsError as exc:
+                  error = type(exc).__name__
+              else:
+                  raise AssertionError("existing file accepted as directory")
+              assert marker.read_bytes() == b"preserve-me"
+              proof.write_text(json.dumps(dict(euid=os.geteuid(), system_root_writable=os.access("/",os.W_OK), system_custom_exists=Path("/custom").exists(), configured_relative_path=str(target.relative_to(parent)), actual_directory=target.is_dir(), absolute_path_matched=target==Path(resolver.mods_root), collision_exception=error, original_file=marker.read_text()), indent=2))
+          PY
+      - name: Preserve raw JUnit and actual disk readback
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: install-root-original-8647efb6
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
