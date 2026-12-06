@@ -27,7 +27,7 @@ jobs:
           python3 scripts/dev/verify_version_anchors.py
           source scripts/deploy/lib/version.sh
           echo "PRODUCT_VERSION=$(product_version)" >> "$GITHUB_ENV"
-          bash scripts/build-frontend.sh
+          bash scripts/package/build-frontend.sh
       - name: Execute the candidate production packaging and reload its archive without publication
         run: bash scripts/package/build-server-candidate.sh
       - uses: actions/upload-artifact@v4
