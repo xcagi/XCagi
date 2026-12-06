@@ -205,3 +205,24 @@ def test_postgresql_startup_does_not_use_local_sqlite_stamp(monkeypatch, tmp_pat
     migrate.run_alembic_upgrade.assert_not_called()
     monkeypatch.setattr(migrate, "_postgresql_stamped_revisions", lambda: ("head",))
     assert migrate.ensure_startup_migration(tmp_path)["action"] == "skipped"
+
+
+@pytest.mark.parametrize("target", ["head", "heads", "head_a"])
+def test_upgrade_checks_every_requested_head_after_alembic_returns(tmp_path, monkeypatch, target):
+    database = tmp_path / "data" / "xcagi.db"
+    _make_stamped_db(database, "head_a")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + database.as_posix())
+    monkeypatch.setattr(migrate, "configure_desktop_environment", lambda _path: None)
+    monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: {"head_a", "head_b"})
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["head_a", "head_b"])
+    cli = Mock()
+    monkeypatch.setattr(migrate, "_run_alembic_cli", cli)
+
+    if target == "head_a":
+        migrate.run_alembic_upgrade(tmp_path, target)
+    else:
+        with pytest.raises(RuntimeError, match="packaged migration heads"):
+            migrate.run_alembic_upgrade(tmp_path, target)
+
+    cli.assert_called_once_with("upgrade", target)
+    assert migrate._read_stamped_revisions(database) == ("head_a",)

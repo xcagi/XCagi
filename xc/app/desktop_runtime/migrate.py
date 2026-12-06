@@ -463,13 +463,10 @@ def run_alembic_upgrade(
         # Fresh SQLite databases also execute the canonical migration chain.
         repair = None if _uses_postgresql() else repair_unknown_stamped_revision(data_dir)
         if repair and repair.get("action") == "newer_than_package":
-            logger.warning(
-                "skip alembic upgrade: database stamped %s belongs to a newer build "
-                "than this package (packaged head %s)",
-                repair.get("from"),
-                repair.get("to"),
+            raise RuntimeError(
+                f"Database revision {repair['from']} is newer than this package "
+                f"({repair['to']}); install a matching or newer version."
             )
-            return
         heads = _known_alembic_heads()
         if len(heads) > 1:
             logger.warning(
@@ -478,6 +475,8 @@ def run_alembic_upgrade(
                 ", ".join(sorted(heads)),
             )
         _run_alembic_cli("upgrade", version)
+        if version in {"head", "heads"} and not is_schema_current(data_dir):
+            raise RuntimeError("database does not contain all packaged migration heads after upgrade")
 
 
 def _known_alembic_heads() -> list[str]:
