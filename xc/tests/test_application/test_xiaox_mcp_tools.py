@@ -120,6 +120,22 @@ def test_direct_workbook_reader_exposes_required_source_to_model():
     )
 
 
+def _initialize_mcp(client, path, headers):
+    response = client.post(
+        path, headers=headers,
+        json={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "xcagi-test", "version": "1"},
+        }},
+    )
+    assert response.status_code == 200, response.text
+    session_id = response.headers["mcp-session-id"]
+    headers.update({"Mcp-Session-Id": session_id, "MCP-Protocol-Version": response.json()["result"]["protocolVersion"]})
+    notified = client.post(path, headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert notified.status_code == 202, notified.text
+    return session_id
+
+
 def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge_setup):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -146,6 +162,7 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
         assert denied.status_code == 403
+        _initialize_mcp(client, MCP_PATH, headers)
         response = client.post(
             MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
         )
@@ -254,6 +271,7 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
         "Accept": "application/json, text/event-stream",
     }
     with TestClient(app) as client:
+        _initialize_mcp(client, MCP_PATH, headers)
 
         def rpc(method, params=None):
             body = {"jsonrpc": "2.0", "id": 1, "method": method}
@@ -320,3 +338,37 @@ def test_private_mcp_initialize_and_list_cannot_borrow_another_run_token(bridge_
             MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
         )
         assert response.status_code == 503
+
+
+def test_mcp_session_survives_concurrent_posts_and_rejects_foreign_session(bridge_setup):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+
+    setup = bridge_setup
+    app = FastAPI()
+    app.state.xiaox_binding_store = setup.store
+    app.state.xiaox_tool_bridge = setup.bridge
+    app.state.xiaox_run_id = setup.run.run_id
+    setup.bridge.run_id = setup.run.run_id
+    app.include_router(router)
+    headers = {"Authorization": f"Bearer {setup.grant.mcp_token}", "Accept": "application/json, text/event-stream"}
+    with TestClient(app) as client:
+        manager = app.state.xiaox_mcp_manager
+        session_id = _initialize_mcp(client, MCP_PATH, headers)
+
+        def ping(request_id):
+            return client.post(MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": request_id, "method": "ping"})
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(ping, range(1, 9)))
+        assert all(row.status_code == 200 and "result" in row.json() for row in responses)
+        assert app.state.xiaox_mcp_manager is manager
+        foreign = client.post(MCP_PATH, headers={**headers, "Mcp-Session-Id": "foreign"}, json={"jsonrpc": "2.0", "id": 9, "method": "ping"})
+        assert foreign.status_code in {400, 404}
+        assert ping(10).status_code == 200
+        assert headers["Mcp-Session-Id"] == session_id
+    assert app.state.xiaox_mcp_manager is None
