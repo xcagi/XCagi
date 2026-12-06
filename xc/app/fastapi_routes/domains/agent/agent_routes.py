@@ -42,6 +42,7 @@ from app.fastapi_routes.domains.agent.event_routes import (
 from app.fastapi_routes.domains.agent.event_routes import (
     stream_agent_run_events as stream_agent_run_events,
 )
+from app.fastapi_routes.domains.agent.owner_plan_routes import register_owner_plan_routes
 from app.fastapi_routes.domains.agent.route_support import (
     PUBLIC_APPROVAL_ERROR as _PUBLIC_APPROVAL_ERROR,
 )
@@ -83,6 +84,8 @@ logger = logging.getLogger(__name__)
 # registration/golden-snapshot boundary even though direct TestClient calls
 # could still traverse them.
 router = task_router
+
+register_owner_plan_routes(router)
 
 
 # Owned catalog edits share the authenticated agent run router; no ERP fallback.

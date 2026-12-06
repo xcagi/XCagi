@@ -221,6 +221,7 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
         data = public_runtime_result(data)
     if isinstance(data.get("metadata"), dict):
         data["metadata"].pop("_tool_approval_grants", None)
+        data["metadata"].pop("_owner_plan_grant", None)
         context = data["metadata"].get("runtime_context")
         if isinstance(context, dict):
             for key in ("_actor_authorization", "_mod_authorization", "_credential_authorization"):

@@ -4,7 +4,7 @@ from app.db.models.agent import (
     AgentTaskExecutionRecord,
     AgentTaskRecord,
 )
-from app.db.models.agent_approval import AgentApprovalConsumption
+from app.db.models.agent_approval import AgentApprovalConsumption, AgentOwnerApprovalScope
 from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
 from app.db.models.ai_circle import AiCircleComment, AiCirclePost, AiCircleReaction
 from app.db.models.ai_employee import AiEmployeeProfile
@@ -116,6 +116,7 @@ __all__ = [
     "SALES_ORDER_STATUS_FLOW",
     "AgentRunRecord",
     "AgentApprovalConsumption",
+    "AgentOwnerApprovalScope",
     "TaskLifecycleRecord",
     "TaskLifecycleIdempotency",
     "AgentTaskRecord",

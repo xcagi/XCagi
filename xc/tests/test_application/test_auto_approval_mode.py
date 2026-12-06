@@ -48,7 +48,7 @@ def test_auto_mode_preserves_registered_human_approval_requirement():
     assert RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "auto"}) is None
 
 
-def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(tmp_path, monkeypatch):
+def test_client_full_preference_requires_a_server_owner_scope(tmp_path, monkeypatch):
     from app.domain.autonomy import autonomy_guard
 
     registry = json.loads(
@@ -62,10 +62,7 @@ def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(tmp_path
     monkeypatch.setattr(autonomy_guard, "_GUARD", None)
     monkeypatch.setattr(autonomy_guard, "_GUARD_POLICY_ENV", "")
     decision = RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "full"})
-    assert decision is not None
-    assert decision["decision"] == "auto_approved"
-    assert decision["risk"] == "medium"
-    assert "full" in decision["reason"]
+    assert decision is None
 
 
 def test_full_mode_never_bypasses_hard_boundary():

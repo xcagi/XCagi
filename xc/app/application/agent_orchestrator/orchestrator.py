@@ -326,6 +326,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         auto_execute: bool = True,
         persist: bool = True,
         execution_queue: Any = None,
+        owner_preapproval: dict[str, Any] | None = None,
     ) -> AgentRun:
         if auto_execute and not persist:
             raise ValueError("未持久化的任务不能执行")
@@ -432,6 +433,10 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         admitted = False
         try:
             self._apply_plan(run, plan, stable_step_ids=True)
+            if owner_preapproval is not None:
+                from app.application.agent_orchestrator.owner_preauthorization import bind_new_run
+
+                bind_new_run(owner_preapproval, run)
             apply_ai_budget_metadata(run, dict(plan.metadata or {}), dict(runtime_context or {}))
             from app.application.agent_orchestrator.subtask_contracts import (
                 prepare_subtask_contract,
@@ -1431,7 +1436,13 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 approval_scope_matches,
             )
 
-            auto_decision = self.auto_execution_decision(step, runtime_context)
+            has_owner_scope = "_owner_plan_grant" in run.metadata
+            if has_owner_scope:
+                from app.application.agent_orchestrator.owner_preauthorization import authorized_step
+
+                auto_decision = authorized_step(run, step, runtime_context)
+            else:
+                auto_decision = self.auto_execution_decision(step, runtime_context)
             if auto_decision is None and not (
                 approved and approved in {step.step_id, step.node_id}
             ):
@@ -1450,7 +1461,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 )
                 stopped_for_interaction = True
                 return {"success": True, "requires_approval": True, "step_id": step.step_id}
-            if auto_decision is not None and not self._can_auto_execute(step):
+            if auto_decision is not None and not has_owner_scope and not self._can_auto_execute(step):
                 # 自动审批模式下由共享自治策略授权，仍写事件供事后核对。
                 run.add_event(
                     "step.auto_approved",
@@ -1515,6 +1526,23 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 if budget is not None:
                     self._mark_budget_exceeded(run, step, budget, node_outputs=outputs)
                     return {"success": False, "error_code": "budget_exceeded", "message": run.error}
+                if auto_decision and auto_decision.get("decision") == "owner_preauthorized":
+                    from app.application.agent_orchestrator.owner_preauthorization import authorized_step
+
+                    admission = authorized_step(run, step, runtime_context, consume=True)
+                    if admission is None:
+                        run.status = step.status = "waiting_user"
+                        run.add_event("step.waiting_user", "限时授权失效或本步骤已消费", {
+                            "step_id": step.step_id, "node_id": step.node_id,
+                        })
+                        self._repo.save(run)
+                        stopped_for_interaction = True
+                        return {"success": True, "requires_approval": True, "step_id": step.step_id}
+                    run.add_event("step.owner_preauthorized", admission["reason"], {
+                        "step_id": step.step_id, "node_id": step.node_id, "tool_id": tool_id,
+                        "action": action, "grant_id": admission["grant_id"], "actor": "agent_runtime",
+                    })
+                    self._repo.save(run)
                 self._execute_step(run, step, runtime_context=runtime_context, node_outputs=outputs)
                 if run.status == "blocked":
                     # A frozen-contract denial is a host fence. Preserve the

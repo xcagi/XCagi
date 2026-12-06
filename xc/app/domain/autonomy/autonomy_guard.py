@@ -116,6 +116,22 @@ class AutonomyGuard:
     def requires_write_approval(self, tool_id: str, operation: str = "execute") -> bool:
         return self._policy.requires_write_approval(tool_id, operation)
 
+    def permits_owner_preauthorization(self, tool_id: str, operation: str) -> bool:
+        """Declared eligibility only. An authenticated owner must authorize the exact step."""
+        spec = self.get_action_spec(tool_id, operation) or {}
+        name = self._policy.canonical_action(f"{tool_id}.{operation}")
+        return (
+            spec.get("owner_preauthorizable") is True
+            and spec.get("risk") == "medium"
+            and spec.get("idempotent") is True
+            and spec.get("allow_auto_execute") is not False
+            and not spec.get("approval")
+            and not self.requires_write_approval(tool_id, operation)
+            and name not in self._boundaries
+            and name not in self._veto_boundaries
+            and self.medium_risk_policy == MediumRiskPolicy.AUTO_APPROVE
+        )
+
     def requires_write_approval_for_spec(self, spec: dict[str, Any]) -> bool:
         return self._policy.requires_write_approval_for_spec(spec)
 

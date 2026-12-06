@@ -31,6 +31,7 @@ _LIVE_AUDIT_TABLES = frozenset(
         "agent_task_commands",
         "agent_task_executions",
         "agent_approval_consumptions",
+        "agent_owner_approval_scopes",
         "code_edit_proposals",
         "approval_requests",
         "approval_records",

@@ -3215,6 +3215,7 @@
           "availability": "shared"
         },
         "export": {
+          "owner_preauthorizable": true,
           "risk": "medium",
           "idempotent": true,
           "required_params": [
