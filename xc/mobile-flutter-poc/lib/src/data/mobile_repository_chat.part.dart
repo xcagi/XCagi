@@ -6,6 +6,121 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     super.imWebSocket,
   });
 
+  String _feedbackScope(String account, String mod, String room, String turn) =>
+      jsonEncode([account.split(':').last, mod, room, turn]);
+
+  Future<MobileTaskFeedbackTarget?> chatFeedbackTarget(
+      ConversationItem conversation, String turnId,
+      {bool pendingOnly = false}) async {
+    if (conversation.type != ConversationType.pinnedAssistant &&
+        conversation.type != ConversationType.aiTask) {
+      return null;
+    }
+    final generation = _client.authGeneration;
+    final base = await _client.resolveSessionBaseUrl();
+    final account = await _offlineScope();
+    final store = await openOfflineStore(expectedScope: account);
+    if (store == null) return null;
+    final mod = _employeeConversationRef(conversation.id)?.modId ?? '';
+    final scope = _feedbackScope(account, mod, conversation.id, turnId);
+    final pending = await store.pendingFeedbackRequest(scope);
+    if (pendingOnly && pending == null) return null;
+    await _requireChatScope(generation, base);
+    return _client.originalFeedbackTarget(conversation.id, turnId,
+        modId: mod,
+        pendingRunId: pending?.runId,
+        pendingRequestId: pending?.requestId, storageScope: account,
+        expectedGeneration: generation, expectedBase: base);
+  }
+
+  Future<({MobileOfflineStore store, String key})> _feedbackStorage(
+      MobileTaskFeedbackTarget target) async {
+    await _requireChatScope(target.generation, target.baseUrl);
+    final account = await _offlineScope();
+    final store = await openOfflineStore(expectedScope: account);
+    if (store == null) {
+      throw const MobileApiException(
+          statusCode: 503, message: '暂时无法保存补充的回执编号，请稍后重试', body: {});
+    }
+    await _requireChatScope(target.generation, target.baseUrl);
+    if (account.isEmpty || account != target.storageScope) {
+      throw const MobileApiException(statusCode: 409, message: '原任务账号已变更', body: {});
+    }
+    return (
+      store: store,
+      key: _feedbackScope(
+          account, target.modId, target.conversationId, target.turnId)
+    );
+  }
+
+  Future<bool> readChatFeedbackReceipt(MobileTaskFeedbackTarget target) async {
+    final storage = await _feedbackStorage(target);
+    final pending = await storage.store.pendingFeedbackRequest(storage.key);
+    if (pending == null ||
+        pending.runId != target.runId ||
+        pending.requestId != target.pendingRequestId) {
+      return false;
+    }
+    final input =
+        jsonEncode({'owner': target.owner, 'turn_id': pending.requestId});
+    final key = (await Sha256().hash(utf8.encode(input)))
+        .bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    if (await _client.readOriginalFeedbackEvent(target, key) == null) {
+      return false;
+    }
+    await storage.store.clearFeedbackRequest(storage.key, pending);
+    return true;
+  }
+
+  Future<void> sendChatFeedback(
+      MobileTaskFeedbackTarget target, String text) async {
+    if (!target.acceptsFeedback) {
+      throw const MobileApiException(
+          statusCode: 409, message: '任务已结束，可核对原反馈回执', body: {});
+    }
+    if (text.trim().isEmpty || text.runes.length > 16000) {
+      throw const MobileApiException(statusCode: 400, message: '补充要求须为 1 至 16000 个 Unicode 码点', body: {});
+    }
+    final storage = await _feedbackStorage(target);
+    final digest =
+        base64Url.encode((await Sha256().hash(utf8.encode(text))).bytes);
+    final id = 'mobile-feedback-${DateTime.now().microsecondsSinceEpoch}'
+        '-${Random.secure().nextInt(1 << 32)}';
+    await _requireChatScope(target.generation, target.baseUrl);
+    final pending = target.pendingRequestId == null
+        ? await storage.store.claimFeedbackRequest(
+            storage.key, (runId: target.runId, requestId: id, digest: digest))
+        : await storage.store.pendingFeedbackRequest(storage.key);
+    if (pending == null ||
+        pending.runId != target.runId ||
+        pending.digest != digest ||
+        (target.pendingRequestId != null &&
+            target.pendingRequestId != pending.requestId)) {
+      throw const MobileApiException(
+          statusCode: 409, message: '请先核对上次补充的回执或用原文重试', body: {});
+    }
+    await _requireChatScope(target.generation, target.baseUrl);
+    try {
+      await _client.submitOriginalFeedback(target, text, pending.requestId);
+    } on MobileApiException catch (error) {
+      // The host emits this exact control rejection before validating the
+      // request against the queue or recording an event. Transport errors,
+      // auth changes, and previously unconfirmed claims retain their marker.
+      if (id == pending.requestId && error.statusCode == 409 &&
+          error.body['success'] == false && error.body['error_code'] == 'invalid_request') {
+        await storage.store.clearFeedbackRequest(storage.key, pending);
+      }
+      rethrow;
+    } catch (error) {
+      if (!isOfflineError(error)) rethrow;
+      // An interrupted response can belong to a completed run. Replay this id only.
+      await _client.submitOriginalFeedback(target, text, pending.requestId);
+    }
+    await storage.store.clearFeedbackRequest(storage.key, pending);
+  }
+
   Future<String> streamAttachedMessage({
     required ConversationItem conversation,
     required String body,

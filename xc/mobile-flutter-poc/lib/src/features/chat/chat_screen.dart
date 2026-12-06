@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_chat_ui/flutter_chat_ui.dart' hide ChatMessage;
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 import 'chat_stream_frame_batcher.dart';
+import 'chat_task_feedback.dart';
 
 import '../../api/mobile_models.dart' show MobileMeData;
 import '../../data/ai_employee_profile.dart';
@@ -193,6 +194,26 @@ class _ChatScreenState extends _ChatStateActions
       onDelete: () => _deleteMessageAt(originalIndex),
       onResend:
           [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status) ? () => _readOriginalChatTurn(original) : null,
+      feedback: _repository != null && original.role == ChatRole.assistant &&
+              original.turnId.isNotEmpty &&
+              const {ConversationType.pinnedAssistant, ConversationType.aiTask}.contains(widget.conversation.type)
+          ? ChatTaskFeedback(
+              key: ValueKey((_chatEpoch, _chatGeneration, widget.conversation.id, original.turnId)),
+              status: original.status,
+              resolve: () async {
+                final repo = _repository;
+                final epoch = _chatEpoch;
+                if (repo == null || !_chatScopeCurrent) return null;
+                final target = await repo.chatFeedbackTarget(widget.conversation, original.turnId,
+                    pendingOnly: !_hasPendingTurn(original));
+                if (!mounted || !_chatScopeCurrent || epoch != _chatEpoch || target == null) return null;
+                return ChatFeedbackAction(
+                    submit: target.acceptsFeedback ? (message) => repo.sendChatFeedback(target, message) : null,
+                    readReceipt: target.pendingRequestId == null ? null : () => repo.readChatFeedbackReceipt(target),
+                  );
+              },
+            )
+          : null,
       toolCalls: toolCalls,
       onShowTimeline:
           toolCalls.isEmpty ? null : () => _openTimelineForMessage(original),
