@@ -1,0 +1,134 @@
+name: Pinned full Web, Android and iOS regression
+on:
+  push:
+    branches: [verification/client-regression-1eda32c3]
+permissions:
+  contents: read
+env:
+  TESTED_SHA: 1eda32c3b707d8c63254136dc9c6012ab3c9ffaa
+jobs:
+  javascript:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { client: web, directory: xc/frontend, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1eda32c3b707d8c63254136dc9c6012ab3c9ffaa
+          persist-credentials: false
+      - name: Record the actual product revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          mkdir -p "$RUNNER_TEMP/client-receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/client-receipts/tested-commit.txt"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install exact client dependencies
+        id: deps
+        working-directory: ${{ matrix.directory }}
+        run: npm ci --no-audit --no-fund
+      - name: Read the pinned dashboard fixture used by the root Web contract
+        if: matrix.client == 'web'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          persist-credentials: false
+          sparse-checkout: |
+            docs/xcagi-dashboard
+      - name: Build the client
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        working-directory: ${{ matrix.directory }}
+        run: npm run build
+      - name: Execute the complete configured client test suite
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        working-directory: ${{ matrix.directory }}
+        env:
+          XCMAX_MONOREPO_ROOT: ${{ github.workspace }}/sibling-xcmax
+        run: npm test -- --maxWorkers=2 --reporter=junit --outputFile="$RUNNER_TEMP/client-receipts/vitest.xml"
+      - name: Preserve raw client test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: client-1eda32c3-${{ matrix.client }}
+          path: ${{ runner.temp }}/client-receipts
+          if-no-files-found: error
+          retention-days: 14
+  flutter:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { client: android, runner: ubuntu-24.04 }
+          - { client: ios, runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1eda32c3b707d8c63254136dc9c6012ab3c9ffaa
+          persist-credentials: false
+      - name: Record the actual product revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          mkdir -p "$RUNNER_TEMP/client-receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/client-receipts/tested-commit.txt"
+      - uses: actions/setup-java@v6
+        if: matrix.client == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Read the project Flutter SDK pin
+        id: sdk
+        run: echo "version=$(cat xc/mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: ${{ steps.sdk.outputs.version }}
+          cache: true
+      - name: Install locked mobile dependencies
+        id: deps
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          flutter --version > "$RUNNER_TEMP/client-receipts/flutter-version.txt"
+          flutter pub get --enforce-lockfile
+      - name: Analyze Flutter code
+        working-directory: xc/mobile-flutter-poc
+        run: flutter analyze
+      - name: Run all Flutter tests and retain the event stream
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy NO_PROXY=127.0.0.1,localhost \
+            flutter test --no-pub --machine > "$RUNNER_TEMP/client-receipts/events.jsonl"
+      - name: Build Android candidate with the normal runner test key
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.client == 'android' }}
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          for file in android/{,app/}{key,keystore}.properties; do test ! -e "$file"; done
+          test -z "${XCAGI_ANDROID_KEYSTORE:-}"
+          flutter build apk --release --no-pub
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          unzip -tq "$apk"
+          sha256sum "$apk" > "$RUNNER_TEMP/client-receipts/android-apk-sha256.txt"
+      - name: Build the unsigned iOS candidate
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.client == 'ios' }}
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          xcodebuild -version > "$RUNNER_TEMP/client-receipts/xcode-version.txt"
+          flutter build ios --release --no-codesign --no-pub
+          test -s build/ios/iphoneos/Runner.app/Runner
+          shasum -a 256 build/ios/iphoneos/Runner.app/Runner > "$RUNNER_TEMP/client-receipts/ios-runner-sha256.txt"
+      - name: Preserve raw client test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: client-1eda32c3-${{ matrix.client }}
+          path: ${{ runner.temp }}/client-receipts
+          if-no-files-found: error
+          retention-days: 14
