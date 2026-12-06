@@ -11,6 +11,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.application.customer_service.service_request_response import (
+    record_service_request_response,
+)
 from app.db.session import get_db
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_data_dir
@@ -218,21 +221,19 @@ async def respond_request(request_id: int, body: ServiceRequestRespond):
         )
 
     with get_db() as db:
-        from app.db.models.service_request import ServiceRequest
-
-        req = db.query(ServiceRequest).filter(ServiceRequest.id == request_id).first()
-        if not req:
+        result = record_service_request_response(
+            db,
+            request_id,
+            response=body.response,
+            responded_by=body.responded_by,
+            responded_at=datetime.now(UTC),
+            status=body.status,
+        )
+        if result is None:
             raise HTTPException(status_code=404, detail="Request not found")
-        req.response = body.response
-        req.responded_by = body.responded_by
-        req.responded_at = datetime.now(UTC)
-        req.status = body.status
-        db.flush()
-        result = req.to_dict()
-        # 会话关闭后 ORM 实例会进入 detached 态，之后再读属性会抛 DetachedInstanceError（曾导致本路由 500）。
-        # 因此该字段必须在会话内取出。
-        source_instance_name = req.source_instance_name
-    logger.info("Responded to service request %d from %s", request_id, source_instance_name)
+    logger.info(
+        "Responded to service request %d from %s", request_id, result["source_instance_name"]
+    )
     return {"success": True, "data": result}
 
 

@@ -525,6 +525,55 @@ class TestServiceBridgeRoutes:
         assert payload["data"]["items"][0]["id"] == 1
 
     @pytest.mark.asyncio
+    async def test_service_bridge_reply_is_visible_to_both_clients(
+        self, ext_mod, tmp_path, monkeypatch
+    ):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.db import session
+        from app.db.models.service_request import ServiceRequest
+        from app.fastapi_routes import service_bridge as web
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'bridge.sqlite'}")
+        ServiceRequest.__table__.create(engine)
+        monkeypatch.setattr(session, "SessionLocal", sessionmaker(bind=engine))
+        user = SimpleNamespace(id=1, username="support")
+        try:
+            created = await web.receive_request(
+                web.ServiceRequestCreate(
+                    source_instance_id="support", source_instance_name="Shop", title="Help"
+                )
+            )
+            request_id = created["data"]["id"]
+            mobile = await ext_mod.mobile_service_bridge_request_respond(
+                request_id=request_id,
+                body=ext_mod.MobileServiceBridgeRespondBody(
+                    response="Checking", status="processing", responded_by="support"
+                ),
+                user=user,
+            )
+            persisted = (await web.get_request(request_id))["data"]
+            assert persisted["status"] == "processing"
+            assert persisted["response"] == "Checking"
+            assert isinstance(mobile, dict) and mobile["success"]
+            assert mobile["data"] == persisted
+
+            updated = await web.respond_request(
+                request_id, web.ServiceRequestRespond(response="Done", responded_by="support")
+            )
+            listing = await ext_mod.mobile_service_bridge_requests(
+                request=_mock_pairing_request(), page=1, per_page=20, user=user
+            )
+            [row] = listing["data"]["items"]
+            assert row["id"] == request_id
+            assert row["status"] == updated["data"]["status"] == "resolved"
+            assert row["response"] == updated["data"]["response"] == "Done"
+            assert row["responded_by"] == "support"
+        finally:
+            engine.dispose()
+
+    @pytest.mark.asyncio
     async def test_service_bridge_respond_invalid_status(self, ext_mod):
         body = ext_mod.MobileServiceBridgeRespondBody(response="x", status="invalid")
         result = await ext_mod.mobile_service_bridge_request_respond(
