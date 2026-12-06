@@ -1,0 +1,164 @@
+name: NeuroBus integrated SQL and native Torch main 32f44441
+on:
+  push:
+    branches: [qa/neuro-combined-32f44441-main]
+    paths: [.github/workflows/qa-neuro-combined-32f44441.yml]
+permissions:
+  contents: read
+jobs:
+  sqlite-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_neuro_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_neuro_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 32f4444195b485c3741826f50b3542f2ccee39f8
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install declared locked dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify locked source formatting and lint
+        working-directory: xc
+        run: |
+          uv run --no-sync ruff check app/application/neuro_learning.py app/infrastructure/neuro_learning.py app/neuro_bus/routing/learning_consumer.py tests/test_neuro_bus/test_replanning_experience.py
+          uv run --no-sync ruff format --check app/application/neuro_learning.py app/infrastructure/neuro_learning.py app/neuro_bus/routing/learning_consumer.py tests/test_neuro_bus/test_replanning_experience.py
+      - name: Run existing replanning tests using actual SQL engines
+        env:
+          XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_neuro_test
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 32f4444195b485c3741826f50b3542f2ccee39f8
+          uv run --no-sync pytest -q -rs tests/test_neuro_bus/test_replanning_experience.py tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential --junitxml="$RUNNER_TEMP/proof/neuro.xml"
+      - name: Exercise real first insert, concurrent replay and rollback on both databases
+        env:
+          XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_neuro_test
+        working-directory: xc
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from sqlalchemy import create_engine, func, select
+          from sqlalchemy.orm import sessionmaker
+          from sqlalchemy.dialects.postgresql import insert as pg_insert
+          from app.infrastructure import neuro_learning as storage
+          from app.db.models.neuro_event_log import NeuroEventLog
+          from app.db.models.task_lifecycle import TaskLifecycleRecord, TaskLifecycleIdempotency as Key
+          root = Path(os.environ['RUNNER_TEMP']); outputs = {}
+          class RollbackProbe(Exception): pass
+          for name, url in [('sqlite', 'sqlite:///' + str(root/'neuro-probe.sqlite')), ('postgresql', os.environ['XCAGI_TEST_AGENT_POSTGRES_URL'])]:
+              engine = create_engine(url); sessions = sessionmaker(engine); store = storage.LearningStore(sessions)
+              for model in [Key, TaskLifecycleRecord, NeuroEventLog]: model.__table__.create(engine, checkfirst=True)
+              def payload(trace):
+                  return {'trace_id':trace, 'extra':{'user_id':'7','tenant_id':'fixture-tenant','mod_id':'fixture-mod','task_id':trace}}
+              if name == 'postgresql':
+                  rawkey = dict(module='raw-diagnostic', tenant_id='isolation', idem_key='same-original', fingerprint='synthetic', task_id='readback')
+                  with sessions.begin() as db:
+                      old = [db.execute(pg_insert(Key).values(**rawkey).on_conflict_do_nothing()).rowcount for _ in range(2)]
+                  with sessions() as db:
+                      persisted = db.scalar(select(func.count()).select_from(Key).where(Key.module=='raw-diagnostic'))
+                  print('Legacy PostgreSQL first+duplicate rowcounts:',old,'actual committed keys:',persisted)
+              fixed = payload('isolated-learning-race')
+              with ThreadPoolExecutor(max_workers=4) as pool: replies = list(pool.map(lambda _:store.append(fixed), range(8)))
+              assert len({row['event_id'] for row in replies})==1 and sum(r['inserted'] for r in replies)==1
+              key = replies[0]['event_id']
+              def read(event_id):
+                  with sessions() as db:
+                      markers = db.scalar(select(func.count()).select_from(Key).where(Key.module==storage.MODULE, Key.idem_key==event_id))
+                      rows = db.scalars(select(NeuroEventLog).where(NeuroEventLog.correlation_id==event_id)).all()
+                      return {'markers':markers, 'event_trace_ids':[json.loads(row.payload)['trace_id'] for row in rows]}
+              actual = read(key); assert actual=={'markers':1,'event_trace_ids':['isolated-learning-race']}, actual
+              try:
+                  with sessions.begin() as db:
+                      failed = store.append(payload('isolated-rolled-back'),session=db)
+                      assert failed['inserted']; db.flush(); raise RollbackProbe()
+              except RollbackProbe: pass
+              rolled = read(failed['event_id']); assert rolled=={'markers':0,'event_trace_ids':[]}, rolled
+              with sessions.begin() as db:
+                  assert db.query(NeuroEventLog).filter(NeuroEventLog.correlation_id==key).delete(synchronize_session=False)==1
+              orphan=read(key); assert orphan=={'markers':1,'event_trace_ids':[]},orphan
+              with ThreadPoolExecutor(max_workers=4) as pool: recovered=list(pool.map(lambda _:store.append(fixed),range(8)))
+              assert sum(x['inserted'] for x in recovered)==1 and {x['event_id'] for x in recovered}=={key}
+              restored=read(key); assert restored==actual,restored
+              outputs[name]={'concurrent_deliveries':8,'reported_first_writes':sum(r['inserted'] for r in replies),'committed_readback':actual,'rolled_back_readback':rolled,'legacy_orphan_before_replay':orphan,'concurrent_legacy_replays':8,'reported_repairs':sum(x['inserted'] for x in recovered),'legacy_repaired':restored}
+              if name=='postgresql': outputs[name].update(legacy_affected_rows=old,committed_legacy_keys=persisted)
+              engine.dispose()
+          (root/'proof'/'independent-sql.json').write_text(json.dumps(outputs,indent=2))
+          print(json.dumps(outputs));
+          PY
+      - name: Preserve raw JUnit and source
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: neuro-replanning-32f44441-main
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+  native-torch:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 32f4444195b485c3741826f50b3542f2ccee39f8
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked test and optional PyTorch dependencies
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 32f4444195b485c3741826f50b3542f2ccee39f8
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv export --locked --extra ml --no-emit-project --no-emit-local --no-hashes --format requirements.txt --output-file "$RUNNER_TEMP/ml-constraints.txt" > /dev/null
+          python - <<'PY'
+          import os, platform, tomllib, urllib.request, hashlib, json
+          from pathlib import Path
+          from urllib.parse import urlparse
+          assert platform.system()=='Darwin' and platform.machine()=='arm64'
+          lock=tomllib.loads(Path('uv.lock').read_text()); torch=next(x for x in lock['package'] if x['name']=='torch')
+          wheel,=[w for w in torch['wheels'] if 'cp312-cp312-macosx' in w['url'] and w['url'].endswith('_arm64.whl')]
+          root=Path(os.environ['RUNNER_TEMP']); target=root/Path(urlparse(wheel['url']).path).name
+          urllib.request.urlretrieve(wheel['url'],target)
+          with target.open('rb') as f: found='sha256:'+hashlib.file_digest(f,'sha256').hexdigest()
+          assert found==wheel['hash'] and target.stat().st_size==wheel['size']
+          evidence={'version':torch['version'],'file':target.name,'sha256':found,'bytes':target.stat().st_size,'source_commit':Path(root/'proof'/'tested-commit.txt').read_text().strip()}
+          (root/'proof'/'wheel.json').write_text(json.dumps(evidence,indent=2)); print(evidence)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print('VERIFIED_TORCH_WHEEL='+str(target),file=env)
+          PY
+      - name: Exercise the original effective-support assertion using native Torch
+        working-directory: xc
+        run: |
+          uv pip install --python .venv/bin/python --constraint "$RUNNER_TEMP/ml-constraints.txt" "$VERIFIED_TORCH_WHEEL"
+          uv run --no-sync pytest -q -rs tests/test_neuro_bus/test_replanning_experience.py::test_ips_diagnostics_report_actual_effective_support --junitxml="$RUNNER_TEMP/proof/torch.xml"
+          python - <<'PY'
+          import os,xml.etree.ElementTree as E
+          from pathlib import Path
+          cases=list(E.parse(Path(os.environ['RUNNER_TEMP'])/'proof'/'torch.xml').iter('testcase'))
+          assert len(cases)==1 and not any(cases[0].find(k) is not None for k in ('failure','error','skipped'))
+          print('Original native PyTorch IPS node: 1/1 executed')
+          PY
+      - name: Preserve exact wheel identity and original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-torch-ips-32f44441
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
