@@ -34,13 +34,6 @@ SCHEMA = "xcagi.runtime_inventory/v1"
 EXIT_OK, EXIT_FAIL, EXIT_CONFIG = 0, 1, 2
 
 
-def _repo_root() -> Path:
-    env = (os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-    if env:
-        return Path(env)
-    return ROOT.parent
-
-
 def load_topology() -> dict[str, Any]:
     if TOPOLOGY_JSON.is_file():
         return json.loads(TOPOLOGY_JSON.read_text(encoding="utf-8"))
@@ -280,28 +273,22 @@ def build_inventory(*, host: str = "127.0.0.1") -> dict[str, Any]:
 
 
 def projection_targets() -> list[Path]:
-    root = _repo_root()
-    targets = [
-        root / "成都修茈科技有限公司" / "download-runtime-inventory.json",
-        root
-        / "成都修茈科技有限公司"
-        / "MODstore_deploy"
-        / "market"
-        / "public"
-        / "download-runtime-inventory.json",
-        ROOT / "config" / "runtime_inventory.generated.json",
-    ]
-    for raw in (
-        "/root/成都修茈科技有限公司",
-        "/opt/xcmax/current/成都修茈科技有限公司",
-    ):
+    # The topology and local projection belong to this installation. Public
+    # outputs go only to the deployed site, never to an old source checkout.
+    targets = [ROOT / "config" / "runtime_inventory.generated.json"]
+    live_roots = [
+        item.strip()
+        for item in (os.environ.get("XCMAX_PUBLIC_SITE_LIVE_ROOTS") or "").split(",")
+        if item.strip()
+    ] or ["/var/lib/xcmax-public"]
+    for raw in live_roots:
         try:
-            live = Path(raw)
+            live = Path(raw).expanduser().resolve()
             if live.is_dir():
-                targets.append(live.resolve() / "download-runtime-inventory.json")
+                targets.append(live / "download-runtime-inventory.json")
         except OSError:
             pass
-    return targets
+    return list(dict.fromkeys(targets))
 
 
 def write_projection(payload: dict[str, Any]) -> dict[str, Any]:
