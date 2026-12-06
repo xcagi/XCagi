@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import os
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator.business_harness import BUSINESS_HARNESS_PROTOCOL
@@ -185,6 +187,82 @@ def _persist_http_result(
             "business_result_ref": _business_result_ref(checkpoint),
         },
     )
+
+
+def settled_import_status(run: AgentRun, session: Session | None = None) -> str | None:
+    """Read only the final, scoped ELT response and its original workspace approval."""
+    from app.application.agent_orchestrator import cross_module_chain as chain
+    from app.application.workflow.approval_persistence import _validated_snapshot
+    from app.application.workflow.approval_persistence_writes import original_import_approval
+    from app.db.session import get_db
+
+    if run.status != "completed" or run.metadata.get("cross_module_dispatch") != "approved":
+        return None
+    context = run.metadata.get("runtime_context")
+    if not isinstance(context, dict) or context.get("cross_module_http") is not True:
+        return None
+    checkpoint = context.get("cross_module_checkpoint")
+    request_no = run.metadata.get("approval_request_id")
+    if not isinstance(checkpoint, dict) or not request_no or len(run.steps) != 1:
+        return None
+    step = run.steps[0]
+    if (step.tool_id, step.action, step.params) != (
+        "elt_import",
+        "execute",
+        checkpoint.get("elt_params"),
+    ):
+        return None
+    try:
+        with (
+            tenant_scope(tenant_id_of_run(run)),
+            nullcontext(session) if session is not None else get_db() as db,
+        ):
+            row = original_import_approval(db, run)
+            if row is None or row.status != "approved" or str(row.tenant_id) != tenant_id_of_run(run):
+                return None
+            snapshot = _validated_snapshot(row)
+            if not snapshot:
+                return None
+            chain._approved_products(snapshot, run, checkpoint, request_no)
+            approval = json.loads(row.business_data)
+            claim = approval.get("agent_execution_claim")
+            if (
+                not isinstance(claim, dict)
+                or claim.get("agent_run_id") != run.run_id
+                or claim.get("approved_step_id") != snapshot["plan"].nodes[0].node_id
+                or not row.approved_by
+                or str(row.approved_by) != claim.get("approved_by")
+            ):
+                return None
+            stored = SessionBook(db).get(
+                chain._RESPONSE_MODULE,
+                checkpoint["tenant_id"],
+                checkpoint["idempotency_key"],
+            )
+    except (KeyError, TypeError, ValueError, SQLAlchemyError):
+        return None
+    body = stored.get("body")
+    if not isinstance(body, dict):
+        return None
+    workflow, data = body.get("workflow"), body.get("data")
+    phase = stored.get("execution_status")
+    if (
+        phase not in ("completed", "partial")
+        or body.get("execution_status") != phase
+        or not isinstance(workflow, dict)
+        or not isinstance(data, dict)
+        or stored.get("request_digest") != checkpoint.get("approval_fingerprint")
+        or stored.get("business_result_ref") != _business_result_ref(checkpoint)
+        or body.get("success") is not True
+        or workflow.get("success") is not True
+        or workflow.get("workflow_executed") is not True
+        or workflow.get("loaded_from_storage") is not True
+        or workflow.get("approval_request_id") != request_no
+        or (data.get("run_id"), data.get("task_id"), data.get("final_output"))
+        != (run.run_id, checkpoint.get("task_id"), run.final_output)
+    ):
+        return None
+    return phase
 
 
 def load_cross_module_http_result(

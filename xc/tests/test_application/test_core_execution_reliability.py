@@ -317,6 +317,54 @@ def test_approval_runs_through_one_claim_and_replay_returns_the_body(tmp_path, m
         env["engine"].dispose()
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monkeypatch, partial):
+    from copy import deepcopy
+
+    from app.fastapi_routes.mobile_api_extensions import extension_router
+
+    env = _client(tmp_path, monkeypatch)
+    client = env["client"]
+    client.app.include_router(extension_router, prefix="/api/mobile/v1")
+    paths = ["/api/agent/tasks/receipt", "/api/mobile/v1/workspace/agent/tasks/receipt"]
+    try:
+        rows = _models("RECEIPT")
+        created = _post_task(env, "receipt", rows if partial else rows[:2])
+        run_id = created["data"]["run_id"]
+        for path in paths:
+            pending = client.get(path).json()["data"]
+            assert pending["active_run_id"] == run_id
+            assert pending["approval_status"] == "pending"
+        approved = client.post(f"/api/approval/requests/{_approval_id(created)}/approve", json={})
+        assert approved.status_code == 200, approved.text
+        phase = "partial" if partial else "completed"
+        for path in paths:
+            task = client.get(path).json()["data"]
+            assert task["approval_status"] == task["active_run"]["approval_status"] == "approved"
+            assert task["execution_status"] == task["active_run"]["execution_status"] == phase
+            assert task["attention_state"] == "result_unread"
+        assert client.get(f"/api/agent/runs/{run_id}").json()["data"]["execution_status"] == phase
+        assert client.post(paths[1] + "/read", json={}).status_code == 200
+        assert client.get(paths[0]).json()["data"]["attention_state"] == ""
+        assert _product_models(env) == ["RECEIPT-1", "RECEIPT-2"]
+        assert env["queue"].get(run_id).execution_count == 1
+
+        from app.application.agent_orchestrator.cross_module_execution import settled_import_status
+
+        original = env["runs"].get(run_id)
+        changed = deepcopy(original)
+        changed.steps[0].params = {"different": True}
+        assert settled_import_status(changed) is None
+        changed = deepcopy(original)
+        changed.final_output = {}
+        assert settled_import_status(changed) is None
+        changed = deepcopy(original)
+        changed.metadata["approval_request_id"] = "different"
+        assert settled_import_status(changed) is None
+    finally:
+        env["engine"].dispose()
+
+
 def test_rejection_survives_reload_and_blocks_another_write(tmp_path, monkeypatch):
     from app.application.agent_orchestrator.cross_module_chain import (
         project_rejected_approval,
