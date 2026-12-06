@@ -547,6 +547,7 @@ def test_office_generation_retains_pickup_and_independent_original_file(
     artifact = output["artifacts"][0]
     assert artifact["artifact_type"] == "office_document"
     assert artifact["uri"].startswith(f"/api/agent/runs/{case.run.run_id}/artifacts/")
+    assert output["download_url"] == artifact["preview"]["download_url"] == artifact["uri"]
     # Consuming the compatible one-time download does not destroy recovery proof.
     assert pop_document_pickup(output["pickup_token"])[0] == content
     assert pop_document_pickup(output["pickup_token"]) is None
