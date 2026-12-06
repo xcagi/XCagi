@@ -24,12 +24,23 @@ class _IndexParser(HTMLParser):
         super().__init__()
         self.git_sha = ""
         self.assets: list[str] = []
+        self.modules: set[str] = set()
+        self.styles: set[str] = set()
+        self.entry_links: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if tag == "meta" and values.get("name") == "xcmax-release-git-sha":
             self.git_sha = str(values.get("content") or "").strip()
         candidate = values.get("src") if tag == "script" else values.get("href")
+        if candidate and tag == "script" and values.get("type") == "module":
+            self.modules.add(candidate)
+        if candidate and tag == "link":
+            rel = set((values.get("rel") or "").split())
+            if "stylesheet" in rel:
+                self.styles.add(candidate)
+            if rel & {"icon", "preload", "modulepreload"}:
+                self.entry_links.add(candidate)
         if candidate and candidate.startswith("/admin/"):
             self.assets.append(candidate)
 
@@ -170,14 +181,58 @@ def verify_url(
     return identity
 
 
+def verify_mounted(root: Path) -> int:
+    """Check the installed FastAPI mount against an already verified local release."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_app.static_mounts import mount_admin_console_static
+
+    entry = (root / "index.html").read_bytes()
+    parsed = _parse_index(entry.decode("utf-8"))
+    if not parsed.modules or not parsed.styles:
+        raise ValueError("admin index lacks its Vite module or stylesheet")
+    urls = parsed.modules | parsed.styles | parsed.entry_links | {"/admin/" + IDENTITY_NAME}
+    app = FastAPI()
+    mount_admin_console_static(app)
+    with TestClient(app, base_url="http://admin-candidate.invalid") as client:
+        for url in ("/admin/", "/admin/login"):
+            response = client.get(url, follow_redirects=False)
+            if response.status_code != 200 or response.content != entry:
+                raise ValueError(f"admin entry differs at {url}")
+        for url in sorted(urls):
+            parts = urllib.parse.urlsplit(url)
+            path = urllib.parse.unquote(parts.path)
+            if parts.scheme or parts.netloc or not path.startswith("/admin/"):
+                raise ValueError(f"admin asset is outside its same-origin mount: {url}")
+            relative = Path(path.removeprefix("/admin/"))
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"invalid admin asset path: {url}")
+            content = (root / relative).read_bytes()
+            response = client.get(url, follow_redirects=False)
+            if not content or response.status_code != 200 or response.content != content:
+                raise ValueError(f"admin asset differs at {url}")
+    return len(urls)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path)
     parser.add_argument("--base-url")
+    parser.add_argument("--verify-mounted", action="store_true")
     parser.add_argument("--stamp-git-sha", default="")
     parser.add_argument("--expected-git-sha", default="")
     parser.add_argument("--expected-sha256", default="")
     args = parser.parse_args()
+    if args.verify_mounted and (
+        args.root is None
+        or args.stamp_git_sha
+        or args.base_url
+        or not args.expected_git_sha
+        or not args.expected_sha256
+    ):
+        parser.error("--verify-mounted requires --root, --expected-git-sha and --expected-sha256")
+    result: dict[str, Any]
     try:
         if args.stamp_git_sha:
             if args.root is None:
@@ -189,6 +244,8 @@ def main() -> int:
                 args.expected_git_sha,
                 args.expected_sha256,
             )
+            if args.verify_mounted:
+                result["verified_mounted_files"] = verify_mounted(args.root)
         elif args.base_url:
             if not args.expected_git_sha or not args.expected_sha256:
                 raise ValueError("URL verification requires expected Git and asset SHA")
