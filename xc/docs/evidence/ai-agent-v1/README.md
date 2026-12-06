@@ -43,29 +43,16 @@
 }
 ```
 
-## 复现
+## 历史回执与当前验证
+
+上表列出生成这些历史 JSON 的脚本。原脚本及参数可按固定提交查阅。[V1 脚本归档](https://github.com/xcagi/XCagi/tree/92c2463bf6c166f98c0e086737d68c9f8701d89b/xc/scripts/ai_agent_v1)
+
+从本仓的 `xc/` 目录校验历史回执结构，或运行现行工作流与销售业务回归。
 
 ```bash
-cd FHD
-
-# Phase 1: 写链路 demo
-python3 scripts/ai_agent_v1/run_demo_create_order.py --strategy auto
-python3 scripts/ai_agent_v1/run_demo_create_order.py --strategy interactive
-python3 scripts/ai_agent_v1/run_demo_create_order.py --strategy reject
-
-# Phase 2: 7 场景 V1
-python3 scripts/ai_agent_v1/run_demo_v1.py --scenario all
-python3 scripts/ai_agent_v1/run_demo_v1.py --scenario 2 --strategy auto
-
-# Phase 4.1: Mod 商店端到端（识别异常 → 通知 → 月报）
-python3 scripts/ai_agent_v1/run_e2e_modstore.py --strategy auto
-python3 scripts/ai_agent_v1/run_e2e_modstore.py --strategy interactive
-python3 scripts/ai_agent_v1/run_e2e_modstore.py --strategy reject
-
-# Phase 4.2: ERP 端到端（客户下单 → 审单 → 发货 → 通知 → Excel）
-python3 scripts/ai_agent_v1/run_e2e_erp.py --strategy auto
-python3 scripts/ai_agent_v1/run_e2e_erp.py --strategy interactive
-
-# 校验
 bash scripts/ai_agent_v1/v1-checklist.sh --verify
+python -m pytest tests/langgraph_absorption/test_langgraph_runtime_contract.py
+python -m pytest tests/test_application/test_sales_closed_loop_restart.py
 ```
+
+工作流专项运行当前宿主执行器，覆盖等待、失败、检查点恢复及重放。销售专项使用隔离业务库核对订单、库存及重启后的交付。
