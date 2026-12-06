@@ -351,6 +351,7 @@ jobs:
           tests/test_dev/test_signed_mod_build.py
           tests/test_application/test_xiaox_account_configuration.py
           tests/test_application/test_xiaox_model_routing.py
+          tests/test_application/test_conversation_recovery_frozen_scope.py
           tests/test_services/test_conversation_intent.py
           tests/test_application/test_planner_compat_offline_boundary.py
           tests/test_application/test_knowledge_query_gaps.py

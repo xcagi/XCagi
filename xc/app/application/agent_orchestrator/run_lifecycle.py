@@ -197,6 +197,20 @@ def continuation_conversation_error(
     revision = context.get("_conversation_revision")
     if type(revision) is not int or revision < 0:
         return "恢复任务缺少原会话版本，不能使用旧上下文"
+    original = run.metadata.get("runtime_context") or {}
+    if "_conversation_revision" in original and (
+        original.get("session_id") or original.get("conversation_id")
+    ):
+        from app.application.agent_orchestrator.run_models import RunContextScope
+
+        incoming = RunContextScope(
+            str(context.get("tenant_id")),
+            str(context.get("mod_id") or context.get("active_mod_id") or ""),
+            conversation or session,
+            revision,
+        )
+        if type(original["_conversation_revision"]) is not int or not incoming.matches(run):
+            return "与原任务冻结的会话范围或版本不符，拒绝恢复旧上下文"
     from app.application.agent_orchestrator.business_write_guard import _same_database
     from app.application.task_conversation_store import durable_user_id
     from app.db.session import get_db
@@ -221,8 +235,7 @@ def continuation_conversation_error(
             or int(_bound_actor(context).id) != owner
         ):
             raise ValueError("conversation owner changed")
-        # History lives in the authenticated Mod database. A background worker
-        # must restore that scope, including clearing unrelated ambient scopes.
+        # Restore the verified worker identity before opening the shared store.
         token = set_request_active_mod_id("")
         request_token = set_current_http_request(None)
         try:
