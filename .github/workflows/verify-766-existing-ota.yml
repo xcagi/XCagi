@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE_SHA: 60076c93dd1337600c62385a26858f68a31847a9
+  SOURCE_SHA: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
 jobs:
   desktop:
     runs-on: ubuntu-latest
@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 60076c93dd1337600c62385a26858f68a31847a9
+          ref: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: desktop-60076c93dd1337600c62385a26858f68a31847a9
+          name: desktop-e12cc56ea6742c2dcbc5547ddd344e1560a4c729
           path: ${{ runner.temp }}/desktop-original.xml
           if-no-files-found: error
           retention-days: 7
@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 60076c93dd1337600c62385a26858f68a31847a9
+          ref: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -59,7 +59,42 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: restore-60076c93dd1337600c62385a26858f68a31847a9
+          name: restore-e12cc56ea6742c2dcbc5547ddd344e1560a4c729
           path: ${{ runner.temp }}/restore-original.xml
+          if-no-files-found: error
+          retention-days: 7
+  native:
+    name: Native rollback fixture on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      XCAGI_DESKTOP_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e12cc56ea6742c2dcbc5547ddd344e1560a4c729
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pinned desktop test dependencies
+        working-directory: xc/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run original native rollback helpers with temporary synthetic files
+        shell: bash
+        working-directory: xc/desktop
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          npx --no-install vitest run --reporter=junit --outputFile=native-original.xml desktop-resilience.test.ts installation-identity.test.ts rollback.test.ts rollback-windows.test.ts rollback-macos.test.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-${{ runner.os }}-e12cc56ea6742c2dcbc5547ddd344e1560a4c729
+          path: xc/desktop/native-original.xml
           if-no-files-found: error
           retention-days: 7
