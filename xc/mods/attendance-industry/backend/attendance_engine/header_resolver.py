@@ -274,24 +274,10 @@ def llm_enabled_by_env() -> bool:
 
 
 def _llm_resolve_columns(header: list[str], *, missing: list[str]) -> dict[str, int]:
-    """调用项目配置的 LLM（OpenAI 兼容客户端）把未识别的语义键定位到列索引。
+    """调用原账号的宿主模型入口把未识别的语义键定位到列索引。
 
     任何失败都静默返回 ``{}``，不让业务流程爆炸。
     """
-    try:
-        from app.mod_sdk.host_services import get_llm_client, resolve_chat_model
-    except RECOVERABLE_ERRORS as exc:
-        logger.info("attendance LLM resolver unavailable (import failed): %s", exc)
-        return {}
-
-    try:
-        client = get_llm_client()
-    except RECOVERABLE_ERRORS as exc:
-        logger.info("attendance LLM resolver unavailable (no credentials): %s", exc)
-        return {}
-    if client is None:
-        return {}
-
     numbered_header = "\n".join(f"{i}: {cell or '(空)'}" for i, cell in enumerate(header))
     if len(numbered_header) > 2000:
         raise ValueError(
@@ -326,17 +312,20 @@ def _llm_resolve_columns(header: list[str], *, missing: list[str]) -> dict[str, 
         raise ValueError(f"LLM 请求体过大（{len(user_msg)} 字符），请减少列数或拆分处理。")
 
     try:
-        resp = client.chat.completions.create(
-            model=resolve_chat_model(),
-            messages=[
+        from app.mod_sdk.host_services import complete_mod_json
+
+        resp = complete_mod_json(
+            [
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": user_msg},
-            ],
-            temperature=0,
-            response_format={"type": "json_object"},
+            ]
         )
-        content = (resp.choices[0].message.content or "").strip()
-        data = json.loads(content or "{}")
+        choices = (resp or {}).get("choices") or []
+        message = choices[0].get("message") if choices and isinstance(choices[0], dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            return {}
+        data = json.loads(content.strip() or "{}")
     except RECOVERABLE_ERRORS as exc:
         logger.warning("attendance LLM column resolver failed: %s", exc)
         return {}
