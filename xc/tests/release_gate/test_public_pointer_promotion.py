@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-SCRIPT = ROOT / "成都修茈科技有限公司/MODstore_deploy/scripts/sync_site_download_release.py"
+SCRIPT = ROOT / "xc/scripts/package/public_release_pointer.py"
 
 
 @pytest.fixture

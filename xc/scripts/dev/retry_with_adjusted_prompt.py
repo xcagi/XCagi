@@ -10,12 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# 重要：plan 中是 parent.parent.parent（3 层），但脚本在 xc/scripts/dev/，
-# 3 层 parent 只到 xc/，需要 4 层才能到 /Users/a4243342/Desktop/XCMAX
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-sys.path.insert(0, str(_REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"))
+_FHD_ROOT = Path(__file__).resolve().parents[2]
+if str(_FHD_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FHD_ROOT))
 
-from modstore_server.evolution_ledger import append_event
+from scripts.dev.modstore_ledger import load_evolution_ledger
 
 MAX_RETRIES = 3
 
@@ -65,7 +64,7 @@ def run_with_retries(
 
         if reason:
             failure_reasons.append(reason)
-        append_event(
+        load_evolution_ledger().append_event(
             {
                 "event_type": "implement_failed",
                 "triggered_by": (proposal or {}).get("triggered_by"),
@@ -76,7 +75,7 @@ def run_with_retries(
         )
 
     # 全部失败 → 转 needs_human
-    append_event(
+    load_evolution_ledger().append_event(
         {
             "event_type": "implement_failed",
             "triggered_by": (proposal or {}).get("triggered_by"),

@@ -205,7 +205,7 @@ def test_ci_run_telemetry_advancing_does_not_change_the_decision():
             return
         item["id"] = 901
         item["completed_at"] = "2026-11-30T12:30:00Z"
-        item["html_url"] = "https://github.com/xcagi/XCMAX/actions/runs/1"
+        item["html_url"] = "https://github.com/xcagi/XCagi/actions/runs/1"
 
     source.on_open_read = advance
     checks = source.snapshot()["pulls"][0]["checks"]

@@ -85,7 +85,7 @@
       <section class="card at-card at-github">
         <div class="card-head-row">
           <h3>待人工处理的 PR / Issue</h3>
-          <a class="link" href="https://github.com/42433422/XCMAX/pulls?q=is%3Aopen+label%3Aneeds-human" target="_blank" rel="noopener">GitHub</a>
+          <a class="link" href="https://github.com/xcagi/XCagi/pulls?q=is%3Aopen+label%3Aneeds-human" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="at-scroll">
           <ul v-if="githubItems.length" class="gh-list">

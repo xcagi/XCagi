@@ -145,7 +145,7 @@ AI_PR_LABELS = ("ai-self-heal", "ai-generated")
 # 最终策略：r2/r3 永不进入 auto-merge 分支；积压提醒不授予关闭权限。
 MANUAL_MERGE_RISK_LEVELS = frozenset({"r2", "r3"})
 AUTO_MERGE_RISK_LEVELS = frozenset({"r0", "r1"})
-LEGACY_REPOSITORY = "42433422/XCMAX"
+RETIRED_REPOSITORIES = {"xcagi/xcmax", "42433422/xcmax"}
 MERGEABILITY_POLL_ATTEMPTS = max(
     1,
     int(os.environ.get("MERGEABILITY_POLL_ATTEMPTS", "6")),
@@ -233,6 +233,8 @@ class GitHubClient:
 
     def verify_managed_repository(self) -> tuple[bool, str]:
         """Names select restrictions; only GitHub's stable ID proves a transfer."""
+        if self.repo.casefold() in RETIRED_REPOSITORIES:
+            return False, "retired_repository"
         if not _is_managed_repository(self.repo):
             return True, "not_managed_repository"
         try:
@@ -972,7 +974,7 @@ class GitHubClient:
 
 
 def _is_managed_repository(repo: str) -> bool:
-    return repo.casefold() in {REPOSITORY.casefold(), LEGACY_REPOSITORY.casefold()}
+    return repo.casefold() == REPOSITORY.casefold() or repo.casefold() in RETIRED_REPOSITORIES
 
 
 def _valid_sha(value: Any) -> bool:

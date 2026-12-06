@@ -191,7 +191,7 @@ import json
 import os
 
 try:
-    print(json.load(open(os.environ.get("MODSTORE_RELEASE_MANIFEST") or "/opt/xcmax/current/.xcmax-release.json")).get("git_sha") or "")
+    print(json.load(open(os.environ["MODSTORE_RELEASE_MANIFEST"])).get("git_sha") or "")
 except Exception:
     print("")
 PY
@@ -204,7 +204,7 @@ except Exception:
     print("")')"
   echo "runtime identity deployed=${deployed_sha:-missing} health=${health_sha:-missing}" >&2
   [[ "$deployed_sha" =~ ^[0-9a-f]{40}$ ]] \
-    || { echo "immutable release manifest is missing an exact git_sha" >&2; return 1; }
+    || { echo "set MODSTORE_RELEASE_MANIFEST to the installed immutable manifest with an exact git_sha" >&2; return 1; }
   [[ "$health_sha" == "$deployed_sha" ]] \
     || { echo "running health identity differs from the immutable release manifest" >&2; return 1; }
   if [ -n "${TARGET_SHA:-}" ]; then

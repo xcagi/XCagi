@@ -5,16 +5,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-DEPLOY_ENV="${XCMAX_ARCHIVE_ROOT:-$HOME/XCMAX-archives}/m0-fhd-bulk-20260605/成都修茈科技有限公司/deploy/.env.deploy.local"
+DEPLOY_ENV="${DEPLOY_ENV_FILE:-}"
 OUT="${FHD_ROOT}/XCAGI/.env.smtp.local"
 MODSTORE_ROOT="${MODSTORE_API_ROOT:-/root/modstore-git/MODstore_deploy}"
 
 log() { printf '[pull-smtp] %s\n' "$*"; }
 fail() { log "ERROR: $*"; exit 1; }
 
-[[ -f "${DEPLOY_ENV}" ]] || fail "未找到 ${DEPLOY_ENV}"
-# shellcheck disable=SC1090
-source "${DEPLOY_ENV}"
+if [[ -n "${DEPLOY_ENV}" ]]; then
+  [[ -f "${DEPLOY_ENV}" ]] || fail "未找到 ${DEPLOY_ENV}"
+  # shellcheck disable=SC1090
+  source "${DEPLOY_ENV}"
+fi
 
 HOST="${DEPLOY_SSH_HOST:-119.27.178.147}"
 USER="${DEPLOY_SSH_USER:-root}"

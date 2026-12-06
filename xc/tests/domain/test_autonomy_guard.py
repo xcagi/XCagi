@@ -48,51 +48,49 @@ from app.domain.autonomy.operating_metrics import (
 from app.domain.autonomy.risk_policy import RiskPolicyCatalog
 
 FHD_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MODSTORE_ROOT = FHD_ROOT.parent / "成都修茈科技有限公司/MODstore_deploy"
-MODSTORE_SERVER = (
-    Path(os.environ.get("XCAGI_MODSTORE_CONTRACT_ROOT", DEFAULT_MODSTORE_ROOT)) / "modstore_server"
-)
 REGISTRY = FHD_ROOT / "config" / "risk_actions.registry.json"
 BOUNDARIES = FHD_ROOT / "config" / "autonomy_boundaries.yaml"
 
-REQUIRED_ACTIVATION_EVIDENCE = {
-    "apply_release_to_cvm": (
-        FHD_ROOT / "scripts/deploy/fhd-auto-update.sh",
-        'evaluate_risk(\n    "apply_release_to_cvm"',
-    ),
-    "rollback_release": (
-        FHD_ROOT / "scripts/deploy/fhd-apply-release.sh",
-        'autonomy_evaluate_action "rollback_release"',
-    ),
-    "freeze_manifest": (
-        FHD_ROOT / "app/fastapi_routes/ops_autonomy.py",
-        '"freeze_manifest": "freeze-manifest"',
-    ),
-    "restart_service": (
-        FHD_ROOT / "scripts/deploy/lib/service_quiescence.sh",
-        'autonomy_evaluate_action "restart_service"',
-    ),
-    "self_heal_pr_merge": (
-        MODSTORE_SERVER / "approval_dispatcher.py",
-        'evaluate_risk(\n        "self_heal_pr_merge"',
-    ),
-    "mod_auto_publish": (
-        MODSTORE_SERVER / "workbench/vibe_api.py",
-        '"mod_auto_publish",',
-    ),
-    "db_migration": (
-        FHD_ROOT / "scripts/deploy/fhd-apply-release.sh",
-        'autonomy_evaluate_action "db_migration"',
-    ),
-    "delete_user_data": (
-        FHD_ROOT / "app/fastapi_routes/ops_autonomy.py",
-        "result = evaluate_risk(",
-    ),
-    "autonomy_metrics_snapshot": (
-        MODSTORE_SERVER / "autonomy_metrics_job.py",
-        '"autonomy_metrics_snapshot",',
-    ),
-}
+
+def activation_evidence(store_server: Path):
+    return {
+        "apply_release_to_cvm": (
+            FHD_ROOT / "scripts/deploy/fhd-auto-update.sh",
+            'evaluate_risk(\n    "apply_release_to_cvm"',
+        ),
+        "rollback_release": (
+            FHD_ROOT / "scripts/deploy/fhd-apply-release.sh",
+            'autonomy_evaluate_action "rollback_release"',
+        ),
+        "freeze_manifest": (
+            FHD_ROOT / "app/fastapi_routes/ops_autonomy.py",
+            '"freeze_manifest": "freeze-manifest"',
+        ),
+        "restart_service": (
+            FHD_ROOT / "scripts/deploy/lib/service_quiescence.sh",
+            'autonomy_evaluate_action "restart_service"',
+        ),
+        "self_heal_pr_merge": (
+            store_server / "approval_dispatcher.py",
+            'evaluate_risk(\n        "self_heal_pr_merge"',
+        ),
+        "mod_auto_publish": (
+            store_server / "workbench/vibe_api.py",
+            '"mod_auto_publish",',
+        ),
+        "db_migration": (
+            FHD_ROOT / "scripts/deploy/fhd-apply-release.sh",
+            'autonomy_evaluate_action "db_migration"',
+        ),
+        "delete_user_data": (
+            FHD_ROOT / "app/fastapi_routes/ops_autonomy.py",
+            "result = evaluate_risk(",
+        ),
+        "autonomy_metrics_snapshot": (
+            store_server / "autonomy_metrics_job.py",
+            '"autonomy_metrics_snapshot",',
+        ),
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -395,9 +393,13 @@ def test_required_blocked_actions_reach_ssot_and_can_never_execute(action: str) 
 def test_required_autonomous_actions_have_executable_activation_evidence() -> None:
     """Prevent a registry-only action from masquerading as an active risk gate."""
     actions = json.loads(REGISTRY.read_text(encoding="utf-8"))["autonomous_actions"]
-    assert set(REQUIRED_ACTIVATION_EVIDENCE) <= set(actions)
+    from scripts.dev.modstore_contract import contract_root
 
-    for action, (path, marker) in REQUIRED_ACTIVATION_EVIDENCE.items():
+    store_server = contract_root() / "modstore_server"
+    evidence = activation_evidence(store_server)
+    assert set(evidence) <= set(actions)
+
+    for action, (path, marker) in evidence.items():
         assert path.is_file(), f"{action}: missing activation entrypoint {path}"
         assert marker in path.read_text(encoding="utf-8"), (
             f"{action}: registry entry exists but no SSOT activation marker in {path}"
@@ -408,7 +410,7 @@ def test_required_autonomous_actions_have_executable_activation_evidence() -> No
     assert '. "$SCRIPT_DIR/lib/service_quiescence.sh"' in apply
     assert 'fhd_stop_service_for_release "$SERVICE"' in apply
     assert "from app.domain.autonomy.autonomy_guard import evaluate_risk" in bridge
-    delegate = (MODSTORE_SERVER / "autonomy_guard_delegate.py").read_text(encoding="utf-8")
+    delegate = (store_server / "autonomy_guard_delegate.py").read_text(encoding="utf-8")
     assert "from app.domain.autonomy.autonomy_guard import evaluate_risk" in delegate
 
 

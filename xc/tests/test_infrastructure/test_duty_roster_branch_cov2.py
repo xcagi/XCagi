@@ -223,19 +223,27 @@ class TestCandidateDutyRegistryPaths:
     def test_includes_env_root_when_set(self, tmp_path: Path) -> None:
         with patch.dict("os.environ", {"MODSTORE_DEPLOY_ROOT": str(tmp_path)}):
             paths = duty_roster._candidate_duty_registry_paths()
-            assert any(str(tmp_path) in str(p) for p in paths)
+            assert paths == [
+                tmp_path / "modstore_server" / "catalog_data" / "duty_employee_registry.json"
+            ]
 
     def test_excludes_env_root_when_empty(self) -> None:
         with patch.dict("os.environ", {"MODSTORE_DEPLOY_ROOT": ""}, clear=False):
             paths = duty_roster._candidate_duty_registry_paths()
-            assert len(paths) >= 2
+            assert paths == []
 
-    def test_returns_multiple_paths(self) -> None:
-        with patch.dict("os.environ", {}, clear=True):
-            paths = duty_roster._candidate_duty_registry_paths()
-            assert len(paths) >= 2
-            for p in paths:
-                assert p.name == "duty_employee_registry.json"
+    def test_ignores_registry_in_working_directory(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("MODSTORE_DEPLOY_ROOT", raising=False)
+        registry = (
+            tmp_path
+            / "成都修茈科技有限公司/MODstore_deploy/modstore_server/catalog_data/duty_employee_registry.json"
+        )
+        registry.parent.mkdir(parents=True)
+        registry.write_text('{"packages": [{"id": "stale"}]}', encoding="utf-8")
+        assert duty_roster.load_duty_employee_records() == []
+        monkeypatch.setenv("MODSTORE_DEPLOY_ROOT", str(registry.parents[2]))
+        assert duty_roster.load_duty_employee_records() == [{"id": "stale"}]
 
 
 class TestLoadDutyEmployeeRecords:

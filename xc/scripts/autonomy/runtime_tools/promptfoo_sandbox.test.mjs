@@ -15,7 +15,8 @@ const wrapper = fileURLToPath(new URL('./promptfoo_sandbox.mjs', import.meta.url
 const runtime = process.env.PROMPTFOO_SANDBOX_ENTRY;
 const cli = process.env.PROMPTFOO_CLI;
 const python = process.env.PROMPTFOO_PYTHON;
-const pythonpath = resolve(dirname(wrapper), '../../../../成都修茈科技有限公司/MODstore_deploy');
+const pythonpath = process.env.MODSTORE_DEPLOY_ROOT || (runtime && python
+  ? replaySpec({ directory: tmpdir(), python }).project : undefined);
 const hostApp = realpathSync(resolve(dirname(wrapper), '../../../app'));
 const key = 'synthetic-model-key', model = 'approved-model';
 

@@ -48,12 +48,11 @@ else
 fi
 
 log "=== 3/3 Mod 商家试点四图 ===="
-export MODSTORE_DEPLOY_ROOT="${MODSTORE_DEPLOY_ROOT:-${XCMAX_ARCHIVE_ROOT:-$HOME/XCMAX-archives}/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy}"
-if bash MODstore/scripts/mod-pilot-checklist.sh --verify 2>/dev/null; then
+if [[ -f "${MODSTORE_PILOT_CHECKLIST:-}" ]] && bash "${MODSTORE_PILOT_CHECKLIST}" --verify; then
   log "Mod 四图验收通过"
 else
   log "BLOCKED Mod：四张真实 PNG 未就位"
-  log "  → 跑通 mod-merchant-pilot.md 四步后：bash MODstore/scripts/mod-pilot-checklist.sh --verify"
+  log "  → 跑通 mod-merchant-pilot.md 四步后：设置 MODSTORE_PILOT_CHECKLIST 后重新运行门禁"
   fail=1
 fi
 

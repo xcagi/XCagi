@@ -9,82 +9,16 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.fastapi_app.dashboard_assets import DASHBOARD_FILES, dashboard_root
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.path_io.path_utils import get_base_dir, resolve_fhd_repo_root
+from app.utils.path_io.path_utils import get_base_dir
 
 logger = logging.getLogger(__name__)
-
-# The dashboard shares a repository root with runtime data and credentials.
-# Keep this finite list aligned with the nginx dashboard location; a directory
-# or extension wildcard would publish unrelated files added there later.
-_DASHBOARD_FILES = frozenset(
-    {
-        "XCAGI-Full-Pipeline.html",
-        "XCAGI-Five-Line.html",
-        "tree-worker.js",
-        "six_line_employee_map.json",
-        "xcmax-pytest-coverage.json",
-        "xc/metrics/coverage-dual-summary.json",
-        "xc/docs/evidence/m0-evidence-manifest.json",
-    }
-    | {
-        "docs/xcagi-dashboard/" + name
-        for name in (
-            "admin-tokens.css",
-            "dashboard.css",
-            "api-base.js",
-            "app.js",
-            "arch-graph-draw.js",
-            "daily_digest_node_employees.json",
-            "employee_labels_zh.json",
-            "emp-wf-action-items.js",
-            "emp-wf-node-staff.js",
-            "emp-wf-pan-zoom.js",
-            "emp-wf-radial-graph.js",
-            "emp-wf-stage-artifacts.js",
-            "emp-wf-surface-audit.js",
-            "event-arch-graph.js",
-            "event-merged-arch-graph.js",
-            "event-rail-ui.js",
-            "event-workflow-snake.js",
-            "mon-ai-biz.js",
-            "mon-live-dash.js",
-            "mon-m0-evidence.js",
-            "time_rail_workflow_graph.json",
-            "tree-worker.js",
-            "vendor/dagre.min.js",
-            "xcagi-dashboard-sot.js",
-        )
-    }
-    | {
-        f".cache/xcmax/xcmax-{name}.json"
-        for name in (
-            "tree-data",
-            "step-employee-coverage",
-            "line-coverage",
-            "path-employee-coverage",
-            "pytest-coverage",
-        )
-    }
-    | {
-        f"xc/config/{name}.json"
-        for name in ("release_train", "six_line_event_routes", "six_line_employee_map")
-    }
-    | {
-        f"xc/docs/evidence/slo/grafana-{kind}-m0-{name}-202606.png"
-        for kind in ("local", "staging")
-        for name in ("api-availability", "db-mod-sqlite-copies", "ai-chat-p95", "neurobus-delivery")
-    }
-    | {
-        f"xc/docs/evidence/mod/{name}.png"
-        for name in ("01-listing", "02-store-page", "03-payment", "04-activated")
-    }
-)
 
 
 class _DashboardStaticFiles(StaticFiles):
     def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
-        if path not in _DASHBOARD_FILES:
+        if path not in DASHBOARD_FILES:
             return "", None
         candidate = os.path.join(str(self.directory), path)
         # StaticFiles confines symlinks to its root. Here the root also contains
@@ -101,22 +35,14 @@ def _note_missing_dist(message: str, directory: str) -> None:
 
 
 def resolve_xcmax_dashboard_dir() -> str | None:
-    """XCMAX 仓根目录下的全景静态资源（XCAGI-Full-Pipeline.html 等）。"""
-    env = (os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-    if env:
-        root = os.path.abspath(env)
-        if os.path.isfile(os.path.join(root, "XCAGI-Full-Pipeline.html")):
-            return root
-    fhd = resolve_fhd_repo_root()
-    if fhd is not None:
-        trial = fhd.parent
-        if os.path.isfile(os.path.join(trial, "XCAGI-Full-Pipeline.html")):
-            return str(trial)
-    return None
+    """Resolve the independently published dashboard artifact directory."""
+    root = dashboard_root()
+    entry = root / "XCAGI-Full-Pipeline.html"
+    return str(root) if entry.is_file() and entry.resolve() == entry else None
 
 
 def mount_xcmax_dashboard_static(app: FastAPI) -> None:
-    """挂载 /xcmax-dashboard -> 仓根全景 HTML/JS/CSS（AutomationPolicy iframe）。"""
+    """挂载 /xcmax-dashboard -> 发布的全景 HTML/JS/CSS（AutomationPolicy iframe）。"""
     try:
         from app.utils.deployment import is_desktop_mode
 
@@ -127,7 +53,9 @@ def mount_xcmax_dashboard_static(app: FastAPI) -> None:
         logger.debug("desktop mode probe for xcmax dashboard skipped: %s", exc)
     directory = resolve_xcmax_dashboard_dir()
     if not directory:
-        logger.warning("xcmax-dashboard 目录未找到，跳过挂载（需 XCAGI-Full-Pipeline.html 于仓根）")
+        logger.warning(
+            "xcmax-dashboard 目录未找到，跳过挂载（请配置 XCAGI_DASHBOARD_ASSETS_ROOT 或安装全景发布工件）"
+        )
         return
     try:
         dashboard = _DashboardStaticFiles(directory=os.path.realpath(directory))

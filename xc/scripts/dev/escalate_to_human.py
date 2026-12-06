@@ -20,6 +20,7 @@ if str(_FHD_ROOT) not in sys.path:
     sys.path.insert(0, str(_FHD_ROOT))
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from scripts.dev.modstore_ledger import load_evolution_ledger
 
 # 共享 approval ledger client（xc/scripts/ci/_approval_ledger_client.py）
 _FHD_SCRIPTS = Path(__file__).resolve().parent.parent  # xc/scripts
@@ -30,24 +31,7 @@ from _im_notify_client import notify_boss_im
 
 
 def _load_event_writer() -> Callable[[dict[str, Any]], dict[str, Any]]:
-    # The deployment may be separate from XCAGI or in the original sibling directory.
-    root = os.environ.get("MODSTORE_DEPLOY_ROOT") or str(
-        _FHD_ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy"
-    )
-    sys.path.insert(0, root)
-    try:
-        from modstore_server.evolution_ledger import append_event
-    except ModuleNotFoundError as exc:
-        if exc.name not in {"modstore_server", "modstore_server.evolution_ledger"}:
-            raise
-        raise RuntimeError(
-            "Escalation requires the MODstore evolution ledger. Install modstore_server "
-            "or set MODSTORE_DEPLOY_ROOT to its deployment directory."
-        ) from exc
-    finally:
-        # The deployment also contains top-level packages such as tests.
-        sys.path.remove(root)
-    return append_event
+    return load_evolution_ledger().append_event
 
 
 def escalate(

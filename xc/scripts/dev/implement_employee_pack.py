@@ -14,14 +14,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+_FHD_ROOT = Path(__file__).resolve().parents[2]
+if str(_FHD_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FHD_ROOT))
+
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-# 让脚本可访问 modstore_server
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-sys.path.insert(0, str(_REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"))
-
-from modstore_server.evolution_ledger import append_event
+from scripts.dev.modstore_ledger import load_evolution_ledger
 
 MAX_FILES = 5
 
@@ -75,6 +73,7 @@ def count_generated_files(files: List[Dict[str, Any]]) -> int:
 
 def implement_pack(proposal: Dict[str, Any], *, output_dir: Path) -> List[Path]:
     """调 LLM 生成 employee_pack 文件，写入 output_dir。返回写入的文件路径列表。"""
+    append_event = load_evolution_ledger().append_event
     try:
         llm_result = _call_llm(proposal)
     except RuntimeError as e:

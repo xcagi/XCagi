@@ -343,14 +343,16 @@ def test_pack_release_bundles_exact_autonomy_runtime() -> None:
     assert '"$BACKUP/scripts/ci/" "$DEPLOY_ROOT/scripts/ci/"' in apply_release
 
 
-def test_cvm_watcher_sets_pythonpath_for_release_and_fallback_probes() -> None:
+def test_cvm_watcher_uses_only_the_selected_deployment_for_probes() -> None:
     watcher = (FHD_ROOT / ".github/workflows/cvm-autonomy-watcher.yml").read_text(encoding="utf-8")
 
     assert 'PROBE_ROOT="${PROBE_DEPLOY_ROOT}"' in watcher
-    assert 'PROBE_ROOT="/opt/xcmax/current/xc"' in watcher
+    assert watcher.count("PROBE_ROOT=") == 1
+    assert 'PROBE_SCRIPT="${PROBE_DEPLOY_ROOT}/scripts/autonomy/corp_site_health_probe.py"' in watcher
     assert 'PYTHONPATH="\\$PROBE_ROOT\\${PYTHONPATH:+:\\$PYTHONPATH}"' in watcher
     assert 'WATCHER_ROOT="${DEPLOY_ROOT}"' in watcher
-    assert 'WATCHER_ROOT="/opt/xcmax/current/xc"' in watcher
+    assert watcher.count("WATCHER_ROOT=") == 1
+    assert 'WATCHER_SCRIPT="${DEPLOY_ROOT}/scripts/autonomy/cvm_autonomy_watcher.py"' in watcher
     assert 'PYTHONPATH="\\$WATCHER_ROOT\\${PYTHONPATH:+:\\$PYTHONPATH}"' in watcher
 
 

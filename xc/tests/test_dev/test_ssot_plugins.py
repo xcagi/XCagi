@@ -91,15 +91,35 @@ def test_host_account_contract_uses_product_files(tmp_path, monkeypatch):
     assert account_system.check_drift(host_only=True) == 1
 
 
+def test_account_sync_uses_only_an_explicit_store_package(tmp_path, monkeypatch):
+    from scripts.dev.ssot_plugins import account_system
+
+    legacy = tmp_path / "old" / "成都修茈科技有限公司" / "MODstore_deploy"
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("XCMAX_REPO", str(tmp_path / "old"))
+    monkeypatch.delenv("MODSTORE_DEPLOY_ROOT", raising=False)
+    monkeypatch.delenv("XCAGI_MODSTORE_CONTRACT_ROOT", raising=False)
+    assert account_system.run("sync", {}, dry_run=False) == 1
+    assert list(legacy.iterdir()) == []
+    store = tmp_path / "store"
+    (store / "modstore_server").mkdir(parents=True)
+    monkeypatch.setenv("MODSTORE_DEPLOY_ROOT", str(store))
+    assert account_system.run("sync", {}, dry_run=False) == 0
+    mirrors = [store / relative for relative in account_system.COMMERCE_TERMS_MIRRORS]
+    assert mirrors[0].read_bytes() == mirrors[1].read_bytes()
+    assert list(legacy.iterdir()) == []
+
+
 def test_account_system_uses_registration_handoff_and_license_catalog():
     """宿主交接到市场统一注册；价格档位由独立账号授权目录展示。"""
     from scripts.dev.ssot_plugins import account_system
 
-    for path in (account_system.LOGIN_ACTIONS, account_system.MARKET_REGISTER_VIEW):
+    market = account_system.contract_root()
+    for path in (account_system.LOGIN_ACTIONS, market / account_system.MARKET_REGISTER_VIEW):
         assert path.is_file()
         assert path not in account_system.BUDGET_FRONT_FILES
-    assert account_system.ACCOUNT_LICENSE_CATALOG.is_file()
-    assert account_system.ACCOUNT_LICENSE_VIEW.is_file()
+    assert (market / account_system.ACCOUNT_LICENSE_CATALOG).is_file()
+    assert (market / account_system.ACCOUNT_LICENSE_VIEW).is_file()
     assert account_system.check_drift() == 0
 
 
@@ -117,6 +137,8 @@ def test_account_system_rejects_registration_and_catalog_drift(
     from scripts.dev.ssot_plugins import account_system
 
     source = getattr(account_system, source_name)
+    if not source.is_absolute():
+        source = account_system.contract_root() / source
     text = source.read_text(encoding="utf-8")
     assert required in text
     changed = tmp_path / source.name

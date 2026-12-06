@@ -1,4 +1,4 @@
-"""Approved, commit-bound order for XCMAX's nightly main integration."""
+"""Approved, commit-bound order for XCagi's nightly main integration."""
 
 from __future__ import annotations
 

@@ -24,6 +24,17 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+const PRODUCT_REPOSITORY = 'xcagi/xcagi';
+const PRODUCT_REPOSITORY_ID = 1484367460;
+const RETIRED_REPOSITORIES = new Set(['xcagi/xcmax', '42433422/xcmax']);
+
+function activeRepository(name) {
+  if (RETIRED_REPOSITORIES.has(String(name).toLowerCase())) {
+    throw new Error('retired-merge-repository');
+  }
+  return name;
+}
+
 const API_BASE = process.env.PARA_API_BASE || 'http://127.0.0.1:3001';
 const POLL_SEC = Number.parseInt(process.env.MERGE_WORKER_POLL_SEC || '15', 10);
 const STATE_FILE = process.env.MERGE_WORKER_STATE_FILE
@@ -36,9 +47,9 @@ const REQUIRE_BOT_IDENTITY = process.env.MERGE_WORKER_REQUIRE_BOT_IDENTITY !== '
 const BOT_MERGE_WORKFLOW = String(
   process.env.MERGE_WORKER_BOT_WORKFLOW || 'fhd-ai-self-heal-auto-merge.yml',
 ).trim();
-const BOT_MERGE_WATCHDOG_REPOSITORY = String(
-  process.env.MERGE_WORKER_REPOSITORY || '',
-).trim();
+const BOT_MERGE_WATCHDOG_REPOSITORY = activeRepository(
+  String(process.env.MERGE_WORKER_REPOSITORY || '').trim(),
+);
 const SELF_UPDATE_ENABLED = process.env.MERGE_WORKER_SELF_UPDATE !== '0';
 const SELF_UPDATE_BRANCH = String(
   process.env.MERGE_WORKER_SELF_UPDATE_BRANCH || 'main',
@@ -429,13 +440,12 @@ async function readMergeEvidence(repository, path) {
 
 export async function verifyMergeReport(record, read = readMergeEvidence) {
   validateMergeReceipt(record.source, record.sha, record.prs, record.baseBranch);
-  const repository = record.source.repository;
+  const repository = activeRepository(record.source.repository);
   const proof = async (path) => read(repository, path);
   const owner = await proof('');
   if (!Number.isSafeInteger(owner?.id) || owner.id < 1
-      || (usesOrderedMainIntegration(repository)
-        ? owner.id !== 1262665373 || String(owner.full_name).toLowerCase() !== 'xcagi/xcmax'
-        : String(owner.full_name).toLowerCase() !== repository)) {
+      || String(owner.full_name).toLowerCase() !== repository
+      || (repository === PRODUCT_REPOSITORY && owner.id !== PRODUCT_REPOSITORY_ID)) {
     throw new Error('merge-report-repository-identity-mismatch');
   }
   for (const receipt of record.prs) {
@@ -500,7 +510,7 @@ export async function reconcileMergeReports(token, state, {
 export function parseGithubRepo(repoUrl) {
   const url = String(repoUrl || '').trim();
   const m = url.match(/^(?:(?:https?|ssh|git):\/\/(?:[^/@]+@)?github\.com(?::\d+)?\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
-  return m ? `${m[1]}/${m[2]}` : '';
+  return m ? activeRepository(`${m[1]}/${m[2]}`) : '';
 }
 
 export function forbiddenAutoMergePaths(paths) {
@@ -676,9 +686,10 @@ export function botMergeWatchdogDecision(
   };
 }
 
-export function usesOrderedMainIntegration(repository, base = 'main') {
-  return ['xcagi/xcmax', '42433422/xcmax'].includes(String(repository || '').toLowerCase())
-    && base === 'main';
+export function usesOrderedMainIntegration(repository, base = 'main',
+  enabled = process.env.MERGE_WORKER_ORDERED_MAIN_INTEGRATION === '1') {
+  // Enable only alongside the repository's deployed ordered integration consumer.
+  return enabled && String(repository || '').toLowerCase() === PRODUCT_REPOSITORY && base === 'main';
 }
 
 const integrationClock = new Intl.DateTimeFormat('en-GB', {
@@ -986,6 +997,12 @@ async function reconcileMergedDeployments(token, state) {
 }
 
 async function verifyAutomationIdentity(workspace, repoFull) {
+  if (repoFull.toLowerCase() === PRODUCT_REPOSITORY) {
+    const owner = await readMergeEvidence(repoFull, '');
+    if (owner?.id !== PRODUCT_REPOSITORY_ID || owner.full_name?.toLowerCase() !== PRODUCT_REPOSITORY) {
+      throw new Error('merge-repository-identity-mismatch');
+    }
+  }
   const args = ['api', 'user', '--jq', '.login'];
   const { stdout } = await execFileAsync('gh', args, {
     cwd: workspace || process.env.HOME,

@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
+from app.utils.modstore_catalog import (
+    candidate_duty_registry_paths as _candidate_duty_registry_paths,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -73,26 +76,6 @@ def primary_department_for_pkg(pkg_id: str) -> str | None:
             if isinstance(raw, list) and pid in raw:
                 return five_line
     return None
-
-
-def _candidate_duty_registry_paths() -> list[Path]:
-    """duty_employee_registry.json 候选路径（展示元数据补充源）。"""
-    import os
-
-    roots: list[Path] = []
-    env_root = os.environ.get("MODSTORE_DEPLOY_ROOT", "").strip()
-    if env_root:
-        roots.append(Path(env_root))
-    here = Path(__file__).resolve()
-    roots.extend(
-        [
-            here.parents[3] / "成都修茈科技有限公司" / "MODstore_deploy",
-            Path.cwd() / "成都修茈科技有限公司" / "MODstore_deploy",
-        ]
-    )
-    return [
-        root / "modstore_server" / "catalog_data" / "duty_employee_registry.json" for root in roots
-    ]
 
 
 def load_duty_employee_records() -> list[dict[str, Any]]:

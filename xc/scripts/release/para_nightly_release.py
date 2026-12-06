@@ -67,7 +67,7 @@ def _checkout_repository(source: str) -> str:
         raise ValueError("release candidate must use the verified main checkout")
     origin = subprocess.check_output([*git, "remote", "get-url", "origin"], text=True).strip()
     match = re.fullmatch(
-        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(xcagi/(?:XCagi|XCMAX))(?:\.git)?/?",
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(xcagi/XCagi)(?:\.git)?/?",
         origin,
         re.IGNORECASE,
     )
@@ -76,7 +76,7 @@ def _checkout_repository(source: str) -> str:
     slug = match[1].casefold()
     if os.environ.get("GITHUB_REPOSITORY", slug).casefold() != slug:
         raise ValueError("workflow repository differs from the candidate checkout")
-    return REPOSITORY if slug == REPOSITORY.casefold() else "xcagi/XCagi"
+    return REPOSITORY
 
 
 def prepare_candidate(source: str, day: str) -> str:
@@ -91,10 +91,6 @@ def prepare_candidate(source: str, day: str) -> str:
     desktop = FHD / ".github/workflows/release-desktop.yml"
     mac = FHD / ".github/workflows/release-desktop-mac-ota.yml"
     paths = [version_file, changelog, desktop, mac, CATALOG]
-    # Only the original XCMAX layout has a second release-train consumer.
-    mirror = FHD.parent / "成都修茈科技有限公司/xc/config/release_train.json"
-    if repository == REPOSITORY:
-        paths.append(mirror)
     originals = {path: path.read_bytes() for path in paths}
     catalog = json.loads(originals[CATALOG])
     if any(
@@ -134,11 +130,6 @@ def prepare_candidate(source: str, day: str) -> str:
     )
     if not count:
         raise ValueError("candidate changelog must contain an Unreleased section")
-    if mirror in originals:
-        train = json.loads(updated[mirror])
-        train["current"] = version
-        updated[mirror] = json.dumps(train, ensure_ascii=False, indent=2) + "\n"
-
     # Version projections remain owned by sync; register only the new history and intent.
     catalog["release_ready"] = False
     catalog["release_history"].insert(

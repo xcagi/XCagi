@@ -4,14 +4,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-XCMAX_ROOT="$(cd "${FHD_ROOT}/.." && pwd)"
-MODSTORE="${XCMAX_ROOT}/成都修茈科技有限公司/MODstore_deploy"
+export MODSTORE_DEPLOY_ROOT="${MODSTORE_DEPLOY_ROOT:?Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution}"
 
 log() { printf '[bootstrap-daily] %s\n' "$*"; }
 
 log "1/2 从服务器拉 env（SMTP / 凭证 → gitignore 文件）"
-bash "${MODSTORE}/scripts/pull_prod_env_for_local.sh"
+bash "${MODSTORE_DEPLOY_ROOT}/scripts/pull_prod_env_for_local.sh"
 
 log "2/2 启动 MODstore :${MODSTORE_PORT:-8788} 日更栈"
 MODSTORE_DAILY_FORCE_RESTART="${MODSTORE_DAILY_FORCE_RESTART:-1}" \

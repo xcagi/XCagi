@@ -9,7 +9,8 @@
 首轮诊断曾误判为 mypy 版本，被 PR #2036 自己的 CI 证伪（mypy 固定到 1.19.1 后
 错误不变）；本脚本按同一份基线重新计算真实变量。
 
-用法：python scripts/dev/self_heal_diagnose_ci_deps.py --out test_reports/.../diagnosis.json
+将原始绿灯及红灯日志置于 SELF_HEAL_LOOP_DIR/evidence，并指定对应提交所在的商店 Git 目录。
+用法：MODSTORE_DEPLOY_ROOT=/path/to/store python scripts/dev/self_heal_diagnose_ci_deps.py --out test_reports/.../diagnosis.json
 """
 
 from __future__ import annotations
@@ -32,29 +33,9 @@ def _loop_dir() -> Path:
     )
 
 
-_REPO_ROOT = _FHD_ROOT.parent
 _DEPLOY_REL = "成都修茈科技有限公司/MODstore_deploy"
-_REPO = "42433422/XCMAX"
 _GREEN = {"sha": "313655b20", "job": "107569280860"}
 _RED = {"sha": "d34c354d1", "job": "107895943074"}
-
-
-def _job_log(job_id: str) -> str:
-    """作业日志：走 API（`gh run view --job --log` 对过期作业会返回截断文本）。"""
-    text = subprocess.run(
-        ["gh", "api", f"repos/{_REPO}/actions/jobs/{job_id}/logs"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout
-    if "Successfully installed" in text:
-        return text
-    return subprocess.run(
-        ["gh", "run", "view", "--repo", _REPO, "--job", job_id, "--log"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout
 
 
 def _deps(log_text: str) -> dict[str, str]:
@@ -71,12 +52,15 @@ def _deps(log_text: str) -> dict[str, str]:
 
 
 def _deploy_diff_files() -> int:
+    configured = os.environ.get("MODSTORE_DEPLOY_ROOT")
+    if not configured:
+        raise ValueError("MODSTORE_DEPLOY_ROOT is required to compare the historical Git commits")
     out = subprocess.run(
-        ["git", "diff", "--name-only", _GREEN["sha"], _RED["sha"], "--", _DEPLOY_REL],
-        cwd=str(_REPO_ROOT),
+        ["git", "diff", "--name-only", _GREEN["sha"], _RED["sha"], "--", "."],
+        cwd=Path(configured).expanduser().resolve(strict=True),
         capture_output=True,
         text=True,
-        check=False,
+        check=True,
     ).stdout.strip()
     return len(out.splitlines()) if out else 0
 
@@ -122,9 +106,6 @@ def main() -> int:
     parser.add_argument("--out", default="test_reports/self_heal_loop/diagnosis.json")
     args = parser.parse_args()
     green_log = _loop_dir() / "evidence/ci-green.log"
-    if not green_log.is_file():
-        green_log.parent.mkdir(parents=True, exist_ok=True)
-        green_log.write_text(_job_log(_GREEN["job"]), encoding="utf-8")
     red_log = _loop_dir() / "evidence/ci-mypy-failing.log"
     green, red = (
         _deps(green_log.read_text(encoding="utf-8", errors="replace")),

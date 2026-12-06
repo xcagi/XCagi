@@ -6,12 +6,14 @@ import json
 import logging
 import os
 import time
-from pathlib import Path
 from typing import Any
 
 from fastapi import Request
 
 from app.fastapi_routes.mobile_extensions.constants import _MARKET_AI_EMPLOYEE_CACHE
+from app.utils.modstore_catalog import (
+    candidate_duty_registry_paths as _candidate_duty_registry_paths,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -187,24 +189,6 @@ def _apply_market_profile(
 
 
 # ── Duty 员工展示元数据注册表 ──
-
-
-def _candidate_duty_registry_paths() -> list[Path]:
-    roots: list[Path] = []
-    env_root = os.environ.get("MODSTORE_DEPLOY_ROOT", "").strip()
-    if env_root:
-        roots.append(Path(env_root))
-    here = Path(__file__).resolve()
-    roots.extend(
-        [
-            here.parents[4] / "成都修茈科技有限公司" / "MODstore_deploy",
-            Path.cwd() / "成都修茈科技有限公司" / "MODstore_deploy",
-        ]
-    )
-    out: list[Path] = []
-    for root in roots:
-        out.append(root / "modstore_server" / "catalog_data" / "duty_employee_registry.json")
-    return out
 
 
 def _load_admin_duty_records() -> list[dict[str, Any]]:

@@ -27,7 +27,7 @@ def ready_fixtures():
             "number": 41,
             "merged": True,
             "head": {"sha": REVIEWED},
-            "base": {"ref": "main", "repo": {"full_name": "xcagi/XCMAX"}},
+            "base": {"ref": "main", "repo": {"full_name": "xcagi/XCagi"}},
             "merge_commit_sha": MERGE,
             "merged_at": "2026-11-20T18:15:00Z",
             "created_at": "2026-11-19T17:00:00Z",
@@ -84,7 +84,7 @@ def test_github_clock_and_read_only_diagnostic():
     )
     assert workflow["on"]["schedule"] == [{"cron": "0 22 * * *"}]
     assert workflow["jobs"]["verify-integration"]["if"] == (
-        "github.ref == 'refs/heads/main' && github.repository == 'xcagi/XCMAX'"
+        "github.ref == 'refs/heads/main' && github.repository == 'xcagi/XCagi'"
     )
     assert "github.event_name == 'schedule'" in workflow["jobs"]["prepare-version"]["if"]
     proposal = workflow["jobs"]["prepare-version"]["steps"][-1]["run"]
@@ -298,9 +298,13 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
         [*git, "remote", "set-url", "origin", f"git@github.com:{repository}.git"], check=True
     )
     mirror = product.parent / "成都修茈科技有限公司/xc/config/release_train.json"
+    mirror.parent.mkdir(parents=True)
+    mirror.write_bytes(b"untouched")
     if repository == "xcagi/XCMAX":
-        mirror.parent.mkdir(parents=True)
-        mirror.write_text('{"current":"old","history":["unchanged"]}')
+        with pytest.raises(ValueError, match="unknown candidate source repository"):
+            release.prepare_candidate(head, "2026-12-05")
+        assert mirror.read_bytes() == b"untouched"
+        return
     before = json.loads(release.CATALOG.read_bytes())
     build_info = (product / "desktop/resources/build-info.json").read_bytes()
     prior = anchors.canonical_version()
@@ -330,10 +334,7 @@ def test_candidate_uses_checked_out_repository_and_preserves_history(
         version_choice = workflow["on"]["workflow_dispatch"]["inputs"]["version"]
         assert version_choice["default"] == expected
         assert version_choice["options"][:2] == [expected, prior]
-    if repository == "xcagi/XCMAX":
-        assert json.loads(mirror.read_bytes()) == {"current": expected, "history": ["unchanged"]}
-    else:
-        assert not mirror.exists()
+    assert mirror.read_bytes() == b"untouched"
     with pytest.raises(ValueError, match="awaiting completion"):
         release.prepare_candidate(head, "2026-12-05")
 
