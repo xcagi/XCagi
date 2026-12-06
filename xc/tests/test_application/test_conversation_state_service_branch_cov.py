@@ -1,408 +1,403 @@
-"""Branch-coverage tests for app.application.conversation_state_service.
-
-Targets all conditional branches in:
-* ``_read_all`` — file missing / empty lines / JSONDecodeError / OSError
-* ``get_state`` — existing row vs new row creation
-* ``get_all_states`` — filtering by user_id
-* ``toggle_pinned`` / ``mark_unread`` / ``mark_read`` / ``toggle_followed``
-  / ``toggle_hidden`` — updater branches (current > 0 vs ==0, default True/False)
-* ``delete`` — found vs not found
-* ``_public`` — defaults for missing fields
-* ``_update`` — target found vs target is None
-"""
+"""Scoped host display preferences, including independent connections and processes."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-from unittest.mock import patch
+import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
-from app.application.conversation_state_service import (
-    ConversationStateService,
-    _safe_json_line,
-)
+from app import db as host
+from app.application.conversation_state_service import ConversationStateService
+from app.db.models import UserPreference
+from app.domain.shared_services.user_preference_service import UserPreferenceService
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+
+def _service(tenant_id="7", mod_id=""):
+    return ConversationStateService(tenant_id=tenant_id, mod_id=mod_id)
 
 
 @pytest.fixture
-def storage_root(tmp_path: Path) -> Path:
-    return tmp_path / "conv_state"
+def display_engine(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'host.sqlite'}")
+    UserPreference.__table__.create(engine)
+    monkeypatch.setattr(host, "HostSessionLocal", sessionmaker(bind=engine))
+    try:
+        yield engine
+    finally:
+        engine.dispose()
 
 
-@pytest.fixture
-def service(storage_root: Path) -> ConversationStateService:
-    return ConversationStateService(storage_root=storage_root)
+def test_missing_reads_do_not_create_rows_and_legacy_bytes_are_preserved(
+    display_engine, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    legacy = tmp_path / "conversation_state.jsonl"
+    original = b'{"user_id":1,"conversation_id":"new","unread_count":94}\nunknown-line\n'
+    legacy.write_bytes(original)
+    scope = {"user_id": 1, "conversation_id": "new"}
+    assert _service().get_state(**scope)["unread_count"] == 0
+    assert _service().get_all_states(user_id=1) == []
+    changed = _service().mark_unread(**scope)
+    assert changed["unread_count"] == 1
+    assert _service().get_state(**scope) == changed
+    assert _service().get_all_states(user_id=1) == [changed]
+    assert legacy.read_bytes() == original
 
 
-class TestSafeJsonLine:
-    def test_compact_separators_and_newline(self) -> None:
-        line = _safe_json_line({"a": 1, "b": "中文"})
-        assert line.endswith("\n")
-        assert json.loads(line) == {"a": 1, "b": "中文"}
-        # ensure_ascii=False → 中文 preserved
-        assert "中文" in line
-
-    def test_no_extra_whitespace(self) -> None:
-        line = _safe_json_line({"a": 1})
-        assert line == '{"a":1}\n'
+@pytest.mark.parametrize("identifier", ["assistant", "cs", "codex", "cursor", "trae", "claude"])
+def test_first_mutation_respects_builtin_pin(display_engine, identifier):
+    scope = {"user_id": 1, "conversation_id": f"pinned:{identifier}"}
+    assert _service().mark_unread(**scope)["is_pinned"]
+    assert not _service().toggle_pinned(**scope)["is_pinned"]
+    assert _service().toggle_pinned(**scope)["is_pinned"]
 
 
-class TestReadAll:
-    def test_file_missing_returns_empty(self, storage_root: Path) -> None:
-        svc = ConversationStateService(storage_root=storage_root)
-        # _state_path parent exists but file does not
-        assert svc._read_all() == []
+def test_scope_delete_special_characters_and_flags(display_engine):
+    scope = {"user_id": 1, "conversation_id": "个人/%_\n员工"}
+    service = _service("17", "mod-a")
+    assert service.mark_unread(**scope)["unread_count"] == 1
+    assert service.mark_unread(**scope)["unread_count"] == 2
+    assert service.mark_read(**scope)["unread_count"] == 0
+    assert service.toggle_hidden(**scope)["is_hidden"]
+    assert not service.toggle_followed(**scope)["is_followed"]
+    assert service.toggle_pinned(**scope)["is_pinned"]
+    for other in [_service("17", ""), _service("18", "mod-a"), _service("17", "mod-b")]:
+        assert other.get_all_states(user_id=1) == []
+        assert not other.delete(**scope)["deleted"]
+    assert service.get_all_states(user_id=2) == []
+    assert service.delete(**scope) == {"conversation_id": scope["conversation_id"], "deleted": True}
+    assert not service.delete(**scope)["deleted"]
+    assert service.get_all_states(user_id=1) == []
 
-    def test_empty_lines_skipped(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            "\n" + _safe_json_line({"user_id": 1, "conversation_id": "c1"}) + "\n\n",
-            encoding="utf-8",
+
+def test_parallel_instances_preserve_both_changes(display_engine):
+    barrier = Barrier(2)
+    scope = {"user_id": 5, "conversation_id": "same"}
+
+    def update(action):
+        service = _service()
+        barrier.wait(timeout=15)
+        return getattr(service, action)(**scope)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pin, unread = executor.map(update, ["toggle_pinned", "mark_unread"])
+    assert pin["is_pinned"]
+    assert unread["unread_count"] == 1
+    stored = _service().get_state(**scope)
+    assert stored["unread_count"] == 1 and stored["is_pinned"]
+
+
+def _increment_in_process(db_url, barrier, count):
+    engine = create_engine(db_url)
+    host.HostSessionLocal = sessionmaker(bind=engine)
+    try:
+        barrier.wait(timeout=30)
+        for _ in range(count):
+            _service().mark_unread(user_id=1, conversation_id="same")
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def concurrent_engine(request, display_engine, monkeypatch):
+    if request.param == "sqlite":
+        yield display_engine
+        return
+    import os
+    from uuid import uuid4
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.schema import CreateSchema, DropSchema
+
+    url = os.environ.get("XCAGI_TEST_AGENT_POSTGRES_URL")
+    if not url:
+        pytest.skip("requires CI PostgreSQL service")
+    admin = create_engine(url)
+    schema = "display_" + uuid4().hex
+    engine = create_engine(make_url(url).update_query_dict({"options": f"-csearch_path={schema}"}))
+    with admin.begin() as db:
+        db.execute(CreateSchema(schema))
+    try:
+        UserPreference.__table__.create(engine)
+        monkeypatch.setattr(host, "HostSessionLocal", sessionmaker(bind=engine))
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as db:
+            db.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+def test_parallel_spawned_processes_share_host_lock(concurrent_engine):
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    peers = [
+        ctx.Process(
+            target=_increment_in_process,
+            args=(concurrent_engine.url.render_as_string(hide_password=False), barrier, 7),
         )
-        rows = service._read_all()
-        assert len(rows) == 1
-        assert rows[0]["conversation_id"] == "c1"
+        for _ in range(2)
+    ]
+    try:
+        for peer in peers:
+            peer.start()
+        for peer in peers:
+            peer.join(60)
+            assert peer.exitcode == 0
+        assert _service().get_state(user_id=1, conversation_id="same")["unread_count"] == 14
+    finally:
+        for peer in peers:
+            if peer.is_alive():
+                peer.terminate()
+                peer.join()
 
-    def test_json_decode_error_skipped(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            "not-json\n" + _safe_json_line({"user_id": 1, "conversation_id": "c1"}),
-            encoding="utf-8",
+
+def test_corrupt_or_failed_write_does_not_reset_previous_state(display_engine):
+    scope = {"user_id": 3, "conversation_id": "preserve"}
+    first = _service().mark_unread(**scope)
+    with display_engine.begin() as db:
+        db.exec_driver_sql(
+            "CREATE TRIGGER reject_display BEFORE UPDATE ON user_preferences BEGIN SELECT RAISE(FAIL,'unavailable'); END"
         )
-        rows = service._read_all()
-        assert len(rows) == 1
+    from sqlalchemy.exc import IntegrityError
 
-    def test_os_error_returns_empty(self, service: ConversationStateService) -> None:
-        with patch.object(Path, "exists", return_value=True):
-            with patch.object(
-                Path,
-                "open",
-                side_effect=OSError("disk error"),
-            ):
-                assert service._read_all() == []
-
-    def test_strips_whitespace_lines(self, service: ConversationStateService) -> None:
-        # Lines with only whitespace should be skipped (line.strip() == "")
-        service._state_path.write_text("   \n\t\n", encoding="utf-8")
-        assert service._read_all() == []
+    with pytest.raises(IntegrityError):
+        _service().toggle_followed(**scope)
+    assert _service().get_state(**scope) == first
+    with display_engine.begin() as db:
+        db.exec_driver_sql("DROP TRIGGER reject_display")
+        db.exec_driver_sql("UPDATE user_preferences SET preference_value='broken'")
+    with pytest.raises(ValueError):
+        _service().mark_unread(**scope)
+    with display_engine.connect() as db:
+        assert db.scalar(select(UserPreference.preference_value)) == "broken"
 
 
-class TestGetState:
-    def test_existing_row_returned(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line(
+def test_generic_preference_commands_cannot_modify_scoped_display_rows(display_engine):
+    scope = {"user_id": 3, "conversation_id": "private"}
+    result = _service().toggle_hidden(**scope)
+    with display_engine.connect() as db:
+        owner, key = db.execute(select(UserPreference.user_id, UserPreference.preference_key)).one()
+    generic = UserPreferenceService()
+    with pytest.raises(ValueError, match="scoped_service"):
+        generic.get_all_preferences(owner)
+    with pytest.raises(ValueError, match="scoped_service"):
+        generic.get_preference(owner, key)
+    with pytest.raises(ValueError, match="scoped_service"):
+        generic.set_preference(owner, key, "{}")
+    with pytest.raises(ValueError, match="scoped_service"):
+        generic.delete_preference(owner, key)
+    assert _service().get_state(**scope) == result
+
+
+def test_http_list_and_mutations_share_one_authorized_scope(trusted_actor):
+    from app.db.models import AIConversation, AIConversationSession
+    from app.fastapi_routes.mobile_extensions.routes_conversations import router
+    from app.request_active_mod_ctx import (
+        parse_active_mod_header,
+        reset_request_active_mod_id,
+        set_request_active_mod_id,
+    )
+
+    alice = trusted_actor(user_id=7, mod_id="work")
+    bob = trusted_actor(user_id=8, tenant_id=8)
+    with alice.factory.begin() as db:
+        db.add(AIConversationSession(session_id="shared", user_id=7))
+        db.flush()
+        db.add(AIConversation(session_id="shared", user_id="7", role="user", content="fixture"))
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/mobile/v1")
+
+    @app.middleware("http")
+    async def bind_selected_mod(request, call_next):
+        token = set_request_active_mod_id(parse_active_mod_header(request.headers))
+        try:
+            return await call_next(request)
+        finally:
+            reset_request_active_mod_id(token)
+
+    prefix = "/api/mobile/v1/conversations"
+    host_headers = {"X-Session-ID": alice.session_id}
+    with TestClient(app) as client:
+        assert client.get(prefix + "/states").status_code == 401
+        unread = client.post(prefix + "/shared/mark-unread", headers=alice.headers)
+        assert unread.status_code == 200, unread.text
+        assert unread.json()["data"]["unread_count"] == 1
+        assert client.get(prefix + "/states", headers=alice.headers).json()["data"] == [
+            unread.json()["data"]
+        ]
+        assert client.get(prefix + "/states", headers=host_headers).json()["data"] == []
+        assert client.get(prefix + "/states", headers=bob.headers).json()["data"] == []
+        unauthorized = {**host_headers, "X-XCAGI-Active-Mod-Id": "other"}
+        assert client.get(prefix + "/states", headers=unauthorized).status_code == 403
+        assert client.put(prefix + "/shared/pin", headers=unauthorized).status_code == 403
+        assert (
+            client.delete(prefix + "/shared", headers=host_headers).json()["data"]["deleted"]
+            is False
+        )
+        assert (
+            client.delete(prefix + "/shared", headers=alice.headers).json()["data"]["deleted"]
+            is True
+        )
+        assert client.get(prefix + "/states", headers=alice.headers).json()["data"] == []
+    with alice.factory() as db:
+        assert (
+            db.scalar(select(AIConversation.content).where(AIConversation.session_id == "shared"))
+            == "fixture"
+        )
+
+
+def test_reviewed_migration_and_replay_preserve_sources_live_changes_and_deletes(
+    display_engine, tmp_path
+):
+    import hashlib
+    import json
+
+    from scripts.ops.import_conversation_display import import_reviewed
+
+    source = tmp_path / "conversation_state.jsonl"
+    review = tmp_path / "review.json"
+    ids = ["imported", "newer", "deleted"]
+    rows, entries = [], []
+    for num, cid in enumerate(ids, start=1):
+        raw = (
+            json.dumps(
                 {
-                    "user_id": 5,
-                    "conversation_id": "conv-1",
+                    "user_id": 7,
+                    "conversation_id": cid,
                     "is_pinned": True,
-                    "is_hidden": False,
-                    "is_followed": False,
-                    "unread_count": 3,
-                }
-            ),
-            encoding="utf-8",
-        )
-        state = service.get_state(user_id=5, conversation_id="conv-1")
-        assert state["is_pinned"] is True
-        assert state["is_followed"] is False
-        assert state["unread_count"] == 3
-
-    def test_new_row_created_when_missing(self, service: ConversationStateService) -> None:
-        state = service.get_state(user_id=7, conversation_id="conv-new")
-        assert state["user_id"] == 7
-        assert state["conversation_id"] == "conv-new"
-        assert state["is_pinned"] is False
-        assert state["is_hidden"] is False
-        assert state["is_followed"] is True
-        assert state["unread_count"] == 0
-        # row persisted
-        rows = service._read_all()
-        assert len(rows) == 1
-        assert rows[0]["conversation_id"] == "conv-new"
-
-    def test_user_id_coerced_to_int(self, service: ConversationStateService) -> None:
-        # row stored with user_id as string should still match int user_id
-        service._state_path.write_text(
-            _safe_json_line({"user_id": "9", "conversation_id": "c"}),
-            encoding="utf-8",
-        )
-        state = service.get_state(user_id=9, conversation_id="c")
-        assert state["user_id"] == 9
-
-    def test_conversation_id_coerced_to_str(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": 123}),
-            encoding="utf-8",
-        )
-        state = service.get_state(user_id=1, conversation_id="123")
-        assert state["conversation_id"] == "123"
-
-    def test_missing_user_id_in_row_treated_as_zero(
-        self, service: ConversationStateService
-    ) -> None:
-        # row.get("user_id") returns None → int(None or 0) == 0
-        service._state_path.write_text(
-            _safe_json_line({"conversation_id": "c0"}),
-            encoding="utf-8",
-        )
-        state = service.get_state(user_id=0, conversation_id="c0")
-        assert state["user_id"] == 0
-
-
-class TestGetAllStates:
-    def test_filters_by_user_id(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "a"})
-            + _safe_json_line({"user_id": 2, "conversation_id": "b"})
-            + _safe_json_line({"user_id": 1, "conversation_id": "c"}),
-            encoding="utf-8",
-        )
-        states = service.get_all_states(user_id=1)
-        assert {s["conversation_id"] for s in states} == {"a", "c"}
-
-    def test_returns_empty_for_unknown_user(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "a"}),
-            encoding="utf-8",
-        )
-        assert service.get_all_states(user_id=99) == []
-
-
-class TestTogglePinned:
-    def test_toggle_from_false_to_true(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line(
-                {
-                    "user_id": 1,
-                    "conversation_id": "c",
-                    "is_pinned": False,
                     "is_hidden": False,
                     "is_followed": True,
-                    "unread_count": 0,
+                    "unread_count": 13,
                 }
-            ),
-            encoding="utf-8",
+            )
+            + "\r\n"
+        ).encode()
+        rows.append(raw)
+        entries.append(
+            {
+                "line": num,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "user_id": 7,
+                "tenant_id": 7,
+                "mod_id": "mod-a",
+                "conversation_id": cid,
+                "evidence": f"review:{num}",
+            }
         )
-        out = service.toggle_pinned(user_id=1, conversation_id="c")
-        assert out["is_pinned"] is True
+    original = b"".join(rows) + b"unattributed\xff\n"
+    source.write_bytes(original)
+    manifest = {"source_sha256": hashlib.sha256(original).hexdigest(), "rows": entries}
+    review.write_text(json.dumps(manifest))
 
-    def test_toggle_from_true_to_false(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line(
-                {
-                    "user_id": 1,
-                    "conversation_id": "c",
-                    "is_pinned": True,
-                }
-            ),
-            encoding="utf-8",
-        )
-        out = service.toggle_pinned(user_id=1, conversation_id="c")
-        assert out["is_pinned"] is False
+    def apply():
+        return import_reviewed(source, review, apply=True)
 
-    def test_toggle_creates_row_when_missing(self, service: ConversationStateService) -> None:
-        out = service.toggle_pinned(user_id=2, conversation_id="new")
-        assert out["is_pinned"] is True  # default False → toggled to True
-
-
-class TestMarkUnread:
-    def test_increment_from_zero(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "unread_count": 0}),
-            encoding="utf-8",
-        )
-        out = service.mark_unread(user_id=1, conversation_id="c")
-        assert out["unread_count"] == 1
-
-    def test_increment_from_positive(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "unread_count": 5}),
-            encoding="utf-8",
-        )
-        out = service.mark_unread(user_id=1, conversation_id="c")
-        assert out["unread_count"] == 6
-
-    def test_missing_unread_count_treated_as_zero(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c"}),
-            encoding="utf-8",
-        )
-        out = service.mark_unread(user_id=1, conversation_id="c")
-        assert out["unread_count"] == 1
-
-    def test_creates_row_when_missing(self, service: ConversationStateService) -> None:
-        out = service.mark_unread(user_id=3, conversation_id="new")
-        assert out["unread_count"] == 1
+    service = _service("7", "mod-a")
+    newer = service.toggle_hidden(user_id=7, conversation_id="newer")
+    service.delete(user_id=7, conversation_id="deleted")
+    assert import_reviewed(source, review) == {
+        "unreviewed": 1,
+        "eligible": 1,
+        "preserved_current": 2,
+    }
+    assert service.get_all_states(user_id=7) == [newer]
+    assert apply() == {"unreviewed": 1, "imported": 1, "preserved_current": 2}
+    assert service.get_state(user_id=7, conversation_id="imported")["unread_count"] == 13
+    service.delete(user_id=7, conversation_id="imported")
+    assert apply() == {"unreviewed": 1, "already_reviewed": 3}
+    assert service.get_all_states(user_id=7) == [newer]
+    assert _service("7", "").get_all_states(user_id=7) == []
+    entries[0]["mod_id"] = "different"
+    review.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="different mapping"):
+        apply()
+    assert _service("7", "different").get_all_states(user_id=7) == []
+    entries[0]["mod_id"] = "mod-a"
+    entries[1]["sha256"] = "0" * 64
+    review.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="approved bytes"):
+        apply()
+    assert source.read_bytes() == original
 
 
-class TestMarkRead:
-    def test_resets_to_zero(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "unread_count": 7}),
-            encoding="utf-8",
-        )
-        out = service.mark_read(user_id=1, conversation_id="c")
-        assert out["unread_count"] == 0
+def test_legacy_identity_cannot_move_with_file_bytes_or_position(concurrent_engine, tmp_path):
+    import hashlib
+    import json
 
-    def test_creates_row_when_missing(self, service: ConversationStateService) -> None:
-        out = service.mark_read(user_id=4, conversation_id="new")
-        assert out["unread_count"] == 0
+    from scripts.ops.import_conversation_display import import_reviewed
 
+    user_id = 27
+    cid = "original/员工"
+    state = {
+        "user_id": user_id,
+        "conversation_id": cid,
+        "is_pinned": True,
+        "is_followed": True,
+        "is_hidden": False,
+        "unread_count": 4,
+    }
+    compact = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    different_bytes = json.dumps(state, ensure_ascii=True, sort_keys=True).encode() + b"\r\n"
+    unreviewed = b"old unreviewed row\n"
 
-class TestToggleFollowed:
-    def test_toggle_from_true_to_false(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "is_followed": True}),
-            encoding="utf-8",
-        )
-        out = service.toggle_followed(user_id=1, conversation_id="c")
-        assert out["is_followed"] is False
-
-    def test_toggle_from_false_to_true(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "is_followed": False}),
-            encoding="utf-8",
-        )
-        out = service.toggle_followed(user_id=1, conversation_id="c")
-        assert out["is_followed"] is True
-
-    def test_toggle_missing_field_defaults_true_then_false(
-        self, service: ConversationStateService
-    ) -> None:
-        # row.get("is_followed", True) → True → toggled to False
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c"}),
-            encoding="utf-8",
-        )
-        out = service.toggle_followed(user_id=1, conversation_id="c")
-        assert out["is_followed"] is False
-
-
-class TestToggleHidden:
-    def test_toggle_from_false_to_true(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "is_hidden": False}),
-            encoding="utf-8",
-        )
-        out = service.toggle_hidden(user_id=1, conversation_id="c")
-        assert out["is_hidden"] is True
-
-    def test_toggle_from_true_to_false(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "is_hidden": True}),
-            encoding="utf-8",
-        )
-        out = service.toggle_hidden(user_id=1, conversation_id="c")
-        assert out["is_hidden"] is False
-
-    def test_creates_row_when_missing(self, service: ConversationStateService) -> None:
-        out = service.toggle_hidden(user_id=5, conversation_id="new")
-        assert out["is_hidden"] is True  # default False → toggled True
-
-
-class TestDelete:
-    def test_delete_existing_row(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c1"})
-            + _safe_json_line({"user_id": 1, "conversation_id": "c2"}),
-            encoding="utf-8",
-        )
-        result = service.delete(user_id=1, conversation_id="c1")
-        assert result == {"deleted": True, "conversation_id": "c1"}
-        # only c2 remains
-        rows = service._read_all()
-        assert len(rows) == 1
-        assert rows[0]["conversation_id"] == "c2"
-
-    def test_delete_missing_row_returns_not_deleted(
-        self, service: ConversationStateService
-    ) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c1"}),
-            encoding="utf-8",
-        )
-        result = service.delete(user_id=1, conversation_id="missing")
-        assert result == {"deleted": False, "conversation_id": "missing"}
-
-    def test_delete_with_string_user_id_matches_int(
-        self, service: ConversationStateService
-    ) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": "1", "conversation_id": "c1"}),
-            encoding="utf-8",
-        )
-        result = service.delete(user_id=1, conversation_id="c1")
-        assert result["deleted"] is True
-
-
-class TestPublic:
-    def test_full_row(self) -> None:
+    def prepare(name, lines, selected, mod_id):
+        source = tmp_path / f"{name}.jsonl"
+        evidence = tmp_path / f"{name}.json"
+        data = b"".join(lines)
+        source.write_bytes(data)
         row = {
-            "user_id": 1,
-            "conversation_id": "c",
-            "is_pinned": True,
-            "is_hidden": True,
-            "is_followed": False,
-            "unread_count": 5,
+            "user_id": user_id,
+            "conversation_id": cid,
+            "tenant_id": 7,
+            "mod_id": mod_id,
+            "line": selected,
+            "sha256": hashlib.sha256(lines[selected - 1]).hexdigest(),
+            "evidence": f"independent-review/{name}",
         }
-        out = ConversationStateService._public(row)
-        assert out == {
-            "user_id": 1,
-            "conversation_id": "c",
-            "is_pinned": True,
-            "is_hidden": True,
-            "is_followed": False,
-            "unread_count": 5,
-        }
-
-    def test_missing_fields_use_defaults(self) -> None:
-        out = ConversationStateService._public({})
-        assert out["user_id"] == 0
-        assert out["conversation_id"] == ""
-        assert out["is_pinned"] is False
-        assert out["is_hidden"] is False
-        assert out["is_followed"] is True  # default True
-        assert out["unread_count"] == 0
-
-    def test_user_id_string_coerced(self) -> None:
-        out = ConversationStateService._public({"user_id": "42"})
-        assert out["user_id"] == 42
-
-    def test_unread_count_none_treated_as_zero(self) -> None:
-        out = ConversationStateService._public({"unread_count": None})
-        assert out["unread_count"] == 0
-
-
-class TestUpdate:
-    def test_update_existing_row(self, service: ConversationStateService) -> None:
-        service._state_path.write_text(
-            _safe_json_line({"user_id": 1, "conversation_id": "c", "is_pinned": False}),
-            encoding="utf-8",
+        evidence.write_text(
+            json.dumps({"source_sha256": hashlib.sha256(data).hexdigest(), "rows": [row]})
         )
-        out = service._update(1, "c", lambda r: dict(r, is_pinned=True))
-        assert out["is_pinned"] is True
+        return source, evidence, data
 
-    def test_update_creates_new_row_when_target_none(
-        self, service: ConversationStateService
-    ) -> None:
-        out = service._update(9, "new", lambda r: dict(r, is_pinned=True))
-        assert out["is_pinned"] is True
-        # persisted
-        rows = service._read_all()
-        assert any(r["conversation_id"] == "new" for r in rows)
+    first = prepare("original", [compact], 1, "mod-a")
+    appended = prepare("appended", [compact, unreviewed], 1, "mod-b")
+    barrier = Barrier(2)
 
+    def claim(files):
+        barrier.wait(timeout=15)
+        try:
+            return import_reviewed(*files[:2], apply=True).get("imported")
+        except ValueError as error:
+            assert "different mapping" in str(error)
+            return 0
 
-class TestConstructor:
-    def test_creates_parent_dirs(self, tmp_path: Path) -> None:
-        nested = tmp_path / "a" / "b" / "c"
-        svc = ConversationStateService(storage_root=nested)
-        assert nested.exists()
-        assert svc._state_path.parent == nested
-
-    def test_default_storage_root(self) -> None:
-        # When storage_root is None, uses get_app_data_dir()
-        with patch(
-            "app.application.conversation_state_service.get_app_data_dir",
-            return_value="/tmp/test_conv_state_default",
-        ):
-            svc = ConversationStateService(storage_root=None)
-            assert "conversation_state.jsonl" in str(svc._state_path)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, [first, appended]))
+    assert sorted(results) == [0, 1]
+    winner, loser = ("mod-a", "mod-b") if results[0] else ("mod-b", "mod-a")
+    assert _service("7", loser).get_all_states(user_id=user_id) == []
+    winning_service = _service("7", winner)
+    assert winning_service.get_state(user_id=user_id, conversation_id=cid) == state
+    winning_service.delete(user_id=user_id, conversation_id=cid)
+    reordered_same = prepare("reordered-same", [unreviewed, different_bytes], 2, winner)
+    reordered_other = prepare("reordered-other", [unreviewed, different_bytes], 2, loser)
+    assert import_reviewed(*reordered_same[:2], apply=True) == {
+        "unreviewed": 1,
+        "already_reviewed": 1,
+    }
+    for apply in (False, True):
+        with pytest.raises(ValueError, match="different mapping"):
+            import_reviewed(*reordered_other[:2], apply=apply)
+    assert winning_service.get_all_states(user_id=user_id) == []
+    assert _service("7", loser).get_all_states(user_id=user_id) == []
+    for source, _review, original in (first, appended, reordered_same, reordered_other):
+        assert source.read_bytes() == original

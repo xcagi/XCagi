@@ -86,6 +86,7 @@ Map<String, String> _flutterMobileEndpointTemplates() => {
       'AI_GROUP_FOLLOWED': XcagiMobileEndpoints.aiGroupFollowedTemplate,
       'AI_GROUP_HIDDEN': XcagiMobileEndpoints.aiGroupHiddenTemplate,
       'AI_GROUP_DELETE': XcagiMobileEndpoints.aiGroupDeleteTemplate,
+      'CONVERSATION_STATES': XcagiMobileEndpoints.conversationStates,
       'CONVERSATION_PIN': XcagiMobileEndpoints.conversationPinTemplate,
       'CONVERSATION_MARK_UNREAD':
           XcagiMobileEndpoints.conversationMarkUnreadTemplate,
@@ -195,6 +196,7 @@ Set<String> _flutterFhdApiEndpointPairs() => {
       'PUT ${XcagiMobileEndpoints.aiGroupFollowedTemplate}',
       'PUT ${XcagiMobileEndpoints.aiGroupHiddenTemplate}',
       'DELETE ${XcagiMobileEndpoints.aiGroupDeleteTemplate}',
+      'GET ${XcagiMobileEndpoints.conversationStates}',
       'PUT ${XcagiMobileEndpoints.conversationPinTemplate}',
       'POST ${XcagiMobileEndpoints.conversationMarkUnreadTemplate}',
       'POST ${XcagiMobileEndpoints.conversationMarkReadTemplate}',
@@ -212,7 +214,9 @@ void main() {
 
   test('mobile endpoints are complete Flutter contract entries', () {
     final flutterEndpoints = _flutterMobileEndpointTemplates();
-    expect(flutterEndpoints, hasLength(77));
+    expect(flutterEndpoints, hasLength(78));
+    expect(flutterEndpoints['CONVERSATION_STATES'],
+        'api/mobile/v1/conversations/states');
     expect(flutterEndpoints.values, everyElement(isNotEmpty));
     expect(flutterEndpoints['BASE'], 'api/mobile/v1');
     expect(flutterEndpoints['AUTH_LOGIN'], 'api/mobile/v1/auth/login');
@@ -220,7 +224,7 @@ void main() {
 
   test('HTTP surface keeps the published Flutter API coverage', () {
     final flutterEndpointPairs = _flutterFhdApiEndpointPairs();
-    expect(flutterEndpointPairs.length, 103);
+    expect(flutterEndpointPairs.length, 104);
     expect(flutterEndpointPairs, contains('GET api/mobile/v1/admin/home'));
     expect(flutterEndpointPairs, contains('POST api/mobile/v1/ai-groups'));
   });

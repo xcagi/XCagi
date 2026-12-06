@@ -74,7 +74,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
 
   bool _matchesQuery(ConversationItem item) {
     final keyword = _query.trim().toLowerCase();
-    if (keyword.isEmpty) return true;
+    if (keyword.isEmpty) return !item.isHidden;
     return item.title.toLowerCase().contains(keyword) ||
         item.subtitle.toLowerCase().contains(keyword);
   }
@@ -319,8 +319,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
             ),
           ),
           _ConversationSheetAction(
-            label: '删除该聊天',
-            danger: true,
+            label: '重置会话显示设置',
             onTap: () => _runSheetAction(
               sheetContext,
               (repo) => repo.deleteConversation(item.id),

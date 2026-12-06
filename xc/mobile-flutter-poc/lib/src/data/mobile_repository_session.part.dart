@@ -86,42 +86,119 @@ abstract class _RepoSessionBase extends _RepoRootBase {
     );
   }
 
+  // Serialize requests through their cache commit. A GET started before a write
+  // cannot replace the write's receipt afterwards, including across repositories.
+  static final _displayQueues = <String, Future<void>>{};
+
+  Future<void> _requireDisplayScope(String expected) async {
+    if (expected.isEmpty || expected != await _offlineScope()) {
+      throw const MobileApiException(
+          statusCode: 409, message: '账号或连接已切换，请重新加载会话', body: {});
+    }
+  }
+
+  Future<T> _displayRequest<T>(String scope, Future<T> Function() request) async {
+    final key = scope.split(':').last;
+    final previous = _displayQueues[key];
+    final release = Completer<void>();
+    _displayQueues[key] = release.future;
+    try {
+      if (previous != null) await previous;
+      await _requireDisplayScope(scope);
+      final result = await request();
+      await _requireDisplayScope(scope);
+      return result;
+    } finally {
+      release.complete();
+      if (identical(_displayQueues[key], release.future)) _displayQueues.remove(key);
+    }
+  }
+
+  Future<List<Map<String, Object?>>> _readCachedDisplay(String scope) async {
+    try {
+      final store = await openOfflineStore(expectedScope: scope);
+      if (store != null) return await store.cachedConversationDisplay();
+    } catch (_) {
+      // An unavailable display cache leaves the directory usable.
+    }
+    return const [];
+  }
+
+  Future<void> _cacheDisplay(String scope, List<Map<String, Object?>> rows,
+      {bool replaceAll = false, String? resetId}) async {
+    await _requireDisplayScope(scope);
+    try {
+      final store = await openOfflineStore(expectedScope: scope);
+      await store?.cacheConversationDisplay(rows, replaceAll: replaceAll, resetId: resetId);
+    } catch (_) {
+      // The host already confirmed the operation. Disk failures never retry it.
+    }
+  }
+
+  List<ConversationItem> _projectDisplay(
+      List<ConversationItem> items, List<Map<String, Object?>> rows) {
+    final byId = {for (final row in rows) row['conversation_id']: row};
+    return _sortConversationItems([
+      for (final item in items)
+        if (byId[item.id] case final row?)
+          item.withDisplayState(
+            isPinned: _boolField(row, 'is_pinned', fallback: item.isPinned),
+            isHidden: _boolField(row, 'is_hidden'),
+            isFollowed: _boolField(row, 'is_followed', fallback: true),
+            unreadCount: _intField(row, 'unread_count'),
+          )
+        else
+          item,
+    ]);
+  }
+
   Future<List<ConversationItem>> loadConversations({
     bool adminMode = true,
     bool enterpriseMode = true,
   }) async {
-    final conversationStates =
-        Map<String, _ConversationListState>.of(_emptyConversationStates)
-          ..addAll(
-            await _loadConversationListStates(
-              _client,
-              openStore: openOfflineStore,
-            ),
-          );
-    final fixed = _fixedConversationItems(
+    final scope = await _offlineScope();
+    final previews = await _loadConversationListStates(
+      _client,
+      openStore: openOfflineStore,
+    );
+    final items = _fixedConversationItems(
       adminMode: adminMode,
       showCustomerService: enterpriseMode && !adminMode,
-      states: conversationStates,
+      states: previews,
     );
-
-    if (!adminMode && !enterpriseMode) return _sortConversationItems(fixed);
-
-    final mods = await _loadModInfosOrCache(adminMode: adminMode);
-    return _sortConversationItems([
-      ...fixed,
-      ..._employeeConversationItems(
-        mods,
+    if (adminMode || enterpriseMode) {
+      items.addAll(_employeeConversationItems(
+        await _loadModInfosOrCache(adminMode: adminMode),
         badgeText: null,
         badgeColor: null,
-        states: conversationStates,
-      ),
-    ]);
+        states: previews,
+      ));
+    }
+
+    return _displayRequest(scope, () async {
+      try {
+        final response = await _client.conversationStates();
+        if (!response.success) {
+          throw MobileRepositoryException(response.message.ifEmpty('会话展示状态加载失败'));
+        }
+        final rows = response.data;
+        if (rows != null) {
+          await _cacheDisplay(scope, rows, replaceAll: true);
+          return _projectDisplay(items, rows);
+        }
+      } on MobileApiException catch (error) {
+        // Older servers only expose the mutation endpoints.
+        if (error.statusCode != 404) rethrow;
+      }
+      return _projectDisplay(items, await _readCachedDisplay(scope));
+    });
   }
 
   Future<List<ConversationItem>> loadCachedConversations({
     bool adminMode = true,
     bool enterpriseMode = true,
   }) async {
+    final scope = await _offlineScope();
     final conversationStates = await _loadConversationListStates(
       _client,
       openStore: openOfflineStore,
@@ -132,18 +209,17 @@ abstract class _RepoSessionBase extends _RepoRootBase {
       states: conversationStates,
     );
 
-    if (!adminMode && !enterpriseMode) return _sortConversationItems(fixed);
-
-    final mods = await _loadCachedModInfos(adminMode: adminMode);
-    return _sortConversationItems([
-      ...fixed,
-      ..._employeeConversationItems(
-        mods,
+    if (adminMode || enterpriseMode) {
+      fixed.addAll(_employeeConversationItems(
+        await _loadCachedModInfos(adminMode: adminMode),
         badgeText: null,
         badgeColor: null,
         states: conversationStates,
-      ),
-    ]);
+      ));
+    }
+    final rows = await _readCachedDisplay(scope);
+    await _requireDisplayScope(scope);
+    return _projectDisplay(fixed, rows);
   }
 
   Future<List<ModInfo>> loadModInfos({bool adminMode = false}) async {

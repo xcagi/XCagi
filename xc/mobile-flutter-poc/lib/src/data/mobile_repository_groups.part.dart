@@ -183,26 +183,33 @@ abstract class _RepoGroupsBase extends _RepoSessionBase {
     }
   }
 
-  Future<void> toggleConversationPin(String conversationId) async {
-    final response = await _client.toggleConversationPin(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('操作失败'));
-    }
+  Future<void> _mutateConversationDisplay(String id,
+      Future<MobileEnvelope<Map<String, Object?>>> Function(String) action,
+      {bool reset = false}) async {
+    final scope = await _offlineScope();
+    await _displayRequest(scope, () async {
+      final response = await action(id);
+      if (!response.success) {
+        throw MobileRepositoryException(response.message.ifEmpty(reset ? '删除失败' : '操作失败'));
+      }
+      final row = response.data;
+      if (row == null || row['conversation_id'] != id) return;
+      if (reset) {
+        if (row['deleted'] is bool) await _cacheDisplay(scope, const [], resetId: id);
+      } else {
+        await _cacheDisplay(scope, [row]);
+      }
+    });
   }
 
-  Future<void> markConversationUnread(String conversationId) async {
-    final response = await _client.markConversationUnread(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('操作失败'));
-    }
-  }
+  Future<void> toggleConversationPin(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.toggleConversationPin);
 
-  Future<void> markConversationRead(String conversationId) async {
-    final response = await _client.markConversationRead(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('操作失败'));
-    }
-  }
+  Future<void> markConversationUnread(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.markConversationUnread);
+
+  Future<void> markConversationRead(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.markConversationRead);
 
   Future<void> toggleConversationUnread(ConversationItem item) async {
     if (item.unreadCount > 0) {
@@ -212,26 +219,14 @@ abstract class _RepoGroupsBase extends _RepoSessionBase {
     await markConversationUnread(item.id);
   }
 
-  Future<void> toggleConversationFollowed(String conversationId) async {
-    final response = await _client.toggleConversationFollowed(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('操作失败'));
-    }
-  }
+  Future<void> toggleConversationFollowed(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.toggleConversationFollowed);
 
-  Future<void> toggleConversationHidden(String conversationId) async {
-    final response = await _client.toggleConversationHidden(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('操作失败'));
-    }
-  }
+  Future<void> toggleConversationHidden(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.toggleConversationHidden);
 
-  Future<void> deleteConversation(String conversationId) async {
-    final response = await _client.deleteConversation(conversationId);
-    if (!response.success) {
-      throw MobileRepositoryException(response.message.ifEmpty('删除失败'));
-    }
-  }
+  Future<void> deleteConversation(String conversationId) =>
+      _mutateConversationDisplay(conversationId, _client.deleteConversation, reset: true);
 
 
   Future<void> toggleAiCircleLike(int postId) async {

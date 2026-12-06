@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from starlette.requests import Request
 
 from app.db.models.user import Session as HostSession
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -1280,7 +1281,11 @@ class TestMobileAdminCursorSuperEmployeeInvoke:
 class TestMobileConversationTogglePin:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
-        result = await m.mobile_conversation_toggle_pin(conversation_id="c1", user=_user(uid=0))
+        result = await m.mobile_conversation_toggle_pin(
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1289,7 +1294,11 @@ class TestMobileConversationTogglePin:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.toggle_pinned.return_value = {"pinned": True}
-            result = await m.mobile_conversation_toggle_pin(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_toggle_pin(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -1299,14 +1308,22 @@ class TestMobileConversationTogglePin:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.toggle_pinned.side_effect = err_class("fail")
-            result = await m.mobile_conversation_toggle_pin(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_toggle_pin(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result.status_code == 500
 
 
 class TestMobileConversationMarkUnread:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
-        result = await m.mobile_conversation_mark_unread(conversation_id="c1", user=_user(uid=0))
+        result = await m.mobile_conversation_mark_unread(
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1316,7 +1333,9 @@ class TestMobileConversationMarkUnread:
         ) as svc_cls:
             svc_cls.return_value.mark_unread.return_value = {"unread": True}
             result = await m.mobile_conversation_mark_unread(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result is not None
 
@@ -1328,7 +1347,9 @@ class TestMobileConversationMarkUnread:
         ) as svc_cls:
             svc_cls.return_value.mark_unread.side_effect = err_class("fail")
             result = await m.mobile_conversation_mark_unread(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result.status_code == 500
 
@@ -1336,7 +1357,11 @@ class TestMobileConversationMarkUnread:
 class TestMobileConversationMarkRead:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
-        result = await m.mobile_conversation_mark_read(conversation_id="c1", user=_user(uid=0))
+        result = await m.mobile_conversation_mark_read(
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1345,7 +1370,11 @@ class TestMobileConversationMarkRead:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.mark_read.return_value = {"read": True}
-            result = await m.mobile_conversation_mark_read(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_mark_read(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -1355,7 +1384,11 @@ class TestMobileConversationMarkRead:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.mark_read.side_effect = err_class("fail")
-            result = await m.mobile_conversation_mark_read(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_mark_read(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result.status_code == 500
 
 
@@ -1363,7 +1396,9 @@ class TestMobileConversationToggleFollowed:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
         result = await m.mobile_conversation_toggle_followed(
-            conversation_id="c1", user=_user(uid=0)
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
         )
         assert result.status_code == 401
 
@@ -1374,7 +1409,9 @@ class TestMobileConversationToggleFollowed:
         ) as svc_cls:
             svc_cls.return_value.toggle_followed.return_value = {"followed": True}
             result = await m.mobile_conversation_toggle_followed(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result is not None
 
@@ -1386,7 +1423,9 @@ class TestMobileConversationToggleFollowed:
         ) as svc_cls:
             svc_cls.return_value.toggle_followed.side_effect = err_class("fail")
             result = await m.mobile_conversation_toggle_followed(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result.status_code == 500
 
@@ -1394,7 +1433,11 @@ class TestMobileConversationToggleFollowed:
 class TestMobileConversationToggleHidden:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
-        result = await m.mobile_conversation_toggle_hidden(conversation_id="c1", user=_user(uid=0))
+        result = await m.mobile_conversation_toggle_hidden(
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1404,7 +1447,9 @@ class TestMobileConversationToggleHidden:
         ) as svc_cls:
             svc_cls.return_value.toggle_hidden.return_value = {"hidden": True}
             result = await m.mobile_conversation_toggle_hidden(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result is not None
 
@@ -1416,7 +1461,9 @@ class TestMobileConversationToggleHidden:
         ) as svc_cls:
             svc_cls.return_value.toggle_hidden.side_effect = err_class("fail")
             result = await m.mobile_conversation_toggle_hidden(
-                conversation_id="c1", user=_user(uid=5)
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
             )
         assert result.status_code == 500
 
@@ -1424,7 +1471,11 @@ class TestMobileConversationToggleHidden:
 class TestMobileConversationDelete:
     @pytest.mark.asyncio
     async def test_uid_zero_returns_401(self, m):
-        result = await m.mobile_conversation_delete(conversation_id="c1", user=_user(uid=0))
+        result = await m.mobile_conversation_delete(
+            request=Request({"type": "http", "headers": []}),
+            conversation_id="c1",
+            user=_user(uid=0),
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1433,7 +1484,11 @@ class TestMobileConversationDelete:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.delete.return_value = {"deleted": True}
-            result = await m.mobile_conversation_delete(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_delete(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -1443,7 +1498,11 @@ class TestMobileConversationDelete:
             "app.application.conversation_state_service.ConversationStateService"
         ) as svc_cls:
             svc_cls.return_value.delete.side_effect = err_class("fail")
-            result = await m.mobile_conversation_delete(conversation_id="c1", user=_user(uid=5))
+            result = await m.mobile_conversation_delete(
+                request=Request({"type": "http", "headers": []}),
+                conversation_id="c1",
+                user=_user(uid=5),
+            )
         assert result.status_code == 500
 
 
