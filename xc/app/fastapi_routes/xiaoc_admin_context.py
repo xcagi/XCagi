@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import secrets
 from typing import Annotated, Any, Literal
@@ -18,10 +17,8 @@ from app.db import HostSessionLocal
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 from app.domain.shared_services.user_memory_service import get_user_memory_service
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/internal/xiaoc-admin", include_in_schema=False)
 _ADMIN_MEMORY_SURFACE = "xcmax-platform-admin-xiaoc"
 
