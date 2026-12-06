@@ -13,30 +13,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: main-intake
-            source: fa533cc65d9d43db227f47d05d5d6f4f934e78a4
-            targets: tests/test_application/test_super_employee_canonical.py tests/test_application/test_xiaox_queued_runtime.py tests/test_application/test_xiaox_queued_dispatcher.py tests/test_agent_runtime_hierarchy_integration.py
-          - suite: android-786
-            source: c5d4e11e981af8d57c2491f963380425567c6682
-            targets: tests/test_ci/test_workflow_gate_contracts.py tests/test_dev/test_release_android_workflow.py
-          - suite: release-787
-            source: a0ba99aeb724d7913469a6a2b69e0ead50c7cfda
-            targets: tests/release_gate/test_upgrade_rollback_evidence.py
-          - suite: neurobus-788
-            source: f757c964399f2bba5c87952886ef54ebc65d2384
-            targets: tests/test_neuro_bus/test_event_store_coverage.py tests/test_neuro_application_event_consumers.py tests/test_db/test_neuro_event_identity_migration.py tests/test_neuro_bus/test_event_correlation_contract.py
-          - suite: harmony-782
-            source: 41c7b08e6eefa0ee2b9dd14ca0402b4775a72ea0
-            targets: tests/test_dev/test_harmony_hap_candidate.py
-          - suite: routing-775
-            source: a11d77d655ba8d263e427c454d215a7da3fbadd4
-            targets: tests/test_neuro_bus/test_dev_routing_policy_digest.py
-          - suite: ci-776
-            source: 9fe77a3783bb17633389b318490d28367c2a507d
-            targets: tests/test_ci/test_frontend_workflow_deduplication.py tests/test_application/test_employee_pack_http_admission.py tests/test_application/test_xiaox_plan_revision_development.py
-          - suite: ci-778
-            source: 820212b3c5cb236d9f63398626cc464a8558c369
-            targets: tests/test_ci/test_frontend_workflow_deduplication.py
+          - suite: main-ci-and-digest
+            source: b27508a27322253ef9ead9e947dcf11015f5a086
+            targets: tests/test_neuro_bus/test_dev_routing_policy_digest.py tests/test_ci/test_frontend_workflow_deduplication.py tests/test_application/test_employee_pack_http_admission.py tests/test_application/test_xiaox_plan_revision_development.py
+          - suite: main-version-and-harmony
+            source: e0a8687720630a80e1c4fb59201c09ae823dc13e
+            targets: tests/test_dev/test_build_all_candidate_version.py tests/test_dev/test_harmony_hap_candidate.py tests/test_ci/test_security_daily_evidence.py tests/test_utils/test_audit_logger_failure_paths.py tests/test_security/test_log_redaction.py
+          - suite: hosted-harmony-integration
+            source: a0b300922ea4dce07a75a93c9ba81f9337c9b955
+            targets: tests/test_dev/test_build_all_candidate_version.py tests/test_dev/test_harmony_hap_candidate.py
+          - suite: main-business-and-feedback
+            source: e0a8687720630a80e1c4fb59201c09ae823dc13e
+            targets: tests/test_routes/test_gdpr.py tests/test_security/test_gdpr_request_audit.py tests/test_neuro_bus/test_event_store_coverage.py tests/test_application/test_xiaox_running_feedback.py tests/test_application/test_xiaox_queued_feedback.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +49,34 @@ jobs:
           read -r -a tests <<< "$TEST_FILES"
           uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
             --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
+      - name: Verify a disposable native CPU PyTorch weight receipt
+        if: matrix.suite == 'main-ci-and-digest'
+        working-directory: xc
+        shell: bash
+        run: |
+          set -euo pipefail
+          torch_version="$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          .venv/bin/python - <<'PY'
+          import json, subprocess, tempfile
+          from pathlib import Path
+          import torch
+          from scripts.dev.train_routing_policy import save_policy
+
+          with tempfile.TemporaryDirectory() as root:
+              manifest = Path(root) / "manifest.json"
+              model = torch.nn.Linear(2, 1)
+              entry = save_policy(model, manifest, [], [], 0, 0, False)
+              artifact = manifest.parent / entry["path"]
+              digest = subprocess.check_output(["sha256sum", str(artifact)], text=True).split()[0]
+              saved = torch.load(artifact, map_location="cpu", weights_only=True)
+              assert set(saved) == set(model.state_dict())
+              assert all(torch.equal(t, saved[k]) for k, t in model.state_dict().items())
+              record = json.loads(manifest.read_text())
+              assert record["policies"] == [entry] and "active_version" not in record
+              assert entry["sha256"] == digest
+              print("Verified native CPU weights, exact SHA-256, reload, and inactive manifest")
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
