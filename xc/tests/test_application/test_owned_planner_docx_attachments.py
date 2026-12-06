@@ -510,3 +510,38 @@ def test_bound_csv_read_includes_content_after_prompt_preview(owned, monkeypatch
     readback = read_bound_chat_attachment(upload_id, context)
     assert readback["text"] == raw.decode()
     assert readback["coverage"]["truncated"] is False
+
+
+
+def test_attachment_read_windows_cover_long_csv_without_claiming_partial_is_complete():
+    from app.application.agent_orchestrator.attachment_inputs import MAX_TEXT, _decode
+
+    original = "name,description\nentry," + "中" * (MAX_TEXT * 2) + ",tail\n"
+    raw = original.encode()
+    chunks = []
+    offset = 0
+    while offset is not None:
+        text, coverage = _decode(raw, ".csv", offset=offset)
+        assert coverage["start"] == offset
+        assert coverage["end"] == offset + len(text)
+        assert coverage["parsed_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert coverage["parsed_chars"] == len(original)
+        assert coverage["truncated"] and not coverage["parser_partial"]
+        chunks.append(text)
+        offset = coverage["next_offset"]
+    assert "".join(chunks) == original
+    assert len(chunks) == 3
+
+
+def test_attachment_paged_docling_preserves_partial_status(monkeypatch):
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+    from app.infrastructure.document_parsing import router
+
+    monkeypatch.setattr(
+        router, "parse_document_bytes_with_docling",
+        lambda *_: router.ParsedDocument("visible text", "docling", {"document_facts": {"status": "partial"}}),
+    )
+    text, coverage = _decode(b"fixture", ".pdf", offset=0)
+    assert text == "visible text"
+    assert coverage["parser_partial"] and coverage["truncated"]
+    assert coverage["next_offset"] is None
