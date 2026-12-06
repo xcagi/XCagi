@@ -10,6 +10,7 @@ on:
       - "xc/tests/test_application/test_engineering_macos.py"
       - "xc/tests/test_application/test_xiaox_admin_engineering.py"
       - "xc/tests/test_application/test_employee_handoff_e25.py"
+      - "xc/tests/test_dev/test_mainline_closed_loop_e2e.py"
       - "xc/admin-console/src/main.ts"
       - "xc/admin-console/src/adminHostRoutes.ts"
       - "xc/admin-console/src/constants/adminOperatorNav.ts"
@@ -49,6 +50,8 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_application/test_xiaox_admin_engineering.py
           tests/test_application/test_employee_handoff_e25.py
+      - name: Exercise original work-order routing, reopening and receipt replay
+        run: uv run --no-sync pytest -q tests/test_dev/test_mainline_closed_loop_e2e.py
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
