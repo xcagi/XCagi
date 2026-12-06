@@ -11,6 +11,26 @@ on:
         required: false
         default: ""
         type: string
+      source_sha:
+        description: "Expected full source commit for this candidate"
+        required: false
+        type: string
+      ios_signing_mode:
+        description: "iOS signing mode. Choose xcode-managed only when authorized to update Apple provisioning assets."
+        required: true
+        type: choice
+        default: offline
+        options:
+          - offline
+          - xcode-managed
+      ios_marketing_version:
+        description: "iOS App Store marketing version (x.y.z) for this candidate"
+        required: false
+        type: string
+      ios_build_number:
+        description: "iOS App Store build number for this candidate"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -37,9 +57,14 @@ jobs:
         shell: bash
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Requested source SHA does not match this workflow checkout"
+            exit 1
+          fi
           python3 scripts/dev/verify_version_anchors.py
           . scripts/deploy/lib/version.sh
           version="$(product_version)"
@@ -145,15 +170,31 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
           (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/candidate-gradle.txt"
-          output="$RUNNER_TEMP/android-candidate"
-          mkdir "$output"
           python3 scripts/verify_android_candidate_signer.py \
             "$RUNNER_TEMP/candidate-gradle.txt" "$RUNNER_TEMP/candidate-signer.txt" "${certificate_args[@]}" \
-            > "$output/signing.json"
-          cp "$apk" "$output/app-release.apk"
-          cd "$output"
-          sha256sum app-release.apk > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+            > "$RUNNER_TEMP/android-candidate-signing.json"
+      - name: Stage verified Android candidate for archival
+        working-directory: xc/mobile-flutter-poc
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          source_apk=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$source_apk"
+          output="$RUNNER_TEMP/android-candidate"
+          mkdir "$output"
+          cp "$RUNNER_TEMP/android-candidate-signing.json" "$output/signing.json"
+          signing="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["signing"])' "$output/signing.json")"
+          case "$signing" in
+            debug-signed) cp "$source_apk" "$output/app-release.apk" ;;
+            release-signed)
+              if [[ "$PRIVATE_REPOSITORY" == true ]]; then cp "$source_apk" "$output/app-release.apk"; fi ;;
+            *) echo "::error::Unknown verified Android signing type"; exit 1 ;;
+          esac
+          (cd "$(dirname "$source_apk")" && sha256sum app-release.apk) > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -162,12 +203,25 @@ jobs:
           retention-days: 7
 
   mobile-ios:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: candidate-version
     name: iOS
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+      IOS_SIGNING_MODE: ${{ inputs.ios_signing_mode }}
+      IOS_MARKETING_VERSION: ${{ inputs.ios_marketing_version }}
+      IOS_BUILD_NUMBER: ${{ inputs.ios_build_number }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify iOS store version inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "$IOS_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$IOS_BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Supply the App Store marketing version (x.y.z) and numeric build number for this source candidate."
+            exit 2
+          fi
       - id: flutter
         run: echo "version=$(cat mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
@@ -179,9 +233,12 @@ jobs:
         env:
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_PROVISION_PROFILE_ENTERPRISE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_ENTERPRISE_BASE64 }}
           IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
+          umask 077
           KC_PW="xcagi-ci-ios-$(uuidgen)"
           security create-keychain -p "$KC_PW" build.keychain
           security default-keychain -s build.keychain
@@ -191,13 +248,46 @@ jobs:
           security import "$RUNNER_TEMP/ios.p12" -k build.keychain \
             -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" build.keychain
-          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
-          mkdir -p "$PROFILE_DIR"
-          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 -d > "$PROFILE_DIR/xcagi.mobileprovision"
-          security cms -D -i "$PROFILE_DIR/xcagi.mobileprovision" > "$RUNNER_TEMP/xcagi-profile.plist"
-          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/xcagi-profile.plist")
-          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
-      - name: Build signed IPA
+          case "$IOS_SIGNING_MODE" in
+            offline) profile="${IOS_PROVISION_PROFILE_ENTERPRISE_BASE64:-${IOS_PROVISION_PROFILE_BASE64:-}}" ;;
+            xcode-managed) profile="${IOS_PROVISION_PROFILE_BASE64:-}" ;;
+            *) echo "::error::Unknown iOS signing mode"; exit 2 ;;
+          esac
+          : "${profile:?An existing App Store distribution profile is required}"
+          printf '%s' "$profile" | base64 -d > "$RUNNER_TEMP/xcagi.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/xcagi.mobileprovision" > "$RUNNER_TEMP/xcagi-profile.plist"
+          if [[ "$IOS_SIGNING_MODE" == "offline" ]]; then
+            profile_uuid=$(python3 scripts/release/ios_candidate_signer.py "$RUNNER_TEMP/xcagi-profile.plist")
+            profile_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          else
+            profile_uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/xcagi-profile.plist")
+            profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          fi
+          mkdir -p "$profile_dir"
+          install -m 600 "$RUNNER_TEMP/xcagi.mobileprovision" "$profile_dir/$profile_uuid.mobileprovision"
+      - uses: ruby/setup-ruby@v1
+        if: inputs.ios_signing_mode == 'offline'
+        with:
+          ruby-version: "3.2"
+      - name: Prepare Flutter release
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build ios --release --no-codesign \
+            --build-name "$IOS_MARKETING_VERSION" --build-number "$IOS_BUILD_NUMBER"
+      - name: Build offline IPA
+        if: inputs.ios_signing_mode == 'offline'
+        working-directory: xc/mobile-flutter-poc/ios
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          bundle config set --local path "$RUNNER_TEMP/xcagi-ios-gems"
+          bundle install --jobs 4 --retry 3
+          bundle exec fastlane ios build_installed_ipa
+      - name: Build authorized Xcode-managed IPA
+        if: inputs.ios_signing_mode == 'xcode-managed'
         working-directory: xc/mobile-flutter-poc
         env:
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
@@ -206,11 +296,12 @@ jobs:
           APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
         run: |
           set -euo pipefail
-          printf '%s' "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64}" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
-          flutter pub get
-          flutter build ios --release --no-codesign
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/AuthKey.p8"' EXIT
+          printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
             -archivePath "$PWD/build/Runner.xcarchive" archive \
+            FLUTTER_BUILD_NAME="$IOS_MARKETING_VERSION" FLUTTER_BUILD_NUMBER="$IOS_BUILD_NUMBER" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "${APP_STORE_CONNECT_API_KEY_ID}" \
@@ -222,6 +313,8 @@ jobs:
           <dict>
             <key>method</key><string>app-store-connect</string>
             <key>teamID</key><string>${IOS_TEAM_ID}</string>
+            <key>destination</key><string>export</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
             <key>uploadSymbols</key><false/>
           </dict>
           </plist>
@@ -232,10 +325,54 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "${APP_STORE_CONNECT_API_KEY_ID}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_API_ISSUER_ID}"
-      - uses: actions/upload-artifact@v4
+          ipas=("$PWD"/build/ipa/*.ipa)
+          test "${#ipas[@]}" -eq 1
+          test -s "${ipas[0]}"
+          mkdir -p build/ios/ipa
+          install -m 600 "${ipas[0]}" build/ios/ipa/XCAGI.ipa
+      - name: Verify signed IPA
+        working-directory: xc/mobile-flutter-poc
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          ipa="build/ios/ipa/XCAGI.ipa"
+          test -s "$ipa"
+          ditto -x -k "$ipa" "$RUNNER_TEMP/xcagi-ipa-readback"
+          apps=("$RUNNER_TEMP"/xcagi-ipa-readback/Payload/*.app)
+          test "${#apps[@]}" -eq 1
+          test -d "${apps[0]}"
+          app="${apps[0]}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "com.xiuci.xcagi.mobile.enterprise"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$IOS_MARKETING_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD_NUMBER"
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2> "$RUNNER_TEMP/xcagi-codesign.txt"
+          signing_team=$(sed -n 's/^TeamIdentifier=//p' "$RUNNER_TEMP/xcagi-codesign.txt")
+          test -n "$signing_team"
+          test "$signing_team" = "$IOS_TEAM_ID"
+          security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/xcagi-embedded.plist"
+          python3 ../scripts/release/ios_candidate_signer.py "$RUNNER_TEMP/xcagi-embedded.plist" --verify-embedded
+          shasum -a 256 "$ipa" | awk '{ print $1 "  XCAGI.ipa" }' > "$RUNNER_TEMP/ios-candidate.sha256"
+          printf 'product_version=%s\nmarketing_version=%s\nbuild_number=%s\nsource_sha=%s\nrun_id=%s\nrun_attempt=%s\nsigning_mode=%s\ncodesign=verified\nembedded_profile=verified\n' \
+            "$PRODUCT_VERSION" "$IOS_MARKETING_VERSION" "$IOS_BUILD_NUMBER" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$IOS_SIGNING_MODE" > "$RUNNER_TEMP/ios-candidate.txt"
+      - name: Preserve verified candidate receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-ios-signing-receipt-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ios-candidate.sha256
+            ${{ runner.temp }}/ios-candidate.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve signed IPA in the private repository
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
-          path: xc/mobile-flutter-poc/build/ipa/*.ipa
+          path: xc/mobile-flutter-poc/build/ios/ipa/XCAGI.ipa
+          if-no-files-found: error
           retention-days: 7
 
   mobile-ohos:
@@ -329,10 +466,11 @@ jobs:
           PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${APP_CERT_B64:-}" ] || [ -z "${PROFILE_B64:-}" ]; then
+          if [[ -z "${KEYSTORE_B64:-}${KEYSTORE_PASSWORD:-}${KEY_ALIAS:-}${KEY_PASSWORD:-}${APP_CERT_B64:-}${PROFILE_B64:-}" ]]; then
             echo "::warning::未配置鸿蒙签名材料，保留未签名 HAP。"
             exit 0
           fi
+          : "${KEYSTORE_B64:?Incomplete Harmony signing configuration}" "${KEYSTORE_PASSWORD:?Missing keystore password}" "${KEY_ALIAS:?Missing key alias}" "${KEY_PASSWORD:?Missing key password}" "${APP_CERT_B64:?Missing app certificate}" "${PROFILE_B64:?Missing profile}"
           TOOL="$(find "${DEVECO_SDK_HOME}/default/openharmony" -name 'hap-sign-tool*.jar' -print -quit)"
           test -n "${TOOL}" || { echo "::error::HarmonyOS SDK 中缺少 hap-sign-tool.jar"; exit 1; }
           mkdir -p signing
@@ -350,6 +488,7 @@ jobs:
             -outFile dist/XCAGI-harmony-signed.hap \
             -keyPwd "${KEY_PASSWORD}" \
             -keystorePwd "${KEYSTORE_PASSWORD}"
+          bash scripts/release/verify_harmony_candidate.sh "${TOOL}" dist/XCAGI-harmony-signed.hap
       - name: Verify HarmonyOS candidate evidence
         run: |
           python3 - dist/XCAGI-harmony-unsigned.hap <<'PY'
@@ -378,7 +517,15 @@ jobs:
             xc/dist/XCAGI-harmony-unsigned.hap
             xc/dist/XCAGI-harmony-unsigned.hap.sha256
             xc/dist/XCAGI-harmony-unsigned.hap.build-info.json
-            xc/dist/XCAGI-harmony-signed.hap
+            xc/dist/XCAGI-harmony-signed.hap.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve signed HarmonyOS package in private candidate storage
+        if: github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-harmony-signed-hap
+          path: xc/dist/XCAGI-harmony-signed.hap
           if-no-files-found: error
           retention-days: 7
 
@@ -466,13 +613,36 @@ jobs:
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-arm64.dmg"
+          test -s "$dmg"
           bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: arm64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
+          name: xcagi-desktop-macos-arm64-receipt
+          path: ${{ runner.temp }}/macos-arm64-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
           name: xcagi-desktop-macos-arm64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7
 
   desktop-macos-x64:
@@ -520,11 +690,34 @@ jobs:
         run: |
           v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
-          dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
-          test -n "$dmg"
+          dmg="release/xcagi-v${v}/enterprise/XCAGI-Enterprise-${v}-mac-x64.dmg"
+          test -s "$dmg"
           bash scripts/package/finalize-macos-dmg.sh "$dmg" "$v" "$tv"
+      - name: Record the finalized macOS candidate
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          CANDIDATE_ARCH: x64
+        run: |
+          set -euo pipefail
+          base="XCAGI-Enterprise-${PRODUCT_VERSION}-mac-${CANDIDATE_ARCH}"
+          output="$RUNNER_TEMP/macos-${CANDIDATE_ARCH}-receipt"
+          mkdir "$output"
+          cd "release/xcagi-v${PRODUCT_VERSION}/enterprise"
+          test -s "$base.dmg"
+          test -s "$base.zip"
+          shasum -a 256 "$base.dmg" "$base.zip" > "$output/SHA256SUMS"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
+          name: xcagi-desktop-macos-x64-receipt
+          path: ${{ runner.temp }}/macos-x64-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
           name: xcagi-desktop-macos-x64
-          path: xc/release/xcagi-v*/enterprise/**
+          path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
+          if-no-files-found: error
           retention-days: 7

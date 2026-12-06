@@ -65,6 +65,63 @@ def test_original_verified_bytes_download_after_sql_repository_restart(delivery)
     assert int(response.headers["content-length"]) == len(content)
 
 
+def test_generated_office_links_reopen_both_same_name_versions(
+    delivery, sessions, tmp_path, monkeypatch
+):
+    from app.application.tools.workflow_tools.documents import generate_office_document
+    from app.domain.shared_services.kitten_ai_document import pickup
+    from app.fastapi_routes.ai_kitten import router as kitten_router
+    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
+    from tests.test_application.test_authenticated_principal_propagation import request
+
+    client, repo, run, _, _ = delivery
+    client.app.include_router(kitten_router)
+    pickup_dir = tmp_path / "pickups"
+    pickup_dir.mkdir()
+    monkeypatch.setattr(pickup, "_CACHED_BASE", pickup_dir)
+    context = request_runtime_context(request("valid"))
+
+    def render(revision, _format):
+        workbook = Workbook()
+        workbook.active.append([revision])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+        return buffer.getvalue(), "report.xlsx"
+
+    versions = {}
+    for revision in ("first", "second"):
+        output = generate_office_document(
+            {"user_request": revision, "output_format": "xlsx"},
+            render,
+            pickup.store_document_pickup,
+            runtime_context={
+                **context,
+                "run_id": run.run_id,
+                "node_id": revision,
+                "step_id": revision,
+                "call_id": revision,
+                "input_sha256": hashlib.sha256(revision.encode()).hexdigest(),
+            },
+        )
+        artifact = output["artifacts"][0]
+        run.artifacts.append(artifact_from_dict(artifact))
+        versions[output["download_url"]] = pickup.pop_document_pickup(output["pickup_token"])[0]
+    repo.save(run)
+    sessions.kw["bind"].dispose()
+    reader = SQLAlchemyAgentRunRepository(session_factory=sessions)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: reader
+    )
+    assert len(versions) == len(set(versions.values())) == 2
+    for _ in range(2):
+        for url, expected in versions.items():
+            response = client.get(url, headers={"X-Session-ID": "valid"})
+            assert response.status_code == 200
+            assert response.content == expected
+            assert response.headers["x-artifact-sha256"] == hashlib.sha256(expected).hexdigest()
+
+
 @pytest.mark.parametrize("field", ["owner_user_id", "tenant_id", "run_id", "uri"])
 def test_download_rejects_receipt_rebound_to_another_scope(delivery, field):
     client, repo, run, receipt, _content = delivery

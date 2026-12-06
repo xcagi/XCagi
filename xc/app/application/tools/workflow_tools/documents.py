@@ -111,7 +111,7 @@ def _store_result(
         else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
     token = store(content, name, mime)
-    url = f"/api/ai/kitten/document/pickup/{token}"
+    url = published["uri"] if published is not None else f"/api/ai/kitten/document/pickup/{token}"
     metadata = {"pickup_token": token, "generator": "generate_office_document"}
     if metadata_extra:
         metadata.update(metadata_extra)
@@ -134,7 +134,11 @@ def _store_result(
         artifact["metadata"] = {**metadata, **published["metadata"]}
     return {
         "success": True,
-        "message": f"已生成《{name}》。请让用户在浏览器打开以下路径下载（一次性有效，勿泄露 token）：",
+        "message": (
+            f"已生成《{name}》。可在原任务中重新下载此版本。"
+            if published is not None
+            else f"已生成《{name}》。请让用户在浏览器打开以下路径下载（一次性有效，勿泄露 token）："
+        ),
         "pickup_token": token,
         "file_name": name,
         "download_url": url,

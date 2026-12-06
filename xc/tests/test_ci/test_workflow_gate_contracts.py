@@ -471,7 +471,10 @@ def test_build_all_android_signer_receipt(tmp_path, gradle_config, certificate, 
     assert 'certificate_args=(--release-certificate "$RUNNER_TEMP/candidate-signer.der")' in run
     assert '"${certificate_args[@]}"' in run
     assert "python3 scripts/verify_android_candidate_signer.py" in run
-    assert ':app:signingReport' in run and 'sha256sum app-release.apk > SHA256SUMS' in run
+    assert ':app:signingReport' in run
+    stage = next(step for step in steps if step.get("name") == "Stage verified Android candidate for archival")
+    assert steps.index(build) < steps.index(stage) < steps.index(upload)
+    assert 'sha256sum app-release.apk' in stage["run"]
     assert upload["with"]["name"] == "xcagi-android-apk"
     assert upload["with"]["path"] == "${{ runner.temp }}/android-candidate/"
     assert upload["with"]["if-no-files-found"] == "error"
@@ -637,6 +640,94 @@ def test_pinned_local_store_contract_rejects_missing_drift_and_extra_files(tmp_p
     (directory / "untracked.py").write_text("unexpected = True\n", encoding="utf-8")
     with pytest.raises(ValueError, match="working tree is not pristine"):
         contract.verify_pinned_repo_contract(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("private", "signing", "include_apk"),
+    [("false", "release-signed", False), ("true", "release-signed", True),
+     ("false", "debug-signed", True), ("true", "debug-signed", True),
+     ("", "release-signed", False), ("false", "unrecognized", False)],
+)
+def test_candidate_apk_archive_keeps_only_authorized_bytes(tmp_path, private, signing, include_apk):
+    steps = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"]["mobile-android"]["steps"]
+    stage = next(step for step in steps if step.get("name") == "Stage verified Android candidate for archival")
+    assert stage["env"]["PRIVATE_REPOSITORY"] == "${{ github.event.repository.private }}"
+    uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert len(uploads) == 1 and steps.index(stage) < steps.index(uploads[0])
+    assert uploads[0]["with"]["path"] == "${{ runner.temp }}/android-candidate/"
+    assert not stage.get("continue-on-error") and not uploads[0].get("if")
+    source = tmp_path / "build/app/outputs/flutter-apk/app-release.apk"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"selected candidate bytes")
+    receipt = {"signing": signing, "signer_sha256": "b" * 64}
+    (tmp_path / "android-candidate-signing.json").write_text(json.dumps(receipt))
+    result = subprocess.run(
+        ["bash", "-c", stage["run"]], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "PRIVATE_REPOSITORY": private, "RUNNER_TEMP": str(tmp_path),
+             "PRODUCT_VERSION": "1.0.0.8", "GITHUB_SHA": "a" * 40,
+             "GITHUB_RUN_ID": "123456", "GITHUB_RUN_ATTEMPT": "2"},
+    )
+    output = tmp_path / "android-candidate"
+    if signing == "unrecognized":
+        assert result.returncode != 0 and not (output / "app-release.apk").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    allowed = {"SHA256SUMS", "signing.json", "source-commit.txt", "build-info.txt"}
+    if include_apk:
+        allowed.add("app-release.apk")
+        assert (output / "app-release.apk").read_bytes() == source.read_bytes()
+    assert {p.name for p in output.iterdir()} == allowed
+    assert (output / "SHA256SUMS").read_text() == f"{hashlib.sha256(source.read_bytes()).hexdigest()}  app-release.apk\n"
+    assert json.loads((output / "signing.json").read_text()) == receipt
+    assert (output / "source-commit.txt").read_text() == "a" * 40 + "\n"
+    assert (output / "build-info.txt").read_text() == "version=1.0.0.8\nrun_id=123456\nrun_attempt=2\n"
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x64"])
+@pytest.mark.parametrize("missing", ["", "dmg", "zip"])
+def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch, missing):
+    steps = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"][f"desktop-macos-{arch}"]["steps"]
+    notarize = next(step for step in steps if step.get("name") == "Notarize and staple DMG")
+    stage = next(step for step in steps if step.get("name") == "Record the finalized macOS candidate")
+    assert 'scripts/package/finalize-macos-dmg.sh "$dmg"' in notarize["run"]
+    assert f"XCAGI-Enterprise-${{v}}-mac-{arch}.dmg" in notarize["run"]
+    assert stage["env"]["CANDIDATE_ARCH"] == arch
+    assert stage["env"]["PRODUCT_VERSION"] == "${{ needs.candidate-version.outputs.version }}"
+    uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert len(uploads) == 2
+    published, originals = uploads
+    assert steps.index(notarize) < steps.index(stage) < steps.index(published) < steps.index(originals)
+    assert not any(step.get("continue-on-error") for step in (notarize, stage, published, originals))
+    assert not published.get("if") and published["with"]["path"] == f"${{{{ runner.temp }}}}/macos-{arch}-receipt/"
+    assert originals["if"] == "github.event.repository.private == true"
+    assert originals["with"]["path"] == "xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**"
+    assert all(step["with"]["if-no-files-found"] == "error" for step in uploads)
+    version = "1.0.0.8"
+    root = tmp_path / f"release/xcagi-v{version}/enterprise"
+    root.mkdir(parents=True)
+    (root / "stray.dmg").write_bytes(b"other candidate")
+    (root / "stray.zip").write_bytes(b"other candidate")
+    checksums = []
+    for ext in ("dmg", "zip"):
+        artifact = root / f"XCAGI-Enterprise-{version}-mac-{arch}.{ext}"
+        if ext != missing:
+            artifact.write_bytes(f"selected {arch} {ext} bytes".encode())
+            checksums.append(f"{hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}")
+    result = subprocess.run(
+        ["bash", "-c", stage["run"]], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "PRODUCT_VERSION": version,
+             "CANDIDATE_ARCH": arch, "GITHUB_SHA": "a" * 40,
+             "GITHUB_RUN_ID": "789", "GITHUB_RUN_ATTEMPT": "1"},
+    )
+    output = tmp_path / f"macos-{arch}-receipt"
+    if missing:
+        assert result.returncode != 0 and not (output / "SHA256SUMS").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert {p.name for p in output.iterdir()} == {"SHA256SUMS", "source-commit.txt", "build-info.txt"}
+    assert (output / "SHA256SUMS").read_text().splitlines() == checksums
+    assert (output / "source-commit.txt").read_text() == "a" * 40 + "\n"
+    assert (output / "build-info.txt").read_text() == "version=1.0.0.8\nrun_id=789\nrun_attempt=1\n"
 
 
 def test_management_native_workflow_runs_ops_panel_regression():

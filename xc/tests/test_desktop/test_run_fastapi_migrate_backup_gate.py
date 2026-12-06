@@ -237,6 +237,24 @@ def _migration_cli(root, entry, *, version="upgrade", backup=True):
     )
 
 
+@pytest.mark.parametrize("entry", ["startup", "updater", "helper"])
+def test_newer_sqlite_database_does_not_report_migration_success(tmp_path, entry):
+    database = tmp_path / "data" / "xcagi.db"
+    database.parent.mkdir()
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("CREATE TABLE alembic_version (version_num TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO alembic_version VALUES ('9999_01_01_newer_package')")
+        conn.execute("CREATE TABLE customer_record (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO customer_record VALUES (42)")
+    before = database.read_bytes()
+
+    result = _migration_cli(tmp_path, entry)
+
+    assert result.returncode != 0
+    assert "newer than this package" in result.stderr
+    assert database.read_bytes() == before
+
+
 @pytest.mark.parametrize("entry", ["updater", "helper"])
 @pytest.mark.parametrize("local_file", [False, True])
 def test_postgresql_migration_never_issues_a_local_backup_receipt(tmp_path, entry, local_file):

@@ -58,9 +58,13 @@ def test_harmony_candidate_is_registered_without_claiming_artifact_acceptance():
     ]
     assert len(candidates) == 1
     candidate = candidates[0]
-    assert candidate["publication_scope"] == "harmonyos-arm64-unsigned-candidate"
+    if candidate["publication_scope"] == "para-nightly":
+        assert "HarmonyOS" in candidate["platforms"]
+        assert candidate["provenance"]["repository"] == "xcagi/XCagi"
+    else:
+        assert candidate["publication_scope"] == "harmonyos-arm64-unsigned-candidate"
+        assert candidate["provenance"]["artifact_reconciliation"] == "pending"
     assert candidate["publication_state"] == "candidate"
-    assert candidate["provenance"]["artifact_reconciliation"] == "pending"
     assert not candidate.get("deliveries")
     assert not catalog["release_ready"]
     assert "harmonyos" not in catalog["artifacts"]["enterprise"]
@@ -97,6 +101,46 @@ def project(tmp_path, monkeypatch):
         target.write_bytes((ROOT / path).read_bytes())
     monkeypatch.setattr(builder, "PROJECT", project)
     return project
+
+
+@pytest.mark.parametrize("change", [None, "foreign_repo", "missing_source", "not_listed",
+                                    "wrong_platform_type", "duplicate", "unknown_scope", "not_release"])
+def test_daily_harmony_registration_requires_platform_and_source(project, change):
+    path = project.parent / "config/download_release.json"
+    catalog = json.loads(path.read_text())
+    row = {"version": canonical_version(), "kind": "release", "publication_scope": "para-nightly",
+           "publication_state": "candidate", "platforms": ["Android", "HarmonyOS"],
+           "provenance": {"repository": "xcagi/XCagi", "integrated_main": "a" * 40}}
+    catalog["release_history"] = [row]
+    if change == "foreign_repo":
+        row["provenance"]["repository"] = "example/other"
+    elif change == "missing_source":
+        del row["provenance"]["integrated_main"]
+    elif change == "not_listed":
+        row["platforms"] = ["Android"]
+    elif change == "wrong_platform_type":
+        row["platforms"] = "HarmonyOS"
+    elif change == "duplicate":
+        catalog["release_history"].append(row.copy())
+    elif change == "unknown_scope":
+        row["publication_scope"] = "other"
+    elif change == "not_release":
+        row["kind"] = "note"
+    path.write_text(json.dumps(catalog))
+    if change is None:
+        assert builder.candidate_identity()["version_name"] == row["version"]
+    else:
+        with pytest.raises(ValueError, match="candidate"):
+            builder.candidate_identity()
+
+
+def test_standalone_harmony_registration_remains_supported(project):
+    path = project.parent / "config/download_release.json"
+    catalog = json.loads(path.read_text())
+    catalog["release_history"] = [{"version": canonical_version(), "publication_state": "candidate",
+                                   "publication_scope": "harmonyos-arm64-unsigned-candidate"}]
+    path.write_text(json.dumps(catalog))
+    assert builder.candidate_identity()["version_name"] == canonical_version()
 
 
 @pytest.mark.parametrize(
@@ -249,9 +293,41 @@ def test_all_packages_uploads_exact_harmony_evidence():
         "xc/dist/XCAGI-harmony-unsigned.hap",
         "xc/dist/XCAGI-harmony-unsigned.hap.sha256",
         "xc/dist/XCAGI-harmony-unsigned.hap.build-info.json",
-        "xc/dist/XCAGI-harmony-signed.hap",
+        "xc/dist/XCAGI-harmony-signed.hap.sha256",
     ]
     assert config["if-no-files-found"] == "error"
+    private = [s for s in steps if s.get("with", {}).get("path") == "xc/dist/XCAGI-harmony-signed.hap"]
+    assert len(private) == 1
+    assert private[0]["if"] == "github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''"
+    assert "scripts/release/verify_harmony_candidate.sh" in steps[sign]["run"]
+
+
+@pytest.mark.parametrize("mode", ["verified", "failed", "missing_chain", "missing_profile"])
+def test_signed_hap_receipt_requires_native_verification(tmp_path, mode):
+    package = tmp_path / "candidate.hap"
+    package.write_bytes(b"test package")
+    receipt = package.with_suffix(".hap.sha256")
+    receipt.write_text("obsolete")
+    java = tmp_path / "java"
+    java.write_text(
+        "#!/usr/bin/env bash\nset -eu\n"
+        '[[ "$1" == -jar && "$2" == sdk.jar && "$3" == verify-app && "$4" == -inFile ]]\n'
+        '[[ -s "$5" && "$6" == -outCertChain && "$8" == -outProfile ]]\n'
+        '[[ "$MODE" != failed ]]\n'
+        'if [[ "$MODE" != missing_chain ]]; then echo chain > "$7"; fi\n'
+        'if [[ "$MODE" != missing_profile ]]; then echo profile > "$9"; fi\n'
+    )
+    java.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/release/verify_harmony_candidate.sh"), "sdk.jar", str(package)],
+        env={**os.environ, "MODE": mode, "RUNNER_TEMP": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True, text=True,
+    )
+    assert (result.returncode == 0) == (mode == "verified"), result.stderr
+    assert receipt.exists() == (mode == "verified")
+    if receipt.exists():
+        assert receipt.read_text() == f"{hashlib.sha256(package.read_bytes()).hexdigest()}  candidate.hap\n"
+    assert list(tmp_path.glob("xcagi-hap-verify.*")) == []
 
 
 @pytest.mark.parametrize(

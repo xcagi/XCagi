@@ -45,6 +45,7 @@ def test_all_platforms_wait_for_the_same_verified_source_version():
     guard = workflow_jobs["candidate-version"]
     assert guard["outputs"]["version"] == "${{ steps.candidate.outputs.version }}"
     assert guard["steps"][-1]["env"]["REQUESTED_VERSION"] == "${{ inputs.version }}"
+    assert guard["steps"][-1]["env"]["REQUESTED_SOURCE_SHA"] == "${{ inputs.source_sha }}"
     for name, job in workflow_jobs.items():
         if name == "candidate-version":
             continue
@@ -56,3 +57,38 @@ def test_all_platforms_wait_for_the_same_verified_source_version():
         assert "inputs.version" not in commands
         if name.startswith("desktop-"):
             assert "needs.candidate-version.outputs.version" in commands
+
+
+def test_same_version_on_another_commit_cannot_replace_nightly_source(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=tmp_path, text=True,
+        ).strip()
+
+    git("init", "-q")
+    (tmp_path / "VERSION.md").write_bytes((ROOT / "VERSION.md").read_bytes())
+    git("add", "VERSION.md")
+    git("commit", "-qm", "verified nightly source")
+    pushed = git("rev-parse", "HEAD")
+    (tmp_path / "unrelated.txt").write_text("another change on main")
+    git("add", "unrelated.txt")
+    git("commit", "-qm", "unrelated same-version change")
+    later = git("rev-parse", "HEAD")
+    assert git("diff", pushed, later, "--", "VERSION.md") == ""
+    # Exercise the real source version helper with the unchanged project anchors.
+    (tmp_path / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+    step = jobs()["candidate-version"]["steps"][-1]
+    for requested, accepted in ((pushed, False), (later[:7], False), (later, True), ("", True)):
+        output = tmp_path / f"output-{requested}"
+        checked = subprocess.run(
+            ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_SHA": later,
+                 "REQUESTED_SOURCE_SHA": requested, "REQUESTED_VERSION": canonical_version()},
+        )
+        assert (checked.returncode == 0) == accepted, checked.stdout + checked.stderr
+        if accepted:
+            assert output.read_text() == f"version={canonical_version()}\n"
+        else:
+            assert "Requested source SHA" in checked.stdout
+            assert not output.exists()
