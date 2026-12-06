@@ -291,10 +291,12 @@ class ShipmentDocumentGenerator:
             else:
                 logger.warning(f"模板文件不存在: {template_file}，创建新文档")
                 workbook = openpyxl.Workbook()
-                default_sheet = workbook.worksheets[0]
-                default_sheet.title = "发货单"
+                worksheet = workbook.active
+                if worksheet is None:
+                    raise ValueError("新建发货单缺少工作表")
+                worksheet.title = "发货单"
                 self._create_default_document(
-                    default_sheet,
+                    worksheet,
                     order_number,
                     purchase_unit,
                     products,
