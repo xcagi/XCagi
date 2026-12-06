@@ -19,6 +19,34 @@ export const ADMIN_OPERATOR_MENU_ITEMS: CoreMenuCatalogItem[] = [
 /** 管理端侧栏顶置顺序：智能对话首位 + 运维顶栏三项 */
 export const ADMIN_SIDEBAR_PINNED_TOP_KEYS = ['chat', ...ADMIN_OPERATOR_MENU_ITEMS.map((m) => m.key)]
 
+/** 管理端只分组现有可见条目，导航继续使用条目自身的路由。 */
+export const ADMIN_SIDEBAR_SECTIONS = [
+  {
+    id: 'chat', label: '小X对话', iconClass: 'fa-comments-o',
+    keys: ['chat'],
+  },
+  {
+    id: 'business', label: '经营', iconClass: 'fa-line-chart',
+    keys: ['market-overview', 'founder-autonomy', 'server-functions', 'data-sources'],
+  },
+  {
+    id: 'tickets', label: '工单', iconClass: 'fa-ticket',
+    keys: ['customer-service-tickets', 'im', 'approval-hub'],
+  },
+  {
+    id: 'engineering', label: '工程', iconClass: 'fa-code',
+    keys: ['employee-workflow', 'employee-autonomy', 'duty-roster-graph', 'workflow-visualization', 'tools', 'ai-ecosystem', 'persy-knowledge', 'chat-debug'],
+  },
+  {
+    id: 'delivery', label: '交付', iconClass: 'fa-truck',
+    keys: ['delivery-center'],
+  },
+  {
+    id: 'system', label: '系统', iconClass: 'fa-cog',
+    keys: ['xcmax-admin', 'admin-entitlements', 'desktop-runtime', 'settings'],
+  },
+]
+
 /**
  * 管理端专用宿主菜单（不进企业端 CORE_MENU_ITEMS_TRAILING）。
  * 管理端 modsForUi=[]，Mod 侧栏不注入，须在此显式列出运维常用入口。
