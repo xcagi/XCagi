@@ -14,7 +14,7 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 
 Web 全量回归使用 `xc/scripts/ci/fetch_dashboard_contract.py` 从已发布的全景站点读取 HTML 和 JS，校验提交中固定的 SHA-256 后写入指定测试目录。设置 `XCAGI_DASHBOARD_ASSETS_ROOT` 指向该目录，运行 `xc/frontend/tests/xcmaxDashboardStatusEvidence.test.ts`。网页宿主默认从 `/var/lib/xcagi-dashboard/current` 提供完整发布工件，可用同一环境变量指定其他发布目录。站点更新时须审阅文件版本并更新对应摘要。
 
-Mod 宿主独立回归先于外部取件执行，12 个原测试选择器仍全部运行并单独保存 `host-mod-ecosystem-junit`。外部商店及四个拆分员工包继续使用原固定版本，合同缺失仍使工程检查失败，不能以宿主结果替代跨服务结果。员工合同本地测试通过 `XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT` 指向已经取得的原包，或从本仓 `xc/mods/employees/` 读取对应包；保留原八个 SHA-256 校验，不再由 pytest 隐式访问旧仓。#338 仍跟踪外部原件迁移与授权问题。
+Mod 宿主独立回归先于外部取件执行，12 个原测试选择器仍全部运行并单独保存 `host-mod-ecosystem-junit`。外部商店及四个拆分员工包继续使用原固定版本。050 迁移候选改为本仓检出后验证 `成都修茈科技有限公司/MODstore_deploy/modstore_server`、`modman` 的原 Git 树摘要，并从 `xc/mods/employees/` 执行四包原八个 SHA-256 校验；不再由 CI 或 pytest 实时检出旧仓。仅接受权属方批准且通过 P098/P099 审查的原件；不同的正式脱敏发布包须单独审阅来源、覆盖范围和固定摘要。未取得授权合同、原树缺失、摘要不符或工作树污染均明确失败，不能以宿主结果替代跨服务结果。保留本地 `XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT` 和 `XCAGI_MODSTORE_CONTRACT_ROOT` 显式合约入口。#338 保持 BLOCKED，直到授权原件交付和完整原门禁复验。
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
 
