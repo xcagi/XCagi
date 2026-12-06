@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,12 +22,13 @@ _UNAVAILABLE = "unavailable"
 
 
 def _check_database() -> dict[str, Any]:
+    started = time.monotonic()
     try:
         from app.db.session import get_db
 
         with get_db() as db:
             db.execute(text("SELECT 1"))
-        return {"status": "healthy", "latency_ms": 0}
+        return {"status": "healthy", "latency_ms": round((time.monotonic() - started) * 1000, 2)}
     except RECOVERABLE_ERRORS:
         logger.exception("database health check failed")
         return {"status": "unhealthy", "error": _UNAVAILABLE}
@@ -93,7 +95,7 @@ def _check_pgvector() -> dict[str, Any]:
     """pgvector 深度探针：不仅 ping 库，还会校验扩展可用 + 诊断索引。"""
 
     try:
-        from sqlalchemy import create_engine
+        from app.db import _get_engine_for_url
 
         db_url = (os.environ.get("VECTOR_DB_URL") or os.environ.get("DATABASE_URL") or "").strip()
         if not db_url:
@@ -107,7 +109,9 @@ def _check_pgvector() -> dict[str, Any]:
                 "dialect": db_url.split("://", 1)[0],
             }
 
-        engine = create_engine(db_url, pool_pre_ping=True, echo=False)
+        # Borrow the canonical pool; the connection context releases checkout
+        # on success, early return and exception. The cache owns disposal.
+        engine = _get_engine_for_url(db_url)
         with engine.connect() as conn:
             ext_row = conn.execute(
                 text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
@@ -138,8 +142,6 @@ def _check_pgvector() -> dict[str, Any]:
                 )
             ).fetchall()
             tables = sorted({row[0] for row in chunk_tables})
-
-        engine.dispose()
 
         return {
             "status": "healthy",
