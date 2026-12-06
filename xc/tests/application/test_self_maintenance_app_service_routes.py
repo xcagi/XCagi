@@ -193,3 +193,54 @@ async def test_local_command_preserves_a_rejected_caller_identity(name):
             await getattr(self_maintenance_app_service, name)(authorization="Bearer caller")
     assert len(seen) == 1
     assert seen[0][1] == "Bearer caller"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,confirmed",
+    [
+        ({"status": "completed", "run_id": "run-1"}, True),
+        ({"ok": True, "result": {"status": "completed", "run_id": "run-2"}}, True),
+        ({"ok": False, "result": {"status": "completed", "run_id": "run-2"}}, False),
+        ({"result": {"success": False, "status": "completed", "run_id": "run-2"}}, False),
+        ({"ok": True, "result": {"status": "skipped_active_lease", "run_id": "old"}}, False),
+        ({"status": "failed", "run_id": "run-3"}, False),
+        ({"status": "completed_with_errors", "run_id": "run-3"}, False),
+        ({"status": "completed"}, False),
+        ({"status": "completed", "run_id": "  "}, False),
+        ({"status": "completed", "run_id": 1}, False),
+        ({"ok": True}, False),
+        ({"result": None}, False),
+        (None, False),
+    ],
+)
+async def test_force_run_requires_confirmed_execution_receipt(payload, confirmed):
+    import json
+
+    from app.fastapi_routes.admin_control.autonomy import AutonomyAdmin
+
+    errors = MagicMock()
+    errors.recoverable.return_value = (OSError, ValueError)
+    service = AutonomyAdmin(
+        errors=errors,
+        gate=MagicMock(return_value=None),
+        approver=MagicMock(),
+        duty_health=AsyncMock(),
+    )
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"reason": "test"})
+    execute = AsyncMock(return_value=payload)
+    with patch.object(admin_routes, "_self_maintenance_local_or_proxy", execute):
+        response = await service.admin_force_self_maintenance_run(request)
+
+    execute.assert_awaited_once_with(
+        request, "POST", "/api/ops/self-maintenance/run", json_body={"reason": "test"}
+    )
+    if confirmed:
+        assert response == {"ok": True, "result": payload}
+    else:
+        assert response.status_code == 409
+        body = json.loads(response.body)
+        assert body["ok"] is False
+        assert body["code"] == "maintenance_run_unconfirmed"
+        assert body["result"] == payload

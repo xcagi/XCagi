@@ -31,6 +31,7 @@ from app.application.agent_orchestrator.tool_permission import (
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.employee_runtime.handoff_identity import load_identity_card
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+from app.domain.task_lifecycle.budget import AI_COST_BUDGET_KEYS, apply_ai_budget_metadata
 from app.domain.task_lifecycle.results import (
     execution_result_error,
     execution_result_outcome_unknown,
@@ -162,6 +163,8 @@ def _persistent_handoff(
         if denial is not None:
             return denial
         assert run is not None
+        if not _handoff_scope_within_grants(scope, context, run, task, target):
+            return _rejected("handoff_unauthorized", "交接超出原员工或目标员工已核定的业务权限")
         for field in ("run_id", "parent_run_id"):
             if body.get(field) and str(body[field]) != run.run_id:
                 return _rejected("handoff_unauthorized", "交接请求与原父运行不一致")
@@ -199,6 +202,9 @@ def _persistent_handoff(
         repository.save(run)
         plan = _plan(tool_id, action, request["params"], identity["task_id"], request["goal"])
         plan.metadata["handoff_request"] = fingerprint
+        # The canonical subtask admission combines this ceiling with the durable
+        # parent budget; neither the request body nor a retry grants more credit.
+        plan.metadata.update(_handoff_budget_fields(context))
         AgentOrchestrator(repository=repository).start_employee_handoff(
             run,
             employee_id=target,
@@ -290,11 +296,13 @@ def _parent_run(
     run.metadata["runtime_context"] = {
         **identity,
         **bindings,
+        **_handoff_budget_fields(context),
         "source": "employee_continuity",
         "task_type": "employee",
     }
     run.metadata["runtime_context"]["root_run_id"] = run.run_id
     apply_task_context(run, run.metadata["runtime_context"])
+    apply_ai_budget_metadata(run, run.metadata["runtime_context"])
     return run, None
 
 
@@ -488,6 +496,48 @@ def _task_grant(task: dict[str, Any], employee_id: str) -> list[str]:
     if not isinstance(raw, list):
         return []
     return [str(item) for item in raw]
+
+
+def _handoff_budget_fields(context: dict[str, Any]) -> dict[str, Any]:
+    """Only trusted invocation ceilings enter the existing budget ledger."""
+    return {
+        key: copy.deepcopy(context[key])
+        for key in AI_COST_BUDGET_KEYS
+        if key in context and context[key] is not None
+    }
+
+
+def _handoff_scope_within_grants(
+    scope: list[str],
+    context: dict[str, Any],
+    parent: AgentRun,
+    task: dict[str, Any],
+    target: str,
+) -> bool:
+    """The historical task grant must not widen a live or frozen employee scope."""
+    def covers(raw: Any, *, legacy: bool = False) -> bool:
+        if not isinstance(raw, (list, tuple, set, frozenset)) or any(
+            not isinstance(item, str) for item in raw
+        ):
+            return False
+        allowed = set(raw)
+        return all(
+            token in allowed or token.partition(".")[0] in allowed
+            or (legacy and "*" in allowed)
+            for token in scope
+        )
+
+    frozen = parent.metadata.get("runtime_context") or {}
+    for source in (frozen, context):
+        if "employee_tool_allowlist" in source and not covers(source["employee_tool_allowlist"]):
+            return False
+    # Existing target-specific task grants are ceilings, not replaceable by the
+    # source employee's delegation. Older admissions without one retain their
+    # existing handoff contract; this is not a new role registry.
+    grants = task.get("grants")
+    return not isinstance(grants, dict) or target not in grants or covers(
+        grants[target], legacy=True
+    )
 
 
 def _delegated_call(

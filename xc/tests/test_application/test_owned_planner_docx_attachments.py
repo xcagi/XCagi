@@ -576,3 +576,70 @@ def test_attachment_pdf_fallback_never_certifies_unreadable_pages(monkeypatch, o
     if offset is not None:
         assert coverage["parser_partial"]
 
+
+
+def test_attachment_paged_workbook_uses_native_cells_and_formula_cache():
+    import io
+
+    from openpyxl import Workbook
+
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+
+    book = Workbook()
+    book.active["A1"] = 0
+    book.active["B1"] = "=A1+3"
+    book.active["AO201"] = "outside preview"
+    book.create_sheet("last")["A1"] = False
+    raw = io.BytesIO()
+    book.save(raw)
+    book.close()
+    preview, preview_coverage = _decode(raw.getvalue(), ".xlsx")
+    assert "=A1+3" in preview and preview_coverage["truncated"]
+    text, coverage = _decode(raw.getvalue(), ".xlsx", offset=0)
+    assert "[AO201]" in text and "outside preview" in text
+    assert '"formula": "=A1+3"' in text
+    assert '"cache_state": "missing"' in text
+    assert '[工作表] "last"' in text and '"value": false' in text
+    assert coverage["parser_status"] == "complete"
+    assert coverage["status"] == "complete" and not coverage["parser_partial"]
+
+
+def test_attachment_paged_docx_fallback_retains_long_paragraph(monkeypatch):
+    from docx import Document
+
+    from app.application.agent_orchestrator.attachment_inputs import MAX_TEXT, _decode
+    from app.infrastructure.document_parsing import router
+
+    monkeypatch.setattr(router, "parse_document_bytes_with_docling", lambda *_: None)
+    doc = Document()
+    original = "a" * (MAX_TEXT + 123) + "尾部"
+    doc.add_paragraph(original)
+    raw = _docx_bytes(doc)
+    first, coverage = _decode(raw, ".docx", offset=0)
+    assert coverage["next_offset"] == MAX_TEXT
+    assert not coverage["parser_partial"]
+    last, final = _decode(raw, ".docx", offset=coverage["next_offset"])
+    assert final["next_offset"] is None
+    assert first + last == original
+    assert coverage["parsed_sha256"] == final["parsed_sha256"]
+
+
+def test_attachment_ocr_never_certifies_unverified_text(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+    from app.domain.shared_services import ocr_service
+
+    monkeypatch.setattr(
+        ocr_service, "get_ocr_service",
+        lambda: SimpleNamespace(recognize_text_blocks=lambda _: [{"text": "visible"}]),
+    )
+    raw = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(raw, format="PNG")
+    text, coverage = _decode(raw.getvalue(), ".png", offset=0)
+    assert text == "visible"
+    assert coverage["status"] == "unknown"
+    assert coverage["page_count"] == 1
+    assert coverage["truncated"] and coverage["parser_partial"]

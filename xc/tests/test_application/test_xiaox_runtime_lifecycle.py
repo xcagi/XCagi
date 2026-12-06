@@ -228,3 +228,56 @@ def test_transport_interruption_has_durable_unknown_terminal(
     assert finished.data["native_terminal_observed"] is False
 
     assert run_state_dimensions(store.run)["execution_status"] == "unknown"
+
+@pytest.mark.parametrize("readback", ["success", "eof", "disconnect"])
+def test_native_terminal_commits_before_optional_message_readback(setup_runtime, readback):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, message, finish = completed("原始快照的答复")
+    opened = event(
+        "item/started",
+        {"item": {"id": "message-one", "type": "agentMessage", "text": ""}},
+    )
+    finish["terminal_readback_pending"] = True
+    message["observation_source"] = "native_snapshot"
+
+    class ReadbackTransport(Transport):
+        async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
+            async for row in super().stream_turn(
+                text, goal_feedback=goal_feedback, output_schema=output_schema
+            ):
+                yield row
+            turn = self.store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"]["turn-one"]
+            assert turn["state"] == "completed"
+            assert turn["items"]["message-one"]["state"] == "running"
+            if readback == "success":
+                yield message
+            elif readback == "disconnect":
+                raise ConnectionResetError("readback disconnected after terminal")
+
+    published = []
+    transport = ReadbackTransport(store, [start, opened, finish])
+    result = asyncio.run(
+        invoke(store, transport, completion_mode="reply", on_event=published.append)
+    )
+    assert len(transport.inputs) == 1
+    terminal_events = [
+        row for row in store.run.events if row.event_type == "runtime.xiaox.turn.completed"
+    ]
+    assert len(terminal_events) == 1
+    assert terminal_events[0].data["next_status"] == "completed"
+    assert [row["method"] for row in published][:3] == [
+        "turn/started", "item/started", "turn/completed",
+    ]
+    if readback == "success":
+        assert result["ok"] and result["reply_completed"]
+        assert result["output"] == "原始快照的答复"
+        assert published[-1]["method"] == "item/completed"
+    else:
+        assert not result["ok"] and not result["reply_completed"]
+        assert result["error_code"] == "runtime_event_reconciliation_required"
+        assert result["reconciliation_required"] and not result["retryable"]
+        assert store.run.status == "blocked"
+        assert not any(row.event_type == "runtime.xiaox.item.completed" for row in store.run.events)
+    exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
+    assert exit_event.data["native_terminal_observed"] is True

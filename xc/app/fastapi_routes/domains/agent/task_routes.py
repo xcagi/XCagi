@@ -242,6 +242,28 @@ def project_task_dimensions(
     )
 
 
+def _task_timeout_observation(run: Any, execution: Any) -> dict[str, Any] | None:
+    """Read existing timeout evidence; never grant replay or settle the task."""
+    from app.application.agent_orchestrator.run_diagnostics import diagnose_run
+    from app.application.agent_orchestrator.task_execution_models import _same_execution_run
+
+    if execution is not None and not _same_execution_run(run, execution):
+        return None
+    if execution is not None and execution.state == "timed_out":
+        return {"code": "timeout", "confirmed": True, "source": "queue"}
+    if run.status == "timed_out":
+        return {"code": "timeout", "confirmed": True, "source": "run"}
+    finding = diagnose_run(run, execution, now=time.time())
+    if finding and finding.get("kind") in {
+        "deadline_exceeded",
+        "lease_expired",
+        "queue_overdue",
+        "progress_stalled",
+    }:
+        return {"code": finding["code"], "confirmed": False, "source": "diagnostic"}
+    return None
+
+
 def _task_envelope(
     orchestrator: AgentOrchestrator,
     task: Any,
@@ -276,8 +298,10 @@ def _task_envelope(
             run_ids
         )
     execution = None
+    timeout_observation = None
     if active is not None:
         execution = executions.get(active.run_id)
+        timeout_observation = _task_timeout_observation(active, execution)
         progress = task_progress_snapshot(active, viewer=viewer)
         task = replace(
             task,
@@ -302,6 +326,7 @@ def _task_envelope(
     payload["capabilities"] = task_capabilities(active) if active is not None else {}
     command = orchestrator.latest_task_control(active.run_id) if active is not None else None
     payload["control_command"] = command.to_dict() if command is not None else None
+    payload["timeout_observation"] = timeout_observation
     payload["execution"] = execution.to_dict() if execution is not None else None
     return cast("dict[str, Any]", payload)
 
