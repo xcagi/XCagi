@@ -65,6 +65,18 @@ jobs:
           成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-real-phone
           成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-receipt-confirm
           成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-shipment-mgmt
+      - name: Verify the four split employee blueprint contracts
+        env:
+          XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/FHD/mods
+        run: >-
+          uv run --no-sync pytest -q tests/test_workflow_employee_blueprint_log_redaction.py
+          --junitxml="${{ runner.temp }}/workflow-employee-blueprints.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workflow-employee-blueprints-junit
+          path: ${{ runner.temp }}/workflow-employee-blueprints.xml
+          if-no-files-found: warn
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
@@ -85,7 +97,6 @@ jobs:
         run: ln -s "$GITHUB_WORKSPACE/xc" "$GITHUB_WORKSPACE/sibling-xcmax/FHD"
       - name: Verify signed Mod lifecycle and store receipts
         env:
-          XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/FHD/mods
           XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
@@ -98,7 +109,6 @@ jobs:
           tests/test_deep_mods/test_mod_http_uninstall.py
           tests/test_deep_mods/test_mod_rollback.py
           tests/test_deep_mods/test_mod_uninstall_authorization.py
-          tests/test_workflow_employee_blueprint_log_redaction.py
           tests/test_application/test_mod_update_discovery.py
           tests/test_application/test_mod_delivery_receipt_outbox.py
           tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
