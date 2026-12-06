@@ -685,7 +685,12 @@ async def test_owned_attachment_preview_and_upload_reach_only_the_original_runti
 
 
 @pytest.mark.asyncio
-async def test_failed_ack_stays_cached_until_explicit_save_only_repair(runtime):
+async def test_failed_ack_stays_cached_until_explicit_save_only_repair(runtime, monkeypatch):
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    observed = []
+    monkeypatch.setattr(bridge, "neuro_notify_chat_received", lambda *args: observed.append(args))
+    monkeypatch.setattr(bridge, "neuro_notify_chat_completed", lambda *args: observed.append(args))
     message = " \npassword=fixture-repair\n" + "long source " * 1000 + "  \n"
     _script_reply(runtime, message, "receipt")
     actual_persist = runtime.service._persist_chat_turn
@@ -698,6 +703,11 @@ async def test_failed_ack_stays_cached_until_explicit_save_only_repair(runtime):
     payload = await compat.execute_compat_chat(runtime.actor.request, _body(message=message))
     assert runtime.service._persist_chat_turn.call_count == 1
     assert payload["history_persistence"]["status"] == "failed"
+    received, returned = observed
+    assert received[3]["turn_id"] == returned[3]["turn_id"] == "boundary-turn"
+    assert received[3]["task_id"] == returned[3]["task_id"]
+    assert returned[2]["history_persistence"]["status"] == "failed"
+    assert returned[4] == payload["execution_state"]
     context = compat._prepare_compat_chat_body(
         runtime.actor.request, _body(message=message)
     ).context
