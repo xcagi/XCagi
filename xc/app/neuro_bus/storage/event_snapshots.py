@@ -63,7 +63,7 @@ class EventSnapshots:
                 connection.execute(
                     """DELETE FROM neuro_snapshots WHERE snapshot_id IN (
                            SELECT snapshot_id FROM (
-                               SELECT snapshot_id, ROW_NUMBER() OVER (ORDER BY created_at DESC) AS rn
+                               SELECT snapshot_id, ROW_NUMBER() OVER (ORDER BY created_at DESC, rowid DESC) AS rn
                                FROM neuro_snapshots WHERE stream_id = ?
                            ) WHERE rn > ?)""",
                     (stream_id, self.max_snapshots),
@@ -99,7 +99,7 @@ class EventSnapshots:
             return [
                 self.from_row(row)
                 for row in self.storage.rows(
-                    "SELECT * FROM neuro_snapshots WHERE stream_id = ? ORDER BY created_at DESC LIMIT ?",
+                    "SELECT * FROM neuro_snapshots WHERE stream_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (stream_id, limit),
                 )
             ]
@@ -113,7 +113,7 @@ class EventSnapshots:
     def at_version(self, stream_id: str, version: int) -> Snapshot | None:
         if self.storage.connection is not None:
             rows = self.storage.rows(
-                "SELECT * FROM neuro_snapshots WHERE stream_id = ? AND sequence_number = ? ORDER BY created_at DESC LIMIT 1",
+                "SELECT * FROM neuro_snapshots WHERE stream_id = ? AND sequence_number = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (stream_id, version),
             )
             return self.from_row(rows[0]) if rows else None

@@ -565,6 +565,37 @@ class TestSqliteSnapshots:
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT metadata FROM neuro_snapshots").fetchone() == (metadata,)
 
+    def test_equal_time_snapshots_keep_save_order_after_reopen(self, tmp_path, monkeypatch):
+        class FrozenClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 6, tzinfo=tz)
+
+        monkeypatch.setattr(event_store_mod, "datetime", FrozenClock)
+        path = str(tmp_path / "equal-time.sqlite3")
+        store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+        try:
+            for i in range(4):
+                store.append(_make_event(payload={"n": i}), stream_id="orders")
+            ids = [
+                store.save_snapshot("orders", {"revision": revision}, sequence_number=sequence)
+                for revision, sequence in enumerate((1, 2, 3, 3))
+            ]
+            other = store.save_snapshot("payments", {"revision": 0}, sequence_number=1)
+        finally:
+            store.close()
+
+        store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+        try:
+            history = store.get_snapshot_history("orders", limit=10)
+            assert [snapshot.snapshot_id for snapshot in history] == [ids[3], ids[2], ids[1]]
+            assert store.get_snapshot("orders").snapshot_id == ids[-1]
+            assert store.get_snapshot_at_version("orders", 3).snapshot_id == ids[-1]
+            assert store.get_snapshot("payments").snapshot_id == other
+            assert [row.sequence_number for row in store.get_events_after_snapshot("orders")] == [4]
+        finally:
+            store.close()
+
     def test_save_and_get_snapshot(self, sqlite_store):
         sid = sqlite_store.save_snapshot("st", {"balance": 100}, sequence_number=5)
         assert sid.startswith("snap-")
