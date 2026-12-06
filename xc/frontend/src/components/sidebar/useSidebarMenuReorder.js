@@ -11,13 +11,14 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
   const draggingKey = ref('')
   const dragOverKey = ref('')
   let activeReorderPointerId = null
+  let reorderSectionId = ''
   let pressTimer = null
   let boundWindowPointerMove = null
   let boundWindowPointerUp = null
   let boundWindowPointerCancel = null
   let dragMoveRaf = 0
   let pendingDragPoint = null
-  /** @type {{ key: string, midY: number }[]} */
+  /** @type {{ key: string, midY: number, rect: DOMRect }[]} */
   let menuHitCache = []
 
   const displayMenuItems = computed(() => {
@@ -45,17 +46,22 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
 
   function refreshMenuHitCache() {
     const root = sidebarMenuRef.value
-    if (!root) {
+    const scope = reorderSectionId ? root?.querySelector(`[data-reorder-section="${reorderSectionId}"]`) : root
+    if (!scope) {
       menuHitCache = []
       return
     }
-    menuHitCache = Array.from(root.querySelectorAll('button.menu-item[data-view]'))
-      .filter((btn) => btn.getAttribute('data-view') !== draggingKey.value)
+    const buttons = scope.querySelectorAll('button.menu-item[data-view]')
+    menuHitCache = Array.from(buttons)
+      .filter(btn => reorderSectionId
+        ? !btn.classList.contains('submenu-item') && btn.dataset.view !== 'settings'
+        : btn.dataset.view !== draggingKey.value)
       .map((btn) => {
         const rect = btn.getBoundingClientRect()
         return {
           key: String(btn.getAttribute('data-view') || ''),
           midY: rect.top + rect.height / 2,
+          rect,
         }
       })
   }
@@ -68,6 +74,13 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
       return ''
     }
     if (!menuHitCache.length) refreshMenuHitCache()
+    if (reorderSectionId) {
+      const hit = menuHitCache.find(({ rect }) =>
+        clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom,
+      )
+      if (!hit) return ''
+      return hit.key === draggingKey.value ? dragOverKey.value : hit.key
+    }
     let nearestKey = ''
     let nearestDistance = Number.POSITIVE_INFINITY
     for (const entry of menuHitCache) {
@@ -109,6 +122,7 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
     draggingKey.value = ''
     dragOverKey.value = ''
     activeReorderPointerId = null
+    reorderSectionId = ''
     menuHitCache = []
     clearDragMoveRaf()
     detachReorderWindowListeners()
@@ -123,7 +137,7 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
     const { x, y } = pendingDragPoint
     pendingDragPoint = null
     const key = menuKeyUnderPoint(x, y)
-    if (key && key !== dragOverKey.value) {
+    if ((key || reorderSectionId) && key !== dragOverKey.value) {
       dragOverKey.value = key
       refreshMenuHitCache()
     }
@@ -141,6 +155,10 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
   function onWindowPointerUp(event) {
     if (activeReorderPointerId !== null && event.pointerId !== activeReorderPointerId) return
     if (draggingKey.value) {
+      if (reorderSectionId) {
+        refreshMenuHitCache()
+        dragOverKey.value = menuKeyUnderPoint(event.clientX, event.clientY)
+      }
       const from = draggingKey.value
       const to = dragOverKey.value
       if (sidebarLayoutStore.reorderEnabled && to && to !== from) {
@@ -161,11 +179,12 @@ export function useSidebarMenuReorder({ sidebarLayoutStore, menuItems, sidebarMe
     window.addEventListener('pointercancel', boundWindowPointerCancel, true)
   }
 
-  function onReorderPointerDown(event, key) {
-    if (!sidebarLayoutStore.reorderEnabled) return
+  function onReorderPointerDown(event, key, sectionId = '') {
+    if (!sidebarLayoutStore.reorderEnabled || (sectionId && (sectionId === 'chat' || key === 'settings'))) return
     if (event.button !== 2) return
     event.preventDefault()
     clearReorderGesture()
+    reorderSectionId = sectionId || ''
     activeReorderPointerId = event.pointerId
     pressingKey.value = key
     attachReorderWindowListeners()

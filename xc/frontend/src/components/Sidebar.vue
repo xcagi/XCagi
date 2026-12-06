@@ -35,6 +35,7 @@
           v-bind="draggingKey ? { name: 'sidebar-menu-shift', tag: 'div' } : {}"
           v-if="!section.label || openSections.has(section.id)"
           :class="{ 'sidebar-section-content': section.label }"
+          :data-reorder-section="section.label ? section.id : undefined"
           class="sidebar-menu-shift-wrap"
         >
           <SidebarMenuItem
@@ -61,7 +62,7 @@
             :im-unread-total="imUnreadTotal"
             @parent-click="onParentMenuClick(item)"
             @select-view="selectView"
-            @reorder-pointer-down="item.key !== settingsMenuItem.key && onReorderPointerDown($event, item.key)"
+            @reorder-pointer-down="onReorderPointerDown($event, item.key, showAdminSections ? section.id : undefined)"
             @keydown="onMenuItemKeydown"
           />
         </component>
