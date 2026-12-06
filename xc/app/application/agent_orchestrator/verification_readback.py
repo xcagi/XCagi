@@ -366,6 +366,7 @@ def verify_independent_result(
             operation=step.params.get("operation", "change"),
             publish=step.params.get("publish", False),
             open_pr=step.params.get("open_pr", False),
+            patch=step.params.get("patch"),
         ):
             return _report("failed", "engineering_receipt_mismatch", source)
         return _report(
