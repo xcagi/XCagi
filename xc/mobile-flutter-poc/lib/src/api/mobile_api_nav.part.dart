@@ -40,18 +40,32 @@ abstract class _ApiNavBase extends _ApiSessionPersistBase {
   }
 
 
-  Future<MobileAppConfigData> appConfig({
-    int currentVersionCode = MobileBuildConfig.versionCode,
-    String sku = MobileBuildConfig.productSku,
-  }) async {
-    final json = await getModstoreJson(
+  Future<Map<String, Object?>> _releaseConfig(String sku, int? installedCode) {
+    return getModstoreJson(
       XcagiMobileEndpoints.appConfig,
       query: {
-        'platform': 'android',
+        'platform': _config.clientPlatform,
         'sku': sku,
-        'current_version_code': currentVersionCode.toString(),
+        if (installedCode != null && installedCode > 0)
+          'current_version_code': installedCode.toString(),
       },
     );
+  }
+
+  Future<MobileAppConfigData> appConfig({
+    int currentVersionCode = 0,
+    String sku = MobileBuildConfig.productSku,
+  }) async {
+    int? code = currentVersionCode;
+    if (code <= 0) {
+      // Profile and legal settings are available even without package metadata.
+      try {
+        code = int.tryParse((await PackageInfo.fromPlatform()).buildNumber);
+      } on Exception {
+        code = null;
+      }
+    }
+    final json = await _releaseConfig(sku, code);
     final data = MobileAppConfigData.fromJson(json);
     MobileProductSkuConfig.setRemoteSku(data.sku);
     return data;
@@ -61,61 +75,73 @@ abstract class _ApiNavBase extends _ApiSessionPersistBase {
     int? currentVersionCode,
     String sku = MobileBuildConfig.productSku,
   }) async {
-    final isIos = defaultTargetPlatform == TargetPlatform.iOS;
+    final platform = _config.clientPlatform;
+    final isIos = platform == 'ios';
+    final isHarmony = platform == 'ohos';
     final package = isIos || currentVersionCode == null
         ? await PackageInfo.fromPlatform()
         : null;
     final installedCode =
         currentVersionCode ?? int.tryParse(package!.buildNumber) ?? 0;
-    final json = await getModstoreJson(
-      XcagiMobileEndpoints.appConfig,
-      query: {
-        'platform': isIos ? 'ios' : 'android',
-        'sku': sku,
-        'current_version_code': installedCode.toString(),
-      },
-    );
+    final json = await _releaseConfig(sku, installedCode);
     MobileProductSkuConfig.setRemoteSku(_readString(json, const ['sku']));
+
     if (isIos) {
-      final storeUrl = _readString(json, const ['app_store_url']);
-      final latestVersion = _readString(json, const ['latest_ios_version_name']);
-      final configured = storeUrl.isNotEmpty && latestVersion.isNotEmpty;
+      const channel = MobileUpdateChannel.appStore;
+      final url = _readString(json, const ['app_store_url']);
+      final version = _readString(json, const ['latest_ios_version_name']);
+      final configured = channel.updateUri(url) != null && version.isNotEmpty;
       return MobileUpdateCheckResult(
         available: configured &&
-            Version.parse(latestVersion) > Version.parse(package!.version),
+            Version.parse(version) > Version.parse(package!.version),
         force: false,
-        versionName: latestVersion,
-        downloadUrl: storeUrl,
+        versionName: version,
+        downloadUrl: url,
         raw: json,
         channelAvailable: configured,
-        isAppStore: true,
+        channel: channel,
       );
     }
-    if (installedCode <= 0) {
-      throw StateError('无法读取当前 Android 版本号');
-    }
-    final latestVersionCode = _readInt(
-        json,
-        const [
-          'latest_android_version',
-        ],
-        0);
-    final minVersionCode = _readInt(json, const ['min_android_version'], 0);
-    final forceUpdate = _readBool(json, const ['force_update']);
-    final forceRequired = installedCode < minVersionCode ||
-        (forceUpdate && installedCode < latestVersionCode);
-    final available = forceRequired || installedCode < latestVersionCode;
-    final latestVersionName = _readString(json, const [
-      'latest_android_version_name',
-    ]).ifEmpty(latestVersionCode.toString());
 
+    final channel = isHarmony
+        ? MobileUpdateChannel.appGallery
+        : MobileUpdateChannel.androidPackage;
+    final target = _readInt(
+      json,
+      [isHarmony ? 'latest_harmony_version_code' : 'latest_android_version'],
+      0,
+    );
+    final minimum = _readInt(
+      json,
+      [isHarmony ? 'min_harmony_version_code' : 'min_android_version'],
+      0,
+    );
+    final url = _readString(
+      json,
+      [isHarmony ? 'app_gallery_url' : 'apk_download_url'],
+    );
+    final configured = (platform == 'android' || isHarmony) &&
+        channel.updateUri(url) != null &&
+        target > 0 &&
+        minimum >= 0 &&
+        minimum <= target;
+    if (configured && installedCode <= 0) {
+      throw StateError('无法读取当前应用构建号');
+    }
+    final available = configured && installedCode < target;
+    final force = available && (installedCode < minimum ||
+        _readBool(json, [isHarmony ? 'force_harmony_update' : 'force_update']));
     return MobileUpdateCheckResult(
       available: available,
-      force: forceRequired,
-      versionName: latestVersionName,
-      downloadUrl: _readString(json, const ['apk_download_url']),
+      force: force,
+      versionName: _readString(json, [
+        isHarmony ? 'latest_harmony_version_name' : 'latest_android_version_name',
+      ]).ifEmpty(target.toString()),
+      downloadUrl: url,
       raw: json,
-      targetVersionCode: latestVersionCode,
+      targetVersionCode: target,
+      channelAvailable: configured,
+      channel: channel,
     );
   }
 
@@ -128,7 +154,7 @@ abstract class _ApiNavBase extends _ApiSessionPersistBase {
       'contact': contact.trim(),
       'app_version': MobileBuildConfig.versionName,
       'sku': MobileBuildConfig.productSku,
-      'platform': 'android',
+      'platform': _config.clientPlatform,
     });
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }

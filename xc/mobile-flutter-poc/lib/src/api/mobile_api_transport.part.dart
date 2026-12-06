@@ -90,7 +90,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
       }
       opened.followRedirects = false;
       opened.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      opened.headers.set('X-XCAGI-Client', 'android');
+      opened.headers.set('X-XCAGI-Client', _config.clientPlatform);
       final response = await opened.close();
       body = response.listen((_) {}, onDone: () {
         if (!drained.isCompleted) drained.complete();
@@ -429,7 +429,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         await _httpClient.openUrl(method, uri).timeout(_config.timeout);
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-    request.headers.set('X-XCAGI-Client', 'android');
+    request.headers.set('X-XCAGI-Client', _config.clientPlatform);
     request.headers.set('X-XCAGI-SKU', MobileBuildConfig.productSku);
 
     final session = await loadSession();
