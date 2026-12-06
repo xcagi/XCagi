@@ -65,6 +65,29 @@ def test_candidate_submits_both_artifacts_and_independently_verifies_the_stapled
         )
         assert run.returncode and missing in run.stderr, run.stderr
 
+    # A runner without the imported identity stops before the installer starts.
+    # It must leave no signing credential behind for dependency subprocesses.
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    security = tools_dir / "security"
+    security.write_text("#!/bin/sh\nexit 1\n")
+    security.chmod(0o700)
+    private_temp = tmp_path / "runner"
+    private_temp.mkdir()
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(private_temp),
+        "PATH": str(tools_dir) + os.pathsep + os.environ["PATH"],
+        KEY: base64.b64encode(b"synthetic-only").decode(),
+        KEY_ID: "synthetic-id",
+        ISSUER: "synthetic-issuer",
+    }
+    result = subprocess.run(
+        ["bash", "-c", build["run"]], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert not list(private_temp.rglob("*.p8"))
+
 
 def test_installer_preparation_does_not_inherit_the_apple_private_key(tmp_path):
     git = tmp_path / "git"
