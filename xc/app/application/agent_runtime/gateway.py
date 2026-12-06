@@ -627,6 +627,8 @@ async def run_runtime_task_async(
                 _xiaox_input_data=copy.deepcopy(input_data),
                 _xiaox_history=copy.deepcopy(history),
             )
+            # Freeze the original task and trace identity before any staged/queued event.
+            apply_task_context(parent, context)
             admit_runtime_request(parent, request_key, digest, context["turn_id"])
             if start_paused or start_queued:
                 parent.status = "paused" if start_paused else "queued"
@@ -654,7 +656,6 @@ async def run_runtime_task_async(
                 parent.add_event("runtime.staged", "任务已保存，等待显式恢复")
             elif start_queued:
                 stage_queued_request(parent, request_key, queued_payload)
-            apply_task_context(parent, context)
             apply_ai_budget_metadata(parent, context)
             if error := continuation_conversation_error(parent, context):
                 raise XiaoxBindingError("conversation_changed", error)

@@ -216,6 +216,11 @@ def test_http_queue_request_and_worker_turn_have_separate_stable_identities(
     run_id = create(state)
     saved = state.repository.get(run_id)
     pending = saved.metadata["_xiaox_queued_request"]
+    first = next(event for event in saved.events if event.event_type == "runtime.queued")
+    original_trace = saved.metadata["trace_id"]
+    original_task = saved.metadata["task_context"]["task_id"]
+    assert first.data["trace_id"] == original_trace
+    assert first.data["task_id"] == original_task
     original = canonical_digest({"turn_id": "queued-request", "owner": saved.user_id})
     worker_id = canonical_digest({"turn_id": pending["worker_turn_id"], "owner": saved.user_id})
     assert pending["request_key"] == original and worker_id != original
@@ -230,6 +235,9 @@ def test_http_queue_request_and_worker_turn_have_separate_stable_identities(
     state.drain(run_id)
     saved = state.repository.get(run_id)
     assert saved.metadata["xiaox_runtime"]["version"] == 1
+    assert saved.metadata["trace_id"] == original_trace
+    assert saved.metadata["task_context"]["task_id"] == original_task
+    assert all(event.data["trace_id"] == original_trace for event in saved.events if event.data.get("trace_id"))
     assert set(saved.metadata["runtime_requests"]) == {original, worker_id}
     assert saved.metadata["runtime_requests"][original]["result"]["ok"] is True
     assert len(state.calls) == 1 and state.queue.get(run_id).state == "succeeded"
