@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import Any
 
 from app.application.mobile_extensions.protocols import (
     DatabaseCall,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -118,41 +114,37 @@ class MobileReadModels:
             uid = int(getattr(user, "id", 0) or 0)
             if uid <= 0:
                 return []
-            try:
-                from app.db.models.ai import AIConversation, AIConversationSession
-                from app.domain.conversation.message_visibility import public_messages
+            from app.db.models.ai import AIConversation, AIConversationSession
+            from app.domain.conversation.message_visibility import public_messages
 
-                with ports.database() as db:
-                    rows = (
-                        db.query(AIConversation)
-                        .join(
-                            AIConversationSession,
-                            AIConversation.session_id == AIConversationSession.session_id,
-                        )
-                        .filter(
-                            # The session owns the transcript; legacy message owner
-                            # fields cannot grant or revoke access to that session.
-                            AIConversationSession.user_id == uid,
-                            AIConversationSession.deleted_at.is_(None),
-                            public_messages(db),
-                        )
-                        .order_by(AIConversation.id.desc())
-                        .limit(limit)
-                        .all()
+            with ports.database() as db:
+                rows = (
+                    db.query(AIConversation)
+                    .join(
+                        AIConversationSession,
+                        AIConversation.session_id == AIConversationSession.session_id,
                     )
-                    return [
-                        {
-                            "id": r.id,
-                            "session_id": r.session_id,
-                            "role": r.role,
-                            "content": r.content,
-                            "intent": r.intent or "",
-                            "created_at": r.created_at.isoformat() if r.created_at else "",
-                        }
-                        for r in reversed(rows)
-                    ]
-            except RECOVERABLE_ERRORS as exc:
-                logger.warning("ai_conversation_changes: %s", exc)
-                return []
+                    .filter(
+                        # The session owns the transcript; legacy message owner
+                        # fields cannot grant or revoke access to that session.
+                        AIConversationSession.user_id == uid,
+                        AIConversationSession.deleted_at.is_(None),
+                        public_messages(db),
+                    )
+                    .order_by(AIConversation.id.desc())
+                    .limit(limit)
+                    .all()
+                )
+                return [
+                    {
+                        "id": r.id,
+                        "session_id": r.session_id,
+                        "role": r.role,
+                        "content": r.content,
+                        "intent": r.intent or "",
+                        "created_at": r.created_at.isoformat() if r.created_at else "",
+                    }
+                    for r in reversed(rows)
+                ]
 
         self._ai_conversation_changes = _ai_conversation_changes

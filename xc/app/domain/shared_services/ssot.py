@@ -24,8 +24,15 @@ except ImportError:  # pragma: no cover - 环境兜底
     urllib = cast(Any, None)
 
 
-class _RemoteUnavailable(Exception):
+class WorkOrderSourceUnavailable(Exception):
     """共享宿主（市场端 work-order API）不可达或返回异常。"""
+
+
+_RemoteUnavailable = WorkOrderSourceUnavailable
+
+
+class _RemoteNotFound(WorkOrderSourceUnavailable):
+    """The shared service returned HTTP 404."""
 
 
 _STORE_DIR = Path(
@@ -61,39 +68,45 @@ from app.domain.shared_services.state import (
 # 配置 WORK_ORDER_MARKET_BASE（+ WORK_ORDER_MARKET_TOKEN，缺省 MARKET_ADMIN_TOKEN）
 # 后，本模块对工单的读写与判定委托市场端 /api/work-orders（共享 DB），
 # 本地 JSONL 仅作不可达时的降级视图；不配置则保持纯本地行为（测试/单仓开发）。
+def _remote_base() -> str:
+    return (
+        str(
+            os.environ.get("WORK_ORDER_MARKET_BASE")
+            or os.environ.get("WORK_ORDER_MARKET_URL")
+            or ""
+        )
+        .strip()
+        .rstrip("/")
+    )
+
+
 def _remote_enabled() -> bool:
-    base = str(
-        os.environ.get("WORK_ORDER_MARKET_BASE") or os.environ.get("WORK_ORDER_MARKET_URL") or ""
-    ).strip()
     token = str(
         os.environ.get("WORK_ORDER_MARKET_TOKEN") or os.environ.get("MARKET_ADMIN_TOKEN") or ""
     ).strip()
-    return bool(base and token) and urllib is not None
+    return bool(_remote_base() and token) and urllib is not None
 
 
 def _remote_request(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     if urllib is None:  # pragma: no cover - 环境兜底
         raise _RemoteUnavailable()
-    base = str(
-        os.environ.get("WORK_ORDER_MARKET_BASE") or os.environ.get("WORK_ORDER_MARKET_URL") or ""
-    ).rstrip("/")
+    base = _remote_base()
     token = str(
         os.environ.get("WORK_ORDER_MARKET_TOKEN") or os.environ.get("MARKET_ADMIN_TOKEN") or ""
     )
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        f"{base}{path}",
-        data=data,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method=method,
-    )
     try:
+        req = urllib.request.Request(
+            f"{base}{path}",
+            data=data,
+            method=method,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8")
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+            raise _RemoteNotFound() from exc
         logger.warning("work_order remote %s %s unavailable: %s", method, path, exc)
         raise _RemoteUnavailable() from exc
     try:
@@ -164,32 +177,57 @@ def _publish_bus_event(wo_id: str, to_state: str, ref: dict[str, Any]) -> None:
         logger.debug("work_order bus publish skipped", exc_info=True)
 
 
-def get_work_order(wo_id: str) -> dict[str, Any] | None:
+def _read_remote(require_authority: bool) -> bool:
+    enabled = _remote_enabled()
+    if require_authority and _remote_base() and not enabled:
+        raise WorkOrderSourceUnavailable("Shared work-order source is not configured for access")
+    return enabled
+
+
+def get_work_order(wo_id: str, *, require_authority: bool = False) -> dict[str, Any] | None:
     """按工单 ID 读取物化视图（含完整时间线）。"""
     if not _WO_ID_RE.match(wo_id):
         return None
-    if _remote_enabled():
+    if _read_remote(require_authority):
         try:
             remote = _remote_request("GET", f"/api/work-orders/{wo_id}")
+            if require_authority and remote.get("wo_id") != wo_id:
+                raise WorkOrderSourceUnavailable("Invalid shared work-order detail")
             if remote:
                 return remote
+        except _RemoteNotFound:
+            if require_authority:
+                return None
         except _RemoteUnavailable:
+            if require_authority:
+                raise
             logger.debug("remote work_order lookup skipped", exc_info=True)
     return _fold(_load_events()).get(wo_id)
 
 
-def list_work_orders(status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+def list_work_orders(
+    status: str | None = None, limit: int = 200, *, require_authority: bool = False
+) -> list[dict[str, Any]]:
     """读取共享库工单列表；远端不可用时使用本地降级视图。"""
     bounded_limit = max(1, min(int(limit), 500))
-    if _remote_enabled():
+    if _read_remote(require_authority):
         params: dict[str, str | int] = (
             {"limit": bounded_limit, "status": status} if status else {"limit": bounded_limit}
         )
         try:
             remote = _remote_request("GET", f"/api/work-orders?{urllib.parse.urlencode(params)}")
-            if isinstance(remote.get("items"), list):
-                return [item for item in remote["items"] if isinstance(item, dict)]
+            items = remote.get("items")
+            if isinstance(items, list):
+                if require_authority and not all(
+                    isinstance(item, dict) and item.get("wo_id") for item in items
+                ):
+                    raise WorkOrderSourceUnavailable("Invalid shared work-order list item")
+                return [item for item in items if isinstance(item, dict)]
+            if require_authority:
+                raise WorkOrderSourceUnavailable("Invalid shared work-order list")
         except _RemoteUnavailable:
+            if require_authority:
+                raise
             logger.debug("remote work_order list skipped", exc_info=True)
     views = list(_fold(_load_events()).values())
     if status:

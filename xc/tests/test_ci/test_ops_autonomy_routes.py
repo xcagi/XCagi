@@ -158,8 +158,13 @@ def test_owner_work_order_review_requires_all_gates_and_records_session_actor(mo
         )
     ]
     view = {"wo_id": "WO-abcdef123456", "status": "in_dev", "history": history}
-    monkeypatch.setattr("app.domain.shared_services.ssot.list_work_orders", lambda limit: [view])
-    monkeypatch.setattr("app.domain.shared_services.ssot.get_work_order", lambda wo_id: view)
+    monkeypatch.setattr(
+        "app.domain.shared_services.ssot.list_work_orders",
+        lambda limit, *, require_authority: [view],
+    )
+    monkeypatch.setattr(
+        "app.domain.shared_services.ssot.get_work_order", lambda wo_id, *, require_authority: view
+    )
     monkeypatch.setattr(
         "app.domain.shared_services.gate.record_gate",
         lambda *args, **kwargs: {"ok": True, "gate": args[1], "status": args[2]},
@@ -186,6 +191,74 @@ def test_owner_work_order_review_requires_all_gates_and_records_session_actor(mo
         json={"decision": "approved"},
     )
     assert blocked.status_code == 409
+
+
+def test_owner_review_uses_configured_work_order_source(autonomy_client, monkeypatch, tmp_path):
+    from urllib.error import HTTPError
+
+    from app.domain.shared_services import ssot
+
+    monkeypatch.setattr(ssot, "_STORE_DIR", tmp_path)
+    monkeypatch.setattr(ssot, "_EVENTS_FILE", tmp_path / "work_orders.jsonl")
+    for key in (
+        "WORK_ORDER_MARKET_BASE",
+        "WORK_ORDER_MARKET_URL",
+        "WORK_ORDER_MARKET_TOKEN",
+        "MARKET_ADMIN_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        "app.fastapi_routes.xcmax_admin_auth.require_market_admin_session", lambda request: None
+    )
+    monkeypatch.setattr(
+        ops_autonomy_work_orders, "_owner_meta", lambda request: {"local_user_id": 17}
+    )
+    monkeypatch.setattr(
+        "app.fastapi_routes.xcmax_admin_auth.admin_approver_from_session", lambda request: "Owner"
+    )
+
+    local_id = ssot.upsert_candidate(
+        source="test",
+        dedup_key="local-only",
+        reason="sample",
+        context={"actual": "pending receipt"},
+    )["wo_id"]
+    url = "/api/ops/autonomy/work-orders"
+    item = autonomy_client.get(url).json()["items"][0]
+    assert item["wo_id"] == local_id
+    assert item["reason"] == "sample"
+    assert item["context"] == {"actual": "pending receipt"}
+    monkeypatch.setenv("WORK_ORDER_MARKET_BASE", "https://market.test")
+    assert autonomy_client.get(url).status_code == 503
+    monkeypatch.setenv("WORK_ORDER_MARKET_TOKEN", "test-token")
+
+    def offline(*args, **kwargs):
+        raise OSError("shared store offline")
+
+    monkeypatch.setattr(ssot.urllib.request, "urlopen", offline)
+    assert autonomy_client.get(url).status_code == 503
+    assert (
+        autonomy_client.post(
+            f"{url}/{local_id}/owner-decision", json={"decision": "held"}
+        ).status_code
+        == 503
+    )
+
+    def missing(req, **kwargs):
+        raise HTTPError(req.full_url, 404, "absent", {}, None)
+
+    monkeypatch.setattr(ssot.urllib.request, "urlopen", missing)
+    assert (
+        autonomy_client.post(
+            f"{url}/{local_id}/owner-decision", json={"decision": "held"}
+        ).status_code
+        == 404
+    )
+
+    monkeypatch.setattr(ssot, "_remote_request", lambda *_args: {"items": []})
+    assert autonomy_client.get(url).json() == {"ok": True, "items": [], "count": 0}
+    monkeypatch.setattr(ssot, "_remote_request", lambda *_args: {"unexpected": True})
+    assert autonomy_client.get(url).status_code == 503
 
 
 def test_owner_session_denies_impersonated_admin(monkeypatch):

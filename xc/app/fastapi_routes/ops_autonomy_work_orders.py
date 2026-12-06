@@ -7,6 +7,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.domain.shared_services.ssot import WorkOrderSourceUnavailable
+
 router = APIRouter()
 
 
@@ -30,7 +32,10 @@ async def owner_work_orders(request: Request, limit: int = 200) -> Any:
     denied = require_market_admin_session(request)
     if denied is not None:
         return denied
-    items = list_owner_work_orders(limit, is_owner=_owner_meta(request) is not None)
+    try:
+        items = list_owner_work_orders(limit, is_owner=_owner_meta(request) is not None)
+    except WorkOrderSourceUnavailable as exc:
+        raise HTTPException(503, "共享工单暂不可读，请稍后重试") from exc
     return {"ok": True, "items": items, "count": len(items)}
 
 
@@ -55,13 +60,16 @@ async def owner_work_order_decision(wo_id: str, request: Request) -> Any:
     if decision not in {"approved", "rejected", "held"}:
         raise HTTPException(status_code=400, detail="decision 必须为 approved、rejected 或 held")
     actor = admin_approver_from_session(request)
-    result = decide_owner_work_order(
-        wo_id,
-        decision,
-        local_user_id=meta["local_user_id"],
-        actor=actor,
-        note=str(body.get("note") or ""),
-    )
+    try:
+        result = decide_owner_work_order(
+            wo_id,
+            decision,
+            local_user_id=meta["local_user_id"],
+            actor=actor,
+            note=str(body.get("note") or ""),
+        )
+    except WorkOrderSourceUnavailable as exc:
+        raise HTTPException(503, "共享工单暂不可读，请稍后重试") from exc
     if result.get("reason") == "unknown_work_order":
         raise HTTPException(status_code=404, detail="工单不存在")
     if result.get("reason") == "gates_incomplete":
