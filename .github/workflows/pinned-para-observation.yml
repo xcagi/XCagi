@@ -1,0 +1,121 @@
+name: Verify merged attachment inventory, foreign review, DOCX bytes and live SQL
+on:
+  push:
+    branches: [verification/main-owned-attachment-27722047]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2772204700c037f4f8d611b0af444d054d4baeef
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 2772204700c037f4f8d611b0af444d054d4baeef
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_application/test_multimodal_autonomous_planner.py --junitxml="$RUNNER_TEMP/receipts/attachment-tests.xml"
+          export MULTIMODAL_QA_OUTPUT="$RUNNER_TEMP/receipts/attachment-files.json"
+          cat > tests/test_application/test_attachment_readback_external.py <<'PY'
+          import hashlib
+          import io
+          import json
+          import os
+          from pathlib import Path
+          from unittest.mock import patch
+          from zipfile import ZipFile
+          
+          from app.application.agent_orchestrator.artifact_files import read_verified_run_file
+          from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+          from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+          from app.domain.task_lifecycle.goal_review_models import GoalReview
+          from evals import owned_attachment_eval
+          from evals.run_agent_eval import load_tasks, run_eval
+          
+          
+          def test_owned_sql_document_survives_an_unrelated_final_goal(tmp_path):
+              task = next(row for row in load_tasks() if row["id"] == "multimodal_pdf_artifact_autonomous_document_export_plan")
+              taskfile = tmp_path / "owned.jsonl"
+              taskfile.write_text(json.dumps(task, ensure_ascii=False) + "\n")
+              output = []
+              provider = owned_attachment_eval._scripted_model_response
+              for foreign in [False, True]:
+                  stages = []
+                  handles = []
+                  def observe(fixture, prompt):
+                      stages.append(prompt["task"])
+                      response = provider(fixture, prompt)
+                      if prompt["task"] != "verify_runtime_goal":
+                          return response
+                      assert response is not None
+                      (evidence,) = prompt["evidence"]
+                      repository = get_agent_run_repository()
+                      assert isinstance(repository, SQLAlchemyAgentRunRepository)
+                      child = repository.get(evidence["evidence_id"])
+                      assert child.status == "completed"
+                      approved = [event.event_type for event in child.events]
+                      assert approved.index("step.approved") < approved.index("tool.started")
+                      assert child.metadata["verification"]["accepted"]
+                      (doc,) = [artifact for artifact in child.artifacts if artifact.artifact_type == "office_document"]
+                      body = read_verified_run_file(child.run_id, doc.to_dict())
+                      assert hashlib.sha256(body).hexdigest() == doc.metadata["sha256"]
+                      assert doc.metadata["run_id"] == child.run_id and doc.metadata["owner_user_id"] == child.user_id
+                      with ZipFile(io.BytesIO(body)) as archive:
+                          xml = archive.read("word/document.xml")
+                          assert b"Policy summary" in xml and b"tenant scoped citations" in xml
+                      handles.append(dict(child=child.run_id, artifact=doc.artifact_id, bytes=len(body), sha256=doc.metadata["sha256"], owner=doc.metadata["owner_user_id"], tenant=doc.metadata["tenant_id"]))
+                      if foreign:
+                          response["goals"][0]["source"] = "unrelated test goal"
+                          GoalReview.model_validate(response)
+                      return response
+                  with patch.object(owned_attachment_eval, "_scripted_model_response", side_effect=observe):
+                      result = run_eval(taskfile)["results"][0]
+                  run = result["details"]["run"]
+                  report = run["metadata"]["runtime_goal_verification"]
+                  assert report["accepted"] is (not foreign)
+                  assert stages[:2] == ["extract_original_goal_obligations","review_original_goal_obligations"]
+                  assert stages.count("verify_runtime_goal") >= 1
+                  assert len(run["tool_calls"]) == len(result["details"]["child_runs"]) == 1
+                  assert handles and all(h == handles[0] for h in handles)
+                  assert handles[0]["child"] == result["details"]["child_runs"][0]["run_id"]
+                  if foreign:
+                      assert report["error_code"] == "goal_verification_invalid_gap" and run["status"] == "blocked"
+                  output.append(dict(foreign=foreign,run=run["run_id"],run_status=run["status"],accepted=report["accepted"],review_code=report.get("error_code"),frozen_goal_count=len(run["metadata"]["runtime_goal_contract"]["obligations"]["goals"]),model_stages=stages,document=handles[0]))
+              Path(os.environ["MULTIMODAL_QA_OUTPUT"]).write_text(json.dumps(output, indent=2, ensure_ascii=False))
+          PY
+          uv run --no-sync pytest -q tests/test_application/test_attachment_readback_external.py --junitxml="$RUNNER_TEMP/receipts/document-readback.xml"
+          cat "$MULTIMODAL_QA_OUTPUT"
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("tests/test_application/test_multimodal_autonomous_planner.py")
+          before = "            assert second_wait.status == \"waiting_user\", second_wait.to_dict()"
+          code = [
+          "            from app import bootstrap, services",
+          "            from unittest.mock import Mock",
+          "            print(\'PROVIDER_IDENTITY\', services.get_products_service is bootstrap.get_products_service, type(services.get_products_service).__name__, type(bootstrap.get_products_service).__name__)",
+          "            row = second_wait.steps[0]",
+          "            call = second_wait.tool_calls[0] if second_wait.tool_calls else None",
+          "            ins = {k: row.output.get(k) for k in ('success','error_code','message','reason','execution_state','reconciliation_required')}",
+          "            report = (call.metadata.get('verification') if call else {}) or {}",
+          "            print('ORIGINAL_SQL_STAGE', json.dumps({'error':second_wait.error, 'state':second_wait.status,'step':row.status,'call':call.status if call else None,'value':ins,'output_keys':list(row.output),'check_code':report.get('code'),'raw_checks': [(c.get('source'),c.get('status'),c.get('evidence',{}).get('reason')) for c in report.get('checks',[])], 'actual_product_names':stored_products()},ensure_ascii=False))",
+          before]
+          s=path.read_text()
+          assert s.count(before) == 1
+          path.write_text(s.replace(before, "\n".join(code)))
+          PY
+          uv run --no-sync pytest -s -q tests/test_application/test_multimodal_autonomous_planner.py::test_owned_multimodal_xiaox_goals_preserve_effects_and_approval 'tests/test_application/test_multimodal_autonomous_planner.py::test_plan_sources_never_gain_knowledge_authority_from_business_approval[completed]' --junitxml="$RUNNER_TEMP/receipts/original-write.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
