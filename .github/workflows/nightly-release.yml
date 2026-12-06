@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
   actions: write
 
 concurrency:
@@ -114,6 +113,7 @@ jobs:
           git switch -c "$branch"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          rm -f prepare.json
           git add -A
           git commit -m "chore(release): nightly candidate $version from daily changelog"
           for _ in 1 2 3; do
@@ -122,17 +122,14 @@ jobs:
             git add -A
             git commit --amend --no-edit
           done
-          git push origin "HEAD:refs/heads/$branch"
-          pr=$(gh pr create --repo "$REPO" --base main --head "$branch" \
-            --title "chore(release): 每日候选 $version" \
-            --body "每日更新日志已合入，自动推进候选版本到 $version 并触发全端并行出包。")
-          echo "version PR: $pr"
-          for _ in $(seq 1 24); do
-            m=$(gh pr view "$pr" --repo "$REPO" --json mergeable --jq .mergeable)
-            [ "$m" = "MERGEABLE" ] && break
-            [ "$m" = "CONFLICTING" ] && { echo "::error::版本 PR $pr 存在冲突"; exit 1; }
-            sleep 5
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin "HEAD:refs/heads/main"; then
+              break
+            fi
+            [ "$attempt" = 3 ] && exit 1
+            sleep 3
           done
-          gh pr merge "$pr" --repo "$REPO" --merge
           gh workflow run build-all-packages.yml --repo "$REPO" --ref main
-          echo "已触发 Build All Packages：$version" >> "$GITHUB_STEP_SUMMARY"
+          echo "已合入 main 并触发 Build All Packages：$version" >> "$GITHUB_STEP_SUMMARY"
