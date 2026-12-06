@@ -38,17 +38,29 @@ def test_utc_formats_preserve_existing_receipt_contract(monkeypatch, microsecond
 
 def test_utc_receipt_entrypoints_share_authority():
     from app.application.agent_orchestrator import run_model_support
+    from app.application.group_chat import employee_registry
     from app.application.super_employee import common
+    from app.domain.neuro.cognition import plan_graph_log
+    from app.domain.neuro.evolution import self_reflection
+    from app.domain.shared_services import state
     from app.infrastructure.six_line import event_route_loader
 
     assert run_model_support.utc_now_iso is utc_now_iso
     assert common._utc_now is utc_now_iso
     assert event_route_loader.utc_now_iso is utc_now_iso
+    assert employee_registry._utc_now is utc_now_iso
+    assert plan_graph_log._utc_now is utc_now_iso
+    assert self_reflection._utc_now is utc_now_iso
+    assert state._utc_now is utc_now_iso
     before = datetime.now(UTC)
     receipts = (
         run_model_support.utc_now_iso(),
         common._utc_now(),
         event_route_loader.utc_now_iso(),
+        employee_registry._utc_now(),
+        plan_graph_log._utc_now(),
+        self_reflection._utc_now(),
+        state._utc_now(),
     )
     after = datetime.now(UTC)
     for receipt in receipts:
