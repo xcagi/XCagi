@@ -285,3 +285,55 @@ def test_pr_destination_and_side_effect_preconditions(project):
         "execution_started"
     ]
     assert not engineering.run_engineering(**args, publish=True)["execution_started"]
+
+
+_NATIVE_PATCH = (
+    "diff --git a/logic.py b/logic.py\n"
+    "--- a/logic.py\n+++ b/logic.py\n@@ -1 +1 @@\n-value = 0\n+value = 1\n"
+)
+
+
+def test_native_patch_uses_original_worktree_and_receipt_without_agent(project, monkeypatch):
+    root, remote = project
+    monkeypatch.setattr(engineering, "_edit", lambda *args: pytest.fail("delegated to another agent"))
+    args = {
+        "workspace_id": "demo",
+        "request_id": "native-patch",
+        "task": "修复计算",
+        "patch": _NATIVE_PATCH,
+        "publish": True,
+    }
+    result = engineering.run_engineering(**args)
+    assert result["success"], result
+    assert git(root, "show", result["commit"] + ":logic.py") == "value = 1"
+    assert git(root, "status", "--porcelain") == ""
+    assert git(remote, "rev-parse", result["branch"]) == result["commit"]
+    assert engineering.run_engineering(**args) == result
+    verify = {"workspace_id": "demo", "request_id": "native-patch", "publish": True}
+    assert engineering.verify_engineering(**verify, result=result, patch=_NATIVE_PATCH)
+    assert not engineering.verify_engineering(**verify, result=result, patch=_NATIVE_PATCH + "\n")
+    assert not engineering.run_engineering(**{**args, "patch": _NATIVE_PATCH + "\n"})["success"]
+
+
+def test_native_patch_invalid_and_failed_checks_never_publish(project, monkeypatch):
+    root, remote = project
+    monkeypatch.setattr(engineering, "_edit", lambda *args: pytest.fail("delegated to another agent"))
+    args = {"workspace_id": "demo", "task": "修复计算", "publish": True}
+    invalid = engineering.run_engineering(
+        **args, request_id="invalid-patch", patch=_NATIVE_PATCH.replace("-value = 0", "-value = 9")
+    )
+    assert not invalid["success"] and invalid["error_code"] == "engineering_coding_failed"
+    failed = engineering.run_engineering(
+        **args, request_id="failed-patch", patch=_NATIVE_PATCH.replace("+value = 1", "+value = 2")
+    )
+    assert not failed["success"] and failed["error_code"] == "engineering_verification_failed"
+    assert not engineering.run_engineering(
+        workspace_id="demo",
+        task="verify",
+        publish=False,
+        request_id="verify-patch",
+        operation="verify",
+        patch=_NATIVE_PATCH,
+    )["execution_started"]
+    assert git(remote, "branch", "--list") == ""
+    assert (root / "logic.py").read_text() == "value = 0\n"
