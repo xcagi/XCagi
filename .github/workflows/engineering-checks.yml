@@ -42,7 +42,7 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Check out the pinned store contract
+      - name: Check out the pinned store and dashboard contracts
         uses: actions/checkout@v4
         with:
           repository: xcagi/XCMAX
@@ -52,6 +52,7 @@ jobs:
           sparse-checkout: |
             成都修茈科技有限公司/MODstore_deploy/modstore_server
             成都修茈科技有限公司/MODstore_deploy/modman
+            docs/xcagi-dashboard
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -86,6 +87,14 @@ jobs:
       - name: Verify LAN branding and registered duty roster labels
         run: npm test -- src/components/lan/LanGatePanel.test.ts src/domain/yuangonDutyRoster.test.ts
         working-directory: xc/frontend
+      - name: Verify the external dashboard against the shipped HTML and script
+        working-directory: xc/frontend
+        env:
+          XCMAX_MONOREPO_ROOT: ${{ github.workspace }}/sibling-xcmax
+        run: |
+          git -C "$XCMAX_MONOREPO_ROOT" rev-parse HEAD
+          git -C "$XCMAX_MONOREPO_ROOT" ls-tree HEAD -- XCAGI-Full-Pipeline.html docs/xcagi-dashboard/app.js
+          npm test -- tests/adminStatusEvidence.test.ts tests/xcmaxDashboardStatusEvidence.test.ts
       - name: Verify Mod store and rollback controls
         run: >-
           npm test -- src/views/ModStore.test.ts src/views/ModDetails.test.ts
