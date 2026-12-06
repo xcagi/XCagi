@@ -19,12 +19,12 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.utils.operational_errors import BOUNDARY_ERRORS
 from app.utils.process_lock import exclusive_file_lock
+from app.utils.time import utc_now_iso as _utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +52,6 @@ def _exclusive_file_lock():
             reject_symlink=True,
         ):
             yield
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _normalize(text: Any) -> str:
@@ -109,8 +105,7 @@ def _load_recent_keys(lookback_seconds: int = _DEDUP_WINDOW_SECONDS) -> set[str]
                 k = str(rec.get("dedup_key") or "").strip()
                 if not k:
                     continue
-                if isinstance(k, str):
-                    keys.add(k)
+                keys.add(k)
     except OSError:
         logger.debug("load recent keys failed", exc_info=True)
     return keys
