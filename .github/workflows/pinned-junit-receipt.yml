@@ -1,0 +1,41 @@
+name: Read back immutable JUnit archive
+on:
+  push:
+    branches: [verification/check-archive-47585209595]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify GitHub archive bytes and count every named test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15960057415/zip" > "$RUNNER_TEMP/receipt.zip"
+          python - <<'PY'
+          import hashlib, json, os, zipfile
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          path = Path(os.environ['RUNNER_TEMP'], 'receipt.zip')
+          digest = hashlib.sha256(path.read_bytes()).hexdigest()
+          assert digest == '372c0f629ca040c13db222d2cdecd6e887fbd129d5bb93cf7b08212eec632545'
+          result = {}
+          with zipfile.ZipFile(path) as z:
+              revision = next(n for n in z.namelist() if n.endswith('tested-commit.txt'))
+              assert z.read(revision).decode().strip() == '793fd12c62858b2611fe6ea1953e72a4ca8e510d'
+              for n in z.namelist():
+                  if n.endswith('.xml'):
+                      cases = list(ET.fromstring(z.read(n)).iter('testcase'))
+                      def count(kind):
+                          return sum(c.find(kind) is not None for c in cases)
+                      result[Path(n).name] = [len(cases), count('failure'), count('error'), count('skipped')]
+                      for c in cases:
+                          problem = next((c.find(tag) for tag in ('failure','error') if c.find(tag) is not None), None)
+                          if problem is not None:
+                              print('unmet case', c.get('name'), (problem.get('message') or '')[:240])
+          print('verified-junit', json.dumps(result,sort_keys=True), 'sha256', digest)
+          assert result == {"inventory-workers.xml":[27,0,0,0]}
+          PY
