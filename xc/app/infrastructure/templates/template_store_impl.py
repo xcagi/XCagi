@@ -34,6 +34,8 @@ _TEMPLATE_MUTABLE_FIELDS = frozenset(
         "zone_config",
         "analyzed_data",
         "business_rules",
+        "merged_cells_config",
+        "style_config",
         "updated_at",
     }
 )
@@ -43,13 +45,17 @@ def update_template_fields(db: Any, template_id: int, fields: dict[str, Any]) ->
     """Update a visible template through the existing DAL, in the caller's transaction."""
     from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
 
-    if "updated_at" not in fields or not fields.keys() <= _TEMPLATE_MUTABLE_FIELDS:
+    if not fields or not fields.keys() <= _TEMPLATE_MUTABLE_FIELDS:
         raise ValueError("invalid template update fields")
     tenant_sql, tenant_bind = templates_tenant_where_sql()
     assignments = ", ".join(column + " = :" + column for column in fields)
+    if "updated_at" not in fields:
+        assignments += ", updated_at = CURRENT_TIMESTAMP"
     statement = text(
         "UPDATE templates SET " + assignments + " WHERE id = :id AND (" + tenant_sql + ") RETURNING id"
-    ).bindparams(bindparam("updated_at", type_=DateTime()))
+    )
+    if "updated_at" in fields:
+        statement = statement.bindparams(bindparam("updated_at", type_=DateTime()))
     result = db.execute(statement, {"id": template_id, **fields, **tenant_bind})
     return result.fetchone() is not None
 
@@ -62,6 +68,53 @@ def append_template_update_log(db: Any, template_id: int) -> None:
             "VALUES (:template_id, 'update', :result)"
         ),
         {"template_id": template_id, "result": "更新模板配置"},
+    )
+
+
+def iter_active_archive_template_rows(db: Any, tenant_id: int):
+    """Stream the tenant's active archive rows in reuse priority order."""
+    return db.execute(
+        text(
+            """
+            SELECT id, template_name, template_type, original_file_path, analyzed_data,
+                   editable_config, business_rules, is_active
+            FROM templates
+            WHERE tenant_id = :tenant_id
+              AND (is_active IS NULL OR is_active = 1)
+            ORDER BY id
+            """
+        ),
+        {"tenant_id": tenant_id},
+    ).yield_per(32)
+
+
+def insert_template_row(db: Any, values: dict[str, Any]) -> int:
+    """Insert the supplied template fields and return the ID in the caller's transaction."""
+    is_pg = db.get_bind().dialect.name == "postgresql"
+    insert_sql = """
+        INSERT INTO templates (
+            template_key, template_name, template_type,
+            original_file_path, analyzed_data, editable_config,
+            zone_config, merged_cells_config, style_config,
+            business_rules, is_active, tenant_id
+        ) VALUES (
+            :template_key, :template_name, :template_type,
+            :original_file_path, :analyzed_data, :editable_config,
+            :zone_config, :merged_cells_config, :style_config,
+            :business_rules, :is_active, :tenant_id
+        )
+    """ + (" RETURNING id" if is_pg else "")
+    result = db.execute(text(insert_sql), values)
+    return result.scalar_one() if is_pg else result.lastrowid
+
+
+def append_archive_template_create_log(db: Any, template_id: int, template_name: str) -> None:
+    db.execute(
+        text(
+            "INSERT INTO template_usage_log (template_id, action, result) "
+            "VALUES (:template_id, 'create', :result)"
+        ),
+        {"template_id": template_id, "result": f"创建模板：{template_name}"},
     )
 
 
@@ -486,22 +539,8 @@ class FileSystemTemplateStore(TemplateStorePort):
                         **tenant_bind,
                     },
                 )
-                db.execute(
-                    sql_text(
-                        """
-                        INSERT INTO templates (
-                            template_key, template_name, template_type,
-                            original_file_path, analyzed_data, editable_config,
-                            zone_config, merged_cells_config, style_config,
-                            business_rules, is_active, tenant_id
-                        ) VALUES (
-                            :template_key, :template_name, :template_type,
-                            :original_file_path, :analyzed_data, :editable_config,
-                            :zone_config, :merged_cells_config, :style_config,
-                            :business_rules, :is_active, :tenant_id
-                        )
-                        """
-                    ),
+                insert_template_row(
+                    db,
                     {
                         "template_key": f"FS_{target_name}",
                         "template_name": "发货单模板",
@@ -538,22 +577,9 @@ class FileSystemTemplateStore(TemplateStorePort):
         if not name:
             return {"success": False, "message": "模板名称不能为空"}
         try:
-            from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
-
-            tenant_sql, tenant_bind = templates_tenant_where_sql()
             with db_session.get_db() as db:
-                res = db.execute(
-                    text(
-                        f"""
-                        UPDATE templates
-                        SET template_name = :template_name, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = :id AND ({tenant_sql})
-                        """
-                    ),
-                    {"id": int(template_id), "template_name": name, **tenant_bind},
-                )
+                updated = update_template_fields(db, int(template_id), {"template_name": name})
                 db.commit()
-                updated = int(getattr(res, "rowcount", 0) or 0)
             if not updated:
                 return {"success": False, "message": "模板不存在或不属于当前租户"}
             return {"success": True, "message": "模板已更新", "id": int(template_id)}

@@ -277,3 +277,58 @@ def test_template_dal_rejects_non_configuration_fields(templates_db, field):
         with pytest.raises(ValueError, match="invalid template update fields"):
             update_template_fields(db, 1, {"updated_at": datetime.now(), field: 2})
         assert db.execute(text("SELECT tenant_id FROM templates WHERE id = 1")).scalar_one() == 1
+
+
+def test_skill_update_and_rename_use_scoped_dal(templates_db, tmp_path):
+    from app.infrastructure.skills.template_manager import update_template
+
+    store = FileSystemTemplateStore(str(tmp_path))
+    with tenant_scope(1):
+        assert update_template(1, style_config={"颜色": "蓝"}, merged_cells_config={"列": 2})[
+            "success"
+        ]
+        assert update_template(2, template_name="foreign")["success"] is False
+        assert update_template(1, tenant_id=2)["success"] is False
+        assert store.update_template(1, {"name": "新名称"})["success"]
+        assert store.update_template(2, {"name": "foreign"})["success"] is False
+        with templates_db.connect() as conn:
+            timestamp = conn.execute(
+                text("SELECT updated_at FROM templates WHERE id = 1")
+            ).scalar_one()
+        assert update_template(1, template_name=None)["success"]
+    assert update_template(1, template_name="unscoped")["success"] is False
+    with templates_db.connect() as conn:
+        own = conn.execute(
+            text(
+                "SELECT tenant_id, template_name, style_config, merged_cells_config, updated_at "
+                "FROM templates WHERE id = 1"
+            )
+        ).one()
+        assert (own.tenant_id, own.template_name) == (1, "新名称")
+        assert json.loads(own.style_config) == {"颜色": "蓝"}
+        assert json.loads(own.merged_cells_config) == {"列": 2}
+        assert timestamp and own.updated_at == timestamp
+        assert (
+            conn.execute(text("SELECT template_name FROM templates WHERE id = 2")).scalar_one()
+            == "tenant2-tpl"
+        )
+        assert conn.execute(text("SELECT template_id, action FROM template_usage_log")).all() == [
+            (1, "update"),
+            (1, "update"),
+        ]
+
+
+def test_skill_update_rolls_back_if_usage_log_unavailable(templates_db):
+    from sqlalchemy.exc import OperationalError
+
+    from app.infrastructure.skills.template_manager import update_template
+
+    with templates_db.begin() as conn:
+        conn.execute(text("DROP TABLE template_usage_log"))
+    with tenant_scope(1), pytest.raises(OperationalError):
+        update_template(1, template_name="not committed")
+    with templates_db.connect() as conn:
+        row = conn.execute(
+            text("SELECT template_name, updated_at FROM templates WHERE id = 1")
+        ).one()
+        assert (row.template_name, row.updated_at) == ("tenant1-tpl", None)

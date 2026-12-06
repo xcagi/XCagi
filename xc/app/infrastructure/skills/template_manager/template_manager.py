@@ -177,48 +177,39 @@ def update_template(template_id: int, **updates) -> dict:
     from sqlalchemy import text
 
     from app.db.session import get_db
+    from app.infrastructure.templates.template_store_impl import (
+        append_template_update_log,
+        update_template_fields,
+    )
     from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
 
-    tenant_sql, tenant_bind = templates_tenant_where_sql()
+    fields = {
+        key: json.dumps(value) if isinstance(value, dict) else value
+        for key, value in updates.items()
+        if value is not None
+    }
     with get_db() as db:
-        result = db.execute(
-            text(f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql})"),
-            {"id": template_id, **tenant_bind},
-        )
-        if not result.fetchone():
+        if fields:
+            fields["updated_at"] = datetime.now()
+            try:
+                visible = update_template_fields(db, template_id, fields)
+            except ValueError:
+                return {"success": False, "message": "包含不可更新的模板字段"}
+        else:
+            # An empty update records usage without modifying the template timestamp.
+            tenant_sql, tenant_bind = templates_tenant_where_sql()
+            visible = (
+                db.execute(
+                    text(f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql})"),
+                    {"id": template_id, **tenant_bind},
+                ).fetchone()
+                is not None
+            )
+        if not visible:
             return {"success": False, "message": "模板不存在"}
 
-        db_updates = []
-        params = {"id": template_id, **tenant_bind}
-
-        for key, value in updates.items():
-            if value is not None:
-                db_updates.append(f"{key} = :{key}")
-                params[key] = json.dumps(value) if isinstance(value, dict) else value
-
-        if db_updates:
-            db_updates.append("updated_at = :updated_at")
-            params["updated_at"] = datetime.now()
-
-            sql = (
-                "UPDATE templates SET "
-                + ", ".join(db_updates)
-                + f" WHERE id = :id AND ({tenant_sql})"
-            )
-            db.execute(text(sql), params)
-            db.commit()
-
-        db.execute(
-            text(
-                """
-                INSERT INTO template_usage_log (template_id, action, result)
-                VALUES (:template_id, 'update', :result)
-            """
-            ),
-            {"template_id": template_id, "result": "更新模板配置"},
-        )
+        append_template_update_log(db, template_id)
         db.commit()
-
         return {"success": True, "message": "模板更新成功"}
 
 

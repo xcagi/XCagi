@@ -12,9 +12,8 @@ from app.di.registry import get_service_registry
 
 def persist_workflow_preview_template(payload: dict[str, Any]) -> dict[str, Any]:
     """Persist an analyzed preview with tenancy enforced at the application boundary."""
-    from sqlalchemy import text
-
     from app.db.session import get_db
+    from app.infrastructure.templates.template_store_impl import insert_template_row
     from app.infrastructure.templates.tenant_scope import templates_tenant_id_for_insert
     from app.infrastructure.tenant_scope import TenantScopeError
 
@@ -23,13 +22,7 @@ def persist_workflow_preview_template(payload: dict[str, Any]) -> dict[str, Any]
     except TenantScopeError:
         return {"success": False, "message": "缺少租户上下文，无法创建模板"}
     with get_db() as db:
-        result = db.execute(
-            text(
-                "\n                    INSERT INTO templates (\n                        template_key, template_name, template_type,\n                        original_file_path, analyzed_data, editable_config,\n                        zone_config, merged_cells_config, style_config,\n                        business_rules, is_active, tenant_id\n                    ) VALUES (\n                        :template_key, :template_name, :template_type,\n                        :original_file_path, :analyzed_data, :editable_config,\n                        :zone_config, :merged_cells_config, :style_config,\n                        :business_rules, :is_active, :tenant_id\n                    )\n                "
-            ),
-            {**payload, "tenant_id": tenant_id},
-        )
-        template_id = result.lastrowid
+        template_id = insert_template_row(db, {**payload, "tenant_id": tenant_id})
         db.commit()
     return {"success": True, "template_id": template_id}
 
@@ -47,9 +40,9 @@ def _positive_runtime_id(value: object) -> int | None:
 def clear_document_templates(runtime_context: dict) -> tuple[dict, int]:
     """清空模板库；工具 worker 没有请求态，必须用运行时上下文显式绑定租户与账号。"""
     from app.application import get_template_app_service
+    from app.application.document_template_operations import run_archive_template_delete
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
     from app.infrastructure.tenant_scope import owned_tenant_id, owned_tenant_scope
-    from app.application.document_template_operations import run_archive_template_delete
 
     tenant_id = _positive_runtime_id(runtime_context.get("tenant_id"))
     owner_id = _positive_runtime_id(runtime_context.get("user_id"))
