@@ -124,9 +124,10 @@ class NeuroEvent:
         self.metadata.dedup_key = self._generate_dedup_key()
 
     def _generate_dedup_key(self) -> str:
-        """生成去重键 - 基于事件类型和关键字段"""
+        """默认按独立事件身份去重；业务关联和时间不是事件身份。"""
         key_data = {
             "type": self.event_type,
+            "event": self.metadata.event_id,
             "payload_keys": sorted(self.payload.keys()),
             "timestamp": int(self.metadata.timestamp * 1000),  # 毫秒级
         }
