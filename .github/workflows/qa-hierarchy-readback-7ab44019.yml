@@ -1,0 +1,99 @@
+name: Observe original SQL history and bounded reads on 7ab44019
+on:
+  push:
+    branches: [qa/hierarchy-readback-sharedcpu-7ab44019]
+    paths: [.github/workflows/qa-hierarchy-readback-7ab44019.yml]
+permissions:
+  contents: read
+jobs:
+  original-hierarchy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7ab44019ec203b311b958e108a175ae4911d9050
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Preserve original tests and actual SQL outcomes under repeated reads
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 7ab44019ec203b311b958e108a175ae4911d9050
+          export HIERARCHY_LOG="$RUNNER_TEMP/proof/history.jsonl"
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          cat > "$RUNNER_TEMP/hierarchy_observations.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          import threading
+          import time
+          from pathlib import Path
+          from functools import wraps
+          
+          def pytest_configure(config):
+              from app.infrastructure.xiaox import hierarchy_tools as module
+              real_history = module._hierarchy_strategy_history
+              sql = module._sql_goal_review_history
+              destination = Path(os.environ["HIERARCHY_LOG"])
+              @wraps(sql)
+              def possibly_slow(bridge, binding, deadline):
+                  if (os.environ.get("HIER_PROBE_DELAY") == "1" and binding.run_id.endswith("_next_task")
+                          and threading.current_thread().name == "xiaox-experience-readback"):
+                      time.sleep(0.60)
+                  return sql(bridge, binding, deadline)
+              @wraps(real_history)
+              def observe(bridge, binding):
+                  started = time.monotonic()
+                  items, status = real_history(bridge, binding)
+                  elapsed = time.monotonic() - started
+                  if binding.run_id.endswith("_next_task"):
+                      source = sql(bridge, binding, time.monotonic() + 20)
+                      receipt = {"test": os.environ["HIER_TRIAL"], "injected_delay":os.environ.get("HIER_PROBE_DELAY")=="1",
+                                 "elapsed_seconds":elapsed, "original":status, "returned_count":len(items),
+                                 "returned_outcomes":[r.get("outcome") for r in items],
+                                 "sql_source_count":len(source), "sql_source_outcomes":[r.get("outcome") for r in source],
+                                 "sql_source_origin":[r.get("source") for r in source],
+                                 "same_digest": bool(items and source and items[0].get("plan_digest")==source[0].get("plan_digest")),
+                                 "run_id_hash":hashlib.sha256(binding.run_id.encode()).hexdigest()[:16]}
+                      with destination.open("a") as stream:
+                          stream.write(json.dumps(receipt)+"\n")
+                  return items, status
+              module._sql_goal_review_history=possibly_slow
+              module._hierarchy_strategy_history=observe
+          PY
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "$cpu" > "$RUNNER_TEMP/proof/cpu.txt"
+          for trial in 1 2 3 4; do
+            (
+              export HIER_TRIAL="$trial" HIER_PROBE_DELAY=0
+              rc=0
+              taskset -c "$cpu" uv run --no-sync pytest -q -p hierarchy_observations tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once --junitxml="$RUNNER_TEMP/proof/$trial.xml" || rc=$?
+              echo "$trial $rc" >> "$RUNNER_TEMP/proof/exit-codes.txt"
+            ) &
+          done
+          wait
+          uv run --no-sync pytest -q tests/test_neuro_bus/test_experience_readback.py --junitxml="$RUNNER_TEMP/proof/bounded-readback.xml"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["HIERARCHY_LOG"])
+          rs=[json.loads(r) for r in p.read_text().splitlines()]
+          assert {r["test"] for r in rs}=={"1","2","3","4"}
+          assert all(r["sql_source_outcomes"] and r["sql_source_origin"]==["original_sql_goal_review"] for r in rs)
+          assert all(not r["injected_delay"] for r in rs)
+          PY
+      - name: Upload raw individual outcomes, including intentional timeout control
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hierarchy-readback-7ab44019
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
