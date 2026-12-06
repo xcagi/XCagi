@@ -7,19 +7,38 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 import psutil
 
 
-def owns_listener(process: psutil.Process, url: str) -> bool:
+def owns_listener(process: psutil.Process, url: str, *, listen_addresses=("127.0.0.1",)) -> bool:
     target = urlparse(url)
     return any(
         connection.status == psutil.CONN_LISTEN
-        and connection.laddr.ip == "127.0.0.1"
+        and connection.laddr.ip in listen_addresses
         and connection.laddr.port == target.port
         for connection in process.net_connections(kind="tcp")
     )
+
+
+def wait_for_web_port(pid: int, marker: Path) -> int:
+    """Follow port reassignment without handing the admin proxy to an unrelated listener."""
+    process = psutil.Process(pid)
+    for _ in range(60):
+        if not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
+            raise ChildProcessError(f"Web backend {pid} exited")
+        try:
+            port = int(marker.read_text().strip())
+            if 0 < port <= 65535 and owns_listener(
+                process, f"http://127.0.0.1:{port}", listen_addresses=("127.0.0.1", "0.0.0.0", "::")
+            ):
+                return port
+        except (FileNotFoundError, ValueError):
+            pass
+        time.sleep(1)
+    raise TimeoutError(f"Web backend {pid} did not listen on its published port within 60 seconds")
 
 
 def run(backend_pid: int, frontend_pid: int, guard_pid: int, api: str, web: str, command: list[str]) -> int:
@@ -127,6 +146,13 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    if sys.argv[1:2] == ["--wait-web-port"]:
+        try:
+            print(wait_for_web_port(int(sys.argv[2]), Path(sys.argv[3])))
+            return 0
+        except (OSError, ValueError, psutil.Error) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     try:
         return run(int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6:])
     except (psutil.Error, OSError, ValueError):

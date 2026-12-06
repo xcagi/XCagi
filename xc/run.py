@@ -40,11 +40,11 @@ def _resolve_port(host: str) -> int:
 
 
 def _write_runtime_port(port: int) -> None:
-    """把实际监听端口写入 .runtime/api.port，供前端 vite 代理读取联动。"""
+    """把网页后端实际监听端口写入管理端的发现文件。"""
     runtime_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".runtime")
     try:
         os.makedirs(runtime_dir, exist_ok=True)
-        with open(os.path.join(runtime_dir, "api.port"), "w", encoding="utf-8") as f:
+        with open(os.path.join(runtime_dir, "admin-api.port"), "w", encoding="utf-8") as f:
             f.write(str(port))
     except OSError:
         pass
