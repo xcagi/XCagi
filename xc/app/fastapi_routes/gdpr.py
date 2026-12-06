@@ -43,7 +43,7 @@ from app.exceptions import (
     PermissionDeniedError,
     ValidationError,
 )
-from app.infrastructure.auth.dependencies import get_current_user
+from app.infrastructure.auth.dependencies import get_current_user, get_logged_in_user
 from app.utils.logging.audit_logger import audit_log as log_audit_event
 
 logger = logging.getLogger(__name__)
@@ -333,14 +333,7 @@ async def gdpr_erase(
 # =============================================================================
 
 
-ALLOWED_RECTIFY_FIELDS = {
-    "display_name",
-    "email",
-    "phone",
-    "address",
-    "bio",
-    "avatar_url",
-}
+ALLOWED_RECTIFY_FIELDS = {User.display_name.key, User.email.key}
 
 
 @router.post(
@@ -353,12 +346,9 @@ ALLOWED_RECTIFY_FIELDS = {
 async def gdpr_rectify(
     body: GdprRectifyRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_logged_in_user),
 ) -> GdprRectifyResponse:
     _require_gdpr_enabled()
-
-    if not current_user:
-        raise AuthenticationError(message="需要登录")
 
     invalid_fields = set(body.fields.keys()) - ALLOWED_RECTIFY_FIELDS
     if invalid_fields:
@@ -366,15 +356,14 @@ async def gdpr_rectify(
             f"不允许更正的字段: {sorted(invalid_fields)}。允许: {sorted(ALLOWED_RECTIFY_FIELDS)}",
         )
 
-    from app.db import SessionLocal
+    from app.db.session import get_host_db
 
-    with SessionLocal() as db:
+    with get_host_db() as db:
         user = db.get(User, current_user.id)
         if not user:
             raise NotFoundError(f"用户 {current_user.id} 不存在")
         for field_name, new_value in body.fields.items():
             setattr(user, field_name, new_value)
-        db.commit()
 
     audit_id = log_audit_event(
         actor_id=current_user.id,
