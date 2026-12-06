@@ -980,14 +980,61 @@ def test_operations_contract_scan_expiry_params(ops_client: TestClient) -> None:
     assert body["data"]["dry_run"] is False
 
 
-def test_operations_reconciliation_status_propagates_failure(ops_client, monkeypatch):
-    monkeypatch.setattr(
-        "app.domain.shared_services.reconciliation_scheduler.get_reconciliation_status",
-        lambda: {"success": False, "error": "reconciliation_state_unreadable", "last_run": None},
+def test_operations_reconciliation_checkpoint_through_real_routes(tmp_path, monkeypatch):
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from app.domain.shared_services import reconciliation_scheduler as scheduler
+
+    path = tmp_path / "reconciliation_state.json"
+    ledger = tmp_path / "orders.json"
+    monkeypatch.setattr(scheduler, "_state_path", lambda: path)
+    monkeypatch.setenv("MODEL_PAYMENT_ORDER_STORE_PATH", str(ledger))
+    now = datetime.now(UTC)
+    ledger.write_text(
+        json.dumps({"orders": {"isolated": {
+            "out_trade_no": "isolated",
+            "status": "pending_payment",
+            "created_at": (now - timedelta(hours=2)).isoformat(),
+            "amount_cents": 990,
+        }}}),
+        encoding="utf-8",
     )
-    body = ops_client.get("/api/operations-line/reconciliation/status").json()
-    assert body["success"] is False
-    assert body["data"]["error"] == "reconciliation_state_unreadable"
+    app = FastAPI()
+    app.include_router(ops_routes.router)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for raw in (
+            b'{"last_run":',
+            b'[]',
+            b'{}',
+            b'{"last_run":{"period_end":"invalid"}}',
+            b'{"last_run":{"period_end":123}}',
+            b'{"last_run":"bad"}',
+            json.dumps({"last_run": {
+                "period_end": (now + timedelta(days=1)).isoformat(),
+            }}).encode(),
+        ):
+            path.write_bytes(raw)
+            responses = (
+                client.get("/api/operations-line/reconciliation/status"),
+                client.post("/api/operations-line/reconciliation/run", params={"dry_run": True}),
+                client.post("/api/operations-line/reconciliation/run", params={"dry_run": False}),
+            )
+            for response in responses:
+                assert response.status_code == 200
+                body = response.json()
+                assert body["success"] is False
+                assert body["data"]["error"] == "reconciliation_state_unreadable"
+            assert path.read_bytes() == raw
+
+        path.unlink()
+        first = client.post("/api/operations-line/reconciliation/run").json()
+        assert first["success"] is True and first["data"]["order_count"] == 1
+        saved = json.loads(path.read_text(encoding="utf-8"))["last_run"]
+        assert saved["period_end"] == first["data"]["period_end"]
+        second = client.post("/api/operations-line/reconciliation/run").json()
+        assert second["success"] is True and second["data"]["order_count"] == 0
+        assert second["data"]["period_start"] == saved["period_end"]
 
 
 def test_operations_reconciliation_run_preview(
