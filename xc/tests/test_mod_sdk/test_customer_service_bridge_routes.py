@@ -148,7 +148,8 @@ def test_wechat_send_route_reports_not_sent_without_desktop_automation(
     monkeypatch.setattr("socket.socket.connect", reject_external_action)
     monkeypatch.setattr("subprocess.Popen", reject_external_action)
     uid = 7425
-    original = pipelines.load_pipeline(uid, username="local-fixture")
+    pipelines.load_pipeline(uid, username="local-fixture")
+    original = pipelines.load_pipeline(uid)
     assert original["stage"] == "idle" and original["timeline"] == []
     source = tmp_path / f"{uid}.json"
     before = source.read_bytes()
