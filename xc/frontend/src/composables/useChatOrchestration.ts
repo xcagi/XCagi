@@ -62,7 +62,7 @@ import { activeChatTurnMessage, activeChatTurnStatus, droppedRoundFromHistory, r
 import { useAiSdkChatRound } from './chat-orchestration/useAiSdkChatRound'
 import { stepsFromAiParts } from '@/utils/agentStepChain'
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
-import { readRuntimeOutputDownloads } from '@/utils/agentArtifactDownloads'
+import { readIntermediateArtifactDownloads, readRuntimeOutputDownloads } from '@/utils/agentArtifactDownloads'
 import { plannerExecutionState, requiresTurnReconciliation } from './chat-orchestration/chatOrchestrationShared'
 
 function durableRecallMessageId(message: ChatMessage): number | undefined {
@@ -362,8 +362,26 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false }
     observedTurn = observation
     const isCurrent = () => observedTurn === observation && observation.isCurrent() && messages.value.includes(message)
+    let artifactReadSequence = 0
+    const refreshIntermediateArtifacts = async () => {
+      if (!isCurrent() || typeof agentRunsApi.getRun !== 'function') return
+      const sequence = ++artifactReadSequence
+      try {
+        const snapshot = (await agentRunsApi.getRun(turn.runId, controller.signal))?.data
+        if (!isCurrent() || controller.signal.aborted || sequence !== artifactReadSequence
+          || snapshot?.run_id !== turn.runId) return
+        message.intermediateArtifacts = readIntermediateArtifactDownloads(snapshot.intermediate_artifacts)
+      } catch (error) {
+        if (isCurrent() && sequence === artifactReadSequence && error instanceof ApiError
+          && [401, 403].includes(error.status)) {
+          delete message.intermediateArtifacts
+          stopTurnObservation()
+        }
+      }
+    }
     const connectRunEvents = () => {
       if (!isCurrent() || typeof agentRunsApi.eventStreamPath !== 'function') return
+      void refreshIntermediateArtifacts()
       const url = buildFullApiUrl(agentRunsApi.eventStreamPath(turn.runId, observation.lastEventId))
       const stream = new AuthenticatedEventStream(url)
       observation.stream = stream
@@ -399,6 +417,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             delete message.waitingHint
           }
         }
+        if (['artifact.attached', 'runtime.xiaox.item.completed', 'run.state_changed'].includes(event.event_type))
+          void refreshIntermediateArtifacts()
         if (['runtime.xiaox.finished', 'run.state_changed', 'runtime.model.failure'].includes(event.event_type))
           void agentTaskRuntime.refreshTasks().catch(() => undefined)
       }
@@ -406,7 +426,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         'runtime.xiaox.item.started', 'runtime.xiaox.item.completed', 'runtime.model.started',
         'runtime.model.completed', 'runtime.model.failed', 'runtime.model.failure',
         'runtime.goal.verification.started', 'runtime.goal.verified', 'runtime.xiaox.finished',
-        'run.state_changed']) stream.addEventListener(name, handle)
+        'run.state_changed', 'artifact.attached']) stream.addEventListener(name, handle)
       stream.addEventListener('stream.resync_required', (raw: Event) => {
         if (!isCurrent() || observation.stream !== stream || observation.resyncing) return
         let signal: Record<string, unknown>
@@ -434,7 +454,12 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         })()
       })
       stream.addEventListener('stream.closed', reconnect)
-      stream.addEventListener('stream.unauthorized', () => { if (isCurrent()) stopTurnObservation() })
+      stream.addEventListener('stream.unauthorized', () => {
+        if (isCurrent()) {
+          delete message.intermediateArtifacts
+          stopTurnObservation()
+        }
+      })
       stream.onerror = reconnect
     }
     connectRunEvents()

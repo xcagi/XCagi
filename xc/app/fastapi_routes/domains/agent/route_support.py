@@ -244,7 +244,13 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
     ):
         from app.application.agent_runtime.gateway import public_runtime_result
 
+        from app.infrastructure.xiaox.receipts import intermediate_artifacts
+
         data = public_runtime_result(data)
+        # The original download endpoint rechecks authorization and file bytes.
+        data["intermediate_artifacts"] = intermediate_artifacts(
+            run, read_run or get_agent_run_repository().get
+        )
     if isinstance(data.get("metadata"), dict):
         data["metadata"].pop("_tool_approval_grants", None)
         context = data["metadata"].get("runtime_context")
@@ -253,8 +259,6 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
                 context.pop(key, None)
         if data["metadata"].get("child_results"):
             from app.application.agent_orchestrator.run_audit_scope import project_child_results
-            from app.application.agent_orchestrator.run_repository import get_agent_run_repository
-
             data["metadata"]["child_results"] = redact_internal_errors(
                 project_child_results(
                     run, read_run or (lambda run_id: get_agent_run_repository().get(run_id))

@@ -96,6 +96,8 @@ export interface UiChatMessage {
   attachments?: Record<string, unknown>[]
   inputAttachments?: { name: string; reference: string }[]
   outputArtifacts?: AgentArtifactDownload[]
+  /** Read from the active scoped run; never treated as the final delivery receipt. */
+  intermediateArtifacts?: AgentArtifactDownload[]
   fileSources?: ChatFileSource[]
   /** XCAGI Business Harness 终态业务结果。 */
   businessResult?: Record<string, unknown>

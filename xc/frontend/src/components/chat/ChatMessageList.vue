@@ -159,6 +159,13 @@
             <i class="fa fa-paperclip" aria-hidden="true"></i> {{ file.name }}
           </li>
         </ul>
+        <template v-if="msg.role === 'ai' && msg.intermediateArtifacts?.some(file => !msg.outputArtifacts?.some(final => final.uri === file.uri))">
+          <p>已核验中间成果（不代表整项任务已完成）</p>
+          <AgentArtifactDownloadList
+            :files="msg.intermediateArtifacts.filter(file => !msg.outputArtifacts?.some(final => final.uri === file.uri))"
+            :scope="presentation(msg).key + ':intermediate'"
+          />
+        </template>
         <template v-if="msg.role === 'ai' && !msg.streamingShell && msg.outputArtifacts?.length">
           <p v-if="msg.workflowAction === 'unknown'">已核验文件可下载供核对。</p>
           <AgentArtifactDownloadList :files="msg.outputArtifacts" :scope="presentation(msg).key" />
