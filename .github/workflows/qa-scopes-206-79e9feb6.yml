@@ -1,0 +1,111 @@
+name: Canonical scope and rename candidate on 79e9feb6
+on:
+  push:
+    branches: [qa/scopes-206-candidate-79e9feb6]
+    paths: [.github/workflows/qa-scopes-206-79e9feb6.yml]
+permissions:
+  contents: read
+jobs:
+  scope-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 79e9feb6387b1f788170e05d124d0bb57976b7ed
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Run the exact source and verify individual JUnit outcomes
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 79e9feb6387b1f788170e05d124d0bb57976b7ed
+          rc=0
+          uv run --no-sync pytest -q tests/test_ci/test_para_pr_integration.py --junitxml="$RUNNER_TEMP/proof/scopes.xml" || rc=$?
+          test "$rc" = 0
+          python - <<'PY'
+          import os, xml.etree.ElementTree as E
+          from pathlib import Path
+          tests=list(E.parse(Path(os.environ["RUNNER_TEMP"])/"proof"/"scopes.xml").iter("testcase"))
+          assert len(tests)==77 and all(not any(t.find(tag) is not None for tag in ("failure","error","skipped")) for t in tests)
+          assert {t.get("name") for t in tests if "test_directory_claim_covers" in t.get("name")} == {"test_directory_claim_covers_all_files_and_renamed_source[forward]","test_directory_claim_covers_all_files_and_renamed_source[reverse]"}
+          PY
+      - name: Read a real staged rename and 299 additions and verify both inventory orders
+        working-directory: xc
+        run: |
+          cat > "$RUNNER_TEMP/replay.py" <<'PY'
+          """Read a staged Git rename and 299 additions, then run the production path calculation."""
+          
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          
+          from scripts.ci import para_pr_coordination as coordination
+          from scripts.ci import para_pr_integration as integration
+          
+          
+          def run_git(repo, *args):
+              return subprocess.check_output(["git", "-C", str(repo), *args])
+          
+          
+          def stage_files(repo):
+              run_git(repo, "init", "--quiet")
+              previous = repo / "docs" / "old.py"
+              previous.parent.mkdir()
+              previous.write_text("# unique original content retained by the rename\n")
+              run_git(repo, "add", ".")
+              run_git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c",
+                      "commit.gpgsign=false", "commit", "--quiet", "-m", "seed original path")
+              target_dir = repo / "xc" / "app"
+              target_dir.mkdir(parents=True)
+              run_git(repo, "mv", "docs/old.py", "xc/app/file_0.py")
+              for number in range(1, 300):
+                  (target_dir / f"file_{number}.py").write_text(f"value_{number} = {number}\n")
+              run_git(repo, "add", ".")
+              fields = iter(run_git(repo, "diff", "--cached", "--name-status", "-M", "-z").decode().split("\0"))
+              rows = []
+              for status in fields:
+                  if not status:
+                      break
+                  if status == "R100":
+                      previous, current = next(fields), next(fields)
+                      rows.append({"filename": current, "previous_filename": previous})
+                  else:
+                      assert status == "A", status
+                      rows.append({"filename": next(fields)})
+              return rows
+          
+          
+          with TemporaryDirectory() as directory:
+              rows = stage_files(Path(directory))
+              renamed = [row for row in rows if "previous_filename" in row]
+              assert len(rows) == 300 and renamed == [
+                  {"filename": "xc/app/file_0.py", "previous_filename": "docs/old.py"}
+              ]
+              required = sorted([*(f"xc/app/file_{i}.py" for i in range(300)), "docs/old.py"])
+              results = {}
+              for order, inventory in (("forward", rows), ("reverse", rows[::-1])):
+                  paths, scopes = integration._integration_paths({"files": inventory})
+                  assert paths == required and scopes == ["docs", "xc"], (paths, scopes)
+                  assert not any(coordination.scopes_overlap(path, "docs-archive/old.py") for path in scopes)
+                  results[order] = {"path_count": len(paths), "scopes": scopes, "sibling_overlap": False}
+              Path(sys.argv[1]).write_text(json.dumps({"rename": renamed, "diff_rows": len(rows),
+                                                      "orders": results}, indent=2))
+          PY
+          PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/replay.py" "$RUNNER_TEMP/proof/git-inventory.json"
+      - name: Preserve original checks and filesystem inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scoped-rename-candidate-79e9feb6
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
