@@ -470,6 +470,36 @@ def test_detailed_setup_failure_retains_original_chat_task(setup_gateway, monkey
     assert len(state.calls) == 1
 
 
+@pytest.mark.parametrize("deferred", ["paused", "queued"])
+def test_deferred_admission_freezes_task_and_trace_before_first_event(
+    setup_gateway, monkeypatch, deferred
+):
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.infrastructure.xiaox import queued_runtime
+    from app.neuro_bus.tracer import TraceContext
+
+    state = setup_gateway
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=state.actor.factory)
+    monkeypatch.setattr(queued_runtime, "get_task_execution_repository", lambda: queue)
+    with TraceContext("a" * 32, "b" * 16, request_id="initial-request"):
+        result = asyncio.run(state.invoke(**{"start_" + deferred: True}))
+    assert result["execution_state"] == deferred
+    saved = state.repository.get(result["run_id"])
+    event_type = "runtime.staged" if deferred == "paused" else "runtime.queued"
+    first = next(event for event in saved.events if event.event_type == event_type)
+    assert saved.metadata["trace_id"] == first.data["trace_id"] == "a" * 32
+    assert first.data["task_id"] == saved.metadata["task_context"]["task_id"]
+    assert first.data["run_id"] == saved.run_id
+    assert first.data["request_id"] == "initial-request"
+    with TraceContext("c" * 32, "d" * 16, request_id="duplicate-request"):
+        duplicate = asyncio.run(state.invoke(**{"start_" + deferred: True}))
+    assert duplicate["deduplicated"] is True
+    assert state.repository.get(saved.run_id).to_dict() == saved.to_dict()
+    assert state.calls == [] and state.servers == []
+
+
 def test_staging_persists_paused_parent_without_grant_server_or_execution(setup_gateway):
     from app.application.agent_task_context import observed_chat_run
     from app.infrastructure.xiaox.binding import XiaoxBindingStore, prepare_xiaox_resume
