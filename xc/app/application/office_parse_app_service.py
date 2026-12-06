@@ -236,6 +236,15 @@ def _worksheet_templates(path: Path) -> list[dict[str, str]]:
         workbook.close()
 
 
+def _attendance_confirmation_templates(path: Path) -> list[dict[str, str]]:
+    parse_path, cleanup = _elt_parse_path(path)
+    try:
+        return _worksheet_templates(parse_path)
+    finally:
+        if cleanup is not None:
+            cleanup.unlink(missing_ok=True)
+
+
 def _one_sheet(data: bytes, sheet: str) -> bytes:
     from io import BytesIO
 
@@ -465,6 +474,7 @@ def save_office_file_elt(
     template_index: int = -1,
     expected_sheet: str | None = None,
     parsed: dict[str, Any] | None = None,
+    attendance_only: bool = False,
     preview_wait_seconds: float = 180,
     client_disconnected: bool = False,
     submission_origin: dict[str, str] | None = None,
@@ -480,26 +490,46 @@ def save_office_file_elt(
     from io import BytesIO
 
     from app.application.elt.docking_approval import submit_docking_write
+    from app.application.elt.errors import EltConflict
     from app.application.elt.optional_template import choose_optional_template
     from app.application.elt.service import get_elt_service
     from app.db.session import get_db
     from app.infrastructure.tenant_scope import tenant_scope
 
-    if parsed is None:
-        parsed = parse_office_file_elt(file_path)
-    path = _resolve_office_path(str(parsed.get("file_path") or file_path))
-    templates = [item for item in (parsed.get("templates") or []) if isinstance(item, dict)]
+    if attendance_only:
+        path = _resolve_office_path(file_path)
+        if path.suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
+            raise EltConflict("ELT_TARGET_MISMATCH", "考勤确认仅支持 Excel 工作簿")
+        templates = _attendance_confirmation_templates(path) if template_index != -1 else []
+        parsed = {}
+    else:
+        if parsed is None:
+            parsed = parse_office_file_elt(file_path)
+        path = _resolve_office_path(str(parsed.get("file_path") or file_path))
+        templates = [item for item in (parsed.get("templates") or []) if isinstance(item, dict)]
     chosen = choose_optional_template(templates, template_index)
-    if expected_sheet is not None and (chosen is None or chosen.get("sheet") != expected_sheet):
-        from app.application.elt.errors import EltConflict
-
+    if (attendance_only and template_index != -1 and chosen is None) or (
+        expected_sheet is not None and (chosen is None or chosen.get("sheet") != expected_sheet)
+    ):
         raise EltConflict("ELT_PREVIEW_CHANGED", "所选工作表已变化，请重新解析选择。")
-    if _is_template_candidate(parsed):
+    if not attendance_only and _is_template_candidate(parsed):
         return _save_template_candidate(path, parsed, tenant_id=int(tenant_id), template=chosen)
     template_id = str(chosen.get("id") or "") if isinstance(chosen, dict) else ""
     payload, staged_name = _stage_bytes(path, chosen if isinstance(chosen, dict) else None)
-    detection = dict(parsed.get("detection") or {})
-    target = str(parsed.get("target_type") or _elt_target(detection, path.suffix.lower()))
+    if attendance_only:
+        from app.application.elt.attendance_pipeline import has_attendance_matrix
+        from app.application.elt.target_detection import detect_workbook_target
+
+        detection = detect_workbook_target(BytesIO(payload), suffix=Path(staged_name).suffix.lower())
+        target = str(detection.get("target_type") or "")
+        if target in {"abnormal", "dynamic_table", "knowledge"} and has_attendance_matrix(payload):
+            target = "attendance"
+            detection = {"target_type": target, "reason": "monthly_mark_matrix", "confirmed": True}
+        if target != "attendance":
+            raise EltConflict("ELT_TARGET_MISMATCH", "所选内容未识别为考勤表，请重新解析并确认目标")
+    else:
+        detection = dict(parsed.get("detection") or {})
+        target = str(parsed.get("target_type") or _elt_target(detection, path.suffix.lower()))
     service = get_elt_service()
     plan = None
     owned_path = ""
