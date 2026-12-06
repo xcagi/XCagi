@@ -8,10 +8,8 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 
 class DatabaseManager:
@@ -29,30 +27,9 @@ class DatabaseManager:
             "DATABASE_URL",
             "postgresql+psycopg://xcagi:xcagi@localhost:5432/xcagi",
         )
-        self._pool_size = pool_size
-        self._max_overflow = max_overflow
-        self._engine: Engine
-        self._session_factory: sessionmaker[Session]
-        self._init_engine()
-
-    def _init_engine(self):
-        """初始化数据库引擎"""
-        if "sqlite" in self._database_url:
-            self._engine = create_engine(
-                self._database_url,
-                connect_args={"check_same_thread": False},
-                poolclass=StaticPool,
-                echo=False,
-            )
-        else:
-            self._engine = create_engine(
-                self._database_url,
-                pool_size=self._pool_size,
-                max_overflow=self._max_overflow,
-                echo=False,
-            )
-
-        self._session_factory = sessionmaker(bind=self._engine, autocommit=False, autoflush=False)
+        # Legacy sizing arguments are retained for callers; the runtime's
+        # XCAGI_DB_POOL_* settings now own the process-wide connection budget.
+        self.get_engine()
 
     @contextmanager
     def get_session(self) -> Iterator[Session]:
@@ -68,21 +45,21 @@ class DatabaseManager:
         """
         # SQLAlchemy owns commit, rollback and close for every exceptional exit,
         # including programming errors that must propagate to the caller.
-        with self._session_factory.begin() as session:
+        with self.get_session_factory().begin() as session:
             yield session
 
     def get_session_factory(self):
         """获取会话工厂"""
-        return self._session_factory
+        return sessionmaker(bind=self.get_engine(), autocommit=False, autoflush=False)
 
-    def get_engine(self):
-        """获取数据库引擎"""
-        return self._engine
+    def get_engine(self) -> Engine:
+        """Borrow the current authoritative engine for the configured URL."""
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(self._database_url)
 
     def dispose(self):
-        """释放数据库连接池"""
-        if self._engine:
-            self._engine.dispose()
+        """Compatibility no-op: only app.db owns shared pool disposal."""
 
 
 _database_manager: DatabaseManager | None = None

@@ -210,7 +210,7 @@ def _create_engine_for_url(url: str):
 
 
 def get_engine(db_path: str | None = None):
-    return _create_engine_for_url(_get_database_url(db_path))
+    return _get_engine_for_url(_get_database_url(db_path))
 
 
 _engine_cache_lock = threading.RLock()

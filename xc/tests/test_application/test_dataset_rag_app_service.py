@@ -600,7 +600,7 @@ def test_dataset_pgvector_builder_reads_env(monkeypatch, tmp_path: Path) -> None
 def test_dataset_pgvector_index_replace_query_and_status(monkeypatch) -> None:
     fake_engine = _FakePgEngine()
     monkeypatch.setattr(
-        "app.infrastructure.rag.dataset_vector_index.create_engine",
+        "app.db._get_engine_for_url",
         lambda *args, **kwargs: fake_engine,
     )
     backend = DatasetVectorPgIndex("postgresql://rag/db", dimension=3)
