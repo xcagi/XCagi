@@ -1,0 +1,162 @@
+name: Pinned dashboard-distribution regression
+on:
+  push:
+    branches: [verification/dashboard-distribution-7ad6dc3c]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7ad6dc3c56873051d43d6aefc5ad3fcbaf5a652a
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          sparse-checkout: docs/xcagi-dashboard
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable inputs and install the locked compiler
+        working-directory: xc/frontend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7ad6dc3c56873051d43d6aefc5ad3fcbaf5a652a
+          test "$(git -C "$GITHUB_WORKSPACE/sibling-xcmax" rev-parse HEAD)" = fe71b166845b80b6b13dd9f0fb9436925790167c
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          git -C "$GITHUB_WORKSPACE/sibling-xcmax" rev-parse HEAD > "$RUNNER_TEMP/receipt/external-commit.txt"
+          git -C "$GITHUB_WORKSPACE/sibling-xcmax" ls-tree HEAD -- XCAGI-Full-Pipeline.html docs/xcagi-dashboard/app.js > "$RUNNER_TEMP/receipt/external-blobs.txt"
+          bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund
+      - name: Verify the two dashboard contracts in the DOM and in Chrome
+        working-directory: xc/frontend
+        env:
+          XCMAX_MONOREPO_ROOT: ${{ github.workspace }}/sibling-xcmax
+        run: |
+          set -euo pipefail
+          npm test -- tests/adminStatusEvidence.test.ts tests/xcmaxDashboardStatusEvidence.test.ts --reporter=default --reporter=junit --outputFile="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/receipt/browser.cjs" <<'JS'
+          const http = require('node:http')
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { createRequire } = require('node:module')
+          const assert = require('node:assert/strict')
+          const { chromium } = createRequire(path.join(process.cwd(),'package.json'))('playwright')
+          const root = fs.realpathSync(process.env.XCMAX_MONOREPO_ROOT)
+          let status = 'blocked'
+          let report = null
+          const counters = { health: 0, roster: 0, writes: 0, app: 0 }
+          const server = http.createServer((req,res) => {
+            const url = new URL(req.url,'http://localhost')
+            function send(type,body,code=200) {
+              res.writeHead(code,{'content-type':type,'cache-control':'no-store'})
+              res.end(body)
+            }
+            if (req.method !== 'GET') { counters.writes++; return send('text/plain','read only',405) }
+            if (url.pathname.includes('operations-health') || url.pathname.includes('operations-line/health')) {
+              counters.health++; return send('application/json',JSON.stringify({steps:{O1:{status}}}))
+            }
+            if (url.pathname.endsWith('xcmax-step-employee-coverage.json')) {
+              counters.roster++; return send('application/json',JSON.stringify(report))
+            }
+            const relative = url.pathname==='/' ? 'XCAGI-Full-Pipeline.html' : url.pathname.slice(1)
+            if (relative==='XCAGI-Full-Pipeline.html' || relative.startsWith('docs/xcagi-dashboard/')) {
+              const file = path.resolve(root,relative)
+              if(file.startsWith(root+path.sep) && fs.existsSync(file) && fs.realpathSync(file)===file && fs.statSync(file).isFile()) {
+                if (relative.endsWith('/app.js')) counters.app++
+                return send(file.endsWith('.js')?'text/javascript':file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'application/json',fs.readFileSync(file))
+              }
+            }
+            return send('application/json','null')
+          })
+          ;(async()=>{
+            await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+            const origin='http://127.0.0.1:'+server.address().port
+            let browser
+            try {
+              browser=await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true, args:['--no-sandbox','--disable-dev-shm-usage']})
+              const page=await browser.newPage()
+              await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue() : route.abort())
+              await page.goto(origin,{waitUntil:'domcontentloaded',timeout:20000})
+              await page.waitForFunction(()=>typeof window.go==='function')
+              const refresh=page.locator('#btn-refresh-health')
+              const step=page.locator('.ops-step-node[data-ops-step="O1"] .node-tag').first()
+              const partner=page.locator('#ops-loop-progress-num')
+              assert.equal(await partner.innerText(),'75%')
+              await refresh.click()
+              await page.waitForFunction(()=>document.querySelector('.ops-step-node[data-ops-step="O1"] .node-tag')?.classList.contains('missing'))
+              assert.equal(await step.textContent(),'待补')
+              status='done'
+              await refresh.click()
+              await page.waitForFunction(()=>document.querySelector('.ops-step-node[data-ops-step="O1"] .node-tag')?.classList.contains('done'))
+              assert.equal(await step.textContent(),'已做')
+              assert.equal(await partner.innerText(),'75%')
+              await page.evaluate(()=>{document.getElementById('emp-wf-roster').textContent='previous report';window.go('workflow')})
+              await page.waitForFunction(()=>document.getElementById('emp-wf-roster').textContent==='—')
+              report={roster_count:0,roster_in_steps_count:0}
+              await page.evaluate(()=>window.go('workflow'))
+              await page.waitForFunction(()=>document.getElementById('emp-wf-roster').textContent==='0')
+              assert.ok(counters.health>=2 && counters.roster>=2 && counters.app===1 && counters.writes===0)
+              console.log('DASHBOARD_BROWSER_RESULT',JSON.stringify({browser:browser.version(),step:await step.textContent(),partner:await partner.textContent(),rosterText:await page.locator('#emp-wf-roster').textContent(),requests:counters}))
+            } finally {
+              if(browser) await browser.close()
+              server.closeAllConnections()
+              await new Promise(resolve=>server.close(resolve))
+            }
+          })().catch(e=>{console.error(e);process.exitCode=1})
+          JS
+          CHROME_BIN="$(command -v google-chrome)" node "$RUNNER_TEMP/receipt/browser.cjs" | tee "$RUNNER_TEMP/receipt/browser.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dashboard-distribution-7ad6dc3c-browser
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
+  full-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7ad6dc3c56873051d43d6aefc5ad3fcbaf5a652a
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          sparse-checkout: docs/xcagi-dashboard
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable inputs and install the locked compiler
+        working-directory: xc/frontend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7ad6dc3c56873051d43d6aefc5ad3fcbaf5a652a
+          test "$(git -C "$GITHUB_WORKSPACE/sibling-xcmax" rev-parse HEAD)" = fe71b166845b80b6b13dd9f0fb9436925790167c
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          git -C "$GITHUB_WORKSPACE/sibling-xcmax" rev-parse HEAD > "$RUNNER_TEMP/receipt/external-commit.txt"
+          git -C "$GITHUB_WORKSPACE/sibling-xcmax" ls-tree HEAD -- XCAGI-Full-Pipeline.html docs/xcagi-dashboard/app.js > "$RUNNER_TEMP/receipt/external-blobs.txt"
+          bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund
+      - name: Run all product Web tests with the shipped external source available
+        working-directory: xc/frontend
+        env:
+          XCMAX_MONOREPO_ROOT: ${{ github.workspace }}/sibling-xcmax
+        run: npm test -- --reporter=junit --outputFile="$RUNNER_TEMP/receipt/full-web.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dashboard-distribution-7ad6dc3c-full-web
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
