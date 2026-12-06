@@ -352,7 +352,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         from app.application.agent_orchestrator.approval_grant import (
             authorization_scope_hash,
         )
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 
         scope = dict(context)
@@ -960,7 +960,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             for node in nodes
         ]
         if stable_step_ids:
-            from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
             for step in run.steps:
                 step.step_id = f"step_{canonical_hash([run.run_id, step.node_id])[:32]}"
@@ -1227,7 +1227,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 return
             if node.node_id in approval_ids:
                 node.risk = "high"
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
         audited_plan = plan_to_dict(plan)
         run.add_event(

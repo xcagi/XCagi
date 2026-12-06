@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import Float, Integer, Numeric, select
 from sqlalchemy.orm import Session
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.elt.service_support import load_json
 from app.application.elt.targets.customer_product_support import CUSTOMER_MODEL_FIELDS
 from app.application.elt.targets.customer_products import CustomerProductsAdapter

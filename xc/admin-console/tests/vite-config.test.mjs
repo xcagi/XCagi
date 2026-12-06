@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const adminRoot = fileURLToPath(new URL('..', import.meta.url))
+const runtimeDir = path.resolve(adminRoot, '../.runtime')
+
+test('admin development and preview follow the web API independently of the enterprise API', async t => {
+  const fixture = fs.mkdtempSync(path.join(tmpdir(), 'xcagi-web-ports-'))
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }))
+  // The real config reads its sibling runtime directory. Redirect only those reads
+  // so a running developer server and its own port markers are never touched.
+  for (const method of ['existsSync', 'readFileSync']) {
+    const original = fs[method]
+    t.mock.method(fs, method, (file, ...args) => {
+      const localMarker = typeof file === 'string' && path.dirname(file) === runtimeDir
+      return original(localMarker ? path.join(fixture, path.basename(file)) : file, ...args)
+    })
+  }
+  fs.writeFileSync(path.join(fixture, 'api.port'), '5007')
+  const originalEnv = process.env
+  process.env = { ...originalEnv }
+  t.after(() => { process.env = originalEnv })
+  delete process.env.VITE_API_BASE
+  delete process.env.ADMIN_API_PORT
+
+  async function check(scenario, expected) {
+    const { default: configure } = await import(`../vite.config.js?case=${scenario}`)
+    const config = configure({ command: 'serve', mode: 'development' })
+    assert.equal(path.resolve(config.root), path.resolve(adminRoot))
+    assert.equal(config.base, '/admin/')
+    assert.equal(config.build.outDir, path.resolve(adminRoot, '../templates/admin-vue-dist'))
+    for (const { proxy } of [config.server, config.preview]) {
+      assert.equal(proxy['/api'].target, expected, scenario)
+      assert.equal(proxy['/ws'].target, expected, scenario)
+      assert.equal(proxy['/api'].ws, true)
+    }
+  }
+
+  await check('only-desktop-is-running', 'http://127.0.0.1:42422')
+  fs.writeFileSync(path.join(fixture, 'admin-api.port'), '42429')
+  await check('web-port-was-reassigned', 'http://127.0.0.1:42429')
+  process.env.ADMIN_API_PORT = '42431'
+  await check('explicit-web-port', 'http://127.0.0.1:42431')
+  process.env.VITE_API_BASE = 'https://web.example.test'
+  await check('explicit-upstream', 'https://web.example.test')
+})

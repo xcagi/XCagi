@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from app.security.lan_config import get_lan_config
 from app.security.lan_ip import get_client_ip
+from app.security.lan_ip import ip_in_cidrs as _ip_in_cidrs
 from app.security.license_store import (
     create_access_request,
     ensure_schema,
@@ -60,22 +61,6 @@ def _ip_in_admin_hosts(ip: str | None, admin_hosts: tuple[str, ...]) -> bool:
             if addr == ip_address(e):
                 return True
         except ValueError:
-            continue
-    return False
-
-
-def _ip_in_cidrs(ip: str | None, cidrs) -> bool:
-    if not ip:
-        return False
-    try:
-        addr = ip_address(ip)
-    except ValueError:
-        return False
-    for net in cidrs:
-        try:
-            if addr in net:
-                return True
-        except (TypeError, ValueError):
             continue
     return False
 

@@ -322,7 +322,7 @@ def inspect_run_file_structure(content: bytes, suffix: str) -> dict[str, Any]:
 
 def compare_run_file_table(rows: Any, content: bytes, suffix: str) -> dict[str, Any]:
     """Compare explicit approved tabular input with the independently parsed file."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     if not isinstance(rows, list) or suffix not in {".xlsx", ".xlsm", ".csv"}:
         return {}

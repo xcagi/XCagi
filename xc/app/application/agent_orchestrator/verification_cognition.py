@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 from sqlalchemy import select
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_audit_scope import _result_scope
 from app.application.agent_orchestrator.verification_readback import _report
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -416,7 +416,7 @@ def verify_super_employee_completion(run, step, call, output, context):
     """Read the fixed host profile's contracted SQL child and original outbox proof."""
     from copy import deepcopy
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import latest_step_call
     from app.application.agent_orchestrator.run_audit_scope import (
         contracted_child_identity,

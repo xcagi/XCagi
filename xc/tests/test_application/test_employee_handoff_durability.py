@@ -539,8 +539,36 @@ def test_stale_scan_keeps_original_completed_child_among_unusable_links(handoff_
         assert _registered_handoff_bridge(db, parent)
         del parent.metadata["child_results"][child_id]
         assert not _registered_handoff_bridge(db, parent)
-    # The duplicated raw child payload is ambiguous to the independent receipt reader.
-    assert _commit(handoff_env)["error_code"] == "handoff_reconciliation_required"
+    # Row aliases do not introduce another authoritative child.
+    drop_process_idempotency_memory()
+    assert _commit(handoff_env) == receipt
+
+
+def test_replay_reconciles_two_distinct_persisted_children_for_one_request(handoff_env):
+    first = _commit(handoff_env)
+    second = _commit(handoff_env, body={**handoff_env.body, "idempotency_key": "handoff-2"})
+    assert first["success"] and second["success"]
+    assert first["parent_run_id"] == second["parent_run_id"]
+    assert first["child_run_id"] != second["child_run_id"]
+
+    repo = handoff_env.repository()
+    original = repo.get(first["child_run_id"])
+    other = repo.get(second["child_run_id"])
+    original_request = original.metadata["plan"]["metadata"]["handoff_request"]
+    assert other.metadata["plan"]["metadata"]["handoff_request"] != original_request
+    other.metadata["plan"]["metadata"]["handoff_request"] = original_request
+    repo.save(other)
+
+    drop_process_idempotency_memory()
+    reply = _commit(handoff_env)
+    assert reply["error_code"] == "handoff_reconciliation_required"
+    assert reply["retryable"] is False
+    assert reply["parent_run_id"] == first["parent_run_id"]
+    assert not reply["child_run_id"]
+    assert {
+        run.run_id
+        for run in repo.list_task_runs(user_id="11", task_id=handoff_env.context["task_id"])
+    } == {first["parent_run_id"], original.run_id, other.run_id}
 
 
 @pytest.mark.parametrize(

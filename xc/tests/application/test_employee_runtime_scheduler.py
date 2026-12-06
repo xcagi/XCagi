@@ -258,6 +258,9 @@ def test_no_retry_when_max_retries_zero(monkeypatch):
 
 
 def test_alert_hook_invoked_on_final_failure():
+    from datetime import UTC, datetime, timedelta
+
+    scheduler._jobs["daily-orchestrator"].next_run_at = datetime.now(UTC) - timedelta(days=1)
     calls = []
     scheduler.set_alert_hook(lambda *args: calls.append(args))
     try:

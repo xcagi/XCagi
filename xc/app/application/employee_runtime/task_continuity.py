@@ -479,7 +479,7 @@ class TaskContinuityRuntime:
         payload: dict[str, Any],
         context: dict[str, Any],
     ) -> dict[str, Any]:
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
         from app.application.workflow.workflow_types import (
             PlanGraph,
@@ -591,7 +591,7 @@ class TaskContinuityRuntime:
         return _project_run(run, employee_id)
 
     def _matches(self, run: Any, employee_id: str, context: dict[str, Any]) -> bool:
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
         if run is None or str(run.user_id) != str(context.get("user_id")):
             return False

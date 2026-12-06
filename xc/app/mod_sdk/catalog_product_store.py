@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.catalog_product_worker import TOOL
 from app.application.elt.batch_owned_source import OwnedSqlSessions
 from app.application.elt.batch_price_sources import price_value

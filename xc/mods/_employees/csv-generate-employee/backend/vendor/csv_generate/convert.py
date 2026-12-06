@@ -18,9 +18,19 @@ async def convert_file(
     ctx: Dict[str, Any],
     rule_spec: Dict[str, Any],
 ) -> Dict[str, Any]:
-    table, _warnings = await resolve_table_spec(
-        src_path, payload or {}, ctx or {}, rule_spec or {}, fmt="csv"
-    )
+    if "table_json" in (payload or {}):
+        table = payload["table_json"]
+        if not isinstance(table, dict):
+            raise ValueError("table_json 必须为表格对象")
+        declared_columns = table.get("columns", [])
+        if not isinstance(declared_columns, list) or not all(
+            isinstance(name, str) for name in declared_columns
+        ):
+            raise ValueError("table_json.columns 必须为字符串数组")
+    else:
+        table, _warnings = await resolve_table_spec(
+            src_path, payload or {}, ctx or {}, rule_spec or {}, fmt="csv"
+        )
     headers = table.get("columns") or []
     rows_in = table.get("rows")
     if not isinstance(rows_in, list):
@@ -31,7 +41,7 @@ async def convert_file(
     if column_keys is None:
         columns = [str(c) for c in headers if str(c).strip()]
         if not columns and rows_in:
-            columns = list(rows_in[0])
+            columns = list(dict.fromkeys(key for row in rows_in for key in row))
     else:
         # The full reader preserves display headers separately from unique row keys.
         columns = headers

@@ -121,8 +121,6 @@ BACKEND_PID=$!
 wait_health "${API_BASE}" "企业 desktop API" "${BACKEND_PID}"
 
 echo "[2/4] 启动管理端后端 web → :${ADMIN_API_PORT}（XCAGI_DESKTOP_MODE=0）..."
-mkdir -p "${FHD_ROOT}/.runtime"
-echo "${ADMIN_API_PORT}" > "${FHD_ROOT}/.runtime/api.port"
 # 同步注册路由，避免 SPA catch-all 对 POST /api/auth/login 返回 405
 # 本机无 PostgreSQL 时回退 SQLite（勿把 desktop API 误绑到本端口）
 ADMIN_WEB_DATA="${XCAGI_ADMIN_DATA_DIR:-${XCAGI_DIR}/data/admin-web-dev}"
@@ -138,17 +136,14 @@ PY
 then
   admin_pg_ready=1
 fi
-if [[ "${admin_pg_ready}" != "1" ]]; then
-  if [[ ! -f "${ADMIN_WEB_DATA}/data/xcagi.db" && -f "${XCAGI_DATA_DIR}/data/xcagi.db" ]]; then
-    cp "${XCAGI_DATA_DIR}/data/xcagi.db" "${ADMIN_WEB_DATA}/data/xcagi.db"
-  fi
-  export DATABASE_URL="sqlite:///${ADMIN_WEB_DATA}/data/xcagi.db"
-  export VECTOR_DB_URL="${DATABASE_URL}"
-  export XCAGI_DATA_DIR="${ADMIN_WEB_DATA}"
-  echo "[2/4] PostgreSQL 不可达 → 管理 API 使用 SQLite ${DATABASE_URL}"
-fi
 (
   cd "${FHD_ROOT}"
+  export XCAGI_DATA_DIR="${ADMIN_WEB_DATA}"
+  if [[ "${admin_pg_ready}" != "1" ]]; then
+    export DATABASE_URL="sqlite:///${XCAGI_DATA_DIR}/data/xcagi.db"
+    export VECTOR_DB_URL="${DATABASE_URL}"
+    echo "[2/4] PostgreSQL 不可达 → 管理 API 使用 SQLite ${DATABASE_URL}"
+  fi
   export XCAGI_DESKTOP_MODE=0
   export XCAGI_DESKTOP_FAST_START=0
   export FASTAPI_PORT="${ADMIN_API_PORT}"
@@ -161,6 +156,9 @@ fi
   exec "${PY}" run.py
 ) &
 ADMIN_BACKEND_PID=$!
+# The preferred port may already belong to another healthy service.
+ADMIN_API_PORT="$("${PY}" "${SCRIPT_DIR}/e2e_supervise.py" --wait-web-port "${ADMIN_BACKEND_PID}" "${FHD_ROOT}/.runtime/admin-api.port")"
+ADMIN_API_BASE="http://127.0.0.1:${ADMIN_API_PORT}"
 wait_health "${ADMIN_API_BASE}" "管理端 web API" "${ADMIN_BACKEND_PID}"
 # health 可能早于登录路由；等到 POST 不再 405
 for _ in $(seq 1 60); do

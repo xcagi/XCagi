@@ -9,7 +9,7 @@
 | 开发 | `cd admin-console && npm run dev` → 默认 **:5011**，代理后端 `VITE_API_BASE` |
 | 后端 | **必须网页模式**（`XCAGI_DESKTOP_MODE=0`，如 `python run.py`）；desktop 进程会拒登 admin |
 | 一键 | `bash scripts/dev/start-enterprise-dev.sh`：企业 `:5000/:5001` + 管理 API **:42422** + 管理 Vite **:5011** |
-| 构建 | `npm run build` → `xc/templates/admin-vue-dist/`（Vite 配置：`frontend/adminConsole.vite.config.js`） |
+| 构建 | `npm run build` → `xc/templates/admin-vue-dist/`（Vite 配置：`admin-console/vite.config.js`） |
 | 访问 | 开发：**http://127.0.0.1:5011/admin/login**；构建产物示例：**http://127.0.0.1:5003/admin/** |
 
 ## 动效与组件来源（成熟实现复用）
@@ -63,11 +63,11 @@
 
 企业端 `frontend` 为通用 SKU，不含运维顶栏与太阳鸟默认 Mod；访问 `/xcmax-admin` → `/admin/`，`/taiyangniao-pro` → `/sunbird/`。
 
-## 构建顺序（发版）
+## 单独构建管理端
 
 ```bash
-cd xc/frontend && npm run build:full
-cd xc/admin-console && npm run build
+npm ci --prefix xc/frontend
+npm --prefix xc/admin-console run build
 ```
 
-依赖：使用 `frontend/node_modules`（admin-console 未单独安装时可先在 frontend 执行 `npm install`）。
+管理端通过仓库中的 `admin-console/node_modules` 链接复用 `frontend/package-lock.json` 锁定的工具链和依赖。管理端可以直接构建，企业端构建产物无需预先生成。单独运行管理端开发或预览服务时，从 `xc/.runtime/admin-api.port` 读取网页后端实际端口，文件缺失时使用 `http://127.0.0.1:42422`。可用 `VITE_API_BASE` 指定完整地址，或用 `ADMIN_API_PORT` 指定本机管理端口。

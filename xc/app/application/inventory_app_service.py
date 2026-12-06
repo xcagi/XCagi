@@ -121,7 +121,7 @@ def verify_agent_stock_movement(
     """Read the original claim and current stock; never post another movement."""
     from decimal import Decimal
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,

@@ -10,7 +10,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _report, _scope_matches
 from app.application.employee_runtime.task_continuity import (
     SOURCE,

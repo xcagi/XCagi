@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.user_memory.relation_retrieval import parse_as_of, relation_write_conflicts
 from app.application.user_memory.retrieve import (
     build_memory_context as build_memory_context,

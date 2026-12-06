@@ -5,7 +5,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from app.domain.shipment.audit_rules import evaluate_ocr_payload, evaluate_shipment_payload
+from app.domain.shipment.audit_rules import (
+    evaluate_ocr_payload,
+    evaluate_shipment_payload,
+    finite_audit_number,
+)
 from app.infrastructure.persistence.shipment_audit_repository import (
     ShipmentAuditRepository,
     get_shipment_audit_repository,
@@ -77,7 +81,7 @@ class ShipmentAuditAppService:
             result.decision,
             result.reason,
             shipment_id=shipment_id,
-            ocr_confidence=ocr_confidence,
+            ocr_confidence=finite_audit_number(ocr_confidence),
             source="ocr",
         )
 

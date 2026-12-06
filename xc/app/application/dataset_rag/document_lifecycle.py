@@ -83,7 +83,7 @@ def _snapshot_document(snapshot: dict[str, Any], document_id: str) -> tuple[dict
 
 def capture_agent_rollback(step, context: dict[str, Any]) -> dict[str, Any]:
     """Freeze the existing target version before the rollback can create a new one."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
 
     try:
@@ -199,7 +199,7 @@ def verify_agent_document(
     step, call, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Read the approved inline document and chunks, never rerun ingestion or indexing."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
