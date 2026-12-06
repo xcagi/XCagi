@@ -74,7 +74,7 @@ def read_aux_employee_pack_manifest(
             try:
                 raw = json.loads(mf.read_text(encoding="utf-8"))
                 return raw if isinstance(raw, dict) else None
-            except (OSError, json.JSONDecodeError) as e:
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
                 logger.warning("read_aux_employee_pack_manifest %s: %s", mf, e)
     return None
 

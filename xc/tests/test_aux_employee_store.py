@@ -100,3 +100,24 @@ def test_host_and_incremental_store_keep_seed_root_and_existing_row_policies(tmp
         assert [(row["id"], row["name"], row["is_installed"]) for row in rows] == [
             (pack_id, expected_name, True)
         ]
+
+
+@pytest.mark.parametrize("store", [host_foundation, aux_employee_store])
+def test_undecodable_seed_is_skipped_before_next_catalog_source(tmp_path, monkeypatch, store):
+    pack_id = "lan-gate-ai-employee"
+    broken = tmp_path / "first"
+    fallback = tmp_path / "next"
+    for root in (broken, fallback):
+        (root / "employees" / pack_id).mkdir(parents=True)
+    (broken / "employees" / pack_id / "manifest.json").write_bytes(b"\xff")
+    monkeypatch.setattr(store, "_repo_mod_seed_dirs", lambda: [broken, fallback])
+
+    available = []
+    store.inject_aux_employee_pack_rows(available, set())
+    assert available == []
+
+    (fallback / "employees" / pack_id / "manifest.json").write_text(
+        json.dumps({"id": pack_id, "version": "2.1"}), encoding="utf-8"
+    )
+    store.inject_aux_employee_pack_rows(available, set())
+    assert [(row["id"], row["version"]) for row in available] == [(pack_id, "2.1")]
