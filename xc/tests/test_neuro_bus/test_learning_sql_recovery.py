@@ -736,6 +736,53 @@ def test_crash_after_ingestion_replays_evaluation_before_rollback(ledger, monkey
     assert recovered["last_rollback"]["version"] == "v1"
 
 
+@pytest.mark.parametrize("separate_page", [False, True])
+def test_late_unknown_outcome_removes_original_label_from_monitor(
+    ledger, monkeypatch, separate_page
+):
+    store, _ = ledger
+    scope = storage.scope_for(observation()["extra"])
+    monkeypatch.setattr(consumer, "reviewed_release", lambda scope, policy, stage: True)
+    failures = _failures(scope)
+    token, _ = store.claim(scope)
+    store.checkpoint(scope, token, _policy_state(scope), release=True)
+
+    # Nineteen failures alone cannot trigger a rollback. The twentieth is
+    # superseded by an unknown outcome on the same task root.
+    def append_failure(row):
+        with store.transaction() as db:
+            store.append(row, session=db, attested=True)
+
+    for row in failures[:19]:
+        append_failure(row)
+    if separate_page:
+        consumer.consume_learning_feedback(update_threshold=100)
+        assert len(store.state(scope)["monitor_window"]) == 19
+
+    append_failure(failures[19])
+    replacement = dict(failures[0], trace_id="later-unknown", success=None, reward=None)
+    with store.transaction() as db:
+        store.append(replacement, session=db, attested=False)
+    consumer.consume_learning_feedback(update_threshold=100)
+    state = store.state(scope)
+    assert state["active_policy"]["version"] == "v1"
+    assert len(state["monitor_window"]) == 19
+    assert {consumer._task_identity(row) for row in state["monitor_window"]} == {
+        consumer._task_identity(row) for row in failures[1:]
+    }
+
+
+def test_evaluation_replay_does_not_restore_a_label_already_superseded_at_ingestion():
+    scope = storage.scope_for(observation()["extra"])
+    old = _failures(scope)[0]
+    newer = dict(old, sequence=501, success=None, reward=None, eligible=False)
+    state = {"outcome_window": [newer], "shadow_window": [old], "monitor_window": [old]}
+    assert consumer._latest_evaluation_feedback(
+        state, [old], source_current=lambda row: True
+    ) == []
+    assert state["shadow_window"] == state["monitor_window"] == []
+
+
 def test_failed_evaluation_does_not_commit_partial_policy_state(ledger, monkeypatch):
     store, _ = ledger
     scope = seed_attested(store, 5)
