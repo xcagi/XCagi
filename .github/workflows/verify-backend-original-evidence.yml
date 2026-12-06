@@ -102,7 +102,7 @@ jobs:
                       extra_collection_skips.update(extras)
                       outcomes.update(raw_counts)
           summary={"source":SOURCE,"repo_id":1484367460,"planned_groups":8,"planned_nodes":56718,"planned_nonempty_modules":2144,"completed_groups":sorted(groups),"assigned_distinct_nodes":len(all_assigned),"assigned_distinct_files":len(files),"assigned_junit_outcomes":dict(outcomes),"failed_distinct_nodes":len({(i["class"], i["name"]) for i in all_failed}),"extra_collection_skipped_modules":sorted(extra_collection_skips),"all_disjoint_nodes_verified":len(groups)==8 and len(all_assigned)==56718 and len(files)==2144,"attempts":attempts}
-          if len(groups)==8: assert summary["all_disjoint_nodes_verified"]
+          assert len(groups)==8 and summary["all_disjoint_nodes_verified"]
           (OUT/"summary.json").write_text(json.dumps(summary,indent=2))
           (OUT/"failed-nodes.json").write_text(json.dumps(all_failed,indent=2))
           print("VERIFIED_SUITE_SUMMARY",json.dumps({k:v for k,v in summary.items() if k!="attempts"},separators=(",",":")))
@@ -118,4 +118,4 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-# Checkpoint after groups six and seven completed.
+# Final eight-shard reconciliation.
