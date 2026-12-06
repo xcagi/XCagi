@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          ref: cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -26,7 +26,7 @@ jobs:
           COLLECTION: ${{ matrix.collection }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          test "$(git rev-parse HEAD)" = cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
           python -m venv "$RUNNER_TEMP/graph-venv"
           source "$RUNNER_TEMP/graph-venv/bin/activate"
           python -m pip install -q 'pyinstaller>=6.0' pytest \
@@ -64,3 +64,44 @@ jobs:
             test "$result" -eq 0
             grep -F 'Frozen graph and SQLite checkpoint returned exact state' output.log
           fi
+
+  original-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SOURCE_SHA: cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run the three original frozen and packaging policy regression files
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/windows-graph.xml" \
+            tests/test_dev/test_frozen_pregel.py \
+            tests/test_desktop/test_frozen_elt_runtime_probe.py \
+            tests/release_gate/test_desktop_packaging_policy.py
+          uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"])/"windows-graph.xml").iter("testsuite")
+          assert int(suite.attrib["tests"]) == len(list(suite.iter("testcase"))) > 0
+          assert all(int(suite.attrib[k]) == 0 for k in ("skipped","failures","errors"))
+          assert suite.attrib["name"] == os.environ["SOURCE_SHA"]
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: frozen-graph-tests-cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+          path: ${{ runner.temp }}/windows-graph.xml
+          if-no-files-found: error
+          retention-days: 7
