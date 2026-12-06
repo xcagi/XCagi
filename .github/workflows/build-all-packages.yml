@@ -81,44 +81,54 @@ jobs:
           flutter-version: ${{ steps.flutter.outputs.version }}
           channel: stable
           cache: true
-      - name: Configure Android release signing
-        id: android_signing
+      - name: Build and verify candidate APK
         working-directory: xc/mobile-flutter-poc
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          XCAGI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          XCAGI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          XCAGI_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，本次只产出未签名候选 APK。"
-            exit 0
-          fi
-          mkdir -p android/app
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > android/app/xcagi-release.jks
-          chmod 600 android/app/xcagi-release.jks
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-      - name: Build release APK
-        working-directory: xc/mobile-flutter-poc
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          flutter pub get
-          if [ "${{ steps.android_signing.outputs.signed }}" = "true" ]; then
-            export XCAGI_ANDROID_KEYSTORE=app/xcagi-release.jks
-            export XCAGI_ANDROID_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
-            export XCAGI_ANDROID_KEY_ALIAS="${ANDROID_KEY_ALIAS}"
-            export XCAGI_ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD}"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          certificate_args=()
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            : "${XCAGI_ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}" "${XCAGI_ANDROID_KEY_ALIAS:?Missing key alias}"
+            umask 077
+            export XCAGI_ANDROID_KEYSTORE="$(mktemp "$RUNNER_TEMP/candidate-keystore.XXXXXX")"
+            trap 'rm -f -- "$XCAGI_ANDROID_KEYSTORE"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$XCAGI_ANDROID_KEYSTORE"
+            keytool -exportcert -keystore "$XCAGI_ANDROID_KEYSTORE" \
+              -storepass:env XCAGI_ANDROID_KEYSTORE_PASSWORD -alias "$XCAGI_ANDROID_KEY_ALIAS" \
+              -file "$RUNNER_TEMP/candidate-signer.der"
+            certificate_args=(--release-certificate "$RUNNER_TEMP/candidate-signer.der")
             export XCAGI_REQUIRE_RELEASE_SIGNING=1
+          elif [[ -n "${XCAGI_ANDROID_KEYSTORE_PASSWORD:-}${XCAGI_ANDROID_KEY_ALIAS:-}${XCAGI_ANDROID_KEY_PASSWORD:-}" ]]; then
+            echo "::error::Partial Android signing configuration"
+            exit 1
           fi
+          unset ANDROID_KEYSTORE_BASE64
+          flutter pub get
           flutter build apk --release
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
+          (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/candidate-gradle.txt"
+          output="$RUNNER_TEMP/android-candidate"
+          mkdir "$output"
+          python3 scripts/verify_android_candidate_signer.py \
+            "$RUNNER_TEMP/candidate-gradle.txt" "$RUNNER_TEMP/candidate-signer.txt" "${certificate_args[@]}" \
+            > "$output/signing.json"
+          cp "$apk" "$output/app-release.apk"
+          cd "$output"
+          sha256sum app-release.apk > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
-          path: xc/mobile-flutter-poc/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ runner.temp }}/android-candidate/
+          if-no-files-found: error
           retention-days: 7
 
   mobile-ios:
