@@ -137,9 +137,11 @@ jobs:
           channel: stable
           cache: true
       - name: Build and verify candidate APK
+        id: assemble
         working-directory: xc/mobile-flutter-poc
         shell: bash
         env:
+          XCAGI_ANDROID_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           XCAGI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           XCAGI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -165,7 +167,10 @@ jobs:
           fi
           unset ANDROID_KEYSTORE_BASE64
           flutter pub get
-          flutter build apk --release
+          XCAGI_ANDROID_VERSION_CODE=$(date +%s)
+          export XCAGI_ANDROID_VERSION_CODE
+          flutter build apk --release --build-number="$XCAGI_ANDROID_VERSION_CODE"
+          printf 'version_code=%s\n' "$XCAGI_ANDROID_VERSION_CODE" >> "$GITHUB_OUTPUT"
           apk=build/app/outputs/flutter-apk/app-release.apk
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
@@ -195,6 +200,24 @@ jobs:
           (cd "$(dirname "$source_apk")" && sha256sum app-release.apk) > "$output/SHA256SUMS"
           printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
           printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
+      - name: Verify the archived APK package and version
+        working-directory: xc/mobile-flutter-poc
+        env:
+          EXPECTED_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
+          EXPECTED_VERSION_CODE: ${{ steps.assemble.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          output="$RUNNER_TEMP/android-candidate"
+          (cd "$(dirname "$apk")" && sha256sum --check "$output/SHA256SUMS")
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/android-candidate.badging"
+          IFS= read -r package < "$RUNNER_TEMP/android-candidate.badging"
+          [[ "$package" == "package: name='com.xiuci.xcagi.mobile.enterprise' "* ]]
+          grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package"
+          grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package"
+          printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
