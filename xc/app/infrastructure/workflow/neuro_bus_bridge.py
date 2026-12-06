@@ -17,7 +17,7 @@ from typing import Any
 
 from app.application.workflow.ports import StateUpdateEvent, StateUpdatePayload
 from app.neuro_bus.bus import NeuroBus, get_neuro_bus
-from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
+from app.neuro_bus.events.events_base import EventMetadata, EventPriority, NeuroEvent
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -81,10 +81,14 @@ class NeuroBusEventBridge:
                     payload.get("node_id"),
                 )
                 return
+            plan_id = payload.get("plan_id")
             neuro_event = NeuroEvent(
                 event_type=_STATE_UPDATE_EVENT_TYPE,
                 payload=payload,
                 priority=EventPriority.NORMAL,
+                metadata=EventMetadata(
+                    correlation_id=plan_id if isinstance(plan_id, str) and plan_id else None,
+                ),
             )
             neuro_event.with_domain(self._domain)
             ok = self._bus.publish(neuro_event)

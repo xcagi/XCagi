@@ -746,7 +746,9 @@ class TestAuditLog:
         assert len(log) == 1
         entry = log[0]
         assert entry["event_type"] == "login"
-        assert entry["correlation_id"] == "trace-xyz"
+        assert entry["correlation_id"] is None
+        assert entry["trace_id"] == "trace-xyz"
+        assert entry["causation_id"] is None
         assert entry["payload_keys"] == ["user"]
 
 

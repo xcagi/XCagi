@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +29,8 @@ from app.fastapi_routes.gdpr import (
     get_current_user,
     router,
 )
+from app.infrastructure.auth.dependencies import get_logged_in_user
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +191,7 @@ def _make_app() -> TestClient:
     mock_user.id = 42
     mock_user.role = "user"
     app.dependency_overrides[get_current_user] = lambda: mock_user
+    app.dependency_overrides[get_logged_in_user] = lambda: mock_user
     return TestClient(app)
 
 
@@ -236,30 +242,80 @@ class TestGdprEraseEndpoint:
 
 
 class TestGdprRectifyEndpoint:
-    @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
-    @patch("app.fastapi_routes.gdpr.log_audit_event")
-    @patch("app.db.SessionLocal")
-    def test_rectify_success(self, mock_session_cls, mock_audit, mock_enabled):
-        mock_uow = MagicMock()
-        mock_user_obj = MagicMock()
-        mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-        mock_uow.__exit__ = MagicMock(return_value=False)
-        mock_uow.get.return_value = mock_user_obj
-        mock_session_cls.return_value = mock_uow
+    def test_rectify_commits_only_supported_fields(
+        self, tmp_path, monkeypatch, isolated_login_host_db
+    ):
+        from app.db.models import User
+        from app.db.session import get_host_db
+        from app.infrastructure.session.session_manager import SessionManager
+        from app.middleware.error_handler import register_exception_handlers
 
-        mock_audit.return_value = 99
+        with get_host_db() as db:
+            subject = User(
+                username="rectify-test",
+                password="unused",
+                display_name="before",
+                email="old@example.test",
+                mp_phone="linked-number",
+                wx_avatar_url="linked-avatar",
+            )
+            db.add(subject)
+            db.flush()
+            subject_id = subject.id
+            session_id = SessionManager().create_session_with_db(db, subject_id)["session_id"]
 
-        client = _make_app()
-        resp = client.post(
-            "/api/gdpr/rectify",
-            json={"fields": {"email": "new@test.com"}, "reason": "typo"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["user_id"] == 42
-        assert "email" in data["fields"]
-        assert data["audit_id"] == 99
-        mock_uow.commit.assert_called_once_with()
+        def read_profile():
+            with closing(sqlite3.connect(isolated_login_host_db.url.database)) as conn:
+                return conn.execute(
+                    "SELECT display_name, email, mp_phone, wx_avatar_url FROM users WHERE id = ?",
+                    (subject_id,),
+                ).fetchone()
+
+        audit = tmp_path / "audit.jsonl"
+        monkeypatch.setenv("AUDIT_LOG_PATH", str(audit))
+        monkeypatch.setenv("XCAGI_FEATURE_EXPERIMENTAL_GDPR_API", "1")
+        app = FastAPI()
+        app.include_router(router)
+        register_exception_handlers(app)
+        path = "/api/gdpr/rectify"
+        values = {"display_name": "updated", "email": "new@example.test"}
+        with TestClient(app, raise_server_exceptions=False) as client:
+            body = {"fields": values, "reason": "synthetic correction"}
+            assert client.post(path, json=body).status_code == 401
+            client.headers["X-Session-ID"] = session_id
+            response = client.post(path, json=body)
+            assert response.status_code == 200
+            receipt = response.json()
+            assert receipt["user_id"] == subject_id
+            assert receipt["fields"] == sorted(values)
+            assert read_profile() == (
+                "updated",
+                "new@example.test",
+                "linked-number",
+                "linked-avatar",
+            )
+            saved_audit = audit.read_bytes()
+            entry = json.loads(saved_audit)
+            assert entry["action"] == "gdpr.rectify.applied"
+            assert entry["audit_id"] == receipt["audit_id"]
+            assert entry["actor"] == subject_id
+            assert entry["success"] is True
+            assert entry["details"]["fields"] == sorted(values)
+
+            for unsupported in ("address", "avatar_url", "bio", "phone"):
+                for fields in (
+                    {unsupported: "unused"},
+                    {"display_name": "partial", unsupported: "unused"},
+                ):
+                    rejected = client.post(path, json={"fields": fields, "reason": "synthetic"})
+                    assert rejected.status_code == 422, rejected.text
+                    assert read_profile() == (
+                        "updated",
+                        "new@example.test",
+                        "linked-number",
+                        "linked-avatar",
+                    )
+                    assert audit.read_bytes() == saved_audit
 
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
     def test_rectify_invalid_field(self, mock_enabled):
@@ -285,12 +341,7 @@ class TestGdprStatusEndpoint:
 
 class TestAllowedRectifyFields:
     def test_expected_fields_present(self):
-        assert "email" in ALLOWED_RECTIFY_FIELDS
-        assert "display_name" in ALLOWED_RECTIFY_FIELDS
-        assert "phone" in ALLOWED_RECTIFY_FIELDS
-        assert "address" in ALLOWED_RECTIFY_FIELDS
-        assert "bio" in ALLOWED_RECTIFY_FIELDS
-        assert "avatar_url" in ALLOWED_RECTIFY_FIELDS
+        assert {"email", "display_name"} == ALLOWED_RECTIFY_FIELDS
 
     def test_sensitive_fields_absent(self):
         assert "password" not in ALLOWED_RECTIFY_FIELDS

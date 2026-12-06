@@ -533,3 +533,62 @@ def test_json_and_sse_done_share_actionable_setup_error_contract(entry, setup_co
     assert recovered["runtime_context_update"]["conversation_id"] == "original-session"
     if resume:
         assert execute.call_args.kwargs["run_id"] == "same-old-run"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("model_request_timeout", "模型请求超时"),
+        ("model_call_budget_exhausted", "模型调用次数已达到上限"),
+        ("react_no_progress_exhausted", "没有新的已核验进展"),
+        ("goal_verification_required", "尚未全部通过核验"),
+    ],
+)
+def test_generic_chat_failure_reports_safe_specific_reason(code, expected):
+    from app.application.agent_runtime.gateway import public_runtime_result
+
+    result = {
+        "ok": False,
+        "run_id": "original-run",
+        "execution_state": "blocked",
+        "exit_status": "failed",
+        "failure_kind": code,
+        "failure_reason": "PRIVATE raw diagnostic",
+        "output": "本轮运行尚未完成，未确认任务完成。",
+        "retryable": False,
+    }
+    # Immediate and queued delivery use the same public projection.
+    for receipt in (result, public_runtime_result(result)):
+        payload = chat.runtime_chat_payload(receipt, conversation_id="original-session")
+        assert expected in payload["response"]
+        assert payload["response"] == payload["message"] == payload["data"]["text"]
+        assert payload["run_id"] == "original-run"
+        assert payload["execution_state"] == "blocked"
+        assert payload["success"] is False
+        assert payload["retryable"] is False
+        assert "PRIVATE" not in json.dumps(payload, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"ok": True, "execution_state": "completed"}, "本轮执行未完成"),
+        ({"pending_approval": True}, "任务已进入审批"),
+        ({"reconciliation_required": True}, "本次执行结果尚需核对"),
+        ({"needs_user_input": True}, "本轮执行未完成"),
+        ({"business_receipts": [{"receipt": {"success": True}}]}, "本轮执行未完成"),
+        ({"verified_operations": True}, "本轮执行未完成"),
+        ({"failure_kind": "PRIVATE unknown code"}, "本轮执行未完成"),
+        ({"output": "已有明确的安全说明"}, "已有明确的安全说明"),
+    ],
+)
+def test_chat_failure_copy_preserves_authoritative_control_and_specific_text(overrides, expected):
+    result = {
+        "ok": False,
+        "run_id": "original-run",
+        "execution_state": "blocked",
+        "failure_kind": "model_request_timeout",
+        "output": "本轮执行未完成",
+        **overrides,
+    }
+    assert expected in chat.runtime_chat_payload(result)["response"]

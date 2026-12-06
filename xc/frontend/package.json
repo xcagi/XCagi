@@ -125,8 +125,8 @@
     "fast-glob": "$fast-glob",
     "source-map-js": "1.2.2",
     "tinypool": "2.1.2",
-    "@intlify/shared": "11.4.16",
-    "@intlify/message-compiler": "11.4.16",
+    "@intlify/shared": "11.4.23",
+    "@intlify/message-compiler": "11.4.23",
     "minimatch@>=7.0.0 <11.0.1": "11.0.9",
     "x-sender": "$x-sender"
   }
