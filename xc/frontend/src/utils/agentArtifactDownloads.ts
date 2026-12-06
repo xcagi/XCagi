@@ -38,7 +38,9 @@ export function readAgentArtifactDownloads(value: unknown, expectedRunId?: strin
 
 /** Intermediate files must carry the original verifier digest, not a draft path. */
 export function readIntermediateArtifactDownloads(value: unknown): AgentArtifactDownload[] {
-  return readAgentArtifactDownloads(value).filter(file => Boolean(file.metadata?.sha256))
+  // Reject unverified entries before URI deduplication so they cannot hide a verified file.
+  return readAgentArtifactDownloads(asArray(value).filter(raw =>
+    sha256Pattern.test(asString(asRecord(asRecord(raw).metadata).sha256))))
 }
 
 export function readRuntimeOutputDownloads(payload: unknown): AgentArtifactDownload[] {
