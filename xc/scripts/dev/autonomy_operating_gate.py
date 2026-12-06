@@ -239,7 +239,8 @@ def _continuity(value: dict, seconds: int, now: datetime) -> None:
     for number, sample in enumerate(samples):
         stamp = _stamp(sample.get("at"))
         if (
-            sample.get("seq") != number
+            type(sample.get("seq")) is not int
+            or sample["seq"] != number
             or not _digest(sample.get("checkpoint_sha256"))
             or not isinstance(sample.get("runtime_id"), str)
             or not sample["runtime_id"]

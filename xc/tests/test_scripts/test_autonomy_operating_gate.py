@@ -649,6 +649,17 @@ def test_negative_cases_block_level_upgrade(tmp_path, change, blocked):
     assert report["levels"]["L6"] == "BLOCKED"
 
 
+@pytest.mark.parametrize("index,sequence", [(0, False), (1, True), (1, 1.0), (0, 0.0)])
+def test_heartbeat_sequence_requires_json_integer(tmp_path, index, sequence):
+    def mutate(data):
+        data["heartbeat"]["samples"][index]["seq"] = sequence
+
+    report = verify(write_fixture(tmp_path, mutate))
+    assert report["checks"]["L04"] == "BLOCKED"
+    assert report["checks"]["L05"] == "BLOCKED"
+    assert report["levels"]["L4"] == "BLOCKED"
+
+
 @pytest.mark.parametrize(
     "field,invalid",
     [
