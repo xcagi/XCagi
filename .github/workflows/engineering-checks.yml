@@ -507,6 +507,20 @@ jobs:
         env:
           PYTHONPATH: packages/xcagi_common
         run: uv run --no-sync pytest -q packages/xcagi_common/tests
+      - name: Verify Persy recall chunk identity and governed routes
+        id: persy_recall
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            tests/test_routes/test_persy_memory_routes.py \
+            --junitxml="$RUNNER_TEMP/persy-recall.xml"
+      - name: Preserve Persy recall receipt
+        if: ${{ always() && (steps.persy_recall.outcome == 'success' || steps.persy_recall.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: persy-recall-${{ github.sha }}
+          path: ${{ runner.temp }}/persy-recall.xml
+          if-no-files-found: error
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
@@ -675,7 +689,6 @@ jobs:
           tests/test_routes/test_catalog_knowledge_route_owners.py
           tests/test_routes/test_knowledge_v1.py
           tests/test_routes/test_knowledge_persistence_processes.py
-          tests/test_routes/test_persy_memory_routes.py
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
           tests/test_application/test_xiaox_knowledge_authority.py
