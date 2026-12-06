@@ -38,6 +38,8 @@ def owner_binding(context: dict[str, Any]) -> str:
         not tenant
         or user.role in {"admin", "superadmin"}
         or not context.get("conversation_id")
+        or type(context.get("_conversation_revision")) is not int
+        or context["_conversation_revision"] < 0
         or actor.get("execution_tenant_id") != actor.get("tenant_id")
         or market.get("is_admin")
         or market.get("impersonating_owner_id") is not None
@@ -93,10 +95,10 @@ def draft_plan(rows: list[dict], context: dict) -> dict:
         "sub": binding,
         "steps": steps,
     }
-    from app.db import HostSessionLocal
     from app.db.models.agent_approval import AgentOwnerApprovalScope
+    from app.db.session import get_host_db
 
-    with HostSessionLocal.begin() as db:
+    with get_host_db() as db:
         db.add(
             AgentOwnerApprovalScope(
                 scope_id=claims["jti"],
@@ -162,10 +164,10 @@ def confirmed_plan(token: str, context: dict) -> tuple[PlanGraph, dict]:
                 depends_on=[nodes[-1].node_id] if nodes else [],
             )
         )
-    from app.db import HostSessionLocal
     from app.db.models.agent_approval import AgentOwnerApprovalScope as Scope
+    from app.db.session import get_host_db
 
-    with HostSessionLocal.begin() as db:
+    with get_host_db() as db:
         active = (
             db.query(Scope)
             .filter(
@@ -231,21 +233,24 @@ def authorized_step(run, step, context: dict, *, consume: bool = False) -> dict 
             "contract": _contract(context, step.tool_id, step.action),
         }
         if (
-            frozen != expected
+            _approval_digest(frozen) != _approval_digest(expected)
             or step.step_id != f"step_{_approval_digest([run.run_id, step.node_id])[:32]}"
         ):
             return None
         identity = _approval_digest([claims["jti"], run.run_id, step.step_id])
+        from app.application.agent_orchestrator.run_lifecycle import continuation_conversation_error
         from app.application.agent_orchestrator.run_model_support import utc_now_iso
-        from app.db import HostSessionLocal
         from app.db.models.agent_approval import AgentApprovalConsumption
         from app.db.models.agent_approval import AgentOwnerApprovalScope as Scope
         from app.db.models.tenant import Tenant
         from app.db.models.user import Session as UserSession
         from app.db.models.user import User
+        from app.db.session import get_host_db
         from app.utils.time import utc_now_naive
 
-        with HostSessionLocal.begin() as db:
+        if continuation_conversation_error(run, context):
+            return None
+        with get_host_db() as db:
             # Fence revocation or an ownership/session change in the same write that
             # consumes the step. The normal executor also revalidates its actor.
             actor = context["_actor_authorization"]
@@ -308,10 +313,10 @@ def authorized_step(run, step, context: dict, *, consume: bool = False) -> dict 
 
 
 def revoke_scope(scope_id: str, user_id: str, tenant_id: str) -> None:
-    from app.db import HostSessionLocal
     from app.db.models.agent_approval import AgentOwnerApprovalScope as Scope
+    from app.db.session import get_host_db
 
-    with HostSessionLocal.begin() as db:
+    with get_host_db() as db:
         count = (
             db.query(Scope)
             .filter_by(scope_id=scope_id, owner_id=user_id, tenant_id=tenant_id)

@@ -18,9 +18,17 @@ def business_owner(trusted_actor, monkeypatch, tmp_path):
     from app.application.tools import workflow_spreadsheet_scope as scope
 
     actor = trusted_actor(user_id=21, tenant_id=9, permissions=["tool.excel_analysis.export"])
+    # Production exposes a zero-argument factory function, not a sessionmaker.
+    from app import db as host_db
+
+    monkeypatch.setattr(host_db, "HostSessionLocal", lambda: actor.factory())
     with actor.factory.begin() as db:
         db.add(Tenant(id=actor.tenant_id, code="owner-plan", owner_user_id=actor.user_id))
     actor.context["conversation_id"] = actor.context["session_id"] = "owner-preview"
+    from app.application.ai_chat.dialogue_memory import bind_chat_turn_context
+
+    bind_chat_turn_context("所有者限定业务任务", actor.context)
+
     for module in (scope, artifact_files):
         monkeypatch.setattr(module, "get_app_data_dir", lambda: str(tmp_path))
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
@@ -93,11 +101,23 @@ def test_owner_scope_requires_same_owner_session_and_current_policy(business_own
     new_session = trusted_actor(user_id=business_owner.user_id, tenant_id=business_owner.tenant_id)
     with pytest.raises(ApprovalGrantError):
         confirmed_plan(
-            preview["preview"], {**new_session.context, "conversation_id": "owner-preview"}
+            preview["preview"],
+            {
+                **new_session.context,
+                "conversation_id": "owner-preview",
+                "_conversation_revision": context["_conversation_revision"],
+            },
         )
     member = trusted_actor(user_id=22, tenant_id=9)
     with pytest.raises(ApprovalGrantError):
-        draft_plan(workbooks(), {**member.context, "conversation_id": "owner-preview"})
+        draft_plan(
+            workbooks(),
+            {
+                **member.context,
+                "conversation_id": "owner-preview",
+                "_conversation_revision": context["_conversation_revision"],
+            },
+        )
     with pytest.raises(ApprovalGrantError):
         draft_plan([{"tool_id": "sales", "action": "confirm", "params": {}}], context)
     with business_owner.factory.begin() as db:
@@ -224,8 +244,9 @@ def test_each_authorization_is_current_bound_and_one_use(business_owner):
         auto_execute=False,
     )
     step = deepcopy(run.steps[0])
-    step.params["rows"] = [{"quantity": 100}]
-    assert authorized_step(run, step, actor.context, consume=True) is None
+    for changed in (100, True, 1.0):
+        step.params["rows"] = [{"quantity": changed}]
+        assert authorized_step(run, step, actor.context, consume=True) is None
     step = deepcopy(run.steps[0])
     step.step_id = run.steps[1].step_id
     assert authorized_step(run, step, actor.context, consume=True) is None
