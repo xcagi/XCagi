@@ -387,12 +387,20 @@ def import_products(data: dict[str, Any] = Body(default_factory=dict)):
             skip_duplicates=options.get("skip_duplicates", True),
             validate_before_import=options.get("validate_before_import", True),
             clean_data=options.get("clean_data", True),
-            replace_attendance_detail_tagged=bool(options.get("replace_attendance_detail_tagged")),
+            replace_attendance_detail_tagged=_form_truthy(
+                options.get("replace_attendance_detail_tagged"), default=False
+            ),
         )
 
+        error = result.get("error")
+        log_status = "partial" if result["failed"] else "completed"
+        status_code = 200
+        if error:
+            log_status = "failed"
+            status_code = 422 if error == "product_import_invalid" else 500
         log_service.update_log(
             log_id=log_id,
-            status="completed" if result["failed"] == 0 else "partial",
+            status=log_status,
             imported_rows=result["imported"],
             skipped_rows=result["skipped"],
             failed_rows=result["failed"],
@@ -400,13 +408,15 @@ def import_products(data: dict[str, Any] = Body(default_factory=dict)):
 
         return JSONResponse(
             {
-                "success": True,
+                "success": not error,
+                **({"error": error} if error else {}),
                 "log_id": log_id,
                 "imported": result["imported"],
                 "skipped": result["skipped"],
                 "failed": result["failed"],
                 "details": result["details"],
-            }
+            },
+            status_code=status_code,
         )
     except RECOVERABLE_ERRORS:
         logger.exception("导入产品数据失败")

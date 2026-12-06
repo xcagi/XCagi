@@ -16,6 +16,22 @@ from starlette.types import Scope
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def ip_in_cidrs(ip: str | None, cidrs) -> bool:
+    if not ip:
+        return False
+    try:
+        addr = ip_address(ip)
+    except ValueError:
+        return False
+    for net in cidrs:
+        try:
+            if addr in net:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def _peer_ip(scope: Scope) -> str | None:
     client = scope.get("client") if isinstance(scope, dict) else None
     if not client:

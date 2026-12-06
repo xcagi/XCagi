@@ -616,12 +616,11 @@ class TestSyncChangesRoute:
             assert data["count"] == 1
 
     def test_sync_changes_db_unavailable(self, client: TestClient):
-        """Should return empty list when SyncDb is unavailable."""
+        """An unavailable store must not produce a successful empty page."""
         with patch("app.db.xcmax_sync.SyncDb", side_effect=ImportError("no module")):
             response = client.get("/api/xcmax/sync/changes")
-            assert response.status_code == 200
-            data = response.json()
-            assert data["count"] == 0
+        assert response.status_code == 503
+        assert response.json() == {"success": False, "message": "同步变更暂时无法读取"}
 
 
 class TestSyncPushRoute:
