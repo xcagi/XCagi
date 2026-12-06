@@ -3271,3 +3271,25 @@ def test_sqlite_scoped_rebuild_counts_rows_without_embeddings(tmp_path, scope):
     assert svc._vector.backend.status("ds1")["chunk_count"] == 2
     outside = next(chunk for chunk in state.chunks if chunk.text == "unembedded")
     assert not outside.metadata.get("_embedding")
+
+
+@pytest.mark.parametrize("microsecond,suffix", [(0, "Z"), (123456, ".123456Z")])
+def test_rebuild_timestamp_uses_shared_auto_precision(monkeypatch, microsecond, suffix):
+    from datetime import UTC, datetime
+
+    import app.utils.time as utc_clock
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 6, 4, 52, 18, microsecond, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(utc_clock, "datetime", FixedClock)
+    expected = "2026-12-06T04:52:18" + suffix
+    job = DatasetRebuildJob(job_id="job-1", dataset_id="data-1", tenant_id="7")
+    payload = job.to_dict()
+    assert _utc_now_iso() == expected
+    assert all(payload[key] == expected for key in ("created_at", "queued_at", "updated_at"))
+    assert _rebuild_job_from_dict(json.loads(json.dumps(payload))).to_dict() == payload
+    historical = _rebuild_job_from_dict({"created_at": "2025-01-01T00:00:00Z"})
+    assert historical.created_at == historical.queued_at == historical.updated_at == "2025-01-01T00:00:00Z"

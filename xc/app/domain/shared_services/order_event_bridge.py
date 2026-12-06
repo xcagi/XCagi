@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import logging
 import os
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -30,7 +31,7 @@ _SEEN_DEDUP_KEYS: set[str] = set()
 
 
 def bridge_secret() -> str:
-    """WEBHOOK secret；未配置时跳过校验（本地/沙箱）。"""
+    """读取接收订单通知使用的共享密钥。"""
     return (os.environ.get("MODSTORE_ORDER_WEBHOOK_SECRET") or "").strip()
 
 
@@ -48,11 +49,8 @@ def verify_signature(
     """
     secret = bridge_secret()
     if not secret:
-        logger.info(
-            "modstore webhook 未配置 MODSTORE_ORDER_WEBHOOK_SECRET，跳过验签 (event_id=%s)",
-            event_id,
-        )
-        return True
+        logger.warning("modstore webhook 未配置签名密钥 (event_id=%s)", event_id)
+        return False
     if not signature:
         logger.warning(
             "modstore webhook 缺少 X-Modstore-Webhook-Signature 头 (event_id=%s)", event_id
@@ -60,8 +58,8 @@ def verify_signature(
         return False
     msg = f"{timestamp or ''}.{event_id or ''}.".encode() + raw
     expected = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
-    sig = signature.replace("sha256=", "").strip()
-    ok = hmac.compare_digest(expected, sig)
+    sig = signature.strip()
+    ok = sig.isascii() and hmac.compare_digest(f"sha256={expected}", sig)
     if ok:
         logger.info("modstore webhook 验签通过 (event_id=%s)", event_id)
     else:
@@ -99,6 +97,12 @@ def parse_paid_envelope(envelope: dict[str, Any]) -> dict[str, Any] | None:
         if field not in data:
             logger.warning("payment.paid 缺必填字段 %s (id=%s)", field, envelope.get("id"))
             return None
+    try:
+        amount = Decimal(str(data["total_amount"]))
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
     logger.info(
         "modstore webhook 解析成功 type=%s id=%s out_trade_no=%s",
         PAID_EVENT_TYPE,
@@ -153,7 +157,7 @@ def _record_reconciliation_if_user(data: dict[str, Any]) -> None:
 
         record_reconciliation(
             uid,
-            amount_yuan=str(data.get("total_amount") or ""),
+            amount_yuan=str(data["total_amount"]),
             order_ref=str(data["out_trade_no"]),
             source="order_bridge:payment.paid",
         )
@@ -176,8 +180,10 @@ def ingest_paid_event(
     event_id: str | None = None,
 ) -> dict[str, Any]:
     """处理一个 `payment.paid` envelope，返回处理结果。"""
-    if raw is not None and hmac_signature is not None:
-        if not verify_signature(raw, hmac_signature, timestamp=timestamp, event_id=event_id):
+    if any(value is not None for value in (raw, hmac_signature, timestamp, event_id)):
+        if raw is None or not verify_signature(
+            raw, hmac_signature, timestamp=timestamp, event_id=event_id
+        ):
             logger.warning("ingest_paid_event 拒绝：验签失败 (event_id=%s)", event_id)
             return {"accepted": False, "reason": "invalid_signature"}
 

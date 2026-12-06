@@ -15,7 +15,7 @@ import logging
 import threading
 import time
 from contextvars import copy_context
-from datetime import UTC, datetime
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -43,12 +43,9 @@ from app.infrastructure.tenant_scope import tenant_id_for_write
 from app.request_active_mod_ctx import get_request_active_mod_id
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir
+from app.utils.time import utc_now_iso_z as _utcnow
 
 logger = logging.getLogger(__name__)
-
-
-def _utcnow() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _public_batch(batch: dict[str, Any]) -> dict[str, Any]:

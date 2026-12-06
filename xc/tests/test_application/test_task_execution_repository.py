@@ -84,6 +84,29 @@ def test_repeated_queue_state_preserves_lease_receipts_and_history(
         )
 
 
+def test_normalized_retry_waits_for_its_persisted_deadline(lifecycle_queue):
+    queue = lifecycle_queue
+    run = AgentRun(user_id="owner", message="retry temporary failure", status="queued")
+    queue.enqueue(run)
+    first = queue.claim("worker", lease_seconds=30)
+    assert first is not None
+
+    retry = queue.finish(
+        run.run_id,
+        "worker",
+        " FAILED ",
+        execution_count=first.execution_count,
+        error_code="timeout",
+    )
+    assert retry is not None and retry.state == "queued"
+    stored = queue.get(run.run_id)
+    assert stored is not None and stored.available_at == retry.available_at
+    assert datetime.fromisoformat(stored.available_at) > datetime.fromisoformat(stored.updated_at)
+    assert queue.claim("next-worker", lease_seconds=30, now=stored.updated_at) is None
+    second = queue.claim("next-worker", lease_seconds=30, now=stored.available_at)
+    assert second is not None and second.execution_count == first.execution_count + 1
+
+
 def test_same_state_finish_still_requires_current_unexpired_owner(lifecycle_queue, monkeypatch):
     from app.application.agent_orchestrator import task_execution_repository as memory
     from app.application.agent_orchestrator import task_execution_sql_repository as sql

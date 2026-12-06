@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from app.application.knowledge.http_port_contracts import DatasetAction
+from app.application.knowledge.protocols import DatasetAction
 from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 from app.infrastructure.document_parsing.errors import DocumentSourceError
 

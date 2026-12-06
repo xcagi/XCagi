@@ -28,6 +28,7 @@ from app.application.elt.errors import EltError
 from app.application.elt.targets.helpers import assert_created_row_unchanged
 from app.application.elt.targets.products import ProductAdapter
 from app.db.models.product import Product
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_STATES
 from app.domain.task_lifecycle.control import SessionBook
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
 
@@ -596,11 +597,6 @@ def _stored_receipt(run: AgentRun, request_id: str) -> dict[str, Any] | None:
     )
 
 
-_TERMINAL_QUEUE_STATES = frozenset(
-    {"succeeded", "failed", "rejected", "cancelled", "timed_out", "completed"}
-)
-
-
 def drive_cross_module_execution(
     orchestrator: AgentOrchestrator,
     run: AgentRun,
@@ -642,13 +638,13 @@ def _handoff_receipt(run: AgentRun, queue: Any, request_id: str) -> dict[str, An
 
     current = queue.get(run.run_id)
     state = "" if current is None else str(current.state)
-    if state in _TERMINAL_QUEUE_STATES:
+    if state in AGENT_TERMINAL_STATES:
         stored = _stored_receipt(run, request_id)
         if stored is not None:
             return stored
         return chain._workflow_receipt(
             request_id,
-            success=state in {"succeeded", "completed"},
+            success=state in SUCCEEDED_STATES,
             loaded_from_storage=True,
         )
     return chain._workflow_receipt(
@@ -699,7 +695,7 @@ def _resume_cross_module_http(
 
     if current is None or not _same_execution_run(run, current):
         return chain._workflow_receipt(request_id, success=False, loaded_from_storage=True)
-    if current.state in _TERMINAL_QUEUE_STATES:
+    if current.state in AGENT_TERMINAL_STATES:
         return _stored_receipt(run, request_id) or chain._workflow_receipt(
             request_id, success=False, loaded_from_storage=True
         )
