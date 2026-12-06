@@ -122,9 +122,9 @@ watch(tutorialScopeKey, (next, previous) => {
 </script>
 
 <template>
-  <button class="task-center-trigger" type="button" aria-label="打开独立工作区列表" :aria-expanded="drawerOpen" @click="toggleDrawer">
+  <button class="task-center-trigger" type="button" aria-label="打开任务中心" :aria-expanded="drawerOpen" @click="toggleDrawer">
     <span class="task-center-trigger__icon">◈</span>
-    <span class="task-center-trigger__label">工作区</span>
+    <span class="task-center-trigger__label">任务中心</span>
     <strong v-if="approvalCount">{{ approvalCount }}</strong>
     <em v-else-if="unreadCount">{{ unreadCount }}</em>
     <em v-else-if="activeCount">{{ activeCount }}</em>
@@ -133,22 +133,22 @@ watch(tutorialScopeKey, (next, previous) => {
   <Teleport to="body">
     <Transition name="task-center-fade">
       <div v-if="drawerOpen" class="task-center-overlay" @click.self="store.closeDrawer()">
-        <aside class="task-center-drawer" role="dialog" aria-modal="true" aria-label="独立工作区列表">
+        <aside class="task-center-drawer" role="dialog" aria-modal="true" aria-label="任务中心">
           <header class="task-center-header">
             <div>
-              <span class="task-center-eyebrow">独立对话与执行上下文</span>
-              <h2>工作区</h2>
+              <span class="task-center-eyebrow">任务与执行状态</span>
+              <h2>任务中心</h2>
               <p>
                 <span :class="['connection-dot', { 'is-online': connected }]" />
-                {{ connected ? '实时同步' : '自动重连' }} · {{ tasks.length }} 个工作区
+                {{ connected ? '实时同步' : '自动重连' }} · {{ tasks.length }} 个任务
                 <template v-if="runtime.running"> · 并发 {{ runtime.active_count }}/{{ runtime.max_workers }}</template>
               </p>
             </div>
             <button class="task-center-close" type="button" aria-label="关闭" @click="store.closeDrawer()">×</button>
           </header>
 
-          <nav v-if="account.localUserId" class="task-center-filters" aria-label="工作区与通知">
-            <button type="button" :aria-pressed="!notificationsOpen" @click="notificationsOpen = false">工作区</button>
+          <nav v-if="account.localUserId" class="task-center-filters" aria-label="任务与通知">
+            <button type="button" :aria-pressed="!notificationsOpen" @click="notificationsOpen = false">任务</button>
             <button type="button" :aria-pressed="notificationsOpen" @click="notificationsOpen = true">通知</button>
           </nav>
           <NotificationInbox v-if="notificationsOpen && account.localUserId" :scope-key="tutorialScopeKey" />
@@ -158,7 +158,7 @@ watch(tutorialScopeKey, (next, previous) => {
             ><button type="button" @click="store.refresh()">重试</button>
           </div>
 
-          <section class="task-center-overview" aria-label="全部工作区进度概览">
+          <section class="task-center-overview" aria-label="全部任务进度概览">
             <div class="task-center-overview__head">
               <strong>统一进度 {{ overview.overall_percent }}%</strong>
               <span>完成 {{ overview.completed_count }}/{{ overview.task_count }}</span>
@@ -166,7 +166,7 @@ watch(tutorialScopeKey, (next, previous) => {
             <div
               class="task-center-overview__track"
               role="progressbar"
-              aria-label="全部工作区统一进度"
+              aria-label="全部任务统一进度"
               :aria-valuenow="overview.overall_percent"
               aria-valuemin="0"
               aria-valuemax="100"
@@ -180,7 +180,7 @@ watch(tutorialScopeKey, (next, previous) => {
             </div>
           </section>
 
-          <nav class="task-center-filters" aria-label="工作区筛选">
+          <nav class="task-center-filters" aria-label="任务筛选">
             <button
               v-for="item in filters"
               :key="item.value"
@@ -200,7 +200,7 @@ watch(tutorialScopeKey, (next, previous) => {
               :key="task.task_id"
               class="task-center-item"
               type="button"
-              :aria-label="`打开${task.title}独立工作区`"
+              :aria-label="`打开${task.title}任务`"
               @click="openWorkspace(task)"
             >
               <span class="task-center-item__top">
@@ -233,7 +233,7 @@ watch(tutorialScopeKey, (next, previous) => {
                 <span
                   class="task-center-progress__track"
                   role="progressbar"
-                  :aria-label="`${task.title}工作区进度`"
+                  :aria-label="`${task.title}任务进度`"
                   :aria-valuenow="taskProgressPercent(task)"
                   aria-valuemin="0"
                   aria-valuemax="100"
@@ -243,16 +243,16 @@ watch(tutorialScopeKey, (next, previous) => {
 
               <span class="task-center-item__meta">
                 <small>{{ formatTime(task.updated_at) }}</small>
-                <span>进入独立对话 →</span>
+                <span>查看任务对话 →</span>
               </span>
             </button>
-            <nav v-if="taskPageCount > 1" class="task-center-filters" aria-label="工作区分页">
+            <nav v-if="taskPageCount > 1" class="task-center-filters" aria-label="任务分页">
               <button type="button" :disabled="taskPage === 0" @click="taskPage--">上一页</button>
               <span aria-live="polite">{{ taskPage + 1 }} / {{ taskPageCount }}</span>
               <button type="button" :disabled="taskPage + 1 >= taskPageCount" @click="taskPage++">下一页</button>
             </nav>
             <div v-if="!filteredTasks.length" class="task-center-empty">
-              {{ loading ? '正在同步工作区…' : '这里暂时没有工作区' }}
+              {{ loading ? '正在同步任务…' : '这里暂时没有任务' }}
             </div>
           </div>
           </template>
