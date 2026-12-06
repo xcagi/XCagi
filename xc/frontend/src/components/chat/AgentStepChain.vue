@@ -3,10 +3,10 @@
     <TraceCollapsible :open="userOpen ?? autoOpen" @update:open="userOpen = $event">
       <TraceCollapsibleTrigger class="asc-summary">
         <TraceLine :status="traceStatus(state)">
-          <TraceIcon><i class="fa fa-sitemap"></i></TraceIcon>
+          <TraceIcon><i class="fa" :class="steps.length === 1 ? toolIconClass(steps[0].toolId, steps[0].action) : 'fa-sitemap'" aria-hidden="true"></i></TraceIcon>
           <TraceTitle class="asc-title">工具步骤</TraceTitle>
           <TraceDescription>{{ steps.length }} 步</TraceDescription>
-          <span :class="['asc-pill', `is-${state}`]">{{ stateLabel }}</span>
+          <span :class="['asc-pill', `is-${state}`]"><ToolStatusIcon :state="state" />{{ stateLabel }}</span>
           <TraceDescription v-if="durationLabel">{{ durationLabel }}</TraceDescription>
         </TraceLine>
       </TraceCollapsibleTrigger>
@@ -20,21 +20,21 @@
                 :class="{ 'is-static': !hasDetails(step) }"
               >
                 <TraceLine :status="traceStatus(step.state)" class="asc-step-line">
-                  <TraceIcon><i class="fa" :class="iconFor(step)"></i></TraceIcon>
-                  <TraceTitle>{{ step.title }}</TraceTitle>
+                  <TraceIcon><i class="fa" :class="toolIconClass(step.toolId, step.action)" aria-hidden="true"></i></TraceIcon>
+                  <TraceTitle>{{ executionToolTitle(step.toolId, step.action, step.state, step.title) }}</TraceTitle>
                   <TraceDescription v-if="step.subtitle" class="asc-step-subtitle">{{ step.subtitle }}</TraceDescription>
                   <span v-if="step.retries" class="asc-badge">重试 {{ step.retries }}</span>
                   <TraceDescription v-if="step.durationMs != null" class="asc-step-duration">{{
                     formatStepDuration(step.durationMs)
                   }}</TraceDescription>
-                  <TraceIcon class="asc-step-status"><i class="fa" :class="stepStateIcon(step.state)"></i></TraceIcon>
+                  <TraceIcon class="asc-step-status"><ToolStatusIcon :state="step.state" /></TraceIcon>
                   <span :class="['deferred', 'partial'].includes(step.state) ? 'asc-badge' : 'sr-only'">
                     {{ stepStateLabel(step.state) }}
                   </span>
                 </TraceLine>
               </component>
               <p v-if="(step.state === 'running' || step.state === 'unknown') && step.hint" class="asc-live-hint" role="status">
-                {{ step.hint }}
+                {{ executionProgressDisplayText(step.hint, step.state === 'unknown' ? '执行结果待核对' : '小C正在执行…') }}
               </p>
               <div v-if="step.progress !== undefined" class="asc-progress">
                 <progress :value="step.progress" max="100" :aria-label="`${step.title}进度`"></progress>
@@ -74,6 +74,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import ToolStatusIcon from './ToolStatusIcon.vue'
 import {
   Trace,
   TraceCollapsible,
@@ -89,12 +90,11 @@ import {
   chainState,
   formatStepDuration,
   hasStepDetails,
-  stepStateIcon,
   stepStateLabel,
   type AgentStepView,
   type AgentStepState,
 } from '@/utils/agentStepChain'
-import { toolIconClass } from '@/utils/toolLabels'
+import { toolIconClass, executionToolTitle, executionProgressDisplayText } from '@/utils/toolLabels'
 import { executionObservationDetails } from '@/utils/agentRunTraceModel'
 
 const props = defineProps<{
@@ -130,10 +130,6 @@ function hasDetails(step: AgentStepView): boolean {
   })
 }
 
-function iconFor(step: AgentStepView): string {
-  if (step.live && step.state === 'running') return 'fa-circle-o-notch fa-spin'
-  return toolIconClass(step.toolId, step.action)
-}
 </script>
 
 <style scoped src="./AgentStepChain.css"></style>

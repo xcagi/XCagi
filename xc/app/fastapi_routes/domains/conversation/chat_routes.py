@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.application import chat_stream_replay
+from app.application.agent_task_context import observed_chat_run
 from app.application.ai_chat.compat.entry import (
     _prepare_compat_chat_body,
     compat_chat_stream_async,
@@ -37,6 +38,8 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 router = APIRouter(tags=["xcagi-compat"])
 logger = logging.getLogger(__name__)
+# Keep detached producers alive independently of the HTTP response iterator.
+_replay_producers: set[asyncio.Task[None]] = set()
 
 
 @router.get("/conversation/model-status", deprecated=False)
@@ -393,6 +396,9 @@ async def _produce_replay(
         else None
     )
     status = "done"
+    # Only the authenticated producer installs this shared receipt; the gateway
+    # publishes a run_id after durable admission, never from client input.
+    receipt_token = observed_chat_run.set({"turn_id": turn_id})
     try:
         async with aclosing(compat_chat_stream_async(request, body, ai_tier=ai_tier)) as stream:
             async for chunk in stream:
@@ -437,6 +443,7 @@ async def _produce_replay(
             except chat_stream_replay.ReplayBackendUnavailable:
                 logger.warning("chat stream terminal state rejected after lease loss")
             finally:
+                observed_chat_run.reset(receipt_token)
                 release_chat_stream_slot()
 
 
@@ -527,7 +534,7 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
         chat_stream_replay.release_runner(turn_id, owner=owner, tenant=tenant, runner=runner)
         release_chat_stream_slot()
         return _replay_unavailable_response()
-    asyncio.create_task(
+    producer = asyncio.create_task(
         _produce_replay(
             request,
             body,
@@ -538,6 +545,8 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
             runner=runner,
         )
     )
+    _replay_producers.add(producer)
+    producer.add_done_callback(_replay_producers.discard)
     return _sse_response(_follow_scoped_replay(request, principal, turn_id, expected_scope=scope))
 
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRunEvent } from '@/api/agentRuns'
-import { runtimeRunChatEvents } from './runtimeRunChatEvents'
+import { runtimeRunChatEvents, runtimeRunFeedbackText, runtimeRunThinkingSteps } from './runtimeRunChatEvents'
 
 function event(event_type: string, data: Record<string, unknown> = {}): AgentRunEvent {
   return { event_id: event_type, run_id: 'run-1', event_type, data }
@@ -28,5 +28,49 @@ describe('durable runtime events in chat', () => {
       .toEqual([{ type: 'thinking', delta: '目标核验已通过。' }])
     expect(runtimeRunChatEvents(event('runtime.goal.verified', { status: 'needs_work' })))
       .toEqual([{ type: 'thinking', delta: '目标核验未通过，请查看原任务回执。' }])
+  })
+})
+
+
+describe('incremental active chat body', () => {
+  it('grows only from the original durable run and does not expose drafts or claim tool success', () => {
+    const start = event('runtime.model.started')
+    const finish = event('runtime.model.completed')
+    const tool = event('runtime.xiaox.item.completed', { item_type: 'mcpToolCall', status: 'completed' })
+    const draft = event('runtime.xiaox.item.completed', { item_type: 'agentMessage', text: 'private draft' })
+    const foreign = { ...finish, event_id: 'foreign', run_id: 'other-run' }
+    expect(runtimeRunFeedbackText([], 'run-1', '等待执行')).toBe('等待执行')
+    const first = runtimeRunFeedbackText([start], 'run-1', '执行中')
+    const next = runtimeRunFeedbackText([start, start, finish, { ...draft, event_id: 'draft' }, foreign, tool], 'run-1', '执行中')
+    expect(first).toContain('1. 小C正在分析任务')
+    expect(next).toContain('已收到 3 条')
+    expect(next).toContain('2. 模型响应已完成')
+    expect(next).toContain('3. 工具调用结束，正在核对回执')
+    expect(next).not.toContain('private draft')
+    expect(next).not.toContain('工具执行成功')
+  })
+
+  it('bounds displayed history while retaining the cumulative evidence count', () => {
+    const events = Array.from({ length: 12 }, (_, i) => ({ ...event('runtime.model.completed'), event_id: String(i) }))
+    const body = runtimeRunFeedbackText(events, 'run-1', '等待回执')
+    expect(body).toContain('已收到 12 条，显示最近 8 条')
+    expect(body).toContain('5. 模型响应已完成')
+    expect(body).toContain('12. 模型响应已完成')
+    expect(body).not.toContain('\n\n4. ')
+    expect(body).toContain('等待回执')
+  })
+})
+
+describe('stage summaries from the durable run ledger', () => {
+  it('replays in order by event identity without importing another conversation turn', () => {
+    const row = (id: string, turn: string, text: string): AgentRunEvent => ({
+      ...event('runtime.xiaox.turn.completed', {
+        protocol: 'xiaox.lifecycle.v1', stage_summary: text, harness: { turn_id: turn },
+      }), event_id: id,
+    })
+    const first = row('evt-1', 'turn-1', '阶段一')
+    const second = row('evt-2', 'turn-1', '阶段二')
+    const other = row('evt-3', 'turn-2', '另一轮')
+    expect(runtimeRunThinkingSteps([first, first, other, second], 'turn-1')).toBe('阶段一\n阶段二')
   })
 })

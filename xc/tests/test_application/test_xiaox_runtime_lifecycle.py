@@ -319,3 +319,33 @@ def test_native_terminal_commits_before_optional_message_readback(setup_runtime,
         assert not any(row.event_type == "runtime.xiaox.item.completed" for row in store.run.events)
     exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
     assert exit_event.data["native_terminal_observed"] is True
+
+
+def test_feedback_projection_uses_committed_item_status_and_event_identity(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, message, finish = completed("原任务已核对")
+    # Extra turn metadata must not override the actual completed item.
+    message["payload"]["turn"] = {"id": "turn-one", "status": "inProgress"}
+    published = []
+    result = asyncio.run(
+        invoke(
+            store,
+            Transport(store, [start, message, copy.deepcopy(message), finish]),
+            completion_mode="reply",
+            on_event=published.append,
+        )
+    )
+
+    assert result["reply_completed"] and result["output"] == "原任务已核对"
+    assert len(published) == len(result["trajectory"]) == 3
+    originals = {row.event_id: row for row in store.run.events}
+    for projection, trajectory in zip(published, result["trajectory"], strict=True):
+        original = originals[projection["event_id"]]
+        assert projection["event_id"] == trajectory["event_id"]
+        assert projection["run_id"] == original.run_id
+        assert projection["task_id"] == original.data["task_id"]
+        assert projection["lifecycle_sequence"] == original.data["sequence"]
+        assert trajectory["status"] == original.data["status"]
+    assert published[1]["payload"]["item"]["status"] == "completed"
+    assert "原任务已核对" not in repr(published)

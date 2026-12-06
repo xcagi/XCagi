@@ -48,7 +48,7 @@ import type { AgentRun, AgentRunEvent } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { buildAgentRunTraceFromEvents, pendingTraceApproval, withAgentRunReceipt } from '@/utils/agentRunTraceModel'
-import { runtimeRunChatEvents } from '@/utils/runtimeRunChatEvents'
+import { runtimeRunChatEvents, runtimeRunFeedbackText, runtimeRunThinkingSteps } from '@/utils/runtimeRunChatEvents'
 import { approvalCardId, parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { pendingRuntimeRunId, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
@@ -310,7 +310,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   let observedTurn: { turn: ActiveChatTurn; controller: AbortController; message: ChatMessage; checkingReceipt: boolean;
     sessionId: string; revision?: number; isCurrent: () => boolean; retryAt: number; failures: number;
     stream?: AuthenticatedEventStream; reconnectTimer?: number; lastEventId?: string;
-    events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean } | undefined
+    events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean; feedbackStatus: string; stageDue: boolean } | undefined
 
   function stopTurnObservation() {
     observedTurn?.controller.abort()
@@ -339,6 +339,14 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     }
   }
 
+  function renderObservedFeedback(observation: NonNullable<typeof observedTurn>) {
+    if (observedTurn !== observation || !observation.isCurrent()) return
+    const index = messages.value.indexOf(observation.message)
+    if (index < 0) return
+    applyPlainTextToMessageIndex(index,
+      runtimeRunFeedbackText(observation.events, observation.turn.runId, observation.feedbackStatus))
+  }
+
   function observeActiveTurn(turn: ActiveChatTurn, options: ChatTurnObservationOptions = {}) {
     let message = messages.value.find(row => row.role === 'ai' && row.turnId === turn.turnId)
     if (message && observedTurn?.message === message && observedTurn.turn.runId === turn.runId
@@ -358,8 +366,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const scope = captureLocalScope()
     const observation = { turn, controller, message, checkingReceipt: false, sessionId: scope.sessionId,
       revision: options.revision, isCurrent: () => scope.isCurrent() && options.isCurrent?.() !== false, retryAt: 0, failures: 0,
-      events: [] as AgentRunEvent[], seenEvents: new Set<string>(), stream: undefined as AuthenticatedEventStream | undefined,
-      reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false }
+      events: [] as AgentRunEvent[], seenEvents: new Set<string>(), feedbackStatus: text, stream: undefined as AuthenticatedEventStream | undefined,
+      reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false, stageDue: false }
     observedTurn = observation
     const isCurrent = () => observedTurn === observation && observation.isCurrent() && messages.value.includes(message)
     let artifactReadSequence = 0
@@ -404,22 +412,27 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         observation.lastEventId = event.event_id
         observation.events.push(event)
         message.agentRunTrace = buildAgentRunTraceFromEvents(observation.events, turn.runId)
-        for (const projected of runtimeRunChatEvents(event)) {
+        const projectedEvents = runtimeRunChatEvents(event)
+        for (const projected of projectedEvents) {
           if (projected.type === 'model_activity') message.waitingHint = '模型正在分析任务…'
           if (projected.type === 'tool_call') {
             message.toolProgressLabel = projected.label
             delete message.waitingHint
           }
           if (projected.type === 'thinking') {
-            const steps = String(message.thinkingSteps || '').split('\n').filter(Boolean)
-            message.thinkingSteps = [...steps.slice(-14), projected.delta].join('\n')
+            message.thinkingSteps = runtimeRunThinkingSteps(observation.events, turn.turnId)
             message.toolProgressLabel = projected.delta
             delete message.waitingHint
           }
         }
         if (['artifact.attached', 'runtime.xiaox.item.completed', 'run.state_changed'].includes(event.event_type))
           void refreshIntermediateArtifacts()
-        if (['runtime.xiaox.finished', 'run.state_changed', 'runtime.model.failure'].includes(event.event_type))
+        if (projectedEvents.length) renderObservedFeedback(observation)
+        const milestone = ['runtime.xiaox.turn.completed', 'runtime.goal.verified'].includes(event.event_type)
+          || (event.event_type === 'runtime.xiaox.item.completed' && asRecord(event.data).item_type === 'mcpToolCall')
+          || event.event_type === 'run.state_changed'
+        if (milestone) observation.stageDue = true
+        if (milestone || ['runtime.xiaox.finished', 'runtime.model.failure'].includes(event.event_type))
           void agentTaskRuntime.refreshTasks().catch(() => undefined)
       }
       for (const name of ['runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
@@ -444,6 +457,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             observation.seenEvents = new Set(baseline.map(event => event.event_id))
             observation.lastEventId = baseline.at(-1)?.event_id
             message.agentRunTrace = buildAgentRunTraceFromEvents(baseline, turn.runId)
+            renderObservedFeedback(observation)
+            observation.stageDue = true
+            // A snapshot is a replacement, not an append. Restore summaries even
+            // when the SSE cache/old cursor is gone, without marking them live.
+            message.thinkingSteps = runtimeRunThinkingSteps(baseline, turn.turnId)
             void agentTaskRuntime.refreshTasks().catch(() => undefined)
           } catch (error) {
             if (error instanceof ApiError && [401, 403].includes(error.status) && isCurrent()) stopTurnObservation()
@@ -544,18 +562,19 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const taskId = asString(fields.taskId).trim()
     if (taskId) observation.message.recoveryTaskId = taskId
     const status = activeChatTurnStatus(asString(fields.rawRunStatus))
+    const stageRead = status === 'running' && observation.stageDue
     if (status) {
       observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
       if (observation.message.workflowAction !== status) {
-        applyPlainTextToMessageIndex(messages.value.indexOf(observation.message), activeChatTurnMessage({
-          ...observation.turn, status, message: '',
-        }))
+        observation.feedbackStatus = activeChatTurnMessage({ ...observation.turn, status, message: '' })
+        renderObservedFeedback(observation)
       }
       observation.message.workflowAction = status
       chatSessionActivity.forSession(observation.sessionId).setStatus(['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
-      if (status !== 'blocked') return
+      if (status !== 'blocked' && !stageRead) return
     }
-    if (Date.now() < observation.retryAt) return
+    if (!stageRead && Date.now() < observation.retryAt) return
+    if (stageRead) observation.stageDue = false
     observation.checkingReceipt = true
     try {
       // getConversation has a finite transport timeout; only one read is in flight.
@@ -575,6 +594,18 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         && message.id === binding.message_id && message.role === 'assistant')
       const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
       if (receipt.activeTurn) {
+        const summary = asString(binding.stage_summary).trim()
+        if (stageRead && receipt.activeTurn.status === 'running' && data.durable === true
+          && data.id === observation.sessionId && typeof data.revision === 'number'
+          && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId && summary) {
+          const index = messages.value.indexOf(observation.message)
+          if (index >= 0 && observation.message.workflowAction === 'running') {
+            observation.turn.message = summary
+            applyPlainTextToMessageIndex(index, summary)
+            observation.message.workflowAction = 'running'
+          }
+          return
+        }
         if (receipt.activeTurn.status === 'blocked') observeActiveTurn(receipt.activeTurn, { revision: observation.revision, resume: false })
       } else if (data.success === true && data.durable === true && receipt.savedMessage
         && ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown'].includes(asString(binding.status))
@@ -601,9 +632,12 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       observation.checkingReceipt = false
     }
     if (observedTurn !== observation || !observation.isCurrent()) return
+    // A missing interim summary does not make the original running task unknown.
+    if (stageRead) return
     observation.retryAt = Date.now() + Math.min(2000 * 2 ** Math.min(observation.failures++, 4), 30_000)
-    applyPlainTextToMessageIndex(messages.value.indexOf(observation.message),
-      '原任务交付回执正在同步。业务结果请在原任务中核对，无需重复提交。', { workflowAction: 'unknown' })
+    observation.feedbackStatus = '原任务交付回执正在同步。业务结果请在原任务中核对，无需重复提交。'
+    observation.message.workflowAction = 'unknown'
+    renderObservedFeedback(observation)
     delete observation.message.toolProgressLabel
     chatSessionActivity.forSession(observation.sessionId).setStatus('review')
   }, { flush: 'post' })

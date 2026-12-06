@@ -46,9 +46,8 @@ function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boole
 </script>
 
 <template>
-  <section class="chat-workspace-context" aria-label="当前独立工作区">
+  <section class="chat-workspace-context" aria-label="当前任务">
     <div>
-      <span>独立对话工作区</span>
       <h1>{{ title }}</h1>
       <div class="chat-workspace-context__signals">
         <em :data-status="status">{{ taskStatusLabel(status) }}</em>
@@ -64,13 +63,13 @@ function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boole
     </div>
     <div class="chat-workspace-context__state">
       <div>
-        <strong>{{ stage || '正在同步工作区' }}</strong
+        <strong>{{ stage || '正在同步任务' }}</strong
         ><span>{{ progress ?? 0 }}%</span>
       </div>
       <span
         class="chat-workspace-context__track"
         role="progressbar"
-        :aria-label="`${title}工作区统一进度`"
+        :aria-label="`${title}任务统一进度`"
         :aria-valuenow="progress ?? 0"
         aria-valuemin="0"
         aria-valuemax="100"
@@ -101,13 +100,6 @@ function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boole
   border: 1px solid var(--xc-color-border);
   border-radius: var(--xc-radius-lg);
   background: linear-gradient(110deg, var(--xc-color-primary-surface), var(--xc-color-surface));
-}
-
-.chat-workspace-context > div:first-child > span {
-  color: var(--xc-color-primary);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
 }
 
 .chat-workspace-context h1 {

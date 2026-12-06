@@ -735,3 +735,107 @@ def test_unscoped_admin_group_dispatch_is_blocked_without_sql_or_employee_execut
     assert result["work_orders"][0]["raw"]["error_code"] == "contract_scope_required"
     assert result["work_orders"][0]["status"] == "blocked"
     assert core.repo.list_recent() == []
+
+
+def test_multi_employee_progress_summary_changes_only_and_reads_original_reports(
+    native_group, monkeypatch
+):
+    state = native_group
+    service = state.service
+    dispatch = service._work_dispatch
+    assignments = [
+        {"employee_id": "reporter-a", "employee_name": "甲", "focus": "查询", "task": "核对"},
+        {"employee_id": "reporter-b", "employee_name": "乙", "focus": "审核", "task": "核对"},
+        {"employee_id": "reporter-c", "employee_name": "丙", "focus": "交付", "task": "核对"},
+    ]
+    order = service._message_row(
+        user_id=state.actor.user_id,
+        group_id=state.group["id"],
+        role="ai",
+        sender_id="ai-group-dispatcher",
+        sender_name="调度",
+        sender_avatar="",
+        body="测试工单",
+        kind="work_order",
+        work_order_id="multi-progress-test",
+        payload={
+            "protocol": GROUP_CONTRACT_PROTOCOL,
+            "task_id": "group_work_multi-progress-test",
+            "task": "核对",
+            "branch_context": "",
+            "assignments": assignments,
+        },
+    )
+    service._append_messages([order])
+    reports = [
+        dispatch._report(
+            order,
+            assignment,
+            status=status,
+            success=status == "done",
+            business_success=status == "done",
+            summary="原任务回执",
+            raw={
+                "task_id": f"original-{index}",
+                "agent_run_id": "original-parent",
+                "parent_status": "running",
+                "verification_source": "original_sql",
+            },
+        )
+        for index, (assignment, status) in enumerate(
+            zip(assignments, ["done", "waiting_approval", "running"], strict=True)
+        )
+    ]
+    # This fixture tests message projection. Existing tests above exercise the
+    # real SQL authority and independent verification, not this injected reader.
+    monkeypatch.setattr(dispatch, "_read_contract_reports", lambda _order: copy.deepcopy(reports))
+
+    def read():
+        messages = service.get_messages(user_id=state.actor.user_id, group_id=state.group["id"])
+        return [row for row in messages if row.get("kind") == "work_progress_summary"]
+
+    [first] = read()
+    assert first["sender_id"] == "xcagi-assistant"
+    assert first["payload"]["verified"] == 1
+    assert first["payload"]["counts"]["waiting_approval"] == 1
+    assert first["payload"]["counts"]["running"] == 1
+    assert first["status"] == "waiting_approval"
+    assert "已核验 1/3" in first["body"] and "乙" in first["body"]
+    assert read() == [first]
+    assert not any(row.get("kind") == "work_acceptance" for row in service._read_messages())
+
+    # An external receipt or missing authoritative read cannot increase the count.
+    reports[1].update(status="done", success=True, business_success=True)
+    reports[1]["raw"] = {"error_code": "group_receipt_unavailable"}
+    reports[2].update(status="needs_review", success=False, business_success=False)
+    reports[2]["raw"]["verification_code"] = "external_receipt_only"
+    latest = read()[-1]
+    assert latest["payload"]["verified"] == 1
+    assert latest["payload"]["counts"]["unknown"] == 1
+    assert latest["payload"]["counts"]["needs_review"] == 1
+    assert latest["payload"]["ready_for_acceptance"] is False
+    assert "状态待核对" in latest["body"]
+    assert len(read()) == 2
+
+    for index, report in enumerate(reports):
+        report.update(status="done", success=True, business_success=True)
+        report["raw"] = {
+            "task_id": f"original-{index}",
+            "agent_run_id": "original-parent",
+            "parent_status": "running",
+            "verification_source": "original_sql",
+        }
+    latest = read()[-1]
+    assert latest["payload"]["verified"] == 3
+    assert latest["payload"]["ready_for_acceptance"] is False
+    assert not any(row.get("kind") == "work_acceptance" for row in service._read_messages())
+    for report in reports:
+        report["raw"]["parent_status"] = "completed"
+    latest = read()[-1]
+    assert latest["payload"]["ready_for_acceptance"] is True
+    assert len(read()) == 4
+    assert sum(row.get("kind") == "work_acceptance" for row in service._read_messages()) == 1
+    assert not any(
+        row.get("kind") == "work_progress_summary"
+        for row in service.get_messages(user_id=state.actor.user_id + 1, group_id=state.group["id"])
+    )
