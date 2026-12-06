@@ -345,9 +345,9 @@ def inspect_observation(run: AgentRun) -> dict[str, Any]:
             ):
                 fail("native_round_evidence_missing", row.event_id)
             executing_thread = ""
-    incomplete = any(
-        not turn["completed"] for turn in turns.values()
-    )
+    # Host interruption closes observation, never invents native completion.
+    # The trace remains incomplete for independent quality evaluation.
+    incomplete = any(not turn["completed"] for turn in turns.values())
     return {
         "protocol": OBSERVATION_PROTOCOL,
         "scope": "canonical_sql_event_lifecycle",
