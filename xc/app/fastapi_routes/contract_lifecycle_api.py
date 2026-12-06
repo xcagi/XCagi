@@ -78,7 +78,14 @@ def contract_transition(body: ContractTransitionBody):
     return JSONResponse({"success": True, "data": {"pipeline": doc}})
 
 
-@router.post("/esign/start")
+def _esign_unavailable() -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error": "电子签执行器尚未接入", "code": "ESIGN_UNAVAILABLE"},
+        status_code=503,
+    )
+
+
+@router.post("/esign/start", responses={503: {"description": "电子签执行器不可用"}})
 def esign_start(body: EsignStartBody):
     from app.application.business_route_facade import (
         load_customer_pipeline,
@@ -87,18 +94,26 @@ def esign_start(body: EsignStartBody):
         sync_contract_crm_metadata,
     )
 
+    from app.infrastructure.esign.esign_adapter import esign_channel_status
+
+    if esign_channel_status().get("available") is not True:
+        return _esign_unavailable()
+
     uid = body.market_user_id
     doc = load_customer_pipeline(uid, username=body.username)
     payment = doc.get("payment") if isinstance(doc.get("payment"), dict) else {}
     if not isinstance(payment, dict):
         payment = {}
     amount = payment.get("contract_amount_cents")
-    doc = start_customer_esign(
-        doc,
-        party_a=body.party_a,
-        party_b=body.party_b or str(doc.get("erp_customer_name") or ""),
-        amount_cents=int(amount) if amount is not None else None,
-    )
+    try:
+        doc = start_customer_esign(
+            doc,
+            party_a=body.party_a,
+            party_b=body.party_b or str(doc.get("erp_customer_name") or ""),
+            amount_cents=int(amount) if amount is not None else None,
+        )
+    except NotImplementedError:
+        return _esign_unavailable()
     doc = sync_contract_crm_metadata(doc)
     doc = save_customer_pipeline(doc)
     return JSONResponse({"success": True, "data": {"pipeline": doc}})
