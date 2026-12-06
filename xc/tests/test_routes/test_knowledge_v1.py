@@ -65,6 +65,37 @@ def _sources(client):
     return [chunk["source"] for chunk in response.json()["chunks"]]
 
 
+@pytest.mark.parametrize(
+    ("hooks", "capture", "rag", "expected"),
+    [
+        (None, None, None, (False, True, True)),
+        ("true", "no", "off", (True, False, False)),
+        ("0", "on", "yes", (False, True, True)),
+    ],
+)
+def test_health_reports_effective_memory_and_knowledge_switches(
+    knowledge_api, monkeypatch, hooks, capture, rag, expected
+):
+    client, _, _ = knowledge_api
+    for name, value in (
+        ("XCAGI_AGENT_RUNTIME_HOOKS", hooks),
+        ("XCAGI_MEMORY_CAPTURE", capture),
+        ("XCAGI_RAG_ENABLED", rag),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    response = client.get("/api/knowledge/v1/health")
+    assert response.status_code == 200, response.text
+    snapshot = response.json()
+    assert (
+        snapshot["terminal_memory_hooks_enabled"],
+        snapshot["memory_capture_enabled"],
+        snapshot["rag_enabled"],
+    ) == expected
+
+
 def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeypatch):
     client, _, _ = knowledge_api
     document = {"text": "warranty return policy", "source": "handbook", "chunk_strategy": "fixed"}
