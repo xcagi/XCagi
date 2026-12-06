@@ -6,10 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_models import AgentTask, TaskControlCommand
-from app.application.workflow.workflow_types import (
-    PlanGraph,
-    plan_to_dict,
-)
+from app.application.workflow.workflow_types import PlanGraph, plan_to_dict
 
 
 class UnifiedTaskPlanMixin:
