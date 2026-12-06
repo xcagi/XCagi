@@ -542,11 +542,17 @@ class TestServiceBridgeRoutes:
         try:
             created = await web.receive_request(
                 web.ServiceRequestCreate(
-                    source_instance_id="support", source_instance_name="Shop", title="Help"
+                    source_instance_id="mobile:1", source_instance_name="Shop", title="Help"
                 )
             )
             request_id = created["data"]["id"]
+            another = await web.receive_request(
+                web.ServiceRequestCreate(
+                    source_instance_id="mobile:2", source_instance_name="Shop B", title="Delivery"
+                )
+            )
             mobile = await ext_mod.mobile_service_bridge_request_respond(
+                request=_mock_pairing_request(),
                 request_id=request_id,
                 body=ext_mod.MobileServiceBridgeRespondBody(
                     response="Checking", status="processing", responded_by="support"
@@ -570,6 +576,26 @@ class TestServiceBridgeRoutes:
             assert row["status"] == updated["data"]["status"] == "resolved"
             assert row["response"] == updated["data"]["response"] == "Done"
             assert row["responded_by"] == "support"
+            assert listing["data"]["pagination"]["total"] == 1
+            operator = SimpleNamespace(id=3, role="admin", username="operator")
+            with patch.object(ext_mod, "_require_mobile_admin", return_value=({}, None)):
+                queue = await ext_mod.mobile_service_bridge_requests(
+                    request=_mock_pairing_request(), page=1, per_page=20, user=operator
+                )
+                assert {item["id"] for item in queue["data"]["items"]} == {
+                    request_id,
+                    another["data"]["id"],
+                }
+                reply = await ext_mod.mobile_service_bridge_request_respond(
+                    request=_mock_pairing_request(),
+                    request_id=another["data"]["id"],
+                    body=ext_mod.MobileServiceBridgeRespondBody(
+                        response="Accepted", status="processing"
+                    ),
+                    user=operator,
+                )
+                assert reply["data"]["responded_by"] == "operator"
+
         finally:
             engine.dispose()
 
@@ -577,7 +603,7 @@ class TestServiceBridgeRoutes:
     async def test_service_bridge_respond_invalid_status(self, ext_mod):
         body = ext_mod.MobileServiceBridgeRespondBody(response="x", status="invalid")
         result = await ext_mod.mobile_service_bridge_request_respond(
-            request_id=1, body=body, user=None
+            request=_mock_pairing_request(), request_id=1, body=body, user=None
         )
         assert result.status_code == 400
 

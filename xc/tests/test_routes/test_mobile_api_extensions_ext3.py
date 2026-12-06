@@ -1016,22 +1016,19 @@ class TestEnsureMobileDeviceTableAdditional:
 class TestMobileApprovalListAdditional:
     @pytest.mark.asyncio
     async def test_with_pagination_page_2(self, ext_mod):
-        """Test approval list with page=2."""
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_q.count.return_value = 100
-        mock_q.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
-        mock_db.query.return_value = mock_q
-        mock_db.__enter__ = MagicMock(return_value=mock_db)
-        mock_db.__exit__ = MagicMock(return_value=False)
-
-        with patch("app.db.session.get_db", return_value=mock_db):
+        member = _mock_user()
+        with (
+            patch.object(ext_mod._read_models, "worklist_scope", return_value=(71, 11)),
+            patch.object(
+                ext_mod._read_models, "approval_rows", return_value=({"id": n} for n in range(60))
+            ) as rows,
+        ):
             result = await ext_mod.mobile_approval_list(
-                request=MagicMock(), status=None, page=2, page_size=50, user=_mock_user()
+                request=MagicMock(), status="approved", page=2, page_size=50, user=member
             )
-        assert hasattr(result, "body") or isinstance(result, dict)
-        # Verify offset is (2-1)*50 = 50
-        mock_q.order_by.return_value.offset.assert_called_once_with(50)
+        rows.assert_called_once_with((71, 11), "approved")
+        assert [item["id"] for item in result["data"]["items"]] == list(range(50, 60))
+        assert result["data"]["pagination"]["total"] == 60
 
     @pytest.mark.asyncio
     async def test_with_status_filter_and_results(self, ext_mod):
@@ -1083,24 +1080,19 @@ class TestMobileCustomersAdditional:
 
     @pytest.mark.asyncio
     async def test_customers_with_pagination(self, ext_mod):
-        """Test customers with page=3, per_page=10."""
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_q.count.return_value = 50
-        mock_customer = MagicMock()
-        mock_customer.id = 21
-        mock_customer.customer_name = "Bob"
-        mock_customer.contact_phone = "13900000000"
-        mock_q.offset.return_value.limit.return_value.all.return_value = [mock_customer]
-        mock_db.query.return_value = mock_q
-        mock_db.__enter__ = MagicMock(return_value=mock_db)
-        mock_db.__exit__ = MagicMock(return_value=False)
-
-        with patch("app.db.session.get_db", return_value=mock_db):
+        with (
+            patch.object(ext_mod._read_models, "worklist_scope", return_value=(71, 11)),
+            patch("app.bootstrap.get_customer_app_service") as service,
+        ):
+            service.return_value.get_all.return_value = {
+                "success": True,
+                "data": [{"id": 21, "customer_name": "Bob", "contact_phone": ""}],
+                "total": 21,
+            }
             result = await ext_mod.mobile_customers(page=3, per_page=10, user=_mock_user())
-        assert hasattr(result, "body") or isinstance(result, dict)
-        # Verify offset is (3-1)*10 = 20
-        mock_q.offset.assert_called_once_with(20)
+        service.return_value.get_all.assert_called_once_with(page=3, per_page=10)
+        assert result["data"]["items"] == [{"id": 21, "name": "Bob", "phone": ""}]
+        assert result["data"]["pagination"]["total"] == 21
 
 
 # ---------------------------------------------------------------------------
