@@ -74,16 +74,16 @@ def _checked_state(raw: bytes, entry: dict[str, Any]) -> dict[str, Any]:
 def import_reviewed(source: Path, review: Path, *, apply: bool = False) -> dict[str, int]:
     manifest = json.loads(review.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     entries: dict[int, dict[str, Any]] = {}
-    targets = set()
+    legacy_identities = set()
     if not isinstance(manifest["rows"], list):
         raise ValueError("Review rows must be a list")
     for entry in manifest["rows"]:
         _validate_review(entry)
-        target = (entry["user_id"], entry["tenant_id"], entry["mod_id"], entry["conversation_id"])
-        if entry["line"] in entries or target in targets:
-            raise ValueError("Ambiguous duplicate source line or target")
+        identity = (entry["user_id"], entry["conversation_id"])
+        if entry["line"] in entries or identity in legacy_identities:
+            raise ValueError("Ambiguous duplicate legacy owner/conversation")
         entries[entry["line"]] = entry
-        targets.add(target)
+        legacy_identities.add(identity)
 
     source_digest = hashlib.sha256()
     checked = []
@@ -103,7 +103,12 @@ def import_reviewed(source: Path, review: Path, *, apply: bool = False) -> dict[
             tenant_id=str(entry["tenant_id"] or ""), mod_id=entry["mod_id"]
         )
         outcome = service.import_reviewed_state(
-            state, source_line=f"{digest}:{entry['line']}", evidence=entry["evidence"], apply=apply
+            state,
+            source_file_sha256=digest,
+            source_line_number=entry["line"],
+            source_line_sha256=entry["sha256"],
+            evidence=entry["evidence"],
+            apply=apply,
         )
         counts[outcome] += 1
     return dict(counts)

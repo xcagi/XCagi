@@ -162,36 +162,62 @@ class ConversationStateService:
         return {"deleted": existed, "conversation_id": conversation_id}
 
     def import_reviewed_state(
-        self, state: State, *, source_line: str, evidence: str, apply: bool
+        self,
+        state: State,
+        *,
+        source_file_sha256: str,
+        source_line_number: int,
+        source_line_sha256: str,
+        evidence: str,
+        apply: bool,
     ) -> str:
-        """Conditionally import one verified source line in one host transaction."""
+        """One legacy owner/conversation can enter exactly one verified destination."""
         owner = self._owner(state["user_id"])
         key = _key(state["conversation_id"])
-        previous_import = CONVERSATION_DISPLAY_OWNER_PREFIX + "reviewed-import"
-        receipt = json.dumps([owner, key, evidence], ensure_ascii=False, separators=(",", ":"))
+        receipt_owner = CONVERSATION_DISPLAY_OWNER_PREFIX + "reviewed-import"
+        # Legacy JSONL has one namespace per user and public conversation, even
+        # across reordered, appended, reformatted, or independently copied files.
+        source_key = _key(
+            json.dumps([state["user_id"], state["conversation_id"]], separators=(",", ":"))
+        )
         with get_host_db() as db:
             if apply:
                 _lock_preference_write(db, owner, key)
+                if db.get_bind().dialect.name == "postgresql":
+                    # SQLite already holds its writer reservation. PostgreSQL
+                    # also serializes destinations that claim the same legacy row.
+                    _lock_preference_write(db, receipt_owner, source_key)
             prior = db.scalar(
-                select(UserPreference).filter_by(
-                    user_id=previous_import, preference_key=source_line
-                )
+                select(UserPreference).filter_by(user_id=receipt_owner, preference_key=source_key)
             )
             if prior is not None:
-                if prior.preference_value != receipt:
-                    raise ValueError("Source row already reviewed with a different mapping")
+                stored = json.loads(prior.preference_value or "")
+                if stored["owner"] != owner or stored["key"] != key:
+                    raise ValueError(
+                        "Legacy conversation already reviewed with a different mapping"
+                    )
                 return "already_reviewed"
             existing = db.scalar(
                 select(UserPreference).filter_by(user_id=owner, preference_key=key)
             )
             if apply:
-                # The unique source receipt also prevents two simultaneous cross-scope
-                # mappings of a source line. A rejected insert rolls back the state.
+                receipt = {
+                    "owner": owner,
+                    "key": key,
+                    "user_id": state["user_id"],
+                    "conversation_id": state["conversation_id"],
+                    "source_file_sha256": source_file_sha256,
+                    "source_line": source_line_number,
+                    "source_line_sha256": source_line_sha256,
+                    "evidence": evidence,
+                }
                 db.add(
                     UserPreference(
-                        user_id=previous_import,
-                        preference_key=source_line,
-                        preference_value=receipt,
+                        user_id=receipt_owner,
+                        preference_key=source_key,
+                        preference_value=json.dumps(
+                            receipt, ensure_ascii=False, separators=(",", ":")
+                        ),
                     )
                 )
                 if existing is None:

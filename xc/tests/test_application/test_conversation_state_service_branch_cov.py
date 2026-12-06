@@ -327,3 +327,77 @@ def test_reviewed_migration_and_replay_preserve_sources_live_changes_and_deletes
     with pytest.raises(ValueError, match="approved bytes"):
         apply()
     assert source.read_bytes() == original
+
+
+def test_legacy_identity_cannot_move_with_file_bytes_or_position(concurrent_engine, tmp_path):
+    import hashlib
+    import json
+
+    from scripts.ops.import_conversation_display import import_reviewed
+
+    user_id = 27
+    cid = "original/员工"
+    state = {
+        "user_id": user_id,
+        "conversation_id": cid,
+        "is_pinned": True,
+        "is_followed": True,
+        "is_hidden": False,
+        "unread_count": 4,
+    }
+    compact = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    different_bytes = json.dumps(state, ensure_ascii=True, sort_keys=True).encode() + b"\r\n"
+    unreviewed = b"old unreviewed row\n"
+
+    def prepare(name, lines, selected, mod_id):
+        source = tmp_path / f"{name}.jsonl"
+        evidence = tmp_path / f"{name}.json"
+        data = b"".join(lines)
+        source.write_bytes(data)
+        row = {
+            "user_id": user_id,
+            "conversation_id": cid,
+            "tenant_id": 7,
+            "mod_id": mod_id,
+            "line": selected,
+            "sha256": hashlib.sha256(lines[selected - 1]).hexdigest(),
+            "evidence": f"independent-review/{name}",
+        }
+        evidence.write_text(
+            json.dumps({"source_sha256": hashlib.sha256(data).hexdigest(), "rows": [row]})
+        )
+        return source, evidence, data
+
+    first = prepare("original", [compact], 1, "mod-a")
+    appended = prepare("appended", [compact, unreviewed], 1, "mod-b")
+    barrier = Barrier(2)
+
+    def claim(files):
+        barrier.wait(timeout=15)
+        try:
+            return import_reviewed(*files[:2], apply=True).get("imported")
+        except ValueError as error:
+            assert "different mapping" in str(error)
+            return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, [first, appended]))
+    assert sorted(results) == [0, 1]
+    winner, loser = ("mod-a", "mod-b") if results[0] else ("mod-b", "mod-a")
+    assert _service("7", loser).get_all_states(user_id=user_id) == []
+    winning_service = _service("7", winner)
+    assert winning_service.get_state(user_id=user_id, conversation_id=cid) == state
+    winning_service.delete(user_id=user_id, conversation_id=cid)
+    reordered_same = prepare("reordered-same", [unreviewed, different_bytes], 2, winner)
+    reordered_other = prepare("reordered-other", [unreviewed, different_bytes], 2, loser)
+    assert import_reviewed(*reordered_same[:2], apply=True) == {
+        "unreviewed": 1,
+        "already_reviewed": 1,
+    }
+    for apply in (False, True):
+        with pytest.raises(ValueError, match="different mapping"):
+            import_reviewed(*reordered_other[:2], apply=apply)
+    assert winning_service.get_all_states(user_id=user_id) == []
+    assert _service("7", loser).get_all_states(user_id=user_id) == []
+    for source, _review, original in (first, appended, reordered_same, reordered_other):
+        assert source.read_bytes() == original
