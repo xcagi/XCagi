@@ -232,7 +232,10 @@ def submit(
                 for key, default in (("target_devices", ["all"]), ("device_scope", "all_devices")):
                     if key not in params["options"] and prior_options.get(key) == default:
                         params["options"][key] = default
-        elif previous is None and encrypted_relay is None and "PARA_MESHCENTRAL_URL" in os.environ:
+        elif previous is None and encrypted_relay is None and (
+            "PARA_MESHCENTRAL_URL" in os.environ or raw.get("device_scope") == "local_device"
+        ):
+            # An explicit local device is a host execution choice, not a Para feature flag.
             # Pre-core native receipts must also resume through their original dispatcher.
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
                 return _failure("invalid_request_id", "请求编号不符合既有执行契约。")
