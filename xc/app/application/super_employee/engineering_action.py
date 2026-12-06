@@ -179,6 +179,21 @@ def _approved_request(params: dict[str, Any], context: dict[str, Any]) -> dict[s
     }
 
 
+def engineering_approval_preview(params: dict[str, Any]) -> str:
+    if params.get("open_pr"):
+        delivery = "推送任务分支并创建 GitHub 草稿 PR"
+    elif params.get("publish"):
+        delivery = "推送任务分支至 origin"
+    elif params.get("operation") == "verify":
+        delivery = "验证现有提交"
+    else:
+        delivery = "仅保存本地任务分支"
+    preview = f"软件工程 · {params['workspace_id']} · {delivery}\n{params['task']}"
+    if "patch" in params:
+        preview += "\n原始代码补丁：\n" + params["patch"]
+    return preview
+
+
 def execute_development(params: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     from app.application.super_employee.engineering import run_engineering
 
@@ -201,4 +216,5 @@ def execute_development(params: dict[str, Any], context: dict[str, Any]) -> dict
         request_id=original["request_id"],
         expected_binding=original["workspace"],
         before_publish=before_publish,
+        patch=params.get("patch"),
     )
