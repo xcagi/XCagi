@@ -1871,7 +1871,7 @@ async def run_xiaox_agent(
                         feedback_window = binding.metadata.get("user_feedback_window") or {}
                         received_feedback = feedback_window.get("received")
                         if received_feedback:
-                            texts.clear()  # Withhold the stale answer even if this worker must stop.
+                            texts.clear()  # Never publish the superseded answer.
                         if (
                             _model_unsettled(binding.metadata)
                             or _budget_stop_reason(binding)
@@ -1883,8 +1883,7 @@ async def run_xiaox_agent(
                         ):
                             break
                         if received_feedback:
-                            # The native terminal closes admission before this read. Start a
-                            # user turn on the same thread and budget with all durable answers.
+                            # Refresh this thread from durable answers after the native turn closes.
                             goal_feedback = None
                             text = _input_text(
                                 task,
