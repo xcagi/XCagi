@@ -464,19 +464,23 @@ def consume_entity_event(event, *, service=None) -> bool:
         invalidated = service.invalidate(**event_scope)
         if (
             event.event_type == "enterprise.entity_changed"
-            and entity_type == "order"
+            and entity_type in {"order", "journal_entry"}
             and not mod_id
             and (invalidated or service.is_current_event(**event_scope))
         ):
-            from app.application.enterprise_cognition.perception import notify_changed_receivable
+            from app.application.enterprise_cognition.perception import (
+                notify_changed_journal,
+                notify_changed_receivable,
+            )
             from app.utils.operational_errors import RECOVERABLE_ERRORS
 
             try:
-                notify_changed_receivable(
-                    service, int(str(tenant)), entity_id, event_id=event_scope["event_id"]
+                notify = (
+                    notify_changed_receivable if entity_type == "order" else notify_changed_journal
                 )
+                notify(service, int(str(tenant)), entity_id, event_id=event_scope["event_id"])
             except RECOVERABLE_ERRORS:
-                logger.info("Order signal unavailable for enterprise owner", exc_info=True)
+                logger.info("Enterprise review signal unavailable for %s", entity_type, exc_info=True)
         if event.event_type == "enterprise.entity_changed" and entity_type == "inventory":
             from app.application.employee_runtime.inventory_review import consider_inventory_source
             from app.utils.operational_errors import RECOVERABLE_ERRORS

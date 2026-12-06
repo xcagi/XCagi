@@ -782,3 +782,91 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
         db.query(Role).filter_by(name="enterprise-reader").one().permissions = []
     assert changed("revoked")
     assert len(events) == 1
+
+
+def test_committed_journal_review_reuses_owner_gate_and_original_event(
+    enterprise_http, tmp_path, monkeypatch
+):
+    import time
+    from datetime import date
+
+    from app.application import tenant_workspace_prefs as workspace_prefs
+    from app.application.enterprise_cognition.projection import consume_entity_event
+    from app.application.proactive.service import ProactiveService
+    from app.db.models.accounting import JournalEntry
+    from app.db.models.tenant import Tenant
+    from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
+
+    actor, _, _, _, _ = enterprise_http
+    with actor.factory.begin() as db:
+        db.add(Tenant(
+            id=actor.tenant_id, code="journal-tenant", name="Journal tenant",
+            owner_user_id=actor.user_id,
+        ))
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.query(Role).filter_by(name="enterprise-reader").one().permissions = [
+            "tool.finance.ledger_query"
+        ]
+        entry = JournalEntry(
+            tenant_id=actor.tenant_id, entry_no="REVIEW-J-1", journal_date=date(2026, 12, 6),
+            status="posted", debit_total=Decimal("10.00"), credit_total=Decimal("10.00"),
+        )
+        db.add(entry)
+        db.flush()
+        entity_id = str(entry.id)
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(workspace_prefs, "get_workspace_prefs",
+                        lambda *a, **kw: {"enterprise_intelligence_level": 5})
+    events = []
+    monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
+    outbox = ProactiveService(tenant_id=str(actor.tenant_id))
+    event_times = {}
+
+    def changed(event_id):
+        event_at = event_times.setdefault(event_id, time.time())
+        with tenant_scope(actor.tenant_id):
+            return consume_entity_event(NeuroEvent(
+                "enterprise.entity_changed",
+                {"tenant_id": actor.tenant_id, "mod_id": "", "entity_type": "journal_entry",
+                 "entity_id": entity_id, "source_table": "journal_entries",
+                 "state": {"debit_total": "10", "credit_total": "9"}},
+                metadata=EventMetadata(event_id=event_id, timestamp=event_at),
+                preserve_queue_identity=True,
+            ))
+
+    assert changed("balanced-uncertified")
+    assert not events
+    identity = workspace_prefs.workspace_life_identity(actor.user_id)
+    scope = (str(actor.tenant_id), identity["life_id"])
+    gates = []
+
+    def gate(owner, *, required_level, expected_scope):
+        assert (owner, required_level, expected_scope) == (actor.user_id, 5, scope)
+        gates.append(owner)
+
+    monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
+    assert changed("balanced")
+    assert not events  # payload is not the journal authority
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+    gates.clear()
+    with monkeypatch.context() as isolated:
+        def revoked(owner, *, required_level, expected_scope):
+            gate(owner, required_level=required_level, expected_scope=expected_scope)
+            if len(gates) == 2:
+                raise ValueError("independent_certification_missing")
+        isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", revoked)
+        assert changed("revoked")
+        assert len(gates) == 2 and not events
+    assert changed("eligible")
+    assert not changed("eligible")
+    assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
+    assert events[0].kind == "enterprise.journal_balance_review"
+    assert outbox.recent(user_id=actor.user_id + 1) == []
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        entry = db.get(JournalEntry, int(entity_id))
+        assert entry.debit_total == Decimal("10.00")
+        assert entry.credit_total == Decimal("9.00")
+        entry.credit_total = Decimal("10.00")
+    assert changed("reconciled")
+    assert len(events) == 1
