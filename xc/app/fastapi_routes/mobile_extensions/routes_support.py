@@ -12,8 +12,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Table
 
 from app.application.customer_service.service_request_response import (
+    owner_fields,
     record_service_request_response,
     service_request_page,
+    ticket_owner,
 )
 from app.application.mobile_extensions.protocols import (
     DatabaseCall,
@@ -85,6 +87,7 @@ class SupportRoutes:
                 with ports.database() as db:
                     cast("Table", ServiceRequest.__table__).create(db.get_bind(), checkfirst=True)
                     row = ServiceRequest(
+                        **owner_fields(user),
                         source_instance_id=ports.mobile_cs_source_id(user),
                         source_instance_name=ports.mobile_cs_source_name(user),
                         request_type="mobile_ai_customer_service",
@@ -103,17 +106,17 @@ class SupportRoutes:
 
         self._persist_mobile_cs_request = _persist_mobile_cs_request
 
-        def ticket_source(request: Request, user: MobilePrincipal) -> str | None:
+        def read_scope(request: Request, user: MobilePrincipal) -> tuple[int, int | None] | None:
             from app.infrastructure.auth.mobile_session import ADMIN_ROLES
 
-            uid = getattr(user, "id", None)
-            if type(uid) is not int or uid <= 0:
+            owner = ticket_owner(user)
+            if owner is None:
                 raise HTTPException(status_code=403, detail="工单需要具名账号")
             if str(getattr(user, "role", "")).lower() in ADMIN_ROLES:
                 _, error = ports.require_mobile_admin(request, user)
                 if error is None:
                     return None
-            return ports.mobile_cs_source_id(user)
+            return owner
 
         @router.get("/service-bridge/requests", response_model=None)
         async def mobile_service_bridge_requests(
@@ -131,14 +134,13 @@ class SupportRoutes:
                     status_code=401,
                 )
 
-            source = ticket_source(request, user)
-            if source is not None and source_instance_id and source != source_instance_id:
-                return format_mobile_response(data=paginate_list([], 0, page, per_page))
+            owner = read_scope(request, user)
             with ports.database() as db:
                 items, total = service_request_page(
                     db,
                     status=status,
-                    source_instance_id=source or source_instance_id,
+                    source_instance_id=source_instance_id,
+                    owner=owner,
                     request_type=request_type,
                     page=page,
                     per_page=per_page,
@@ -170,7 +172,7 @@ class SupportRoutes:
                     status_code=401,
                 )
 
-            source = ticket_source(request, user)
+            owner = read_scope(request, user)
             try:
                 with ports.database() as db:
                     result = record_service_request_response(
@@ -178,7 +180,7 @@ class SupportRoutes:
                         request_id,
                         response=body.response,
                         responded_by=ports.safe_user_text(user, "username") or f"mobile:{user.id}",
-                        source_instance_id=source,
+                        owner=owner,
                         responded_at=ports.now(),
                         status=body.status,
                     )

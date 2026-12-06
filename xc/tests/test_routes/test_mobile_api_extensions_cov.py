@@ -89,6 +89,7 @@ def m():
 def _user(uid: int = 1, role: str = "admin"):
     u = MagicMock()
     u.id = uid
+    u.tenant_id = None
     u.role = role
     u.username = "tester"
     u.display_name = "Tester"

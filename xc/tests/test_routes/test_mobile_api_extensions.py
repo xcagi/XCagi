@@ -542,14 +542,18 @@ class TestServiceBridgeRoutes:
         try:
             created = await web.receive_request(
                 web.ServiceRequestCreate(
-                    source_instance_id="mobile:1", source_instance_name="Shop", title="Help"
-                )
+                    source_instance_id="xcagi-host-1", source_instance_name="Shop", title="Help"
+                ),
+                actor=user,
             )
             request_id = created["data"]["id"]
             another = await web.receive_request(
                 web.ServiceRequestCreate(
-                    source_instance_id="mobile:2", source_instance_name="Shop B", title="Delivery"
-                )
+                    source_instance_id="xcagi-host-1",
+                    source_instance_name="Shop B",
+                    title="Delivery",
+                ),
+                actor=SimpleNamespace(id=2, tenant_id=None),
             )
             mobile = await ext_mod.mobile_service_bridge_request_respond(
                 request=_mock_pairing_request(),
@@ -559,7 +563,9 @@ class TestServiceBridgeRoutes:
                 ),
                 user=user,
             )
-            persisted = (await web.get_request(request_id))["data"]
+            persisted = (
+                await web.get_request(request_id, web._TicketReader("support", (1, None)))
+            )["data"]
             assert persisted["status"] == "processing"
             assert persisted["response"] == "Checking"
             assert isinstance(mobile, dict) and mobile["success"]
