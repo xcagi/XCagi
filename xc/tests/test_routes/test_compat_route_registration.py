@@ -14,11 +14,10 @@ from fastapi.testclient import TestClient
 
 from app.fastapi_routes import ai_assistant
 from app.fastapi_routes.domains.customer import customer_routes
-from app.fastapi_routes.domains.product import product_routes
+from app.fastapi_routes.domains.product import catalog_routes, product_routes
 from app.infrastructure.auth import business_scope_gate
 from app.legacy.routes import legacy_compat
 from app.http.route_inventory import iter_effective_routes
-from app.legacy.routes.product import compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 PRODUCT_PATHS = (
@@ -33,6 +32,22 @@ PRODUCT_PATHS = (
     ("PUT", "/api/products/{product_id}"),
     ("PATCH", "/api/products/{product_id}"),
 )
+
+
+def test_product_sdk_exports_resolve_to_the_same_http_handlers():
+    from app.mod_sdk import host_services
+
+    for name in (
+        "products_add",
+        "products_batch_delete",
+        "products_delete",
+        "products_export_docx",
+        "products_get_by_id",
+        "products_update",
+        "purchase_units_list",
+        "shipment_records_units",
+    ):
+        assert getattr(host_services, name) is getattr(catalog_routes, name)
 
 
 @pytest.fixture
@@ -74,9 +89,9 @@ def test_product_paths_mount_once_and_dispatch_without_a_second_api(
     monkeypatch.setattr(
         "app.infrastructure.auth.db_token.verify_db_read_token_header", lambda _r: None
     )
-    monkeypatch.setattr(compat_routes, "_products_compat_preflight", lambda *_args: None)
+    monkeypatch.setattr(catalog_routes, "_products_compat_preflight", lambda *_args: None)
     compat_update = Mock(return_value=({"success": True, "source": "named-compat"}, 200))
-    monkeypatch.setattr(compat_routes, "_run_products_compat_agent", compat_update)
+    monkeypatch.setattr(catalog_routes, "_run_products_compat_agent", compat_update)
     actor = trusted_actor()
     with TestClient(app) as client:
         assert client.post("/api/products/import/price-list-template").status_code == 401
@@ -122,7 +137,7 @@ def test_fixed_compat_paths_preserve_enterprise_business_boundary(
     app = FastAPI()
     app.include_router(ai_assistant.router)
     app.include_router(customer_routes.router, prefix="/api")
-    app.include_router(compat_routes.router, prefix="/api")
+    app.include_router(catalog_routes.router, prefix="/api")
     app.include_router(product_routes.router)
     with TestClient(app) as client:
         response = client.request(method, path, json={"hints": ["test"]})
@@ -133,9 +148,9 @@ def test_retired_compat_routes_keep_status_shape_and_migration_guidance(local_co
     app = FastAPI()
     app.include_router(ai_assistant.router)
     app.include_router(customer_routes.router, prefix="/api")
-    app.include_router(compat_routes.router, prefix="/api")
-    monkeypatch.setattr(compat_routes, "verify_db_read_token_header", lambda _r: None)
-    monkeypatch.setattr(compat_routes, "_business_mod_json_block", lambda: None)
+    app.include_router(catalog_routes.router, prefix="/api")
+    monkeypatch.setattr(catalog_routes, "verify_db_read_token_header", lambda _r: None)
+    monkeypatch.setattr(catalog_routes, "_business_mod_json_block", lambda: None)
     with TestClient(app) as client:
         for path, replacement in (
             ("/api/print-last", "/api/print/{filename}"),
@@ -163,7 +178,7 @@ def test_mod_docx_export_uses_current_compat_implementation_and_read_gate(
 ):
     from app.mod_sdk import host_services
 
-    assert host_services.products_export_docx is compat_routes.products_export_docx
+    assert host_services.products_export_docx is catalog_routes.products_export_docx
     source = (
         Path(__file__).resolve().parents[2]
         / "mods/bridge/xcagi-erp-domain-bridge/backend/blueprints.py"
@@ -173,10 +188,10 @@ def test_mod_docx_export_uses_current_compat_implementation_and_read_gate(
     spec.loader.exec_module(bridge)
     render = Mock(return_value=Response(b"document", media_type="application/test-docx"))
     read = Mock()
-    monkeypatch.setattr(compat_routes, "_products_price_list_word_response", render)
-    monkeypatch.setattr(compat_routes, "verify_db_read_token_header", read)
+    monkeypatch.setattr(catalog_routes, "_products_price_list_word_response", render)
+    monkeypatch.setattr(catalog_routes, "verify_db_read_token_header", read)
     app = FastAPI()
-    app.include_router(compat_routes.router, prefix="/api")
+    app.include_router(catalog_routes.router, prefix="/api")
     bridge.register_fastapi_routes(app, "xcagi-erp-domain-bridge")
     params = {"unit": "A", "keyword": "B", "export_date": "2026-11-07", "template_id": "t"}
     with TestClient(app) as client:

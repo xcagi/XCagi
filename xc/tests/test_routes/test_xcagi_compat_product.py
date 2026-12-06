@@ -1,4 +1,4 @@
-"""Tests for app.legacy.routes.product.compat_routes — product/price-list routes with mocked dependencies."""
+"""Tests for app.fastapi_routes.domains.product.catalog_routes — product/price-list routes with mocked dependencies."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.infrastructure.tenant_scope import tenant_scope
-from app.legacy.routes.product import compat_routes as xp
+from app.fastapi_routes.domains.product import catalog_routes as xp
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def _assert_shared_business_data_not_exposed_0(self, client, _shared_literal_0):
     with (
-        patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+        patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
         patch("app.shell.mod_business_scope.business_data_exposed", return_value=False),
         patch(
             "app.shell.mod_business_scope.business_data_hidden_reason",
@@ -48,9 +48,9 @@ def client(trusted_actor):
 class TestProductsUnits:
     def test_success(self, client: TestClient):
         with (
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._products_units_for_select",
+                "app.fastapi_routes.domains.product.catalog_routes._products_units_for_select",
                 return_value={"success": True, "data": []},
             ),
         ):
@@ -66,7 +66,7 @@ class TestProductsUnits:
 class TestShipmentRecordsUnits:
     def test_success(self, client: TestClient):
         with patch(
-            "app.legacy.routes.product.compat_routes._products_units_for_select",
+            "app.fastapi_routes.domains.product.catalog_routes._products_units_for_select",
             return_value={"success": True, "data": []},
         ):
             r = client.get("/shipment/shipment-records/units")
@@ -81,7 +81,7 @@ class TestShipmentRecordsUnits:
 class TestPurchaseUnitsList:
     def test_success(self, client: TestClient):
         with patch(
-            "app.legacy.routes.product.compat_routes._merged_purchase_unit_entries",
+            "app.fastapi_routes.domains.product.catalog_routes._merged_purchase_unit_entries",
             return_value=[],
         ):
             r = client.get("/purchase_units")
@@ -130,9 +130,9 @@ class TestProductsList:
                 "app.mod_sdk.erp_products_facade.is_erp_products_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_list_impl_pg",
+                "app.fastapi_routes.domains.product.catalog_routes._load_products_list_impl_pg",
                 return_value=([], 0, None),
             ),
         ):
@@ -150,9 +150,9 @@ class TestProductsList:
                 "app.mod_sdk.erp_products_facade.is_erp_products_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_list_impl_pg",
+                "app.fastapi_routes.domains.product.catalog_routes._load_products_list_impl_pg",
                 return_value=([], 0, "hint"),
             ),
         ):
@@ -169,9 +169,9 @@ class TestProductsList:
                 "app.mod_sdk.erp_products_facade.is_erp_products_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._load_products_list_impl_pg",
+                "app.fastapi_routes.domains.product.catalog_routes._load_products_list_impl_pg",
                 side_effect=ConnectionError("db error"),
             ),
         ):
@@ -207,7 +207,7 @@ class TestProductsGetById:
                 "app.mod_sdk.erp_products_facade.is_erp_products_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
                 "app.bootstrap.get_products_service",
                 return_value=mock_svc,
@@ -224,7 +224,7 @@ class TestProductsGetById:
                 "app.mod_sdk.erp_products_facade.is_erp_products_via_service_enabled",
                 return_value=False,
             ),
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
                 "app.bootstrap.get_products_service",
                 return_value=mock_svc,
@@ -241,20 +241,20 @@ class TestProductsGetById:
 
 class TestProductsResolveNameHints:
     def test_invalid_hints_type(self, client: TestClient):
-        with patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"):
+        with patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"):
             r = client.post("/products/resolve-name-hints", json={"hints": "not a list"})
             assert r.json()["success"] is False
 
     def test_empty_hints(self, client: TestClient):
-        with patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"):
+        with patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"):
             r = client.post("/products/resolve-name-hints", json={"hints": []})
             assert r.json()["success"] is False
 
     def test_business_mod_blocked(self, client: TestClient):
         with (
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.catalog_routes._business_mod_json_block",
                 return_value={"success": False, "message": "blocked"},
             ),
         ):
@@ -263,9 +263,9 @@ class TestProductsResolveNameHints:
 
     def test_not_implemented(self, client: TestClient):
         with (
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
-                "app.legacy.routes.product.compat_routes._business_mod_json_block",
+                "app.fastapi_routes.domains.product.catalog_routes._business_mod_json_block",
                 return_value=None,
             ),
         ):
@@ -306,7 +306,7 @@ class TestProductsPriceListExport:
 
     def test_template_not_found(self, client: TestClient):
         with (
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
                 "app.shell.mod_business_scope.business_data_exposed",
                 return_value=True,
@@ -336,7 +336,7 @@ class TestProductsPriceListTemplatePreview:
 
     def test_success(self, client: TestClient):
         with (
-            patch("app.legacy.routes.product.compat_routes.verify_db_read_token_header"),
+            patch("app.fastapi_routes.domains.product.catalog_routes.verify_db_read_token_header"),
             patch(
                 "app.shell.mod_business_scope.business_data_exposed",
                 return_value=True,

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.fastapi_routes.domains.product import routes as product_routes
 from app.fastapi_routes.tools_execute import router as tools_router
-from app.legacy.routes.product import compat_routes as product_compat_routes
+from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
