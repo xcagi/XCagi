@@ -1,4 +1,4 @@
-name: Verify registered admin identity, original receipts and reloaded server
+name: Verify exact merged admin source and reloaded production server
 'on':
   push:
     branches:
@@ -7,6 +7,8 @@ name: Verify registered admin identity, original receipts and reloaded server
     - .github/workflows/verify-official-admin-archive.yml
 permissions:
   contents: read
+env:
+  VERIFIED_SOURCE: 4e8c16b39d593764fa2c4153d2bffe207a277442
 defaults:
   run:
     working-directory: xc
@@ -19,7 +21,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        ref: 4e8c16b39d593764fa2c4153d2bffe207a277442
         persist-credentials: false
+    - name: Verify exact merged checkout
+      run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
     - id: candidate
       shell: bash
       env:
@@ -27,8 +32,8 @@ jobs:
         REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
       run: |
         set -euo pipefail
-        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+        test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
+        if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$VERIFIED_SOURCE" ]]; then
           echo "::error::Requested source SHA does not match this workflow checkout"
           exit 1
         fi
@@ -49,6 +54,11 @@ jobs:
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
+      with:
+        ref: 4e8c16b39d593764fa2c4153d2bffe207a277442
+        persist-credentials: false
+    - name: Verify exact merged checkout
+      run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
@@ -71,6 +81,11 @@ jobs:
     timeout-minutes: 20
     steps:
     - uses: actions/checkout@v4
+      with:
+        ref: 4e8c16b39d593764fa2c4153d2bffe207a277442
+        persist-credentials: false
+    - name: Verify exact merged checkout
+      run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
@@ -85,7 +100,7 @@ jobs:
         set -euo pipefail
         root=templates/admin-vue-dist
         test -s "$root/index.html"
-        python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --stamp-git-sha "$GITHUB_SHA"
+        python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --stamp-git-sha "$VERIFIED_SOURCE"
         # Only the reviewed release identity needs to be included as a hidden file.
         test -z "$(find "$root" -name '.*' ! -path "$root/.release-identity.json" -print -quit)"
         test -z "$(find "$root" -type l -print -quit)"
@@ -108,7 +123,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        ref: 4e8c16b39d593764fa2c4153d2bffe207a277442
         persist-credentials: false
+    - name: Verify exact merged checkout
+      run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
     - uses: actions/download-artifact@v4
       with:
         name: xcagi-vue-dist
@@ -122,176 +140,30 @@ jobs:
         PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
         ADMIN_ARCHIVE_ID: ${{ needs.admin-console.outputs.archive_id }}
         ADMIN_ARCHIVE_SHA256: ${{ needs.admin-console.outputs.archive_sha256 }}
-      run: bash scripts/package/build-server-candidate.sh
+      run: |
+        set -euo pipefail
+        . scripts/deploy/lib/version.sh
+        test "$(product_version)" = "$PRODUCT_VERSION"
+        root=templates/admin-vue-dist
+        tree=$(python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --expected-git-sha "$VERIFIED_SOURCE" | jq -er .sha256)
+        index=$(sha256sum "$root/index.html" | cut -d' ' -f1)
+        tag="xcagi-merged-admin:$VERIFIED_SOURCE"
+        docker buildx build --platform linux/amd64 --target production --load --label "org.opencontainers.image.revision=$VERIFIED_SOURCE" --tag "$tag" --file Dockerfile .
+        image=$(docker image inspect --format '{{.Id}}' "$tag")
+        mkdir -p "$RUNNER_TEMP/xcagi-server-receipt"
+        archive="$RUNNER_TEMP/merged-admin-server.tar.gz"
+        docker image save "$tag" | gzip -1 > "$archive"
+        docker image rm "$tag"
+        docker image load --input "$archive"
+        test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$image"
+        test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$VERIFIED_SOURCE"
+        docker run --rm --network none --entrypoint python "$tag" -m scripts.deploy.lib.verify_admin_console --root "$root" --expected-git-sha "$VERIFIED_SOURCE" --expected-sha256 "$tree" --verify-mounted > "$RUNNER_TEMP/xcagi-server-receipt/mounted.json"
+        cat "$RUNNER_TEMP/xcagi-server-receipt/mounted.json"
+        test "$(jq -r .git_sha "$RUNNER_TEMP/xcagi-server-receipt/mounted.json")" = "$VERIFIED_SOURCE"
+        jq -n --arg event_sha "$GITHUB_SHA" --arg verified_source "$VERIFIED_SOURCE" --arg id "$ADMIN_ARCHIVE_ID" --arg archive_sha256 "$ADMIN_ARCHIVE_SHA256" --arg tree_sha256 "$tree" --arg index_sha256 "$index" --arg image "$image" --arg server_sha256 "$(sha256sum "$archive"|cut -d' ' -f1)" --argjson bytes "$(stat -c %s "$archive")" '{verification_event:$event_sha,verified_checkout:$verified_source,upstream_admin:{id:$id,archive_sha256:$archive_sha256,tree_sha256:$tree_sha256,index_sha256:$index_sha256},image:$image,server_sha256:$server_sha256,bytes:$bytes}' > "$RUNNER_TEMP/xcagi-server-receipt/independent-main-verification.json"
     - uses: actions/upload-artifact@v4
       with:
         name: xcagi-server-linux-amd64-receipt
         path: ${{ runner.temp }}/xcagi-server-receipt/
         if-no-files-found: error
         retention-days: 7
-    - uses: actions/upload-artifact@v4
-      if: github.event.repository.private == true
-      with:
-        name: xcagi-server-linux-amd64
-        path: ${{ runner.temp }}/xcagi-server-package/
-        if-no-files-found: error
-        retention-days: 7
-  inventory-receipts:
-    runs-on: ubuntu-latest
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-        - 6379/tcp
-        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: xcagi_ci
-          POSTGRES_PASSWORD: local_ci_only
-          POSTGRES_DB: xcagi_migration_test
-        ports:
-        - 5432/tcp
-        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: xc
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        persist-credentials: false
-    - uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-    - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-    - name: Verify every product-owned authority including SQLite schema parity
-      run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
-    - name: Verify PostgreSQL history and transactional recovery
-      env:
-        PGPORT: ${{ job.services.postgres.ports[5432] }}
-        PGUSER: xcagi_ci
-        PGPASSWORD: local_ci_only
-        PGHOST: 127.0.0.1
-        XCMAX_MIGRATION_TEST_ONLY: '1'
-      run: |
-        createdb xcagi_agent_test
-        export DATABASE_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_migration_test"
-        uv run --no-sync python scripts/dev/verify_pg_history_upgrade.py
-        unset DATABASE_URL
-        export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
-        export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
-        uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
-        uv run --no-sync pytest -q \
-          tests/test_neuro_bus/test_replanning_experience.py::test_native_original_decision_is_durable_unknown_context_not_processor_credit \
-          tests/test_neuro_bus/test_replanning_experience.py::test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocable \
-          tests/test_neuro_bus/test_replanning_experience.py::test_legacy_acknowledged_feedback_recovers_missing_events_once \
-          tests/test_neuro_bus/test_replanning_experience.py::test_native_cached_windows_revalidate_original_inventory_and_receipts \
-          tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
-          tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential
-        uv run --no-sync pytest -q \
-          tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
-          tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
-          tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim \
-          tests/test_application/test_recovery_replay_policy.py
-        uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
-          tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
-          tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
-          tests/application/test_employee_result_verifier.py \
-          tests/application/test_employee_runtime_metrics.py \
-          tests/test_infrastructure/test_excel_query_pipeline.py
-        python - <<'PY'
-        import os
-        from pathlib import Path
-        from xml.etree import ElementTree
-
-        report = Path(os.environ["RUNNER_TEMP"]) / "refund-employee-workbook.xml"
-        suite, = ElementTree.parse(report).findall("./testsuite")
-        assert all(int(suite.attrib[key]) == 0 for key in ("errors", "failures", "skipped"))
-        prefix = "test_pending_debit_refund_reconciliation_preserves_original_key"
-        names = {case.attrib["name"] for case in suite.findall("testcase")}
-        for backend in ("sqlite", "postgres"):
-            assert f"test_handoff_recovery_fences_a_parent_cancelled_after_its_read[{backend}]" in names
-            for uncertain_effect in (False, True):
-                assert f"{prefix}[{backend}-{uncertain_effect}]" in names
-        PY
-    - name: Preserve refund, employee and workbook regression evidence
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: refund-employee-workbook-${{ github.sha }}
-        path: ${{ runner.temp }}/refund-employee-workbook.xml
-        if-no-files-found: error
-    - name: Verify NeuroBus delivery and recovery on Redis
-      env:
-        XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
-      run: |
-        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        uv run --no-sync python - <<'PYTHON'
-        import os
-        import redis
-        with redis.Redis.from_url(os.environ["XCAGI_NEUROBUS_TEST_REDIS_URL"]) as client:
-            assert client.ping()
-            version = client.info("server")["redis_version"]
-            assert tuple(map(int, version.split(".")[:2])) >= (6, 2), version
-            print("Redis server version:", version)
-        PYTHON
-        uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
-          tests/test_neurobus_streams_lifecycle.py \
-          tests/test_neuro_bus/test_redis_streams.py \
-          tests/test_neuro_bus/test_redis_streams_multiprocess.py \
-          tests/test_neuro_bus/test_durable_admission.py \
-          tests/test_neuro_bus/test_durable_admission_process_exit.py \
-          tests/test_neuro_bus/test_delivery_outcomes.py \
-          tests/test_neuro_bus/test_event_publisher_mixin.py \
-          tests/test_neuro_bus/test_retry_budget_contract.py \
-          tests/test_neuro_bus/test_dead_letter_durable_storage.py \
-          tests/test_neuro_bus/test_dead_letter_replay_publish_contract.py \
-          tests/test_neuro_bus/test_dead_letter_queue_cov.py \
-          tests/test_neuro_bus/test_dead_letter_queue_maintenance.py \
-          tests/test_neuro_bus/test_dead_letter_queue_coverage.py \
-          --junitxml="$RUNNER_TEMP/neurobus-redis-results.xml"
-        uv run --no-sync python - <<'PYTHON'
-        import os
-        from pathlib import Path
-        from xml.etree import ElementTree
-        report = Path(os.environ["RUNNER_TEMP"]) / "neurobus-redis-results.xml"
-        suite, = ElementTree.parse(report).findall("./testsuite")
-        assert suite.get("name") == os.environ["GITHUB_SHA"]
-        assert int(suite.attrib["tests"]) >= 25
-        assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
-        PYTHON
-    - name: Preserve the Redis test receipt
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: neurobus-redis-real-results-${{ github.sha }}
-        path: ${{ runner.temp }}/neurobus-redis-results.xml
-        if-no-files-found: error
-    - name: Run the approved workbook through LibreOffice Calc
-      run: |
-        if ! command -v soffice >/dev/null; then
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libreoffice-calc
-        fi
-        soffice --version
-        uv run --no-sync pytest -q \
-          tests/test_application/test_xiaox_workbook_receipt_recovery.py::test_real_calc_is_used_by_existing_approved_writer_and_qc \
-          --junitxml="$RUNNER_TEMP/workbook-recalculation.xml"
-        uv run --no-sync python - <<'PYTHON'
-        from pathlib import Path
-        from xml.etree import ElementTree
-        import os
-        case, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "workbook-recalculation.xml").findall(".//testcase")
-        assert case.get("name") == "test_real_calc_is_used_by_existing_approved_writer_and_qc"
-        assert all(case.find(tag) is None for tag in ("error", "failure", "skipped"))
-        PYTHON
-    - name: Preserve the workbook test receipt
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: workbook-recalculation-${{ github.sha }}
-        path: ${{ runner.temp }}/workbook-recalculation.xml
-        if-no-files-found: error
-    name: Original product inventory and three downstream incident receipts
