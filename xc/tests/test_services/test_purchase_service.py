@@ -551,9 +551,18 @@ class TestCancelPurchaseOrder:
 
 
 class TestCreatePurchaseInbound:
-    @pytest.mark.parametrize("warehouse_id, expected", [(1, True), (2, False)])
+    @pytest.mark.parametrize(
+        "warehouse_id, fault, expected",
+        [
+            (1, "none", True),
+            (2, "none", False),
+            (1, "receipt_refresh", False),
+            (1, "event_error", True),
+            (1, "queue_rejected", True),
+        ],
+    )
     def test_file_sqlite_receipt_and_stock_are_atomic(
-        self, svc, tmp_path, request, warehouse_id, expected
+        self, svc, tmp_path, request, warehouse_id, fault, expected
     ):
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
@@ -607,7 +616,28 @@ class TestCreatePurchaseInbound:
         @contextlib.contextmanager
         def database():
             with Session(engine) as db:
+                refresh = db.refresh
+
+                def refresh_with_fault(instance, *args, **kwargs):
+                    if fault == "receipt_refresh" and isinstance(instance, PurchaseInbound):
+                        raise OSError("receipt refresh unavailable")
+                    return refresh(instance, *args, **kwargs)
+
+                db.refresh = refresh_with_fault
                 yield db
+
+        def publish(event_type, payload):
+            # The existing event consumer must see committed business data from
+            # another session, never a row that may still be rolled back.
+            assert event_type == "inventory.inbound_created"
+            with Session(engine) as reader:
+                inbound = reader.get(PurchaseInbound, payload["inbound_id"])
+                assert inbound.status == "completed"
+                assert float(inbound.total_amount) == payload["total_amount"]
+                assert reader.query(InventoryTransaction).count() == 1
+            if fault == "event_error":
+                raise OSError("event transport unavailable")
+            return "" if fault == "queue_rejected" else "event-inbound-1"
 
         with (
             patch("app.domain.shared_services.purchase_service.get_db", database),
@@ -616,7 +646,7 @@ class TestCreatePurchaseInbound:
                 "app.domain.shared_services.accounting_services.create_journal_entry",
                 return_value={"success": True, "data": {"id": 1}},
             ),
-            patch.object(svc, "_publish_event"),
+            patch.object(svc, "_publish_event", side_effect=publish) as publisher,
         ):
             result = svc.create_purchase_inbound(
                 {
@@ -629,6 +659,19 @@ class TestCreatePurchaseInbound:
                 }
             )
         assert result["success"] is expected
+        assert publisher.call_count == int(expected)
+        if expected:
+            assert result["data"]["status"] == "completed"
+            assert result["data"]["journal_entry_id"] == 1
+            if fault in {"event_error", "queue_rejected"}:
+                assert result["event_delivery"] == {"status": "unconfirmed"}
+            else:
+                assert result["event_delivery"] == {
+                    "status": "queued",
+                    "event_id": "event-inbound-1",
+                }
+        else:
+            assert "event_delivery" not in result
         with Session(engine) as db:
             assert db.query(PurchaseInbound).count() == int(expected)
             assert db.query(PurchaseInboundItem).count() == int(expected)
