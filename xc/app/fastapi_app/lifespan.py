@@ -177,14 +177,26 @@ async def lifespan(app: FastAPI):
         async with _application_lifespan(app):
             yield
     finally:
-        trace_store = sys.modules.get("app.infrastructure.llm.trace_store")
-        if trace_store is not None:
-            try:
-                await asyncio.to_thread(trace_store.reset_trace_store)
-            except BOUNDARY_ERRORS as exc:
-                # Optional exporter shutdown must not replace the application's
-                # original cleanup error or reclassify committed business work.
-                logger.warning("telemetry shutdown unavailable (%s)", type(exc).__name__)
+        original_error = sys.exc_info()[1]
+        try:
+            if getattr(app.state, "catalog_admission", None) is None:
+                from app.fastapi_app.resource_cleanup import close_execution_resources
+
+                try:
+                    await close_execution_resources()
+                except BOUNDARY_ERRORS:
+                    if original_error is None:
+                        raise
+                    logger.warning("execution resource shutdown failed during application teardown")
+        finally:
+            trace_store = sys.modules.get("app.infrastructure.llm.trace_store")
+            if trace_store is not None:
+                try:
+                    await asyncio.to_thread(trace_store.reset_trace_store)
+                except BOUNDARY_ERRORS as exc:
+                    # Optional exporter shutdown must not replace the application's
+                    # original cleanup error or reclassify committed business work.
+                    logger.warning("telemetry shutdown unavailable (%s)", type(exc).__name__)
 
 
 @asynccontextmanager
@@ -338,10 +350,6 @@ async def _application_lifespan(app: FastAPI):
         except BOUNDARY_ERRORS as exc:
             logger.warning("知识库来源定时同步关闭失败: %s", exc)
         await stop_paid_asset_installs()
-        from app.fastapi_app.resource_cleanup import close_llm_http_clients
-
-        await close_llm_http_clients()
-
         logger.info("🛑 FastAPI 应用关闭中...")
         if fast_start:
             from app.fastapi_app.deferred_startup import cancel_deferred_heavy_startup
