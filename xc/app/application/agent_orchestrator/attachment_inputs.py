@@ -16,7 +16,6 @@ from app.db.models.elt import EltUpload
 from app.db.session import get_db
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 from app.infrastructure.tenant_scope import tenant_scope
-from app.utils.operational_errors import BOUNDARY_ERRORS
 
 MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 MAX_TEXT = 24_000
@@ -231,11 +230,11 @@ def _decode(
             return finish("\n".join(lines))
         finally:
             workbook.close()
-    if offset is not None and suffix in {".pdf", ".docx"}:
+    if suffix == ".pdf" or (offset is not None and suffix == ".docx"):
         from app.infrastructure.document_parsing.router import parse_document_bytes_with_docling
 
         parsed = parse_document_bytes_with_docling(raw, suffix)
-        if parsed is not None:
+        if parsed is not None and parsed.text.strip():
             facts = parsed.metadata.get("document_facts") or {}
             coverage.update(method=parsed.parser, truncated=facts.get("status") != "complete")
             return finish(parsed.text)
@@ -243,38 +242,25 @@ def _decode(
             import pdfplumber
 
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
-                if len(pdf.pages) > MAX_PAGED_PDF_PAGES:
+                if offset is not None and len(pdf.pages) > MAX_PAGED_PDF_PAGES:
                     raise AttachmentInputError("PDF 页数超过安全读取预算")
+                selected = pdf.pages if offset is not None else pdf.pages[:20]
+                coverage.update(method="pdfplumber", page_count=len(pdf.pages))
+                if offset is None:
+                    coverage.update(max_pages=20, truncated=len(selected) != len(pdf.pages))
                 pages, size = [], 0
-                for number, page in enumerate(pdf.pages, start=1):
+                for number, page in enumerate(selected, start=1):
                     content = page.extract_text() or ""
+                    # A blank/unreadable page cannot prove complete PDF coverage.
                     coverage["truncated"] |= not content.strip()
-                    text = f"[页 {number}]\n{content}"
+                    text = f"[页 {number}]\n{content}" if offset is not None else content
                     size += len(text) + bool(pages)
-                    if size > MAX_PAGED_TEXT:
+                    if offset is not None and size > MAX_PAGED_TEXT:
                         raise AttachmentInputError("附件解析文本超过安全读取预算")
                     pages.append(text)
-                coverage.update(method="pdfplumber", page_count=len(pdf.pages))
                 return finish("\n".join(pages))
         # The original DOCX fallback is intentionally bounded. Its coverage
         # remains partial when it cannot represent the complete document.
-
-    if suffix == ".pdf":
-        try:
-            from app.infrastructure.document_parsing.router import parse_pdf_bytes_with_docling
-
-            docling_text = parse_pdf_bytes_with_docling(raw)
-        except BOUNDARY_ERRORS:
-            docling_text = None
-        if docling_text and docling_text.strip():
-            coverage["method"] = "docling"
-            return finish(docling_text)
-
-        import pdfplumber
-
-        with pdfplumber.open(io.BytesIO(raw)) as pdf:
-            coverage.update(max_pages=20, truncated=len(pdf.pages) > 20)
-            return finish("\n".join((page.extract_text() or "") for page in pdf.pages[:20]))
     if suffix in {".png", ".jpg", ".jpeg"}:
         from PIL import Image
 
