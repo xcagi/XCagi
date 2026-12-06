@@ -720,14 +720,21 @@ class TestActionsFhdDeep:
 
 
 class TestHandlersExecutionOkDeep:
-    def test_outputs_not_list_returns_true(self) -> None:
-        assert exec_mod._handlers_execution_ok({"outputs": "not a list"}) is True
+    def test_string_outputs_are_rejected(self) -> None:
+        assert exec_mod._handlers_execution_ok({"outputs": "not a list"}) is False
 
     def test_outputs_none_returns_true(self) -> None:
         assert exec_mod._handlers_execution_ok({"outputs": None}) is True
 
-    def test_output_not_dict_returns_true(self) -> None:
+    def test_list_with_non_object_output_is_rejected(self) -> None:
         assert exec_mod._handlers_execution_ok({"outputs": ["string"]}) is False
+
+    @pytest.mark.parametrize(
+        ("receipt", "expected"),
+        [({"ok": True}, True), ({"ok": False}, False), ("malformed", False)],
+    )
+    def test_named_handler_output(self, receipt, expected) -> None:
+        assert exec_mod._handlers_execution_ok({"outputs": {"echo": receipt}}) is expected
 
     def test_output_ok_true_returns_true(self) -> None:
         assert exec_mod._handlers_execution_ok({"outputs": [{"ok": True}]}) is True
