@@ -25,9 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: attendance-175-collection-main
-            source: acc84426347e98c750b5b82655feb811af1aded4
-            targets: tests/test_routes/test_attendance_industry_management.py tests/test_attendance
+          - suite: ledger-848-candidate
+            source: 85e5b29c2275c3537d4fa4a47374cf660aae2948
+            targets: tests/test_routes/test_finance_ledger_summary.py tests/test_application/test_finance_unified_archive.py tests/test_services/test_finance_unified_archive.py tests/test_phase6_p20_backend.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,21 +41,6 @@ jobs:
       - name: Install repository-locked test dependencies
         working-directory: xc
         run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Repeat the original standalone test collection from a clean process
-        working-directory: xc
-        run: |
-          if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
-            tail -n 50 "$RUNNER_TEMP/test-collection.log"
-            exit 1
-          fi
-          tail -n 3 "$RUNNER_TEMP/test-collection.log"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: collection-${{ matrix.suite }}-${{ matrix.source }}
-          path: ${{ runner.temp }}/test-collection.log
-          if-no-files-found: error
-          retention-days: 7
       - name: Run original tests from the selected commit
         working-directory: xc
         shell: bash
