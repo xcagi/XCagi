@@ -23,7 +23,7 @@ from typing import Any, NoReturn, get_args
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from httpx_sse import EventSource, ServerSentEvent
+from httpx_sse import EventSource
 from sqlalchemy.exc import DBAPIError
 from starlette.types import Receive, Scope, Send
 
@@ -43,6 +43,11 @@ from app.infrastructure.llm.response_completion import (
     termination_reason,
 )
 from app.infrastructure.llm.retry_policy import retry_after_seconds, retry_delay
+from app.infrastructure.xiaox.model_stream import (
+    ModelStreamInterrupted,
+    model_body_read,
+    next_model_event,
+)
 from app.infrastructure.xiaox.policy import ModelRoute, RuntimePolicyError
 
 router = APIRouter()
@@ -95,43 +100,6 @@ def model_phase_timeout_seconds(phase: str) -> float:
 
 class ModelRequestTimeout(TimeoutError):
     """One model request exhausted its single absolute wait budget."""
-
-
-class _ModelStreamInterrupted(ConnectionError):
-    code = "model_stream_interrupted"
-
-    def __init__(self, reason: str) -> None:
-        super().__init__("Upstream stream ended before a verified terminal response")
-        self.reason = reason
-
-
-@contextmanager
-def _model_body_read() -> Iterator[None]:
-    """These errors follow accepted headers, even when no response bytes arrived."""
-    try:
-        yield
-    except httpx.ReadTimeout as exc:
-        raise _ModelStreamInterrupted("read_timeout") from exc
-    except (httpx.ReadError, httpx.RemoteProtocolError) as exc:
-        raise _ModelStreamInterrupted("read_error") from exc
-
-
-async def _next_model_event(
-    source: AsyncGenerator[ServerSentEvent, None], deadline: float
-) -> ServerSentEvent:
-    import anyio
-
-    remaining = deadline - time.monotonic()
-    if remaining > 0:
-        with anyio.move_on_after(remaining):
-            with _model_body_read():
-                event = await anext(source, None)
-            if event is None:
-                raise _ModelStreamInterrupted("eof")
-            if event.data == "[DONE]":
-                raise _ModelStreamInterrupted("premature_done")
-            return event
-    raise _ModelStreamInterrupted("event_timeout")
 
 
 def model_request_deadline(binding: Any) -> float:
@@ -1397,7 +1365,7 @@ async def forward_responses(request: Request):
                 stream_phase=stream_phase,
                 stream_frame=stream_frame,
             )
-            transport_error = error.__cause__ if isinstance(error, _ModelStreamInterrupted) else error
+            transport_error = error.__cause__ if isinstance(error, ModelStreamInterrupted) else error
             timeout_phase = next(
                 (
                     name
@@ -1429,7 +1397,7 @@ async def forward_responses(request: Request):
                 )
             if isinstance(error, ModelGatewayContractError):
                 details.update(failure_kind=error.code, failure_reason=str(error), retryable=False)
-            if isinstance(error, _ModelStreamInterrupted):
+            if isinstance(error, ModelStreamInterrupted):
                 details.update(
                     failure_kind=error.code,
                     failure_reason=str(error),
@@ -1869,7 +1837,7 @@ async def forward_responses(request: Request):
         assert upstream is not None and client is not None
         slot_failure = None
         if not body.get("stream"):
-            with anyio.fail_after(request_remaining(inference_deadline)), _model_body_read():
+            with anyio.fail_after(request_remaining(inference_deadline)), model_body_read():
                 response = strict_json_loads(await upstream.aread())
             await observe_identity(response)
             _validate_model_output(response)
@@ -1936,7 +1904,7 @@ async def forward_responses(request: Request):
                     idle_timeout = model_phase_timeout_seconds("stream_idle")
                     while True:
                         stream_phase = "stream_idle" if stream_frame else "first_event"
-                        event = await _next_model_event(source, read_deadline)
+                        event = await next_model_event(source, read_deadline)
                         # httpx-sse retains the last event ID. A later comment
                         # can therefore surface as an empty event carrying it.
                         if (
@@ -2073,7 +2041,7 @@ async def forward_responses(request: Request):
                 if isinstance(exc, TimeoutError) and stream_phase in {"first_event", "stream_idle"}:
                     # The shared inference/request deadline may expire before
                     # the per-event timer while the upstream read is pending.
-                    failure = _ModelStreamInterrupted("inference_deadline")
+                    failure = ModelStreamInterrupted("inference_deadline")
                     failure.__cause__ = exc
                 await record_failure(
                     failure,
@@ -2148,7 +2116,7 @@ async def forward_responses(request: Request):
         raise HTTPException(
             429, "Model request admission was denied", headers={"Retry-After": str(exc.retry_after)}
         ) from exc
-    except _ModelStreamInterrupted as exc:
+    except ModelStreamInterrupted as exc:
         slot_failure = exc
         await record_failure(exc, stream_phase="response_body")
         raise HTTPException(502, "Qualified model gateway is unavailable") from exc

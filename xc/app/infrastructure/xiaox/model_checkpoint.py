@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
-from app.application.agent_runtime.goal_admission import INVENTORY_KEY
+from app.application.agent_runtime.goal_admission import INVENTORY_KEY, review_input_identity
 from app.application.agent_runtime.verification_budget import JOB_KEY, VERIFIER_VERSION
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -162,6 +162,73 @@ def record_checkpoint_rejection(run: Any, request_id: str, call: dict) -> None:
             value.update(updates)
             value.pop("pending_model_checkpoint")
     run.error = message
+
+
+def verification_replay_response(binding: Any, job: dict, *, verification_only: bool) -> dict | None:
+    """Read the exact response that released a parked review under its original queue claim."""
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    metadata = binding.run.metadata
+    pending = metadata.get("_xiaox_queued_request") or {}
+    request_key = metadata.get("runtime_current_request_key")
+    admitted = (metadata.get("runtime_requests") or {}).get(request_key) or {}
+    checkpoint = admitted.get("model_checkpoint_request_id")
+    calls = binding.metadata.get("model_requests") or {}
+    pinned = verification_only and (
+        checkpoint is not None or "model_checkpoint_request_id" in pending
+    )
+    error = "原核验检查点与已结算的模型响应不一致"
+    if pinned:
+        if (
+            not isinstance(checkpoint, str)
+            or not checkpoint
+            or pending.get("model_checkpoint_request_id") != checkpoint
+            or pending.get("request_key") != request_key
+            or admitted.get("source") != "independent_goal_verification"
+        ):
+            raise XiaoxBindingError("goal_verification_evidence_changed", error)
+        candidates = (calls.get(checkpoint) or {},)
+    else:
+        progress = job.get("progress") or {}
+        if progress.get("state") == "response_received":
+            return progress
+        candidates = reversed(list(calls.values()))
+
+    batch = job.get("batch_checkpoint")
+    batch_id = f"batch-{len(batch.get('reports') or [])}" if batch else None
+    for call in candidates:
+        raw = call.get("verification_response")
+        if (
+            call.get("state") != "completed"
+            or not isinstance(raw, dict)
+            or call.get("verification_job_id") != job["job_id"]
+            or call.get("verification_input_digest") != job["input_digest"]
+            or (batch and call.get("verification_batch_id") != batch_id)
+        ):
+            continue
+        digest = canonical_digest(raw)
+        if call.get("verification_response_digest") != digest:
+            continue
+        if pinned and (
+            call.get("purpose") != "verification"
+            or call.get("verification_version") != VERIFIER_VERSION
+            or call.get("verification_batch_id") != batch_id
+            or call.get("reconciled_response") != raw
+            or call.get("model_identity_verified") is not True
+        ):
+            continue
+        return {
+            "state": "response_received",
+            "response": raw,
+            "verifier_version": VERIFIER_VERSION,
+            "response_digest": digest,
+            "attempt": 1,
+            "batch_id": call.get("verification_batch_id"),
+            "input": review_input_identity(job),
+        }
+    if pinned:
+        raise XiaoxBindingError("goal_verification_evidence_changed", error)
+    return None
 
 
 def queued_checkpoint_source(parent: Any, *, verification_only: bool) -> str:

@@ -27,7 +27,6 @@ from app.application.agent_orchestrator.trace_observation import (
     record_runtime_progress,
     record_sdk_event,
 )
-from app.application.agent_runtime.goal_admission import review_input_identity
 from app.application.agent_runtime.goal_verification_task import (
     begin_verification,
     compensable_verification,
@@ -43,7 +42,6 @@ from app.application.agent_runtime.instructions import (
 from app.application.agent_runtime.instructions import _input_text
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
-    VERIFIER_VERSION,
     initialize_verification_budget,
     verification_reserve,
 )
@@ -373,73 +371,6 @@ def _apply_user_feedback(
     record_user_feedback(run, event)
 
 
-def _verification_replay(binding: Any, job: dict, *, verification_only: bool) -> dict | None:
-    """Read the exact response that released a parked review under its original queue claim."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-
-    metadata = binding.run.metadata
-    pending = metadata.get("_xiaox_queued_request") or {}
-    request_key = metadata.get("runtime_current_request_key")
-    admitted = (metadata.get("runtime_requests") or {}).get(request_key) or {}
-    checkpoint = admitted.get("model_checkpoint_request_id")
-    calls = binding.metadata.get("model_requests") or {}
-    pinned = verification_only and (
-        checkpoint is not None or "model_checkpoint_request_id" in pending
-    )
-    error = "原核验检查点与已结算的模型响应不一致"
-    if pinned:
-        if (
-            not isinstance(checkpoint, str)
-            or not checkpoint
-            or pending.get("model_checkpoint_request_id") != checkpoint
-            or pending.get("request_key") != request_key
-            or admitted.get("source") != "independent_goal_verification"
-        ):
-            raise XiaoxBindingError("goal_verification_evidence_changed", error)
-        candidates = (calls.get(checkpoint) or {},)
-    else:
-        progress = job.get("progress") or {}
-        if progress.get("state") == "response_received":
-            return progress
-        candidates = reversed(list(calls.values()))
-
-    batch = job.get("batch_checkpoint")
-    batch_id = f"batch-{len(batch.get('reports') or [])}" if batch else None
-    for call in candidates:
-        raw = call.get("verification_response")
-        if (
-            call.get("state") != "completed"
-            or not isinstance(raw, dict)
-            or call.get("verification_job_id") != job["job_id"]
-            or call.get("verification_input_digest") != job["input_digest"]
-            or (batch and call.get("verification_batch_id") != batch_id)
-        ):
-            continue
-        digest = canonical_digest(raw)
-        if call.get("verification_response_digest") != digest:
-            continue
-        if pinned and (
-            call.get("purpose") != "verification"
-            or call.get("verification_version") != VERIFIER_VERSION
-            or call.get("verification_batch_id") != batch_id
-            or call.get("reconciled_response") != raw
-            or call.get("model_identity_verified") is not True
-        ):
-            continue
-        return {
-            "state": "response_received",
-            "response": raw,
-            "verifier_version": VERIFIER_VERSION,
-            "response_digest": digest,
-            "attempt": 1,
-            "batch_id": call.get("verification_batch_id"),
-            "input": review_input_identity(job),
-        }
-    if pinned:
-        raise XiaoxBindingError("goal_verification_evidence_changed", error)
-    return None
-
-
 async def run_xiaox_agent(
     *,
     run_id: str,
@@ -520,6 +451,7 @@ async def run_xiaox_agent(
     async def review_candidate(output, rows, *, plan_delivery=None):
         from app.application.agent_runtime.goal_verifier import verify_runtime_goal
         from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+        from app.infrastructure.xiaox.model_checkpoint import verification_replay_response
 
         reviewed_output = plan_delivery.output if plan_delivery is not None else output
         job = begin_verification(
@@ -532,7 +464,7 @@ async def run_xiaox_agent(
         )
         verify_artifact_bytes(rows)
         binding = store.get(run_id)
-        replay = _verification_replay(binding, job, verification_only=verification_only)
+        replay = verification_replay_response(binding, job, verification_only=verification_only)
 
         def progress(value):
             save_verification_progress(

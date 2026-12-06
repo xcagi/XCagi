@@ -693,7 +693,7 @@ def test_receipt_wakeup_consumes_only_the_model_request_that_released_it(defect)
     from types import SimpleNamespace
 
     from app.application.agent_runtime.verification_budget import VERIFIER_VERSION
-    from app.application.agent_runtime.xiaox_runtime import _verification_replay
+    from app.infrastructure.xiaox.model_checkpoint import verification_replay_response
 
     def settled(text):
         response = {"id": text, "status": "completed"}
@@ -742,9 +742,9 @@ def test_receipt_wakeup_consumes_only_the_model_request_that_released_it(defect)
         queued["request_key"] = "different-wakeup"
     if defect:
         with pytest.raises(XiaoxBindingError) as caught:
-            _verification_replay(binding, job, verification_only=True)
+            verification_replay_response(binding, job, verification_only=True)
         assert caught.value.code == "goal_verification_evidence_changed"
     else:
-        replay = _verification_replay(binding, job, verification_only=True)
+        replay = verification_replay_response(binding, job, verification_only=True)
         assert replay["response"] == original["reconciled_response"]
         assert replay["response_digest"] == original["verification_response_digest"]
