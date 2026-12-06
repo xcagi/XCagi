@@ -8,6 +8,15 @@ from pathlib import Path
 ROUNDS_PER_SHARD = 125
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"repeated receipt field: {key}")
+        result[key] = value
+    return result
+
+
 def verify_receipts(
     directory: Path,
     sha: str,
@@ -45,7 +54,7 @@ def verify_receipts(
         for path in sorted(artifact.glob("*.jsonl")):
             with path.open(encoding="utf-8") as source:
                 for line in source:
-                    row = json.loads(line)
+                    row = json.loads(line, object_pairs_hook=_unique_json_object)
                     number = row["round"]
                     provenance = (row.get("run_id"), row.get("run_attempt"), row.get("shard"))
                     if (
@@ -63,16 +72,17 @@ def verify_receipts(
                         or row["execution_count"] != 1
                         or row["tool"] != "business_db.read"
                         or row["replay_equal"] is not True
+                        or type(row["customer_id"]) is not int
                         or row["customer_id"] != 42
                         or row["customer_name"] != "交接客户甲"
                     ):
                         raise ValueError(f"incomplete registered customer read for round {number}")
                     for field in ("task_id", "parent_id", "child_id", "call_id"):
                         identity = row[field]
-                        if not isinstance(identity, str) or not identity or identity in identities:
+                        if not isinstance(identity, str) or not identity.strip() or identity in identities:
                             raise ValueError(f"absent or repeated {field} for round {number}")
                         identities.add(identity)
-                    if not isinstance(row["step_id"], str) or not row["step_id"]:
+                    if not isinstance(row["step_id"], str) or not row["step_id"].strip():
                         raise ValueError(f"absent tool step for round {number}")
                     rows[number] = row
     if len(rows) != rounds:
