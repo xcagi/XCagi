@@ -423,7 +423,7 @@ class WorkDispatch:
         except (AgentModAuthorizationError,) + RECOVERABLE_ERRORS:
             return unavailable
 
-def _append_contract_progress_summary(
+    def _append_contract_progress_summary(
         self, *, order: dict, reports: list[dict[str, Any]], rows: list[dict[str, Any]]
     ) -> None:
         """Project one team snapshot from the existing independently checked SQL reports."""
@@ -561,7 +561,6 @@ def _append_contract_progress_summary(
         )
         self.messages.append([row])
         rows.append(row)
-
 
     def sync_contract_progress_for_group(self, *, user_id: int, group_id: str) -> None:
         rows = self.messages.read()
