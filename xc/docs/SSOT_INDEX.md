@@ -14,7 +14,7 @@
 
 | 领域 | SSOT 文档 | 说明 |
 |------|----------|------|
-| product-definition（产品宪章与领域术语） | [XCAGI 产品宪章 V1.1](../../README.md) | 产品所有者确认的 P001–P100 产品契约、I001–I050 架构实施规范、术语、12 核心系统、六级语义及依赖/闭环治理；不替代运行定价、账号、制品、证据等现行权威源 |
+| product-definition（产品宪章与领域术语） | [XCAGI 产品宪章 V2.0](../../README.md) | 产品所有者确认的 P001–P140 产品契约、I001–I070 架构实施规范、Q01–Q101 追溯、术语、12 核心系统、现有六级与开放等级语义及依赖/闭环治理；不替代运行定价、账号、制品、证据等现行权威源 |
 | 产品版本四层口径 | [`docs/architecture/PRODUCT_VERSION_SSOT.md`](architecture/PRODUCT_VERSION_SSOT.md) | VERSION.md 数字 + 已发布/候选/构建/运行分层；[实机协议](e2e/desktop-real-machine-acceptance-protocol.md)与[验收模板](e2e/templates/desktop-acceptance-template.md)遵循同一原包身份和证据放行要求 |
 | audit-benchmark（18 领域对标审计） | [AUDIT_BENCHMARK_SSOT.md](AUDIT_BENCHMARK_SSOT.md) | JSON 为规范源、本文生成；商业 90 / 开源 60 锚点、证据等级与新旧分隔离 |
 | coverage（覆盖率） | [reports/COVERAGE_RAMP.md](reports/COVERAGE_RAMP.md) | 后端/前端覆盖率基线、目标、棘轮 floor |
@@ -46,7 +46,7 @@
 | credential-incidents（凭据事件处置） | [security/CREDENTIAL_INCIDENT_CLOSEOUT.md](security/CREDENTIAL_INCIDENT_CLOSEOUT.md) | 事件状态以根仓 `.github/security/credential-incidents.json` 为准；本文只维护供应商侧执行与独立验收流程 |
 | neuro-bus-events（事件契约） | [../config/neuro_bus_events.yaml](../config/neuro_bus_events.yaml) | NeuroBus 三流事件契约统一 SSOT（NeuroBus 域事件 + AgentRun 事件 + 应用桥接），点号命名规范化，派生 Python 常量 + TS 类型 + OpenAPI schema |
 | customer-ticket-bus（客服工单闭环） | [architecture/CUSTOMER_TICKET_BUS_SSOT.md](architecture/CUSTOMER_TICKET_BUS_SSOT.md) | 客服工单总线/告警闭环的唯一事实源：MODstore incident_bus + incident_team 与入场边界 |
-| deployment-modes（AI 部署模式） | [../config/deployment_modes.yaml](../config/deployment_modes.yaml) | 三档部署模式唯一真相源：绝对安全、安全、性能；统一内网/外网、手机局域网直连与移动端超级员工 LAN 优先策略 |
+| deployment-modes（AI 部署模式） | [../config/deployment_modes.yaml](../config/deployment_modes.yaml) | 兼容部署预设与连接策略权威源：本地模型、在线模型、性能预设；数据库独立配置，预设不得强制绑定其他维度（I007）；各端实际覆盖另验 |
 | database-storage（数据库存储） | [../config/database_storage_modes.yaml](../config/database_storage_modes.yaml) | SQLite/PG 存储模式唯一真相源：桌面 database.json profile、SQLite→PostgreSQL 同步计划、重启生效策略 |
 | customer-delivery（客户私有交付） | [../config/customer_delivery.json](../config/customer_delivery.json) | 客户品牌；`legacy_mod_id` vs `industry_mod_id`；**双轨** `modules` / `employees` 及轨道节点进度；生产员工只列定制包；太阳鸟「考勤表转化」= 模块轨节点 |
 | deploy-path（部署主从） | [architecture/DEPLOY_PATH_SSOT.md](architecture/DEPLOY_PATH_SSOT.md) | 主路径=桌面私有化+CVM 滚动；Docker/K8s/health_k8s=experimental；权威边界见 ADR-route-a |

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Iterable
 
+from app.utils.scalars import coerce_float as _as_float
 from app.utils.scalars import coerce_int as _as_int
 
 
@@ -38,13 +39,6 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
-
-
-def _as_float(value: Any) -> float:
-    try:
-        return float(value or 0.0)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _first_number(payload: Any, keys: Iterable[str]) -> float:

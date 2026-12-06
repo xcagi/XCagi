@@ -31,7 +31,7 @@ XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。W
 
 模块复用已有 `KellaiCustomerInbox`、本机文件授权、ELT、AI 模型和跟进任务，Pinia 中共享绑定、客户、会话及回执。渠道目录、实际收发能力与连接状态直接读取客来来；没有渠道能力就不显示可用发送，未实现的静态 planned 来源不再充当产品能力。每类渠道当前只有客来来配置的主实例，渠道凭据、回调和自动回复规则在客来来管理。
 
-默认旧配对仍只申请 `customer_profiles.read`、`customer_conversations.read`。模块入口另申请 `channels.read`；`messages.send` 需用户主动选择并在客来来确认，保存当前 XCMAX 登录账号与企业范围，原只读绑定不自动升级。新代理固定访问本机 `127.0.0.1:8793`，复用客来来 `integrations/xcmax/channels`、`messages/send`、`messages/requests/{client_request_id}`。令牌不交给前端，不接受浏览器提供的渠道密钥或任意发送地址。
+默认旧配对仍只申请 `customer_profiles.read`、`customer_conversations.read`。模块入口另申请 `channels.read`；`messages.send` 需用户主动选择并在客来来确认，保存当前 XCAGI 登录账号与企业范围，原只读绑定不自动升级。新代理固定访问本机 `127.0.0.1:8793`，复用客来来 `integrations/xcmax/channels`、`messages/send`、`messages/requests/{client_request_id}`。令牌不交给前端，不接受浏览器提供的渠道密钥或任意发送地址。
 
 手动发送只使用已授权客户会话中的渠道联系人编号。每条发送按请求号保留独立回执，同一联系人的后一次发送不会覆盖前一次查询入口；任何未决请求仍阻止对该目标重复发送。超时和未知结果只查询原回执；同一账号与连接在关闭窗口或重启后仍恢复所有已保存请求编号，内容与令牌不进入该恢复存储。恢复或持久保存失败时拒绝发送；用户清除应用数据不在恢复保证内，多窗口存储也不提供原子互斥。账本 `accepted` 表示渠道受理，界面和小 C 按真实 `provider_state` 显示已发送、送达、已读或失败；未知请求不会因附带状态被升级为成功。桌面执行型渠道明确返回 `requires_desktop_execution`，不冒充服务端已发送。解除绑定不能撤回已受理的消息。
 
@@ -54,8 +54,8 @@ Agent 持久化与生命连续性继续复用 Xiaox Runtime、固定 Codex SDK�
 A01 入口收敛和历史 JSON 续跑协议的退休边界统一维护于 [唯一执行链](docs/architecture/PROCESS_FLOW_SSOT.md#21-智能对话与业务工作流的唯一执行链)。员工及群聊回复使用原 Runtime，固定业务计划继续使用原 AgentOrchestrator；架构门禁阻止薄适配器重新引入模型选工具或自行重派。固定预览、已签名员工包的工具原语与外部 CLI 进程读写不作为第二个 Agent 内核。
 旧聊天的 `ApiMixin`、`ConversationLlmMixin`、`IntentMixin` 和 `HandlersMixin` 已删除；调用方使用 `AIChatApplicationService`，经 `agent_runtime.chat` 转发至现役内核。会话配置、身份、历史、记忆及权限仍由原模块维护。超级员工的历史消息回读只消费原请求记录，不注入生成回复或启动 CLI 的能力；旧会话工作树创建、进程全局模式切换与不可达批量分支也已清退。离线评测通过现有 Runtime 计量接口和实际账本读回验证用量，不再实例化旧聊天执行器。本次清退不新增组件或依赖；员工连续性及外部工具执行入口的迁移须另按当前代码和原回执验收，不能由这些无消费者模块的删除推定完成。
 
-复杂任务识别沿同一 [Codex SDK 0.171.0](https://github.com/openai/codex/tree/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e)（Apache-2.0）轮次和既有 MCP/Pydantic 契约校验，复用 CognitiveRouter、ModelRouter、GoalContract、PlanGraph 及原 SQL CAS；不新增依赖。十二维语义、C0–C5、来源绑定与风险/授权/预算分离是 XCMAX 产品协议，通用 SDK 不拥有这些业务事实，因此仅增加宿主适配。默认 `FHD_TASK_COMPLEXITY_ENABLED=1`，显式 `0` 保留停用。原运行冻结的模型、任务及预算不因等级改变；纯文字回复复用已付费的原独立核验。冻结集比较接入 `scripts/dev/xiaoc_independent_eval.py complexity`，观察数据不直接训练或发布线上权重；完整48项落点及未验收边界见 [流程 SSOT](docs/architecture/PROCESS_FLOW_SSOT.md#复杂任务识别001)。
-替代策略继续由上述固定 Codex SDK `0.171.0`（Apache-2.0）的原线程生成、比较与细化。宿主使用现有严格模型合同、PlanGraph 校验、SQLAlchemy CAS 和原工具桥登记候选；这些薄适配绑定 XCMax 的原目标、租户、授权、预算和业务回执，通用搜索或工作流组件不能替代这些产品事实。候选登记不会派发业务，已选方案通过原 `revise_task_plan` 原子交接同一任务；未新增模型循环、规划器、调度器、数据库表或依赖。原始探查、ELT 原生预演与工作簿签名计划审查分别标注证据范围；进程隔离不作为业务沙箱，当前并发容量不作为未来资源预留。实现、源码回归与真实模型/业务验收边界见 [流程 SSOT §2.5](docs/architecture/PROCESS_FLOW_SSOT.md#25-wg05-替代策略自主生成)。
+复杂任务识别沿同一 [Codex SDK 0.171.0](https://github.com/openai/codex/tree/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e)（Apache-2.0）轮次和既有 MCP/Pydantic 契约校验，复用 CognitiveRouter、ModelRouter、GoalContract、PlanGraph 及原 SQL CAS；不新增依赖。十二维语义、C0–C5、来源绑定与风险/授权/预算分离是 XCAGI 产品协议，通用 SDK 不拥有这些业务事实，因此仅增加宿主适配。默认 `FHD_TASK_COMPLEXITY_ENABLED=1`，显式 `0` 保留停用。原运行冻结的模型、任务及预算不因等级改变；纯文字回复复用已付费的原独立核验。冻结集比较接入 `scripts/dev/xiaoc_independent_eval.py complexity`，观察数据不直接训练或发布线上权重；完整48项落点及未验收边界见 [流程 SSOT](docs/architecture/PROCESS_FLOW_SSOT.md#复杂任务识别001)。
+替代策略继续由上述固定 Codex SDK `0.171.0`（Apache-2.0）的原线程生成、比较与细化。宿主使用现有严格模型合同、PlanGraph 校验、SQLAlchemy CAS 和原工具桥登记候选；这些薄适配绑定 XCAGI 的原目标、租户、授权、预算和业务回执，通用搜索或工作流组件不能替代这些产品事实。候选登记不会派发业务，已选方案通过原 `revise_task_plan` 原子交接同一任务；未新增模型循环、规划器、调度器、数据库表或依赖。原始探查、ELT 原生预演与工作簿签名计划审查分别标注证据范围；进程隔离不作为业务沙箱，当前并发容量不作为未来资源预留。实现、源码回归与真实模型/业务验收边界见 [流程 SSOT §2.5](docs/architecture/PROCESS_FLOW_SSOT.md#25-wg05-替代策略自主生成)。
 
 Worker 的心跳、副作用登记与完成回执必须携带首次认领的 owner 和 execution_count；过期或被接管的执行者不得更新新租约或提交业务。入队、认领、接管与重启中断事件同原 SQL 事务提交。重启保留合法父子等待，只恢复原任务可证明安全的余步；取消、暂停及旧回执不能自动重新唤醒任务。回归入口为 `test_task_event_durability.py`、`test_stale_run_reconciler.py`、`test_task_execution_repository.py`、`test_worker_repository.py`、`test_native_task_recovery*.py` 与 `test_xiaox_receipt_projection.py`；原 PostgreSQL 事务 CI 同时执行新增账本用例。本地文件库、真实 PostgreSQL 和进程中断回归只证明相应恢复边界，真实模型及长时生产验收另行取证。
 
@@ -69,7 +69,7 @@ Excel 公式复用 [LibreOffice Calc](https://github.com/LibreOffice/core)（MPL
 
 软件购买继续复用 lockfile 固定的 [Vue 3.5.45](https://github.com/vuejs/core)、[Vue Router 5.5.1](https://github.com/vuejs/router) 与 [Element Plus 2.14.8](https://github.com/element-plus/element-plus)（均为 MIT），沿原组件、登录回跳、订单与支付结果页面展示一个软件买断选项。支付履约复用 [SQLAlchemy 2.0.51](https://github.com/sqlalchemy/sqlalchemy)（MIT）的事务和已有订单幂等机制；独立支付服务沿用 [Spring Boot 4.0.8](https://github.com/spring-projects/spring-boot) 与 [WeChat Pay Java 0.2.17](https://github.com/wechatpay-apiv3/wechatpay-java)（Apache-2.0，版本见 `java_payment_service/pom.xml`）。新增适配只处理标准 SKU、历史授权兼容、固定试用到期和商业条款镜像；定制仍走确认报价后的原订单，AI 仍走原钱包，不新增计费框架。当前价格与交付边界见[账号 SSOT](docs/account_system_ssot.md#221-企业购买形态)；受控测试支付不代表生产验收。
 
-企业 Agent 的固定本地执行器复用 [OpenAI Codex Python SDK / App Server](https://github.com/openai/codex/tree/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e) `0.171.0`（Apache-2.0）；`uv.lock` 同时固定 `openai-codex-cli-bin`。SDK/App Server 负责模型工具循环、会话与事件，使用 `thread/inject_items` 将同会话已核验的历史消息按原角色导入新任务。XCMAX 负责身份、额度、工具权限、持久任务与独立结果核验。受控工具使用已锁定的 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/77001c96f9507be0f4d009b83210a384a5e08bda) `2.3.0`（MIT）；原动作工具在员工执行时发布该能力的嵌套输入 Schema，权限和回执仍由原宿主校验。模型流解析复用 [httpx-sse](https://github.com/florimondmanca/httpx-sse) `0.4.3`（MIT），私有回环服务使用现有 Uvicorn。标准服务器、Linux 热更新和桌面依赖均安装固定 SDK/CLI，已移除旧 `codex-runtime` 空 extra。桌面包收集 SDK 模块、CLI 资源及版本元数据，构建门禁实际启动 App Server 并核验协议版本。
+企业 Agent 的固定本地执行器复用 [OpenAI Codex Python SDK / App Server](https://github.com/openai/codex/tree/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e) `0.171.0`（Apache-2.0）；`uv.lock` 同时固定 `openai-codex-cli-bin`。SDK/App Server 负责模型工具循环、会话与事件，使用 `thread/inject_items` 将同会话已核验的历史消息按原角色导入新任务。XCAGI 负责身份、额度、工具权限、持久任务与独立结果核验。受控工具使用已锁定的 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/77001c96f9507be0f4d009b83210a384a5e08bda) `2.3.0`（MIT）；原动作工具在员工执行时发布该能力的嵌套输入 Schema，权限和回执仍由原宿主校验。模型流解析复用 [httpx-sse](https://github.com/florimondmanca/httpx-sse) `0.4.3`（MIT），私有回环服务使用现有 Uvicorn。标准服务器、Linux 热更新和桌面依赖均安装固定 SDK/CLI，已移除旧 `codex-runtime` 空 extra。桌面包收集 SDK 模块、CLI 资源及版本元数据，构建门禁实际启动 App Server 并核验协议版本。
 
 CI 调度参考 [VS Code 的 PR 工作流](https://github.com/microsoft/vscode/blob/82a40f4bfe8f38e4b712be169251e23cd2f7b993/.github/workflows/pr.yml)（MIT），复用 GitHub Actions 原生事件过滤、PR 并发取消和任务输出。变更范围继续由现有 `change_classifier.py` 统一判断，完整分片及覆盖率证据保留，具体执行口径见根仓 [CI SSOT](../docs/CI_SSOT.md#分片执行与耗时观测2026-11-22)。后端质量检查、全部分片和发布验证从现有 `uv.lock` 同时读取 pytest、pytest-cov、coverage 的精确版本；锁缺失或歧义时在安装前停止，避免排队期间工具发版造成报告工具链漂移。
 
@@ -383,7 +383,7 @@ Computer、原生浏览器、AIOPEN 与持久 MCP 已在本轮集成候选中适
 
 企业结果回流复用原 AgentRun 和 SQLAlchemy CAS。调度器在启动及周期检查中发现已完成但尚未记录的经营结果，在独立线程只读核验，按原观察和记忆键恢复 MemoryV2 候选及聊天投影。租约、退避与停止状态均在原任务元数据内，不建立第二个任务账本。权限过期停止读取；结果改善也不等于因果已证实，记忆候选仍遵循原审核、拒绝和更正流程。
 
-复用现有成熟组件，产品侧仅补业务身份、证据适配和完成门禁；通用编排或评测库不掌握 XCMax 的原事务事实，不能直接替代这些适配。
+复用现有成熟组件，产品侧仅补业务身份、证据适配和完成门禁；通用编排或评测库不掌握 XCAGI 的原事务事实，不能直接替代这些适配。
 
 全链路回归沿原审批工作台/队列、SQLAlchemy 会话、报告服务和下载路由执行：不同用户申请与审批，实际写入订单/库存/会计，按原订单导出并经认证 HTTP 下载，然后只读独立核对。`test_business_full_chain_acceptance.py` 还验证越权拒绝、重复审批、重启恢复、无关订单隔离和有效格式但错误金额的文件不能完成任务。此处使用合成输入，B31 仍要求客户原件与人工对账基线，缺失时为 BLOCKED。
 
@@ -401,7 +401,7 @@ Computer、原生浏览器、AIOPEN 与持久 MCP 已在本轮集成候选中适
 | [Codex rust-v0.171.0](https://github.com/openai/codex/tree/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e) | Apache-2.0 | 参考结构化执行事件和[确定性检查后只读评测](https://developers.openai.com/blog/eval-skills)，未复制执行器；`item.completed` 可包含失败，轮次完成不等于业务核验通过 |
 | [Promptfoo 0.126.0 快照](https://github.com/promptfoo/promptfoo/tree/1b7e4e54ae5a35587babf705000c2a034eb5091f)、[Temporal Python 1.36.1 快照](https://github.com/temporalio/sdk-python/tree/5c925a41b36b34d9ce32d03f1d1f07faa35b348a) | MIT | 分别参考[确定性断言](https://www.promptfoo.dev/docs/configuration/expected-outputs/deterministic/)与[Activity 幂等恢复](https://docs.temporal.io/activity-definition)，不新增运行时依赖或第二套任务引擎 |
 
-本轮针对成功包装掩盖失败、旧证据/身份漂移、读取故障、回执保存前后崩溃、重复核验、CAS 冲突和产物恢复增加回归。代码与本地测试通过只证明这些路径已实现；生产成熟度仍须同一主线 SHA 的 CI/安全扫描、实际部署身份、真实业务对账及长时故障恢复证据，不据此给 Codex 或 XCMax 虚构评分。
+本轮针对成功包装掩盖失败、旧证据/身份漂移、读取故障、回执保存前后崩溃、重复核验、CAS 冲突和产物恢复增加回归。代码与本地测试通过只证明这些路径已实现；生产成熟度仍须同一主线 SHA 的 CI/安全扫描、实际部署身份、真实业务对账及长时故障恢复证据，不据此给 Codex 或 XCAGI 虚构评分。
 
 ### 008：递归成果、分批核验与版本签收
 
@@ -508,8 +508,8 @@ Codex 在同一 thread 内发现能力、读取完整 JSON Schema 和 `schema_di
 ## 参与开发
 
 ```bash
-git clone https://github.com/42433422/XCMAX.git
-cd XCMAX/FHD
+git clone https://github.com/xcagi/XCagi.git
+cd XCagi/xc
 ```
 
 依赖安装、启动和最小验证按快速开始与 [贡献指南](.github/CONTRIBUTING.md) 执行。修改前检查工作区及历史主线提交，保留其他人的改动；本地定向测试不能替代发布级实机验收。
@@ -589,7 +589,7 @@ JSON 请求和签名 Webhook 保留原始字节及备注、代码、特殊字符
 
 MODstore `VIBE_AGENT_V2` 保持默认关闭。脚本循环沿用原 AgentLoop 和 judge，循环与快速入口共用 sandbox runner 和结果分类器；快速入口仍按原静态检查及沙箱产物契约验收，纯文件脚本可安全修复。`employee_run` 的 RPC 日志与业务回执分别核对，已接收、运行中或无法核对的业务结果保持未验证；已有员工动作不能因后续脚本验收失败而整段自动重放。这里没有增加任意供应商的独立回读适配器。
 
-仍有明确边界：通用工具声明默认使用本机 SQLite，已有同机多进程与崩溃恢复测试，但不能代替多主机共享的事务账本；现有 SQL BusinessActionLedger 尚未覆盖所有外部工具。没有供应商独立查单接口的外部写保持待核对，不能由模型或成功布尔值补结。Para 配对修复基于 [原源码 2d9a15d](https://github.com/42433422/devfleet-private/tree/2d9a15d6b249ee3eab086a68e4f10c0e803adb19)，增加原请求持久登记和精确查询；XCMAX 与该服务须配对部署，旧实例没有此合同仍保持待核对，不能按标题或提示词相似度认领任务。尚未登记的旧别名和只有 Schema 的自定义工具须接入真实 adapter / ToolSpec 后才能执行；其他旧工具的只读元数据仍需逐项核实。超级员工服务沿用生产调用方的逐请求实例，文件锁保证同 user/request 的存储互斥，不承诺同一可变 service 实例跨身份并发使用。真实 PostgreSQL、多设备、操作系统沙箱和部署后的同 SHA 验证需对应环境证据；本地回归不能替代这些验收。这里复用 Codex 的授权边界设计，不声称已实现 Codex 全部沙箱、插件协议或任意供应商的恰好一次副作用。
+仍有明确边界：通用工具声明默认使用本机 SQLite，已有同机多进程与崩溃恢复测试，但不能代替多主机共享的事务账本；现有 SQL BusinessActionLedger 尚未覆盖所有外部工具。没有供应商独立查单接口的外部写保持待核对，不能由模型或成功布尔值补结。Para 配对修复基于 [原源码 2d9a15d](https://github.com/42433422/devfleet-private/tree/2d9a15d6b249ee3eab086a68e4f10c0e803adb19)，增加原请求持久登记和精确查询；XCAGI 与该服务须配对部署，旧实例没有此合同仍保持待核对，不能按标题或提示词相似度认领任务。尚未登记的旧别名和只有 Schema 的自定义工具须接入真实 adapter / ToolSpec 后才能执行；其他旧工具的只读元数据仍需逐项核实。超级员工服务沿用生产调用方的逐请求实例，文件锁保证同 user/request 的存储互斥，不承诺同一可变 service 实例跨身份并发使用。真实 PostgreSQL、多设备、操作系统沙箱和部署后的同 SHA 验证需对应环境证据；本地回归不能替代这些验收。这里复用 Codex 的授权边界设计，不声称已实现 Codex 全部沙箱、插件协议或任意供应商的恰好一次副作用。
 
 原管理任务取消沿 Para 同一个 task/subtask/device/attempt 登记持久意图，经设备 WebSocket 中断实际 Codex 子进程，并通过原 outbox 回报进程停止证明；重连只重送同一停止意图。状态等待原回执，停止进程不撤销已经发生的业务效果，未知用量仍占用原预算。OpenCode 设备使用独立工具身份，仅在原生隔离、精确源码支持和当前预检均有效时派发；旧设备不能通过工具名称或桌面启动入口冒充原生隔离执行器。
 

@@ -12,6 +12,7 @@ registered in sys.modules (not real package trees), we patch them via
 
 import asyncio
 import importlib
+import json
 import sys
 import types
 from typing import Any
@@ -290,6 +291,40 @@ class TestIsExtensionRow:
 
 
 class TestItemToModInfo:
+    def test_installed_employee_uses_installed_manifest_fields(self, tmp_path, monkeypatch):
+        pack_id = "lan-gate-ai-employee"
+        manifest = {
+            "id": pack_id,
+            "name": "Custom installed name",
+            "version": "7.3",
+            "dependencies": {"xcagi": ">=7.0", "extra": "1.5"},
+        }
+        package = tmp_path / "employees" / pack_id
+        package.mkdir(parents=True)
+        (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        legacy = tmp_path / "catalog.json"
+        legacy.write_text(
+            json.dumps([{"id": "old-module", "name": "Old", "dependencies": ["old-format"]}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("XCAGI_MODS_DIR", str(tmp_path))
+        monkeypatch.setenv("FHD_SHELL_MODS_JSON", str(legacy))
+        installed = _mod._installed_by_id()
+        row = installed[pack_id]
+        assert (row.get("artifact"), row.get("store_collection")) == (
+            "employee_pack",
+            "workflow_employee",
+        )
+        assert row["dependencies"] == manifest["dependencies"]
+        assert (row["name"], row["version"], row["is_installed"], row["package_file"]) == (
+            manifest["name"],
+            manifest["version"],
+            True,
+            None,
+        )
+        assert installed["old-module"]["dependencies"] == {}
+        assert installed["old-module"].get("artifact") != "employee_pack"
+
     def test_empty_fields_get_defaults(self):
         result = _mod._item_to_mod_info({})
         assert result["name"] == "未命名"

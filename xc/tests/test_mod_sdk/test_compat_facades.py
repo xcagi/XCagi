@@ -180,3 +180,35 @@ class TestCanonicalServiceExports:
                     assert all(alias.name != "services" for alias in node.names)
             elif isinstance(node, ast.Import):
                 assert all(not alias.name.startswith("app.services") for alias in node.names)
+
+@pytest.mark.parametrize(
+    ("module_name", "function_name", "args", "disable_key", "enable_key"),
+    [
+        ("approval_compat", "is_approval_via_mod_enabled", (),
+         "XCAGI_DISABLE_APPROVAL_MOD", "XCAGI_APPROVAL_VIA_MOD"),
+        ("model_payment_compat", "is_model_payment_via_mod_enabled", (),
+         "XCAGI_DISABLE_MODEL_PAYMENT_MOD", "XCAGI_MODEL_PAYMENT_VIA_MOD"),
+        ("planner_pages_compat", "is_planner_pages_via_mod_enabled", (),
+         "XCAGI_DISABLE_PLANNER_PAGES_MOD", "XCAGI_PLANNER_PAGES_VIA_MOD"),
+        ("mod_views_compat", "is_mod_views_physical_enabled", ("xcagi-planner-bridge",),
+         "XCAGI_DISABLE_MOD_PHYSICAL_VIEWS", "XCAGI_MOD_PHYSICAL_VIEWS"),
+    ],
+)
+@pytest.mark.parametrize("raw,disabled", [(None, False), ("", False), ("  ", False),
+    ("0", False), ("false", False), ("1", True), (" TRUE ", True),
+    ("YeS", True), ("on", True)])
+def test_mod_facade_env_disable_precedence(
+    monkeypatch, module_name, function_name, args, disable_key, enable_key, raw, disabled
+):
+    import importlib
+
+    from app.utils.deployment import env_flag
+
+    module = importlib.import_module(f"app.mod_sdk.{module_name}")
+    assert module.env_flag is env_flag
+    monkeypatch.setenv(enable_key, " yes ")
+    if raw is None:
+        monkeypatch.delenv(disable_key, raising=False)
+    else:
+        monkeypatch.setenv(disable_key, raw)
+    assert getattr(module, function_name)(*args) is (not disabled)

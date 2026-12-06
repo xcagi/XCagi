@@ -6,6 +6,7 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -412,3 +413,80 @@ def test_invalid_desktop_token_cannot_renew_the_admission_lease(keyed_relay):
     )
     with pytest.raises(ValueError, match="offline"):
         context.service.create_task(**context.request)
+
+
+def _freeze_relay_clock(monkeypatch):
+    from app.domain.shared_services import mobile_relay_tasks
+
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    class LaterClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == UTC
+            return now + timedelta(seconds=1)
+
+    # Model crossing a UTC second between the receipt and a second clock read.
+    monkeypatch.setattr(mobile_relay_tasks, "_utc_now", lambda: now.isoformat())
+    monkeypatch.setattr(mobile_relay_tasks, "datetime", LaterClock)
+    return now
+
+
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_admission_lease_uses_receipt_timestamp(keyed_relay, monkeypatch, age):
+    context = keyed_relay
+    now = _freeze_relay_clock(monkeypatch)
+    with context.database() as db:
+        db.execute(
+            text("UPDATE mobile_relay_desktops SET last_seen_at = :seen"),
+            {"seen": (now - timedelta(seconds=age)).isoformat()},
+        )
+    if age > 30:
+        with pytest.raises(ValueError, match="offline"):
+            context.service.create_task(**context.request)
+    else:
+        task = context.service.create_task(**context.request)
+        assert task["created_at"] == now.isoformat()
+        assert task["status"] == "queued"
+    with context.database() as db:
+        assert db.execute(text("SELECT COUNT(*) FROM mobile_relay_tasks")).scalar_one() == int(
+            age <= 30
+        )
+
+
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_poll_uses_same_lease_boundary_as_admission(keyed_relay, monkeypatch, age):
+    context = keyed_relay
+    original = context.service.create_task(**context.request)
+    now = _freeze_relay_clock(monkeypatch)
+    seen = (now - timedelta(seconds=age)).isoformat()
+    with context.database() as db:
+        db.execute(text("UPDATE mobile_relay_desktops SET last_seen_at = :seen"), {"seen": seen})
+        db.execute(
+            text("UPDATE mobile_relay_tasks SET created_at = :seen WHERE task_id = :id"),
+            {"seen": seen, "id": original["task_id"]},
+        )
+    response = context.service.poll_desktop(**context.auth)
+    receipt = context.service.get_task(user_id=7601, task_id=original["task_id"])
+    assert receipt["status"] == ("running" if age <= 30 else "cancelled")
+    assert receipt["updated_at"] == now.isoformat()
+    assert response["task_count"] == int(age <= 30)
+    assert context.service.poll_desktop(**context.auth)["tasks"] == []
+
+
+@pytest.mark.parametrize("age", [900, 901])
+def test_running_staleness_uses_recorded_poll_timestamp(keyed_relay, monkeypatch, age):
+    context = keyed_relay
+    original = context.service.create_task(**context.request)
+    assert context.service.poll_desktop(**context.auth)["task_count"] == 1
+    monkeypatch.setenv("XCAGI_RELAY_RUNNING_TTL_SEC", "900")
+    now = _freeze_relay_clock(monkeypatch)
+    with context.database() as db:
+        db.execute(
+            text("UPDATE mobile_relay_tasks SET claimed_at = :claimed WHERE task_id = :id"),
+            {"claimed": (now - timedelta(seconds=age)).isoformat(), "id": original["task_id"]},
+        )
+    assert context.service.poll_desktop(**context.auth)["tasks"] == []
+    receipt = context.service.get_task(user_id=7601, task_id=original["task_id"])
+    assert receipt["status"] == ("running" if age == 900 else "unknown")
+    assert not receipt["completed_at"]

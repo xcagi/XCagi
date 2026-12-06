@@ -135,3 +135,62 @@ def test_windows_platform_uses_msvcrt(tmp_path: Path, monkeypatch: pytest.Monkey
         pass
 
     assert [mode for mode, _ in calls] == [fake_msvcrt.LK_NBLCK, fake_msvcrt.LK_UNLCK]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
+@pytest.mark.parametrize("unwind_parent_context", [False, True])
+def test_forked_child_cannot_reuse_or_release_parent_lock(
+    tmp_path: Path, unwind_parent_context: bool
+) -> None:
+    # Run fork in a fresh interpreter, not in pytest's potentially threaded process.
+    script = """
+import os
+import subprocess
+import sys
+from pathlib import Path
+from app.utils.process_lock import exclusive_file_lock
+
+lock = Path(sys.argv[1])
+unwind = sys.argv[2] == 'True'
+parent = os.getpid()
+with exclusive_file_lock(lock):
+    pid = os.fork()
+    if pid == 0:
+        if not unwind:
+            try:
+                with exclusive_file_lock(lock):
+                    os._exit(1)
+            except OSError:
+                os._exit(0)
+        # Deliberately unwind the copied context in the forked child.
+    else:
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0, 'forked child entered parent lock'
+        probe = subprocess.run([sys.executable, '-c', sys.argv[3], str(lock)],
+                               capture_output=True, text=True, check=True, timeout=10)
+        assert probe.stdout.strip() == 'BUSY', 'forked child unlocked parent lock'
+if os.getpid() != parent:
+    os._exit(0)
+with exclusive_file_lock(lock):
+    with exclusive_file_lock(lock):
+        pass
+probe = subprocess.run([sys.executable, '-c', sys.argv[3], str(lock)],
+                       capture_output=True, text=True, check=True, timeout=10)
+assert probe.stdout.strip() == 'ACQUIRED'
+"""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(tmp_path / "fork.lock"),
+            str(unwind_parent_context),
+            _CHILD_TRY_LOCK,
+        ],
+        capture_output=True,
+        text=True,
+        env=_child_env(),
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
