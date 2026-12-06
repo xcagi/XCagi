@@ -1642,28 +1642,29 @@ function taskToolName(task) {
 }
 
 function acceptTask(ws, task) {
-  // An overlapping execute frame must not rebind the active report stream to a
-  // different attempt before enqueueTask rejects the duplicate subtask.
-  if (knownSubtasks.has(String(task?.subtask_id || '').trim())) return false;
-  controlReceipts.bind(task);
-  paraReports.bind(task);
-  return enqueueTask(ws, task);
-}
-
-function enqueueTask(ws, task) {
   if (agentShutdown.signal.aborted) return false;
-  if (process.env.GITHUB_ACTIONS === 'true') {
+  // An overlapping frame cannot rebind the receipt stream to another attempt.
+  if (knownSubtasks.has(String(task?.subtask_id || '').trim())) return false;
+  const githubDispatch = process.env.GITHUB_ACTIONS === 'true';
+  if (githubDispatch) {
     const request = process.env.PARA_GITHUB_REQUEST_ID;
     const marker = request && `[xcmax:${createHash('sha256').update(request).digest('hex').slice(0, 32)}:`;
     if (!marker || !String(task?.title || '').startsWith(marker)) {
       console.error('[e2e-agent] rejected task outside this GitHub dispatch');
       return false;
     }
-    if (process.env.PARA_GITHUB_STAGE === 'resume' && !isReportOnlyTask(task)) {
-      void failTask(ws, task, 'isolated_resume_requires_read_only_verification');
-      return false;
-    }
   }
+  // Binding immediately persists a queued receipt. Only the owning dispatch may do so.
+  controlReceipts.bind(task);
+  paraReports.bind(task);
+  if (githubDispatch && process.env.PARA_GITHUB_STAGE === 'resume' && !isReportOnlyTask(task)) {
+    void failTask(ws, task, 'isolated_resume_requires_read_only_verification');
+    return false;
+  }
+  return enqueueTask(ws, task);
+}
+
+function enqueueTask(ws, task) {
   const assignedTool = requestedToolName(task);
   // Controlled tasks must reach the original claim/control checks and refusal receipt.
   if (!controlExecutorDecision(task) && pausedByOpenCodePolicy(assignedTool)) {
@@ -1671,7 +1672,6 @@ function enqueueTask(ws, task) {
     return false;
   }
   const subtaskId = String(task?.subtask_id || '').trim();
-  if (subtaskId && knownSubtasks.has(subtaskId)) return false;
   if (subtaskId) knownSubtasks.add(subtaskId);
   const controller = new AbortController();
   const key = executionKey(task);
