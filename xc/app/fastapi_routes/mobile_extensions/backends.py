@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 
     from app.application.im_app_service import ImApplicationService
     from app.db.xcmax_sync import SyncDb
+    from app.fastapi_routes.mobile_extensions.routes_tasks import TaskRoutesPorts
     from app.fastapi_routes.mod_store.schemas import ModStoreInstallResult
     from app.infrastructure.mods.mod_manager import ModManager
 
@@ -311,7 +313,17 @@ def verify_jwt(token: str) -> dict[str, Any] | None:
     return cast("dict[str, Any] | None", operation(token))
 
 
-def task_orchestrator() -> Any:
-    from app.application.agent_orchestrator import AgentOrchestrator
+@contextmanager
+def task_reader() -> Iterator[TaskRoutesPorts]:
+    from app.application.agent_orchestrator import get_agent_run_repository
+    from app.application.agent_orchestrator.task_execution_repository import (
+        get_task_execution_repository,
+    )
+    from app.application.agent_orchestrator.worker_repository import task_state_snapshot
+    from app.fastapi_routes.mobile_extensions.routes_tasks import TaskRoutesPorts
 
-    return AgentOrchestrator()
+    with task_state_snapshot(get_agent_run_repository(), get_task_execution_repository()) as (
+        runs,
+        _,
+    ):
+        yield TaskRoutesPorts(runs.list_tasks, runs.get_task, runs.get)

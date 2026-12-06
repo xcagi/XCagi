@@ -542,38 +542,7 @@ mobile_nav_menu = _workspace.mobile_nav_menu
 extension_router.include_router(_workspace.router)
 
 
-_mobile_task_orchestrator = backends.task_orchestrator
-
-
-def _mobile_tasks_list(
-    *, user_id: str, tenant_id: str, limit: int, include_archived: bool
-) -> list[Any]:
-    return list(
-        _mobile_task_orchestrator().list_tasks(
-            user_id=user_id,
-            tenant_id=tenant_id or None,
-            limit=limit,
-            include_archived=include_archived,
-        )
-    )
-
-
-def _mobile_task_get(*, user_id: str, tenant_id: str, task_id: str) -> Any | None:
-    return _mobile_task_orchestrator().get_task(
-        user_id=user_id,
-        tenant_id=tenant_id or None,
-        task_id=task_id,
-    )
-
-
-_tasks = TaskRoutes(
-    TaskRoutesPorts(
-        list_tasks=contracts.late_callback(lambda: _mobile_tasks_list),
-        get_task=contracts.late_callback(lambda: _mobile_task_get),
-        get_run=lambda run_id: _mobile_task_orchestrator().get_run(run_id),
-    ),
-    get_mobile_user,
-)
+_tasks = TaskRoutes(backends.task_reader, get_mobile_user)
 mobile_task_list = _tasks.mobile_task_list
 mobile_task_detail = _tasks.mobile_task_detail
 extension_router.include_router(_tasks.router)
