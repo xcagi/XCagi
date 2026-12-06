@@ -435,6 +435,8 @@ class WorkDispatch:
             "running": "执行中",
             "queued": "排队中",
             "waiting_approval": "等待审批",
+            "waiting_input": "等待补充信息",
+            "retrying": "等待重试",
             "needs_review": "待核验",
             "blocked": "受阻",
             "failed": "失败",
@@ -447,7 +449,6 @@ class WorkDispatch:
             "accepted": "queued",
             "processing": "running",
             "in_progress": "running",
-            "retrying": "running",
             "waiting_user": "waiting_approval",
             "canceled": "cancelled",
             "completed": "needs_review",
@@ -456,7 +457,7 @@ class WorkDispatch:
         by_employee = {report["employee_id"]: report for report in reports}
         counts = dict.fromkeys(labels, 0)
         members: list[dict[str, Any]] = []
-        parent_states = set()
+        parent_states: set[str] = set()
         for assignment in assignments:
             employee_id = assignment["employee_id"]
             report = by_employee.get(employee_id, {})
@@ -464,8 +465,7 @@ class WorkDispatch:
             trusted = raw.get("verification_source") == "original_sql"
             source_status = str(report.get("status") or "")
             if trusted:
-                if raw.get("parent_status"):
-                    parent_states.add(str(raw["parent_status"]))
+                parent_states.add(str(raw.get("parent_status") or "unknown"))
                 state = aliases.get(source_status, source_status)
                 if (
                     source_status in {"done", "completed"}
@@ -497,7 +497,9 @@ class WorkDispatch:
         if counts["unknown"]:
             status, next_step = "needs_review", "核对原任务回执，不重新派工。"
         elif counts["waiting_approval"]:
-            status, next_step = "waiting_approval", "处理原任务待审批事项，其余分工继续执行。"
+            status, next_step = "waiting_approval", "处理原任务待审批事项，其他分工按原状态处理。"
+        elif counts["waiting_input"]:
+            status, next_step = "waiting_input", "补充原任务所需信息，不重新派工。"
         elif counts["blocked"] or counts["failed"] or counts["cancelled"]:
             status, next_step = "blocked", "处理失败、取消或阻塞原因，再核对原任务。"
         elif counts["needs_review"]:
