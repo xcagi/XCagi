@@ -52,6 +52,48 @@ def test_compat_recall_obeys_correction_and_revocation(authority):
     assert service.list_memories(owner())[0]["history"]
 
 
+def test_compat_recall_rejects_foreign_store_even_for_confirmed_records(authority):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    service, _ = authority
+    created = remember("客户偏好蓝色包装", scope="user", owner_id=owner())
+    assert service.confirm_memory_candidate(owner(), created["id"])["success"]
+    stale = service._store.get_memory(owner())
+    foreign = SimpleNamespace(get_memory=Mock(return_value=stale))
+
+    assert search("蓝色", scope="user", owner_id=owner(), store=service._store)
+    assert search("蓝色", scope="user", owner_id=owner(), store=foreign) == []
+    assert service.delete_memory(owner(), created["id"])["success"]
+    assert build_memory_context("蓝色", scope="user", owner_id=owner(), store=foreign) == ""
+    foreign.get_memory.assert_not_called()
+    assert search("蓝色", scope="user", owner_id=owner()) == []
+
+
+def test_first_legacy_save_cannot_inject_governed_records(authority, monkeypatch):
+    from app.utils import user_memory as legacy
+
+    service, path = authority
+    source = remember("客户偏好蓝色包装", scope="user", owner_id=owner())
+    assert service.confirm_memory_candidate(owner(), source["id"])["success"]
+    records = service.list_memories(owner())
+    other = owner("3")
+    monkeypatch.setattr(legacy.UserMemoryStore, "_instance", None)
+    store = legacy.UserMemoryStore()
+    snapshot = legacy.UserMemory(other, {"theme": {"value": "blue"}})
+    snapshot.memory_v2_records = records
+    snapshot.recall_facts = [{"id": "untrusted", "text": "旧企业秘密"}]
+    store.save_memory(other, snapshot)
+
+    persisted = json.loads(path.read_text())
+    assert persisted[other]["memory_v2_records"] == []
+    assert persisted[other]["recall_facts"] == []
+    assert service.get_preference(other, "theme") == "blue"
+    assert service.list_memories(owner()) == records
+    assert service.list_memories(other) == []
+    assert search("蓝色", scope="user", owner_id=other) == []
+
+
 def test_compat_recall_cannot_import_bare_actor_or_old_raw_facts(authority):
     service, _ = authority
     assert remember("旧企业秘密", scope="global", owner_id="7")["reason"] == "scoped_owner_required"

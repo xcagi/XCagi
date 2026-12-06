@@ -87,19 +87,23 @@ def test_legacy_and_vector_recall_exclude_erp_fact_without_actor_rbac(monkeypatc
     assert hits[0]["metadata"]["source_memory_id"] == "plain-1"
     assert "secret" not in str(hits)
 
-    # Direct compatibility reads also cannot bypass the source permission fence.
-    store = SimpleNamespace(
-        get_memory=lambda owner: SimpleNamespace(memory_v2_records=[erp, plain])
-    )
-    assert retrieve.search("secret", scope="user", owner_id=OWNER, store=store) == []
-    context = retrieve.build_memory_context("secret", scope="user", owner_id=OWNER, store=store)
-    assert "secret" not in context
-    assert retrieve.search("简洁报告", scope="user", owner_id=OWNER, store=store)
-
+    # Direct compatibility reads use the same governed authority and reject
+    # caller-supplied stores, even if their rows look confirmed.
+    authority._store = SimpleNamespace()
     monkeypatch.setattr(
         "app.domain.shared_services.user_memory_service.get_user_memory_service",
         lambda: authority,
     )
+    store = SimpleNamespace(
+        get_memory=lambda owner: SimpleNamespace(memory_v2_records=[erp, plain])
+    )
+    assert retrieve.search("secret", scope="user", owner_id=OWNER) == []
+    context = retrieve.build_memory_context("secret", scope="user", owner_id=OWNER)
+    assert "secret" not in context
+    assert retrieve.search("简洁报告", scope="user", owner_id=OWNER)
+    assert retrieve.search("简洁报告", scope="user", owner_id=OWNER, store=authority._store)
+    assert retrieve.search("简洁报告", scope="user", owner_id=OWNER, store=store) == []
+
     assert retrieve.recall_authoritative_memories(OWNER, "secret") == []
     related = retrieve.relation_recall_hits(OWNER, "secret", memory_service=authority)
     assert "secret" not in str(related)
