@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
-from app.application.agent_orchestrator.task_context import task_context_of
+from app.application.agent_orchestrator.task_context import task_context_of, task_id_of_run
 from app.application.agent_orchestrator.task_progress import (
     fallback_task_progress_snapshot,
     progress_snapshot_of_task_metadata,
@@ -300,6 +300,18 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
     }
     current.updated_at = run.updated_at
     return current
+
+
+def assert_backfill_run_authority(candidate: AgentRun, runs: list[AgentRun]) -> None:
+    """A missing projection may only be rebuilt from the unique latest scoped run."""
+    identity = (candidate.user_id, tenant_id_of_run(candidate), task_id_of_run(candidate))
+    attempts = {}
+    for run in [*runs, candidate]:
+        if (run.user_id, tenant_id_of_run(run), task_id_of_run(run)) == identity:
+            attempts[run.run_id] = max(1, int(task_context_of(run).get("attempt") or 1))
+    highest = max(attempts.values())
+    if attempts[candidate.run_id] != highest or list(attempts.values()).count(highest) != 1:
+        raise ValueError("任务账本恢复要求唯一最高执行轮次")
 
 
 def acknowledge_task_projection(
