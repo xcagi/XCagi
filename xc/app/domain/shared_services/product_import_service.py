@@ -5,15 +5,22 @@
 """
 
 import logging
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.orm import Session
+
 from app.db.models import Product
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+_ATTENDANCE_TAG = "__from_attendance_detail__"
+_IMPORT_ERRORS = (*RECOVERABLE_ERRORS, IntegrityError, DataError)
 
 
 class ProductImportService(NeuroEventPublisherMixin):
@@ -84,7 +91,11 @@ class ProductImportService(NeuroEventPublisherMixin):
         return valid, invalid
 
     def check_duplicates(
-        self, data: list[dict[str, Any]], skip_duplicates: bool = True
+        self,
+        data: list[dict[str, Any]],
+        skip_duplicates: bool = True,
+        *,
+        session: Session | None = None,
     ) -> tuple[list[dict], list[dict]]:
         """
         检查重复数据
@@ -101,8 +112,7 @@ class ProductImportService(NeuroEventPublisherMixin):
 
         new_data = []
         duplicates = []
-
-        with get_db() as db:
+        with nullcontext(session) if session is not None else get_db() as db:
             for row in data:
                 is_duplicate = False
 
@@ -161,17 +171,8 @@ class ProductImportService(NeuroEventPublisherMixin):
             "details": {"skipped_items": [], "failed_items": []},
         }
 
+        total = len(data)
         try:
-            if replace_attendance_detail_tagged:
-                tag = "__from_attendance_detail__"
-                with get_db() as db:
-                    deleted = (
-                        db.query(Product)
-                        .filter(Product.description == tag)
-                        .delete(synchronize_session=False)
-                    )
-                logger.info("已移除此前考勤明细导入的人员记录 %s 条", deleted)
-
             # 1. 清洗数据
             if clean_data:
                 data = self.clean_data(data)
@@ -183,20 +184,35 @@ class ProductImportService(NeuroEventPublisherMixin):
                 result["details"]["failed_items"] = invalid_data
                 data = valid_data
 
-            # 3. 检查重复
-            if skip_duplicates:
-                new_data, duplicates = self.check_duplicates(data, skip_duplicates=True)
-                result["skipped"] = len(duplicates)
-                result["details"]["skipped_items"] = [
-                    d.get("product_code") or d.get("product_name") for d in duplicates
-                ]
-                data = new_data
+                if replace_attendance_detail_tagged and invalid_data:
+                    result["failed"] = total
+                    result["error"] = "product_import_invalid"
+                    return result
 
-            # 4. 批量导入
             if not data:
                 return result
 
+            inserted = []
             with get_db() as db:
+                if replace_attendance_detail_tagged:
+                    # Bulk deletes do not receive the ORM's SELECT tenant filter.
+                    tagged = db.query(Product).filter(
+                        Product.tenant_id == current_tenant_id(),
+                        Product.description == _ATTENDANCE_TAG,
+                    )
+                    tagged.delete(synchronize_session=False)
+
+                if skip_duplicates:
+                    data, duplicates = self.check_duplicates(data, session=db)
+                    result["skipped"] = len(duplicates)
+                    result["details"]["skipped_items"] = [
+                        d.get("product_code") or d.get("product_name") for d in duplicates
+                    ]
+                if not data:
+                    if replace_attendance_detail_tagged:
+                        db.rollback()
+                    return result
+
                 for row in data:
                     try:
                         product = Product(
@@ -214,20 +230,21 @@ class ProductImportService(NeuroEventPublisherMixin):
                             updated_at=datetime.now(),
                         )
                         db.add(product)
-                        result["imported"] += 1
+                        inserted.append(row)
                     except RECOVERABLE_ERRORS:
+                        if replace_attendance_detail_tagged:
+                            raise
                         logger.exception("导入产品失败")
                         result["failed"] += 1
                         result["details"]["failed_items"].append(
                             {"data": row, "error": "product_import_failed"}
                         )
 
-                db.commit()
-
+            result["imported"] = len(inserted)
             try:
                 from app.infrastructure.mods.hooks import trigger
 
-                trigger("product.imported", count=result["imported"], products=data)
+                trigger("product.imported", count=result["imported"], products=inserted)
             except RECOVERABLE_ERRORS as hook_err:
                 logger.warning("Hook trigger failed: %s", hook_err)
 
@@ -238,8 +255,9 @@ class ProductImportService(NeuroEventPublisherMixin):
                 result["failed"],
             )
 
-        except RECOVERABLE_ERRORS:
+        except _IMPORT_ERRORS:
             logger.exception("导入产品数据失败")
+            result["failed"] = total - result["skipped"]
             result["error"] = "product_import_failed"
 
         return result

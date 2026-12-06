@@ -46,7 +46,7 @@ class ExtractLogService(NeuroEventPublisherMixin):
         """
         try:
             with get_db() as db:
-                from sqlalchemy import text
+                from sqlalchemy import DateTime, bindparam, text
 
                 result = db.execute(
                     text(
@@ -55,7 +55,7 @@ class ExtractLogService(NeuroEventPublisherMixin):
                         (file_name, file_path, data_type, total_rows, field_mapping, status, created_at)
                         VALUES (:file_name, :file_path, :data_type, :total_rows, :field_mapping, 'pending', :created_at)
                     """
-                    ),
+                    ).bindparams(bindparam("created_at", type_=DateTime())),
                     {
                         "file_name": file_name,
                         "file_path": file_path,

@@ -1,0 +1,113 @@
+"""Read committed product replacements and their import receipts from a fresh connection."""
+
+import json
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+from app.db import session
+from app.db.bootstrap.ingestion_tables import init_extract_logs_tables
+from app.db.models import Product
+from app.domain.context.current_request import tenant_scope
+from app.fastapi_routes.domains.excel.excel_extract import import_products
+
+TAG = "__from_attendance_detail__"
+
+
+@pytest.fixture
+def catalog(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'products.sqlite'}")
+    Product.metadata.create_all(engine)
+    init_extract_logs_tables(engine)
+    monkeypatch.setattr(session, "SessionLocal", sessionmaker(bind=engine))
+    try:
+        with tenant_scope(7), session.get_db() as db:
+            db.add_all([Product(name="Old", description=TAG), Product(name="Catalog")])
+        with tenant_scope(8), session.get_db() as db:
+            db.add(Product(name="Other", description=TAG))
+        with tenant_scope(7):
+            yield engine
+    finally:
+        engine.dispose()
+
+
+def post_and_read(engine, rows, replace=True):
+    response = import_products(
+        {"data": rows, "options": {"replace_attendance_detail_tagged": replace}}
+    )
+    body = json.loads(response.body)
+    with engine.connect() as db:
+        names = db.execute(text("SELECT name FROM products ORDER BY name")).scalars().all()
+        receipt = db.execute(
+            text(
+                "SELECT status, imported_rows, skipped_rows, failed_rows FROM extract_logs WHERE id=:id"
+            ),
+            {"id": body["log_id"]},
+        ).one()
+    assert tuple(receipt[1:]) == (body["imported"], body["skipped"], body["failed"])
+    return response.status_code, body, names, receipt.status
+
+
+def test_replacement_commits_once_and_can_be_repeated(catalog):
+    for _ in range(2):
+        status, body, names, log = post_and_read(catalog, [{"product_name": "New", "remark": TAG}])
+        assert (status, body["success"], body["imported"], log) == (200, True, 1, "completed")
+        assert names == ["Catalog", "New", "Other"]
+
+
+@pytest.mark.parametrize(
+    "rows", [[{"unit_price": -1}], [{"product_name": "New"}, {"unit_price": -1}]]
+)
+def test_invalid_replacement_preserves_previous_snapshot(catalog, rows):
+    status, body, names, log = post_and_read(catalog, rows)
+    assert (status, body["success"], body["imported"], body["failed"], log) == (
+        422,
+        False,
+        0,
+        len(rows),
+        "failed",
+    )
+    assert names == ["Catalog", "Old", "Other"]
+
+
+def test_all_skipped_rows_preserve_previous_snapshot(catalog):
+    status, body, names, log = post_and_read(catalog, [{"product_name": "Catalog"}])
+    assert (status, body["imported"], body["skipped"], log) == (200, 0, 1, "completed")
+    assert names == ["Catalog", "Old", "Other"]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_failed_database_commit_matches_persisted_log(catalog, replace):
+    rows = [
+        {"product_name": name, "product_code": "SAME-SKU", "remark": TAG} for name in ("One", "Two")
+    ]
+    status, body, names, log = post_and_read(catalog, rows, replace)
+    assert (status, body["success"], body["imported"], body["failed"], log) == (
+        500,
+        False,
+        0,
+        2,
+        "failed",
+    )
+    assert names == ["Catalog", "Old", "Other"]
+
+
+def test_regular_import_keeps_partial_validation_contract(catalog):
+    status, body, names, log = post_and_read(
+        catalog, [{"product_name": "New"}, {"unit_price": -1}], False
+    )
+    assert (status, body["success"], body["imported"], body["failed"], log) == (
+        200,
+        True,
+        1,
+        1,
+        "partial",
+    )
+    assert names == ["Catalog", "New", "Old", "Other"]
+
+
+def test_explicit_false_text_does_not_request_replacement(catalog):
+    status, body, names, log = post_and_read(catalog, [{"product_name": "New"}], "false")
+    assert (status, body["imported"], log) == (200, 1, "completed")
+    assert names == ["Catalog", "New", "Old", "Other"]
