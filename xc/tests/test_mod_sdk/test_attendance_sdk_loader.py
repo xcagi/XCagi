@@ -277,3 +277,45 @@ def test_dispatched_tool_receipt_uses_server_run_and_original_worker_client(monk
         "owned/original-model",
         19,
     )
+
+
+@pytest.mark.parametrize(
+    "first", ["attendance_engine.parser", "sunbird_attendance.parser", "app.mod_sdk"]
+)
+def test_cold_import_order_reads_same_workbook(first):
+    import os
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent("""
+        from dataclasses import asdict
+        from importlib import import_module
+        from pathlib import Path
+        import sys
+
+        root = Path(sys.argv[1])
+        public = root / "mods/attendance-industry/backend"
+        customer = root / "mods/industry/sunbird-attendance-custom/backend"
+        sys.path[:0] = [str(root), str(public), str(customer)]
+        import_module(sys.argv[2])
+
+        import app.mod_sdk as sdk
+        public_parser = import_module("attendance_engine.parser")
+        custom_parser = import_module("sunbird_attendance.parser")
+        assert "attendance" in dir(sdk) and "attendance" in sdk.__all__
+        assert sdk.attendance is import_module("app.mod_sdk.attendance")
+        assert sdk.attendance.parse_attendance_workbook is public_parser.parse_attendance_workbook
+        assert Path(public_parser.__file__).resolve().is_relative_to(public)
+        assert Path(custom_parser.__file__).resolve().is_relative_to(customer)
+        path = root / "tests/fixtures/synthetic_attendance/synthetic-dingtalk-source.xlsx"
+        source = public_parser.parse_attendance_workbook(path, use_llm=False)
+        observed = custom_parser.parse_attendance_workbook(path, use_llm=False)
+        assert len(source.records) == 2480
+        assert len({record.employee_name for record in source.records}) == 80
+        assert asdict(observed) == asdict(source)
+    """)
+    env = {**os.environ, "XCAGI_MODS_ROOT": str(REPO_ROOT / "mods"), "FHD_ATTENDANCE_LLM": "off"}
+    subprocess.run(
+        [sys.executable, "-I", "-c", script, str(REPO_ROOT), first],
+        check=True, env=env, timeout=120,
+    )
