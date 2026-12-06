@@ -166,17 +166,20 @@ class ReplaySchedule:
         if total == 0:
             return report
         replayed = 0
+        attempted = 0
         for index, fraction in enumerate(stages):
             if self.ports.is_paused():
                 report.update(paused=True, pause_reason="manual_pause")
                 break
-            batch = entries[replayed : int(total * fraction)]
+            # Stage limits describe candidates attempted, not publications accepted.
+            batch = entries[attempted : int(total * fraction)]
             before = self.ports.total_entries()
             for entry_id in batch:
                 if self.ports.is_paused():
                     report.update(paused=True, pause_reason="manual_pause")
                     break
                 success, _ = self.ports.replay(entry_id)
+                attempted += 1
                 replayed += int(success)
             added = self.ports.total_entries() - before
             report["stages_executed"].append(

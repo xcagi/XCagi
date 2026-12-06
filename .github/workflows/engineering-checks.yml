@@ -83,6 +83,7 @@ jobs:
           tests/release_gate/test_wave2_scaffold.py
           tests/test_dev/test_build_mod.py
           tests/test_infrastructure/test_mod_install_receipts.py
+          tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
           tests/test_infrastructure/test_mod_runtime_lifecycle.py
           tests/test_infrastructure/test_mod_bundle_lifecycle.py
           tests/test_deep_mods/test_mod_http_uninstall.py
@@ -351,10 +352,11 @@ jobs:
           tests/test_dev/test_signed_mod_build.py
           tests/test_application/test_xiaox_account_configuration.py
           tests/test_application/test_xiaox_model_routing.py
-          tests/test_application/test_conversation_recovery_frozen_scope.py
+          tests/test_services/test_conversation_api.py
           tests/test_services/test_conversation_intent.py
           tests/test_application/test_planner_compat_offline_boundary.py
           tests/test_application/test_knowledge_query_gaps.py
+          tests/test_application/test_conversation_recovery_frozen_scope.py
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
           tests/test_application/test_dataset_rag_cov.py::TestPersistenceRoundTrip
