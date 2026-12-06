@@ -598,8 +598,14 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
@@ -675,8 +681,14 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
