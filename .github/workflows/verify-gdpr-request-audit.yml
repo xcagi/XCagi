@@ -1,0 +1,47 @@
+name: Verify precise GDPR request audit
+on:
+  push:
+    branches: [verification/gdpr-request-audit-409-exact]
+permissions:
+  contents: read
+jobs:
+  request-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PRODUCT: 48097ee8e68e863b3fe7dcf5272d64d73869d0f8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.PRODUCT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify request audit, route and logging contracts on the precise product checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          git rev-parse HEAD > "$RUNNER_TEMP/revision.txt"
+          uv run --no-sync python -m pytest -q -o addopts= tests/test_routes/test_gdpr.py tests/test_security/test_gdpr_request_audit.py tests/test_utils/test_audit_logger_failure_paths.py tests/test_security/test_log_redaction.py --junitxml="$RUNNER_TEMP/results.xml"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          cases = list(ElementTree.parse(Path(os.environ['RUNNER_TEMP']) / 'results.xml').iter('testcase'))
+          assert len(cases) == 44
+          assert not any(case.find(tag) is not None for case in cases for tag in ('error','failure','skipped'))
+          PY
+      - name: Archive native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gdpr-request-audit-${{ env.PRODUCT }}
+          path: |
+            ${{ runner.temp }}/revision.txt
+            ${{ runner.temp }}/results.xml
+          if-no-files-found: error
