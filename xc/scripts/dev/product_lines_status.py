@@ -6,11 +6,9 @@
    哪些路径 / 能力域 / 发布 SSOT」。
 2. 数字全部从既有权威源现算，不复制、不手填、不二次判定：
    - 版本口径        `VERSION.md`（复用 `verify_version_anchors.py` 的解析函数）
-   - 各端交付等级    `VERSION.md`（复用 capability-center 的表格解析）
+   - 各端交付等级    `VERSION.md`
    - 发布火车/清单   `config/release_train.json` · `config/download_release.json`
-   - 能力状态        `成都修茈科技有限公司/data/capabilities/catalog.json`
-                     （复用 capability-center 的 No Evidence, No Claim 校验器，
-                       拒绝第二套状态判定逻辑）
+   - 不读取公开能力证据目录，不据运行时工具目录或历史域声明推断产品能力状态。
    - 覆盖率          `metrics/coverage-dual-summary.json`
    - Release Gate    `docs/MACOS_RELEASE_SSOT.md` · `docs/WINDOWS_RELEASE_SSOT.md`
 3. 生成物两份：
