@@ -34,6 +34,41 @@ if TYPE_CHECKING:
     from app.db.models.agent import AgentTaskExecutionRecord
 
 
+def _lock_first_queue_insertion(db: Session, run_id: str) -> None:
+    """PostgreSQL cannot lock an absent queue row; lock its durable parent instead."""
+    from sqlalchemy import inspect
+
+    from app.db.models.agent import AgentRunRecord
+
+    if db.get_bind().dialect.name == "postgresql" and inspect(db.connection()).has_table(
+        AgentRunRecord.__tablename__
+    ):
+        # A standalone queue can precede run storage. An observer can only
+        # exist after the associated run is committed and visible.
+        db.query(AgentRunRecord.run_id).filter_by(run_id=run_id).with_for_update().first()
+
+
+def fence_unleased_observation(db: Session, run_id: str) -> bool:
+    """Hold the unleased queue row until the original observation CAS commits."""
+    from sqlalchemy import func
+
+    from app.db.models.agent import AgentTaskExecutionRecord as Record
+
+    query = db.query(Record).filter_by(run_id=run_id)
+    if query.filter(
+        func.coalesce(Record.lease_owner, "") == "",
+        func.coalesce(Record.lease_expires_at, "") == "",
+    ).update({Record.updated_at: Record.updated_at}, synchronize_session=False):
+        return True
+    if query.first() is not None:
+        return False
+    # SQLite's preceding UPDATE already owns the writer lock, even on a
+    # miss. On PostgreSQL first enqueue and historical no-queue observations
+    # share the parent lock. Yield if enqueue won while we were waiting.
+    _lock_first_queue_insertion(db, run_id)
+    return query.first() is None
+
+
 def expire_sql_approvals(
     db: Session,
     book: Any,
@@ -214,6 +249,9 @@ class SQLAlchemyTaskExecutionRepository:
         from app.db.models.agent import AgentTaskExecutionRecord
 
         record = db.get(AgentTaskExecutionRecord, run.run_id)
+        if record is None and db.get_bind().dialect.name == "postgresql":
+            _lock_first_queue_insertion(db, run.run_id)
+            record = db.get(AgentTaskExecutionRecord, run.run_id)
         if require_new and record is not None:
             from app.domain.task_lifecycle.control import TaskLifecycleError
 
