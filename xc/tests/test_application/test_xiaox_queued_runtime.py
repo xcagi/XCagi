@@ -243,6 +243,64 @@ def test_http_queue_request_and_worker_turn_have_separate_stable_identities(
     assert len(state.calls) == 1 and state.queue.get(run_id).state == "succeeded"
 
 
+def test_dispatcher_claims_persisted_local_task_without_para(runtime_entry, monkeypatch):
+    """Exercise the real host polling loop with an unavailable Para transport."""
+    import time
+
+    import httpx
+
+    from app.application.agent_orchestrator.task_dispatcher import (
+        set_agent_task_dispatcher_for_tests,
+    )
+    from app.application.super_employee.para import ParaClient
+
+    state = runtime_entry
+    para_attempts = []
+
+    def offline(*args, **kwargs):
+        para_attempts.append("transport")
+        raise httpx.ConnectError("isolated Para transport is offline")
+
+    monkeypatch.setattr(ParaClient, "para_api_url", lambda self: "http://127.0.0.1:1")
+    monkeypatch.setattr(ParaClient, "para_token", offline)
+    monkeypatch.setattr(ParaClient, "para_request", offline)
+
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=state.queue,
+        run_repository=state.repository,
+        max_workers=1,
+        poll_seconds=0.1,
+        lease_seconds=120,
+    )
+    set_agent_task_dispatcher_for_tests(dispatcher)
+    run_id = create(state, request_id="local-with-para-offline")
+    original = state.repository.get(run_id)
+    task_id = original.metadata["task_context"]["task_id"]
+    assert state.queue.get(run_id).execution_count == 0
+    assert state.calls == []
+
+    # No manual claim or drain: a fresh coordinator must read the persisted row.
+    dispatcher.start()
+    try:
+        deadline = time.monotonic() + state.settings.turn_timeout_seconds + 15
+        while time.monotonic() < deadline:
+            execution = state.queue.get(run_id)
+            if execution.state in {"succeeded", "failed", "unknown", "cancelled"}:
+                break
+            time.sleep(0.1)
+        assert state.queue.get(run_id).state == "succeeded"
+        saved = state.repository.get(run_id)
+        assert saved.status == "completed"
+        assert saved.metadata["task_context"]["task_id"] == task_id
+        assert saved.user_id == original.user_id
+        assert state.queue.get(run_id).execution_count == 1
+        assert len(state.calls) == 1
+        assert state.calls[0]["run_id"] == run_id
+        assert para_attempts == []
+    finally:
+        dispatcher.stop(timeout=15)
+
+
 @pytest.mark.parametrize("qualified_at_execution", [False, True])
 def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
     runtime_entry, qualified_at_execution
