@@ -77,3 +77,51 @@ class TestShipmentAuditAppService:
         out = svc.audit_from_ocr_text("购货单位：OCR单位\n产品", ocr_confidence=0.9)
         assert out["success"] is True
         repo.insert_event.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("line", "confidence", "expected"),
+    [
+        ({"quantity": "2.50", "total_price": "6.50"}, 0.55, "auto_approve"),
+        ({"quantity_tins": 2, "amount": 0}, None, "auto_approve"),
+        ({"quantity": "待过磅"}, 0.9, "manual"),
+        ({"quantity": "NaN"}, 0.9, "manual"),
+        ({"quantity_tins": "Infinity"}, 0.9, "manual"),
+        ({"quantity": 1, "amount": "待核价"}, 0.9, "manual"),
+        ({"quantity": 1, "amount": "NaN"}, 0.9, "manual"),
+        ({"quantity": 1}, float("nan"), "manual"),
+        ({"quantity": 1}, 1.1, "manual"),
+    ],
+)
+def test_ocr_audit_records_numeric_decisions(tmp_path, monkeypatch, line, confidence, expected):
+    import json
+    import math
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import session as db_session
+    from app.db.models.ai_business_evidence import ShipmentAuditEvent
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'audit.db'}")
+    try:
+        ShipmentAuditEvent.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        monkeypatch.setattr(db_session, "SessionLocal", sessions)
+        result = ShipmentAuditAppService().audit_from_ocr(
+            structured={"purchase_unit": "验收单位", "products": [{"name": "验收件", **line}]},
+            ocr_confidence=confidence,
+            shipment_id=17,
+        )
+        json.dumps(result, allow_nan=False)
+        with sessions() as session:
+            event = session.query(ShipmentAuditEvent).one()
+            assert result["decision"] == event.decision == expected
+            assert result["event"]["id"] == event.id
+            assert (event.shipment_id, event.source) == (17, "ocr")
+            expected_confidence = (
+                confidence if confidence is None or math.isfinite(confidence) else None
+            )
+            assert result["event"]["ocr_confidence"] == event.ocr_confidence == expected_confidence
+    finally:
+        engine.dispose()
