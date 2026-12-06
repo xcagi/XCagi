@@ -99,11 +99,26 @@ def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: s
         and all(char in "0123456789abcdef" for char in request_id)
         else None
     )
+    metadata = EventMetadata(correlation_id=correlation_id) if correlation_id else None
+    preserve = False
+    if event_type == "shipment.created" and domain == "shipment":
+        from app.infrastructure.persistence.shipment_creation_receipt import (
+            SHIPMENT_EVENT_ID,
+            issued_shipment_event,
+        )
+
+        original = payload.get(SHIPMENT_EVENT_ID)
+        if original is not None:
+            if not issued_shipment_event(original, payload):
+                return False
+            metadata = EventMetadata(event_id=original, correlation_id=original)
+            preserve = True
     ev = NeuroEvent(
         event_type=event_type,
         payload=payload,
         priority=EventPriority.NORMAL,
-        metadata=EventMetadata(correlation_id=correlation_id) if correlation_id else None,
+        metadata=metadata,
+        preserve_queue_identity=preserve,
     )
     ev.with_domain(domain)
     return bool(bus.publish(ev))

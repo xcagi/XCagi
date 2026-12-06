@@ -281,7 +281,13 @@ def actor_tool_denial(
                 "原事件订阅或企业自治授权已失效",
                 context=ctx, tool_id=tool_id, action=action, reason="employee_event_authority_changed",
             )
-    if tool_id == "super_employee":
+    if (tool_id, action) == ("super_employee", "develop"):
+        from app.application.super_employee.engineering_action import engineering_denial
+
+        denied = engineering_denial(ctx, params)
+        if denied is not None:
+            return denied
+    elif tool_id == "super_employee":
         from app.application.super_employee.canonical import execution_denial
 
         denied = execution_denial(ctx, params)

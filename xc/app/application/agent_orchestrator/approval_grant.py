@@ -127,7 +127,12 @@ def _development_claims(run: AgentRun, step: AgentStep) -> dict[str, str]:
     )
 
     try:
-        scope = development_approval_scope(run, step)
+        if (step.tool_id, step.action) == ("super_employee", "develop"):
+            from app.application.super_employee.engineering_action import engineering_approval_scope
+
+            scope = engineering_approval_scope(step.params.get("workspace_id", ""))
+        else:
+            scope = development_approval_scope(run, step)
         return {"development_scope_sha256": _approval_digest(scope)} if scope else {}
     except (OSError, ValueError, TypeError) as exc:
         raise ApprovalGrantError("开发审批工作区、文件或测试配置不可核对") from exc

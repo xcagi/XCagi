@@ -52,11 +52,35 @@ class ShipmentApplicationServiceEventPrimary:
         evt = NeuroEvent(event_type=event_type, payload=dict(payload), priority=EventPriority.HIGH)
         rid = gw.prepare_command_event(evt)
         try:
+            if event_type == "shipment.created":
+                from sqlalchemy.exc import SQLAlchemyError
+
+                from app.infrastructure.persistence.shipment_creation_receipt import (
+                    admit_shipment_creation,
+                )
+
+                try:
+                    admit_shipment_creation(evt.metadata.event_id, evt.payload)
+                except (ValueError, SQLAlchemyError) as exc:
+                    return {
+                        "success": False,
+                        "reconciliation_required": True,
+                        "message": str(exc) if isinstance(exc, ValueError) else "发货签发未确认",
+                    }
             if not bus.publish(evt):
-                return {"success": False, "message": "NeuroBus 未运行或无法入队"}
+                return {
+                    "success": False,
+                    "message": "NeuroBus 未运行或无法入队",
+                    "event_id": evt.metadata.event_id,
+                }
             return await gw.wait_for_result(rid, timeout=timeout)
         except TimeoutError:
-            return {"success": False, "message": "发货操作超时"}
+            return {
+                "success": False,
+                "message": "发货操作超时",
+                "event_id": evt.metadata.event_id,
+                "reconciliation_required": True,
+            }
         finally:
             gw.cancel_pending(rid)
 

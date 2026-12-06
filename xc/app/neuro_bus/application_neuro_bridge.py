@@ -55,6 +55,36 @@ def publish_neuro_event(
     return _publish(event_type, payload, domain)
 
 
+def publish_shipment_creation(payload: dict[str, Any]) -> dict[str, Any]:
+    """Retain a tenant-bound business command before handing it to the selected bus."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.infrastructure.persistence.shipment_creation_receipt import (
+        SHIPMENT_EVENT_ID,
+        prepare_shipment_payload,
+    )
+
+    try:
+        payload = prepare_shipment_payload(payload)
+    except (ValueError, SQLAlchemyError) as exc:
+        return {
+            "success": False,
+            "reconciliation_required": True,
+            "published": False,
+            "message": str(exc) if isinstance(exc, ValueError) else "发货签发未确认",
+        }
+    accepted = publish_neuro_event("shipment.created", payload, "shipment")
+    return {
+        "success": accepted,
+        "delivery_status": "queued" if accepted else "rejected",
+        "published": accepted,
+        "event": "shipment.created",
+        "event_id": payload[SHIPMENT_EVENT_ID],
+        "record_id": None,
+        "unit_name": payload["unit_name"],
+    }
+
+
 _APPLICATION_SERVICE_DOMAIN: tuple[tuple[str, str], ...] = (
     ("ShipmentApplicationService", "order"),
     ("ProductImportApplicationService", "product"),

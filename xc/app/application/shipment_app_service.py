@@ -91,7 +91,6 @@ def verify_agent_created_shipment(
     """Read the original aggregate and every persisted item, without creating a shipment."""
     import json
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import (
         _transaction_read_scope,
@@ -101,6 +100,7 @@ def verify_agent_created_shipment(
         _verify_independent_write,
     )
     from app.db.models.shipment import ShipmentRecord
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     source = "shipment_storage"
     params = step.params
@@ -236,6 +236,8 @@ class ShipmentApplicationService(ShipmentDocumentWorkflowMixin):
         order_date: str = "",
         source_fingerprint: str = "",
         source_kind: str = "",
+        *,
+        creation_event=None,
     ) -> dict[str, Any]:
         """
         创建发货单用例。
@@ -270,7 +272,39 @@ class ShipmentApplicationService(ShipmentDocumentWorkflowMixin):
                 meta_parts.append(f"source_kind={str(source_kind).strip()}")
             shipment.raw_text = "|".join(meta_parts)
 
-            saved_shipment = self._repository.save(shipment)
+            result_fields = {}
+            if str(external_order_number or "").strip():
+                result_fields["external_order_number"] = str(external_order_number).strip()
+            if str(order_date or "").strip():
+                result_fields["order_date"] = str(order_date).strip()
+            if creation_event is not None:
+                from sqlalchemy.exc import SQLAlchemyError
+
+                try:
+                    payload, replayed = self._repository.save_creation_event(
+                        shipment, creation_event, result_fields
+                    )
+                except (ValueError, SQLAlchemyError) as exc:
+                    return {
+                        "success": False,
+                        "reconciliation_required": True,
+                        "event_id": creation_event.metadata.event_id,
+                        "message": str(exc)
+                        if isinstance(exc, ValueError)
+                        else "发货原始回执不可读",
+                    }
+                if replayed:
+                    return {
+                        "success": True,
+                        "shipment": payload,
+                        "message": "发货单已创建",
+                        "event_id": creation_event.metadata.event_id,
+                        "replayed": True,
+                    }
+                saved_shipment = shipment
+            else:
+                saved_shipment = self._repository.save(shipment)
+                payload = {**saved_shipment.to_dict(), **result_fields}
 
             try:
                 from app.infrastructure.mods.hooks import trigger
@@ -279,16 +313,15 @@ class ShipmentApplicationService(ShipmentDocumentWorkflowMixin):
             except RECOVERABLE_ERRORS as hook_err:
                 logger.warning("Hook trigger failed: %s", hook_err)
 
-            payload = saved_shipment.to_dict()
-            if str(external_order_number or "").strip():
-                payload["external_order_number"] = str(external_order_number).strip()
-            if str(order_date or "").strip():
-                payload["order_date"] = str(order_date).strip()
-
             return {
                 "success": True,
                 "message": "发货单创建成功",
                 "shipment": payload,
+                **(
+                    {"event_id": creation_event.metadata.event_id, "replayed": False}
+                    if creation_event is not None
+                    else {}
+                ),
             }
 
         except ShipmentQuantityValidationError as exc:

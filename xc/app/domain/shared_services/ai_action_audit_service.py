@@ -89,10 +89,13 @@ def _clean_payload(payload):
 
 def write_ai_action(db, actor, action, payload, *, return_id=False):
     """Append in the caller's transaction; only its commit makes the returned ID durable."""
-    sql_payload = (
-        "CAST(:payload AS jsonb)" if db.get_bind().dialect.name == "postgresql" else ":payload"
-    )
-    command = f"INSERT INTO ai_action_audit (actor, action, payload) VALUES (:actor, :action, {sql_payload})"
+    if db.get_bind().dialect.name == "postgresql":
+        command = (
+            "INSERT INTO ai_action_audit (actor, action, payload) "
+            "VALUES (:actor, :action, CAST(:payload AS jsonb))"
+        )
+    else:
+        command = "INSERT INTO ai_action_audit (actor, action, payload) VALUES (:actor, :action, :payload)"
     result = db.execute(
         text(command + (" RETURNING id" if return_id else "")),
         {

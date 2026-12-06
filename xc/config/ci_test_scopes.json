@@ -2,6 +2,25 @@
   "schema": 1,
   "groups": [
     {
+      "name": "admin-retirement-kellai-entry",
+      "reason": "Independently map the first admin retirement and existing Kellai route-label reconciliation to their original frontend and backend tests; no bypass or broad fallback.",
+      "paths": [
+        "xc/admin-console/src/views/AutomationPolicyView.vue",
+        "modules/automation-policy/AutomationPolicyView.vue",
+        "xc/admin-console/vite.config.js",
+        "xc/admin-console/src/constants/adminOperatorNav.ts",
+        "xc/app/fastapi_routes/xcmax_admin_core_modules.py"
+      ],
+      "frontend": [
+        "xc/frontend/src/composables/useVisibleNavItems.adminAux.test.ts",
+        "xc/frontend/src/utils/automationPolicyLines.test.ts",
+        "xc/frontend/src/views/CustomerServiceTicketsView.test.ts"
+      ],
+      "backend": [
+        "xc/tests/test_routes/test_xcmax_admin_extended.py"
+      ]
+    },
+    {
       "name": "agent-runtime",
       "reason": "Shared admission, durable run/step/call receipts, approval/recovery, conversation routing and desktop relay authority; includes replacements for retired chat runtime tests.",
       "paths": [

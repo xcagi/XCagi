@@ -258,6 +258,61 @@
     "super_employee": {
       "description": "管理端外部 CLI/Para 单次工具调用；保留工厂能力、工作区隔离及原回执，接单不代表业务完成。",
       "actions": {
+        "develop": {
+          "description": "管理端小X软件工程。按任务在注册 Git 项目的独立工作树阅读、搜索、编辑代码，运行测试或构建并提交到本地任务分支。只验证已有代码时使用 verify，修改代码时使用 change；仅在要求推送时设置 publish，需要创建 GitHub 草稿 PR 时再设置 open_pr。工作区 ID 见当前输入契约。",
+          "risk": "high",
+          "permission": "tool.super_employee.develop",
+          "idempotent": false,
+          "read_only": false,
+          "result_semantics": "factual",
+          "retry": {"max_attempts": 1},
+          "timeout_seconds": 3600,
+          "required_params": ["workspace_id", "task"],
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workspace_id", "task"],
+            "properties": {
+              "workspace_id": {"type": "string", "minLength": 1, "maxLength": 128},
+              "task": {"type": "string", "minLength": 1, "maxLength": 16000},
+              "operation": {"type": "string", "enum": ["change", "verify"], "default": "change"},
+              "publish": {"type": "boolean", "default": false},
+              "open_pr": {"type": "boolean", "default": false}
+            },
+            "allOf": [
+              {
+                "if": {"properties": {"operation": {"const": "verify"}}, "required": ["operation"]},
+                "then": {"properties": {"publish": {"const": false}}}
+              },
+              {
+                "if": {"properties": {"open_pr": {"const": true}}, "required": ["open_pr"]},
+                "then": {
+                  "required": ["publish"],
+                  "properties": {"publish": {"const": true}, "operation": {"const": "change"}}
+                }
+              }
+            ]
+          },
+          "output_schema": {
+            "type": "object",
+            "required": ["success"],
+            "properties": {
+              "success": {"type": "boolean"},
+              "branch": {"type": "string"},
+              "commit": {"type": "string"},
+              "verification": {"type": "array"},
+              "published": {"type": "boolean"},
+              "pull_request": {"type": "object"}
+            }
+          },
+          "contract_samples": [
+            {
+              "name": "super_employee.develop.local",
+              "input": {"workspace_id": "xcmax", "task": "修复计算错误并运行回归测试"},
+              "output": {"success": false, "error_code": "engineering_verification_failed"}
+            }
+          ]
+        },
         "execute": {
           "risk": "high",
           "idempotent": false,
@@ -333,6 +388,7 @@
                 "enum": [
                   "dispatch",
                   "cli_stream",
+                  "host_cli",
                   "encrypted_relay"
                 ]
               },

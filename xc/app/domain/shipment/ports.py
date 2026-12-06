@@ -136,6 +136,10 @@ class ShipmentRepository(ABC):
     def save(self, shipment: Shipment) -> Shipment:
         raise NotImplementedError
 
+    def save_creation_event(self, shipment: Shipment, event, result_fields) -> tuple[dict, bool]:
+        """Commit this admitted create command and the business row together."""
+        raise ValueError("发货仓储无法核验原始创建事件")
+
     @abstractmethod
     def find_by_id(self, shipment_id: int) -> Shipment | None:
         raise NotImplementedError

@@ -36,6 +36,26 @@ describe('durable runtime events in chat', () => {
     }))).toMatchObject([{ type: 'tool_call', phase: 'progress', node_id: 'call-1' }])
   })
 
+  it('distinguishes loss of the stream, pending receipt and settled metering without disclosing diagnostics', () => {
+    const original = { failure_kind: 'model_stream_interrupted', failure_reason: 'private-provider-body' }
+    const events = [
+      event('runtime.model.failure', original),
+      event('runtime.model.receipt_pending', { gateway_state: 'settling' }),
+      event('runtime.model.reconciled', { model_request_id: 'private-request-id' }),
+      event('runtime.model.failed'),
+    ]
+    const feedback = runtimeRunFeedbackText(events, 'run-1', '等待任务回执')
+    expect(feedback).toContain('上游模型连接中断')
+    expect(feedback).toContain('上游正在结算')
+    expect(feedback).toContain('已核对原模型请求的终态和用量')
+    expect(feedback).toContain('原模型请求已记录为失败')
+    expect(feedback).not.toMatch(/private-|任务已完成|工具执行成功/)
+    expect(runtimeRunChatEvents(event('runtime.model.failure', { failure_reason: 'model_stream_interrupted' })))
+      .toEqual([{ type: 'thinking', delta: '模型请求未完成，正在核对原请求状态…' }])
+    expect(runtimeRunChatEvents(event('runtime.model.receipt_pending', { gateway_state: 'private-error' })))
+      .toEqual([{ type: 'thinking', delta: '原模型请求的终态回执尚未核实。' }])
+  })
+
   it('uses the runtime goal status when reporting verification', () => {
     expect(runtimeRunChatEvents(event('runtime.goal.verified', { status: 'verified' })))
       .toEqual([{ type: 'thinking', delta: '目标核验已通过。' }])

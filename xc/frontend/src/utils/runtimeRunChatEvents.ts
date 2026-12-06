@@ -15,7 +15,19 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     return [{ type: 'thinking', delta: '模型暂时无法准入，小C正在等待重试…' }]
   if (type === 'runtime.model.admission_denied')
     return [{ type: 'thinking', delta: '模型准入重试未获放行，尚未发送模型请求。' }]
-  if (type === 'runtime.model.failure' || type === 'runtime.model.failed')
+  if (type === 'runtime.model.failure' && data.failure_kind === 'model_stream_interrupted')
+    return [{ type: 'thinking', delta: '上游模型连接中断，原请求的结果待核对。' }]
+  if (type === 'runtime.model.receipt_pending') {
+    const note = data.gateway_state === 'settling' ? '上游正在结算，原模型请求的回执待核对。'
+      : data.gateway_state === 'processing' ? '上游仍在处理原模型请求，正在等待回执。'
+      : '原模型请求的终态回执尚未核实。'
+    return [{ type: 'thinking', delta: note }]
+  }
+  if (type === 'runtime.model.reconciled')
+    return [{ type: 'thinking', delta: '已核对原模型请求的终态和用量，本次核对未重发请求。' }]
+  if (type === 'runtime.model.failed')
+    return [{ type: 'thinking', delta: '原模型请求已记录为失败。' }]
+  if (type === 'runtime.model.failure')
     return [{ type: 'thinking', delta: '模型请求未完成，正在核对原请求状态…' }]
   if (type === 'runtime.goal.verification.started')
     return [{ type: 'thinking', delta: '正在独立核对任务目标与操作回执…' }]
