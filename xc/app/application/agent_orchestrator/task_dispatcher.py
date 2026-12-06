@@ -298,6 +298,9 @@ class AgentTaskDispatcher:
                 daemon=True,
             )
             with self._active_lock:
+                if self._stop.is_set():
+                    # The claim remains fenced and recoverable; no worker ran.
+                    break
                 previous = self._active.get(execution.run_id)
                 if previous is not None and previous.thread.is_alive():
                     # A reclaimed lease does not terminate the previous Python thread.
@@ -310,7 +313,15 @@ class AgentTaskDispatcher:
                     thread=worker,
                     next_heartbeat_at=time.monotonic() + self._heartbeat_seconds,
                 )
-            worker.start()
+                try:
+                    # Publish and start under the same lock so stop() never
+                    # observes a registered but unstarted thread.
+                    worker.start()
+                except (RuntimeError, OSError):
+                    self._active.pop(execution.run_id, None)
+                    # Leave the original lease to the existing recovery policy.
+                    logger.exception("agent task worker could not start for %s", execution.run_id)
+                    break
         else:
             if not self._stop.is_set() and self._active_count() < self._max_workers:
                 # Continue without the idle polling delay after a full sweep.

@@ -330,6 +330,31 @@ def test_public_run_projection_keeps_storage_snapshot_unchanged():
     assert run.to_dict() == before
 
 
+def test_native_public_run_filters_fresh_child_output_without_mutating_storage():
+    from app.fastapi_routes.domains.agent.route_support import public_run_dict
+
+    parent = _run()
+    parent.metadata["runtime_type"] = "xiaox"
+    child = _run()
+    child.run_id = "child-run"
+    child.status = "running"
+    child.metadata["runtime_context"]["parent_run_id"] = parent.run_id
+    child.final_output = {
+        "output": "public text",
+        "api_key": "private-child-key",
+        "runtime_context": {"secret": "private-child-context"},
+        "_internal": "private-child-internal",
+    }
+    parent.metadata["child_results"] = {child.run_id: {"status": "running"}}
+    before_parent, before_child = copy.deepcopy(parent.to_dict()), copy.deepcopy(child.to_dict())
+    result = public_run_dict(parent, read_run=lambda run_id: child if run_id == child.run_id else None)
+    output = result["metadata"]["child_results"][child.run_id]["final_output"]
+    assert output["output"] == "public text"
+    assert "private-child" not in json.dumps(result)
+    assert parent.to_dict() == before_parent
+    assert child.to_dict() == before_child
+
+
 def test_native_public_model_observation_keeps_execution_identity_and_cannot_charge_again():
     from app.application.agent_orchestrator.trace_model_usage import _extract_llm_calls
     from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
