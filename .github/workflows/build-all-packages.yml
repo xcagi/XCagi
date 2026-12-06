@@ -661,6 +661,11 @@ jobs:
           : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
           : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
           : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
+          key_dir="$RUNNER_TEMP/appstoreconnect"
+          mkdir -p "$key_dir"
+          printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" | base64 -d > "$key_dir/AuthKey.p8"
+          chmod 600 "$key_dir/AuthKey.p8"
+          export APP_STORE_CONNECT_API_KEY_PATH="$key_dir/AuthKey.p8"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
@@ -744,6 +749,11 @@ jobs:
           : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
           : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
           : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
+          key_dir="$RUNNER_TEMP/appstoreconnect"
+          mkdir -p "$key_dir"
+          printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64" | base64 -d > "$key_dir/AuthKey.p8"
+          chmod 600 "$key_dir/AuthKey.p8"
+          export APP_STORE_CONNECT_API_KEY_PATH="$key_dir/AuthKey.p8"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
