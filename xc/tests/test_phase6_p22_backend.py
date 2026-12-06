@@ -861,7 +861,7 @@ class TestPlannerToolsBranches:
             patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
             patch(
                 "app.mod_sdk.employee_tool_registry.execute_employee_tool",
-                side_effect=RuntimeError("emp boom"),
+                side_effect=ConnectionError("emp boom"),
             ) as employee,
             patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
         ):

@@ -725,7 +725,7 @@ def test_execute_planner_workflow_tool_employee_pack_raises_stops_dispatch() -> 
         patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
         patch(
             "app.mod_sdk.employee_tool_registry.execute_employee_tool",
-            side_effect=RuntimeError("emp runner down"),
+            side_effect=ConnectionError("emp runner down"),
         ) as employee,
         patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
         patch("app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled", return_value=False),
