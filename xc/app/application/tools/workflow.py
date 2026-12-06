@@ -116,7 +116,6 @@ def execute_workflow_tool(
         adapters.employee,
         adapters.native,
         adapters.template,
-        adapters.legacy_employee,
         builtins,
         logger,
     )

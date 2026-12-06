@@ -33,7 +33,6 @@ class WorkflowToolDispatcher:
     employee: ExtensionHandler
     native: ExtensionHandler
     template: ToolHandler
-    legacy_employee: ExtensionHandler
     builtins: Mapping[str, ToolHandler]
     logger: logging.Logger
 
@@ -49,9 +48,6 @@ class WorkflowToolDispatcher:
                 return result
         if call.name == "template_preview":
             return self.template(call)
-        result = self._extension("legacy employee planner", self.legacy_employee, call)
-        if result is not None:
-            return result
         builtin = self.builtins.get(call.name)
         if builtin is not None:
             return builtin(call)

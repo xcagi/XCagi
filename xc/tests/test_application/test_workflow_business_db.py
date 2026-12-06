@@ -44,7 +44,7 @@ def test_model_catalog_is_scoped_and_rechecks_permission_revocation(trusted_acto
 def test_retired_alias_has_no_dispatch(name, monkeypatch):
     from app.application.tools.workflow_tools import adapters
 
-    for port in ("employee", "native", "legacy_employee"):
+    for port in ("employee", "native"):
         monkeypatch.setattr(adapters, port, lambda *_: None)
     result = json.loads(workflow.execute_workflow_tool(name, {"confirm": True}))
     assert result == {
