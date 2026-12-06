@@ -146,6 +146,7 @@ class TaskRoutes:
                 return summary
             run = get_run(run_id)
             from app.application.agent_orchestrator.task_models import (
+                AgentTask,
                 task_from_run,
                 tenant_id_of_run,
             )
@@ -160,6 +161,13 @@ class TaskRoutes:
                 or task_from_run(run).task_id != summary["task_id"]
             ):
                 return summary
+            if (
+                isinstance(task, AgentTask)
+                and run.status == "completed"
+                and run.metadata.get("cross_module_dispatch") == "approved"
+            ):
+                projected = task_routes.project_task_dimensions(task, lambda _: run, viewer=None)
+                summary = task_summary(projected)
             runtime = run.metadata.get("runtime_context") or {}
             binding = runtime.get("_mod_authorization") or {}
             mod_id = binding.get("mod_id") if isinstance(binding, dict) else None

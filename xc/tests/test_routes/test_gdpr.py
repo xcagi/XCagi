@@ -361,12 +361,12 @@ class TestGdprStatusEndpoint:
         assert "download_url" not in resp.json()
 
 
-def test_async_task_receipts_match_published_openapi():
+def test_gdpr_routes_match_published_openapi():
     live = _make_app().app.openapi()
     contract_path = Path(__file__).resolve().parents[2] / "assets/contracts/openapi.json"
     published = json.loads(contract_path.read_text(encoding="utf-8"))
-    for path in ("/api/gdpr/export", "/api/gdpr/erase", "/api/gdpr/status/{task_id}"):
-        assert published["paths"][path] == live["paths"][path]
+    for path, operations in live["paths"].items():
+        assert published["paths"][path] == operations, path
     assert published["components"]["schemas"]["GdprTaskReceipt"] == (
         live["components"]["schemas"]["GdprTaskReceipt"]
     )

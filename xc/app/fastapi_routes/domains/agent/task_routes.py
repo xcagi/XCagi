@@ -195,18 +195,43 @@ def _matches_current_task_run(task: Any, run: Any, viewer: AgentPrincipal | None
     )
 
 
-def _project_legacy_task_dimensions(
+def project_task_dimensions(
     task: Any, read_run: Callable[[str], Any], viewer: AgentPrincipal | None
 ) -> Any:
     snapshot = task.metadata.get("state_dimensions")
-    if isinstance(snapshot, dict) and all(
+    complete = isinstance(snapshot, dict) and all(
         isinstance(snapshot.get(key), str) and snapshot[key] for key in STATE_DIMENSION_FIELDS
-    ):
+    )
+    if complete and (task.status != "completed" or snapshot["approval_status"] != "pending"):
         return task
     # Old rows remain unchanged in storage. Only their exact current run can
     # supply phase facts; historical attention is never approval evidence.
     run = read_run(task.active_run_id) if task.active_run_id else None
     matched = _matches_current_task_run(task, run, viewer)
+    if (
+        matched
+        and run.status == "completed"
+        and run.metadata.get("cross_module_dispatch") == "approved"
+    ):
+        from app.application.agent_orchestrator.cross_module_execution import settled_import_status
+
+        phase = settled_import_status(run)
+        if phase is not None:
+            dimensions = {
+                **run_state_dimensions(run),
+                "execution_status": phase,
+                "approval_status": "approved",
+            }
+            attention = task.attention_state
+            if attention == "approval_required":
+                attention = "result_unread"
+            return replace(
+                task,
+                attention_state=attention,
+                metadata={**task.metadata, "state_dimensions": dimensions},
+            )
+    if complete:
+        return task
     return replace(
         task,
         metadata={
@@ -242,7 +267,7 @@ def _task_envelope(
         runs = []
     if not _matches_current_task_run(task, active, viewer):
         active = None
-    task = _project_legacy_task_dimensions(task, lambda _: active, viewer)
+    task = project_task_dimensions(task, lambda _: active, viewer)
     if executions is None:
         run_ids = [run.run_id for run in runs]
         if active is not None and active.run_id not in run_ids:
@@ -368,7 +393,7 @@ def _task_stream_envelope(
     viewer: AgentPrincipal | None = None,
 ) -> dict[str, Any]:
     if read_run is not None:
-        task = _project_legacy_task_dimensions(task, read_run, viewer)
+        task = project_task_dimensions(task, read_run, viewer)
     execution = executions.get(str(task.active_run_id or ""))
     payload = project_execution_failure(task, execution).to_dict()
     payload.update(
@@ -722,6 +747,7 @@ def mark_agent_task_read(
         )
         if task is None or not task_scope_matches(orchestrator, task, principal):
             return JSONResponse({"success": False, "message": "工作区不存在"}, status_code=404)
+        task = project_task_dimensions(task, orchestrator.get_run, principal)
         if task.attention_state == "result_unread":
             task.attention_state = ""
             task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso()}
@@ -835,7 +861,8 @@ def archive_agent_task(
             task_id=task_id,
             tenant_id=principal.tenant_id,
         )
-        return success(archived.to_dict() if archived is not None else owned.to_dict())
+        task = project_task_dimensions(archived or owned, orchestrator.get_run, principal)
+        return success(task.to_dict())
     except RECOVERABLE_ERRORS:
         return internal_error_response("archive agent task")
 
