@@ -14,6 +14,11 @@ from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.domain.browser_policy import canonical_origin as _origin
 from app.domain.browser_policy import css_selector, locator_strategy, receipt_url
 from app.infrastructure.browser.locators import resolve_locator
+from app.infrastructure.browser.navigation import (
+    EMPTY_NAVIGATION_RESPONSE,
+    ExplicitGetNavigation,
+    UnconfirmedRedirect,
+)
 from app.infrastructure.browser.snapshot import (
     SCREENSHOT_MASK_SELECTOR,
     redacted_page_snapshot_sync,
@@ -140,6 +145,10 @@ class _Deadline(Exception):
     pass
 
 
+class _BrowserInterrupted(Exception):
+    pass
+
+
 class _OriginDenied(Exception):
     pass
 
@@ -223,10 +232,18 @@ class PlaywrightComputer:
         page: Page | None = None
         in_action = False
         blocked = ""
+        interrupted = False
+        navigation: ExplicitGetNavigation | None = None
+
+        def mark_interrupted(*_args: Any) -> None:
+            nonlocal interrupted
+            interrupted = True
 
         def budget() -> float:
             if cancelled():
                 raise _Cancelled
+            if interrupted:
+                raise _BrowserInterrupted
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _Deadline
@@ -236,14 +253,29 @@ class PlaywrightComputer:
 
         def route_request(route: Any) -> None:
             nonlocal blocked
+            if interrupted or blocked:
+                route.abort("blockedbyclient")
+                return
             if self._allowed(route.request.url) and not cancelled() and time.monotonic() < deadline:
                 # Native routing can skip redirect hops. Never let fetch or the
                 # browser follow a response to a URL that was not intercepted.
                 response = route.fetch(max_redirects=0, max_retries=0, timeout=budget())
                 try:
                     if 300 <= response.status < 400 and response.headers.get("location"):
-                        blocked = "computer_redirect_blocked"
-                        route.abort("blockedbyclient")
+                        if (
+                            navigation is not None
+                            and page is not None
+                            and navigation.intercept(
+                                route.request,
+                                page.main_frame,
+                                response.status,
+                                response.headers["location"],
+                            )
+                        ):
+                            route.fulfill(**EMPTY_NAVIGATION_RESPONSE)
+                        else:
+                            blocked = "computer_redirect_blocked"
+                            route.abort("blockedbyclient")
                     else:
                         route.fulfill(response=response)
                 finally:
@@ -290,6 +322,7 @@ class PlaywrightComputer:
                         chromium_sandbox=True,
                         timeout=budget(),
                     )
+                    browser.on("disconnected", mark_interrupted)
                     context = browser.new_context(
                         viewport={"width": 1280, "height": 800},
                         service_workers="block",
@@ -298,6 +331,7 @@ class PlaywrightComputer:
                     context.route("**/*", route_request)
                     context.route_web_socket("**/*", block_socket)
                     page = context.new_page()
+                    page.on("crash", mark_interrupted)
                     context.on("page", lambda popup: popup.close() if popup is not page else None)
                     page.on("dialog", lambda dialog: dialog.dismiss())
                     for step in plan.steps:
@@ -306,7 +340,22 @@ class PlaywrightComputer:
                             raise _OriginDenied
                         in_action = True
                         if isinstance(step, _Navigate):
-                            page.goto(step.url, timeout=timeout, wait_until="domcontentloaded")
+                            navigation = ExplicitGetNavigation(step.url)
+                            try:
+                                while True:
+                                    response = page.goto(
+                                        navigation.url,
+                                        timeout=budget(),
+                                        wait_until="domcontentloaded",
+                                    )
+                                    budget()
+                                    if not navigation.advance(response):
+                                        break
+                            except UnconfirmedRedirect as exc:
+                                blocked = "computer_redirect_blocked"
+                                raise _OriginDenied from exc
+                            finally:
+                                navigation = None
                         else:
                             locator = _locator(page, step.target)
                             if isinstance(step, _Click):
@@ -382,10 +431,14 @@ class PlaywrightComputer:
                     )
                 except (Error, AssertionError):
                     if page is not None:
-                        with suppress(Error, _Cancelled, _Deadline, _OriginDenied):
+                        with suppress(
+                            Error, _Cancelled, _Deadline, _OriginDenied, _BrowserInterrupted
+                        ):
                             result["observation"] = observe(page)
                     raise
                 finally:
+                    if browser is not None:
+                        browser.remove_listener("disconnected", mark_interrupted)
                     if context is not None:
                         with suppress(Error):
                             context.close()
@@ -395,6 +448,12 @@ class PlaywrightComputer:
         except _Cancelled:
             result.update(
                 status="cancelled", error_code="computer_cancelled", message="已停止后续浏览器操作"
+            )
+        except _BrowserInterrupted:
+            result.update(
+                status="outcome_unknown" if in_action else "failed",
+                error_code="computer_browser_interrupted",
+                message="浏览器已中断，后续步骤已停止",
             )
         except _Deadline:
             result.update(
@@ -419,17 +478,16 @@ class PlaywrightComputer:
                 message="页面隐私状态无法核验，未返回截图或页面快照",
             )
         except (Error, OSError):
+            failure_code = blocked or (
+                "computer_execution_failed" if browser is not None else "computer_backend_unavailable"
+            )
             result.update(
                 status="outcome_unknown"
                 if in_action
                 else "unavailable"
                 if browser is None
                 else "failed",
-                error_code=blocked
-                if blocked
-                else "computer_execution_failed"
-                if browser is not None
-                else "computer_backend_unavailable",
+                error_code="computer_browser_interrupted" if interrupted else failure_code,
                 message="浏览器执行未完成；已有动作不会自动重试",
             )
         result["outcome_unknown"] = in_action

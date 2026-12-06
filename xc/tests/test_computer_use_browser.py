@@ -269,3 +269,33 @@ def test_failed_readback_after_action_requires_reconciliation(browser_api):
     assert result["reconciliation_required"] is True
     assert result["retryable"] is False
     browser_api.locator.click.assert_called_once()
+
+
+@pytest.mark.parametrize("source,event", [("page", "crash"), ("browser", "disconnected")])
+def test_interrupted_browser_stops_following_actions_and_requires_reconciliation(
+    browser_api, source, event
+):
+    def click(**_kwargs):
+        for args, _ in getattr(browser_api, source).on.call_args_list:
+            if args[0] == event:
+                args[1]()
+                return
+        pytest.fail(f"missing {event} listener")
+
+    browser_api.locator.click.side_effect = click
+    result = PlaywrightComputer((ORIGIN,)).execute(
+        [
+            NAVIGATE,
+            {"action": "click", "target": {"selector": "#save"}},
+            {"action": "fill", "target": {"selector": "#next"}, "text": "next"},
+        ],
+        VERIFY,
+        lambda: False,
+    )
+    assert result["error_code"] == "computer_browser_interrupted"
+    assert not result["success"] and not result["verified"]
+    assert result["outcome"] == "unknown" and result["reconciliation_required"]
+    assert not result["retryable"]
+    browser_api.locator.click.assert_called_once()
+    browser_api.locator.fill.assert_not_called()
+    browser_api.page.screenshot.assert_not_called()

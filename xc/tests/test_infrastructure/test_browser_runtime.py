@@ -93,6 +93,24 @@ def website():
                     + self.headers.get("Cookie", "empty")
                     + '</p><label>Child value <input id="value"></label>'
                 )
+            if self.path == "/login/start":
+                return self.send(
+                    "",
+                    status=302,
+                    headers={"Location": "continue", "Set-Cookie": "tenant=alice; Path=/"},
+                )
+            if self.path == "/login/continue":
+                return self.send("", status=307, headers={"Location": "/cookies/read"})
+            if self.path == "/redirect-loop":
+                return self.send("", status=301, headers={"Location": "/redirect-loop"})
+            if self.path.startswith("/redirect-limit/"):
+                hop = int(self.path.rsplit("/", 1)[1])
+                return self.send("", status=302, headers={"Location": f"/redirect-limit/{hop + 1}"})
+            if self.path == "/post-navigation":
+                return self.send(
+                    '<form method="post" action="/redirect-after-write">'
+                    '<button type="submit">Save</button></form>'
+                )
             if self.path == "/redirect-chain":
                 return self.send("", status=302, headers={"Location": "/redirect"})
             if self.path == "/external":
@@ -165,6 +183,10 @@ def website():
 
         def do_POST(self):
             state["requests"].append(self.path)
+            if self.path == "/redirect-after-write":
+                self.rfile.read(int(self.headers["Content-Length"]))
+                state["submissions"].append("saved")
+                return self.send("", status=307, headers={"Location": "/duplicate-write"})
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["submissions"].append(body)
             state["submitted"].set()
@@ -184,12 +206,12 @@ def website():
         thread.join(timeout=2)
 
 
-def run(plan, tmp_path, origin, executable, seconds=10):
+def run(plan, tmp_path, origin, executable, seconds=10, *, additional_origins=()):
     result = asyncio.run(
         execute_browser_plan(
             plan,
             artifact_dir=tmp_path,
-            allowed_origins=frozenset({origin}),
+            allowed_origins=frozenset((origin, *additional_origins)),
             executable_path=executable,
             deadline_monotonic=time.monotonic() + seconds,
         )
@@ -525,6 +547,8 @@ def test_browser_executes_under_default_tool_worker_resource_limits(
         ("agent", "/external"),
         ("agent", "/observe-post"),
         ("computer", "/redirect"),
+        ("agent", "/redirect-both-origins"),
+        ("computer", "/redirect-both-origins"),
         ("agent", "/redirect-chain"),
         ("computer", "/redirect-chain"),
         ("computer", "/external"),
@@ -555,10 +579,16 @@ def test_network_policy_covers_redirect_resources_and_observation_writes(
     thread.start()
     try:
         state["other"] = f"http://127.0.0.1:{foreign.server_port}"
+        # Visiting two sites independently does not authorize cross-site sign-in handoff.
+        additional = (state["other"],) if path == "/redirect-both-origins" else ()
+        if additional:
+            path = "/redirect"
         if adapter == "computer":
             from app.desktop_automation.computer_browser import PlaywrightComputer
 
-            result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+            result = PlaywrightComputer(
+                (origin, *additional), executable_path=browser_executable
+            ).execute(
                 [{"action": "navigate", "url": origin + path}],
                 {"kind": "url", "expected": origin + path},
                 lambda: False,
@@ -566,7 +596,11 @@ def test_network_policy_covers_redirect_resources_and_observation_writes(
             assert result["error_code"] in {"computer_redirect_blocked", "computer_origin_denied"}
         else:
             result = run(
-                {"url": origin + path, "observe": True}, tmp_path, origin, browser_executable
+                {"url": origin + path, "observe": True},
+                tmp_path,
+                origin,
+                browser_executable,
+                additional_origins=additional,
             )
             assert result["error_code"] == "browser_policy_denied"
         assert not result["success"]
@@ -797,3 +831,122 @@ def test_desktop_verifies_inside_explicit_iframe(website, browser_executable):
         lambda: False,
     )
     assert result["success"] and result["verified"], result
+
+
+@pytest.mark.parametrize("adapter", ["agent", "computer"])
+def test_explicit_same_origin_redirects_preserve_final_document_and_cookie(
+    website, browser_executable, tmp_path, adapter
+):
+    origin, state = website
+    url = origin + "/login/start"
+    if adapter == "computer":
+        from app.desktop_automation.computer_browser import PlaywrightComputer
+
+        result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+            [{"action": "navigate", "url": url}],
+            {"kind": "text", "target": {"selector": "#state"}, "expected": "tenant=alice"},
+            lambda: False,
+        )
+        assert result["success"] and result["verified"], result.get("error_code")
+        assert result["observation"]["url"] == origin + "/cookies/read"
+    else:
+        result = run(
+            {"url": url, "verify": [text_check("#state", "tenant=alice")]},
+            tmp_path,
+            origin,
+            browser_executable,
+        )
+        assert result["success"] and result["verified"], result
+        assert result["url"] == origin + "/cookies/read"
+    for path in ("/login/start", "/login/continue", "/cookies/read"):
+        assert state["requests"].count(path) == 1
+
+
+@pytest.mark.parametrize("adapter", ["agent", "computer"])
+@pytest.mark.parametrize("path,request_count", [("/redirect-loop", 1), ("/redirect-limit/0", 9)])
+def test_explicit_redirect_loop_is_bounded(
+    website, browser_executable, tmp_path, adapter, path, request_count
+):
+    origin, state = website
+    url = origin + path
+    if adapter == "computer":
+        from app.desktop_automation.computer_browser import PlaywrightComputer
+
+        result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+            [{"action": "navigate", "url": url}],
+            {"kind": "url", "expected": url},
+            lambda: False,
+        )
+        assert result["error_code"] == "computer_redirect_blocked"
+    else:
+        result = run({"url": url, "observe": True}, tmp_path, origin, browser_executable)
+        assert result["error_code"] == "browser_policy_denied"
+    assert not result["success"]
+    assert (
+        len([request for request in state["requests"] if request.startswith("/redirect")])
+        == request_count
+    )
+
+
+@pytest.mark.parametrize("adapter", ["agent", "computer"])
+def test_post_navigation_redirect_is_never_replayed(website, browser_executable, tmp_path, adapter):
+    origin, state = website
+    url = origin + "/post-navigation"
+    if adapter == "computer":
+        from app.desktop_automation.computer_browser import PlaywrightComputer
+
+        result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+            [
+                {"action": "navigate", "url": url},
+                {"action": "click", "target": {"role": "button", "name": "Save"}},
+            ],
+            {"kind": "url", "expected": origin + "/duplicate-write"},
+            lambda: False,
+        )
+    else:
+        result = run(
+            {
+                "url": url,
+                "steps": [{"action": "click", "locator": {"role": "button", "name": "Save"}}],
+                "verify": [{"kind": "url", "expected": origin + "/duplicate-write"}],
+            },
+            tmp_path,
+            origin,
+            browser_executable,
+        )
+    assert not result["success"] and result["reconciliation_required"] and not result["retryable"]
+    assert state["submissions"] == ["saved"]
+    assert "/duplicate-write" not in state["requests"]
+
+
+def test_desktop_loses_browser_after_confirmed_write_no_followup(
+    website, browser_executable, monkeypatch
+):
+    from playwright.sync_api import Locator
+
+    from app.desktop_automation.computer_browser import PlaywrightComputer
+
+    origin, state = website
+    click = Locator.click
+
+    def close_browser_after_receipt(locator, **kwargs):
+        click(locator, **kwargs)
+        # Wait for a real server receipt before removing the browser under test.
+        locator.page.locator("#receipt").wait_for(state="visible", timeout=5000)
+        assert state["submissions"]
+        locator.page.context.browser.close()
+
+    monkeypatch.setattr(Locator, "click", close_browser_after_receipt)
+    result = PlaywrightComputer((origin,), executable_path=browser_executable).execute(
+        [
+            {"action": "navigate", "url": origin},
+            {"action": "click", "target": {"selector": "#submit"}},
+            {"action": "click", "target": {"selector": "#submit"}},
+        ],
+        {"kind": "text", "target": {"selector": "#receipt"}, "expected": "receipt-2:"},
+        lambda: False,
+    )
+    assert len(state["submissions"]) == 1
+    assert result["error_code"] == "computer_browser_interrupted", result
+    assert not result["success"] and not result["verified"] and not result["retryable"]
+    assert result["outcome"] == "unknown" and result["reconciliation_required"]

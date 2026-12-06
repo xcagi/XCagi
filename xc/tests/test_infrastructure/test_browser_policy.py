@@ -99,3 +99,34 @@ def test_desktop_iframe_uses_same_strict_locator():
     page.frame_locator.return_value.locator.assert_called_once_with("css=#save")
     with pytest.raises(ValidationError):
         BrowserTarget(selector="#save", frame="#frame >> text=Save")
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        "https://app.example.test/start?state=two",
+        "https://app.example.test/other?state=one",
+        "https://app.example.test/a%2Fb?state=one",
+    ],
+)
+def test_redirect_only_belongs_to_the_explicitly_requested_url(actual):
+    from app.infrastructure.browser.navigation import ExplicitGetNavigation
+
+    frame = object()
+    route_request = Mock(method="GET", frame=frame, url=actual)
+    route_request.is_navigation_request.return_value = True
+    navigation = ExplicitGetNavigation("https://app.example.test/start?state=one")
+    assert not navigation.intercept(route_request, frame, 302, "/finish")
+
+
+def test_redirect_response_must_belong_to_the_intercepted_main_frame_request():
+    from app.infrastructure.browser.navigation import ExplicitGetNavigation, UnconfirmedRedirect
+
+    frame = object()
+    url = "https://app.example.test/login"
+    request = Mock(method="GET", frame=frame, url=url)
+    request.is_navigation_request.return_value = True
+    navigation = ExplicitGetNavigation(url)
+    assert navigation.intercept(request, frame, 302, "/continue")
+    with pytest.raises(UnconfirmedRedirect):
+        navigation.advance(Mock(request=object()))
