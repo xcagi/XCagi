@@ -810,7 +810,7 @@ async def run_xiaox_agent(
                 not result.get("error_code")
                 or result.get("error_code") in {
                     "xiaox_connection_lost", "xiaox_timeout", "xiaox_request_failed",
-                    "xiaox_native_stream_incomplete",
+                    "xiaox_native_stream_incomplete", "runtime_event_conflict",
                 }
             ):
                 result.update(
@@ -1864,6 +1864,9 @@ async def run_xiaox_agent(
                                     runtime_status = str(
                                         (payload.get("turn") or {}).get("status") or "failed"
                                     )
+                                    from app.infrastructure.xiaox.lifecycle import require_settled_runtime_attempt
+
+                                    require_settled_runtime_attempt(store.get(run_id).metadata)
                                     break
                                 pending = asyncio.ensure_future(anext(iterator))
                         finally:
@@ -2000,6 +2003,10 @@ async def run_xiaox_agent(
             if isinstance(exc, XiaoxBindingError) and exc.code.startswith("react_")
             else "Xiaox 运行未完成，原任务和执行回执已保留",
         )
+        if isinstance(exc, XiaoxBindingError) and exc.code == "runtime_event_conflict":
+            # Preserve the precise rejected native invariant, without accepting the event.
+            result["native_event_error"] = str(exc)
+            logger.warning("Xiaox native event rejected: %s", exc)
         if isinstance(exc, ImportError):
             logger.error("Xiaox component import failed: %s", exc.name or type(exc).__name__)
             result.update(
