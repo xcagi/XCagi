@@ -41,6 +41,9 @@ class MobileTaskSummary {
     required this.conversationId,
     required this.updatedAt,
     this.approvalStatus = '',
+    this.executionStatus = 'unknown',
+    this.verificationStatus = 'unknown',
+    this.deliveryStatus = 'unknown',
     this.activeModId = '',
     this.activeRunId = '',
     this.attempt,
@@ -55,6 +58,9 @@ class MobileTaskSummary {
   final String attentionState;
   final bool approvalRequired;
   final String approvalStatus;
+  final String executionStatus;
+  final String verificationStatus;
+  final String deliveryStatus;
   final String executionTarget;
   final int progressPercent;
   final String workspaceId;
@@ -76,7 +82,21 @@ class MobileTaskSummary {
     if (resultNeedsReconciliation) return 'unknown';
     if (const {'cancelled', 'rejected', 'paused'}.contains(status)) return status;
     if (needsApproval) return 'waiting_approval';
-    if (status == 'waiting_user' && attentionState == 'input_required') return 'waiting_input';
+    if (status == 'waiting_user') {
+      return attentionState == 'input_required' ? 'waiting_input' : status;
+    }
+    // Read-only presentation of the host's independent phase facts.
+    // Never use these labels as lifecycle transitions or control permissions.
+    if (executionStatus == 'completed') {
+      if (verificationStatus == 'running') return 'verifying';
+      if (verificationStatus == 'failed') return 'verification_failed';
+      if (const {'not_started', 'pending', 'inconclusive', 'blocked', 'unknown'}
+          .contains(verificationStatus)) return 'waiting_verification';
+      if (const {'passed', 'not_required'}.contains(verificationStatus)) {
+        if (deliveryStatus == 'failed') return 'delivery_failed';
+        if (const {'ready', 'pending'}.contains(deliveryStatus)) return 'waiting_delivery';
+      }
+    }
     return status;
   }
 
@@ -110,7 +130,10 @@ class MobileTaskSummary {
   factory MobileTaskSummary.fromJson(Map<String, Object?> json) {
     final metadata = _readMap(json['metadata']);
     final dimensions = _readMap(metadata['state_dimensions']);
-    final approval = json['approval_status'] ?? dimensions['approval_status'];
+    String dimension(String key) {
+      final value = json[key] ?? dimensions[key];
+      return value is String && value.isNotEmpty ? value : 'unknown';
+    }
     final ids = json['employee_ids'];
     final rows = json['employee_assignments'];
     final assignments = <String, List<String>>{};
@@ -137,7 +160,10 @@ class MobileTaskSummary {
       status: _readString(json, const ['status']),
       attentionState: _readString(json, const ['attention_state']),
       approvalRequired: json['approval_required'] == true,
-      approvalStatus: approval is String ? approval : '',
+      approvalStatus: dimension('approval_status'),
+      executionStatus: dimension('execution_status'),
+      verificationStatus: dimension('verification_status'),
+      deliveryStatus: dimension('delivery_status'),
       executionTarget: _readString(json, const ['execution_target']),
       progressPercent: _readInt(json, const ['progress_percent'], 0),
       workspaceId: _readString(json, const ['workspace_id']),
