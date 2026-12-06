@@ -1,0 +1,147 @@
+name: Pinned historical message provenance in a disposable SQL database
+on:
+  push:
+    branches: [verification/conversation-source-mapping-8647efb6]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Correlate the original SQL source against only this fixture's records
+        working-directory: xc
+        env:
+          PROBE_RECEIPT: ${{ runner.temp }}/source-mapping/attribution.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/source-mapping"
+          git rev-parse HEAD > "$RUNNER_TEMP/source-mapping/tested-commit.txt"
+          test ! -e tests/test_application/test_private_fixture_source_mapping.py
+          cat > tests/test_application/test_private_fixture_source_mapping.py <<'PROBE'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          
+          from sqlalchemy import select
+          
+          from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+          from app.application.ai_chat.dialogue_memory import conversation_key
+          from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
+          from app.db.models import AIConversation, AIConversationSession
+          from app.db.models.agent import AgentRunRecord
+          from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+          from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+          from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
+          from tests.test_application.test_xiaox_chat_delivery import queue_chat
+          
+          
+          def test_historical_delivery_provenance_identifies_only_receipted_message(runtime_entry, monkeypatch):
+              state = runtime_entry
+              scope, queued, ack = queue_chat(state, monkeypatch, session_id="own-source-mapping")
+              run_id = queued["run_id"]
+              assert state.drain(run_id).status == "completed"
+              repository = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
+              reconcile_pending_chat_replies(repository=repository)
+          
+              def read_own_snapshot():
+                  with state.actor.factory() as session:
+                      source = session.get(AgentRunRecord, run_id)
+                      session_row = session.scalar(
+                          select(AIConversationSession).where(
+                              AIConversationSession.user_id == state.actor.user_id,
+                              AIConversationSession.session_id == scope["conversation_id"],
+                          )
+                      )
+                      rows = session.execute(
+                          select(AIConversation.id, AIConversation.role, AIConversation.conversation_metadata)
+                          .where(
+                              AIConversation.user_id == str(state.actor.user_id),
+                              AIConversation.session_id == scope["conversation_id"],
+                          )
+                          .order_by(AIConversation.id)
+                      ).all()
+                      return source.payload_json, session_row.revision, [tuple(row) for row in rows]
+          
+              payload, revision, rows = read_own_snapshot()
+              original = json.loads(payload)
+              metadata = original["metadata"]
+              frozen = metadata["runtime_context"]
+              turn_id = frozen["turn_id"]
+              owner = str(original["user_id"])
+              expected = {
+                  "user_id": owner,
+                  "tenant_id": str(frozen.get("tenant_id") or ""),
+                  "mod_id": str(frozen.get("mod_id") or frozen.get("active_mod_id") or ""),
+                  "session_id": frozen.get("conversation_id") or frozen["session_id"],
+                  "conversation_revision": frozen["_conversation_revision"],
+              }
+              assert owner == str(state.actor.user_id)
+              assert expected["tenant_id"] == str(state.actor.tenant_id)
+              assert expected["session_id"] == scope["conversation_id"]
+              assert expected["conversation_revision"] == revision
+              key = canonical_digest({"turn_id": turn_id, "owner": owner})
+              returned = metadata["runtime_requests"][key]
+              delivery = metadata["delivery_receipts"][key]
+              assert returned["turn_id"] == turn_id and returned["state"] == "returned"
+              assert delivery["turn_id"] == turn_id and delivery["run_id"] == run_id
+              assert delivery["scope"] == expected and delivery["state"] == "delivered"
+              assert delivery["result_digest"] == canonical_digest(returned["result"])
+              assert [row_id for row_id, _, _ in rows] == ack["message_ids"]
+              attributed = []
+              unresolved = []
+              for row_id, role, evidence in rows:
+                  if row_id not in delivery["message_ids"]:
+                      unresolved.append((row_id, role))
+                      continue
+                  body = json.loads(evidence)
+                  harness, summary = body["business_harness"], body["summary"]
+                  assert role == "assistant" and harness["recall_bound"] is True
+                  assert harness["conversation_key"] == conversation_key(frozen)
+                  assert harness["run_id"] == summary["run_id"] == run_id
+                  assert harness["turn_id"] == summary["turn_id"] == turn_id
+                  assert harness["delivery_result_digest"] == delivery["result_digest"]
+                  attributed.append(row_id)
+              assert attributed == [ack["message_ids"][1]] == delivery["message_ids"]
+              assert unresolved == [(ack["message_ids"][0], "user")]
+              assert read_own_snapshot() == (payload, revision, rows)
+              result = {
+                  "checked_revision": os.environ["TARGET_REVISION"],
+                  "fixture": "disposable authenticated local owner, host scope, SQL queued chat delivery",
+                  "rows": len(rows), "message_ids_in_original_delivery": len(attributed),
+                  "unattributed_by_delivery": len(unresolved),
+                  "unattributed_role": unresolved[0][1],
+                  "session_fully_attributed": False,
+                  "source_binding": ["owner", "tenant", "mod", "public_session", "revision",
+                                     "original_run", "original_turn", "returned_result_digest",
+                                     "delivered_message_id", "committed_transcript_evidence"],
+                  "writes_during_attribution": 0,
+                  "snapshot_unchanged": True,
+                  "private_transcript_exported": False,
+              }
+              Path(os.environ["PROBE_RECEIPT"]).write_text(json.dumps(result, indent=2)+"\n")
+          PROBE
+          uv run --no-sync pytest -q tests/test_application/test_private_fixture_source_mapping.py --junitxml="$RUNNER_TEMP/source-mapping/provenance.xml"
+      - name: Upload counts, tested source and original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: conversation-source-mapping-8647efb6
+          path: ${{ runner.temp }}/source-mapping
+          if-no-files-found: error
+          retention-days: 14
