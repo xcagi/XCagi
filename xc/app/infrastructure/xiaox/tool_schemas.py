@@ -194,7 +194,7 @@ def mcp_tool_definitions(
         (
             "evaluate_task_plans",
             "独立评估原 propose_task_strategies 已登记候选的同一 ID、修订和 schema。"
-            "登记后重新读取 task_recovery_context.selection 中的 context_digest；"
+            "使用登记回执 selection_context_digest；缺失或失效时重新读取 task_recovery_context.selection；"
             "模型不得指定宿主权重或赢家。只读预演不执行业务动作，返回 selection_id 不代表已执行。",
             {
                 "call_id": {"type": "string", "minLength": 1, "maxLength": 160},

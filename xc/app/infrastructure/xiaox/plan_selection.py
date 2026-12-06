@@ -86,18 +86,25 @@ def _snapshot(binding: Any, call: dict, child: Any) -> dict[str, Any]:
     }
 
 
+def selection_context_digest(binding: Any, call: dict, child: Any) -> str:
+    """One digest contract for recovery reads and committed candidate handoffs."""
+    return selection_digest(_snapshot(binding, call, child))
+
+
 def selection_context(bridge: Any, binding: Any, call_id: str) -> dict[str, Any]:
     from app.application.agent_orchestrator.plan_selection_feedback import selection_history
     from app.infrastructure.xiaox.plan_revisions import bound_revision_child
 
     binding, call, child = bound_revision_child(bridge, binding, call_id)
-    context = _snapshot(binding, call, child)
     return {
-        "context_digest": selection_digest(context),
+        "context_digest": selection_context_digest(binding, call, child),
         "candidate_schema": CandidateSet.model_json_schema(),
         "evaluation_tool": "evaluate_task_plans",
         "source_tool": "propose_task_strategies",
-        "source_rule": "Use original registered candidate IDs, revisions and schemas; refresh this context after registration.",
+        "source_rule": (
+            "Use original registered candidate IDs, revisions and schemas; use the "
+            "registration receipt selection_context_digest or refresh this context if absent or stale."
+        ),
         "submission_tool": "revise_task_plan",
         "maximum_candidates": 8,
         "maximum_evaluation_rounds": _MAX_ROUNDS,
