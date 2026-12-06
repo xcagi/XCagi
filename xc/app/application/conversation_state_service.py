@@ -4,13 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from app.utils.path_io.json_records import encode_json_line as _safe_json_line
 from app.utils.path_io.path_utils import get_app_data_dir
 
 _CONVERSATION_STATE_FILENAME = "conversation_state.jsonl"
-
-
-def _safe_json_line(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 class ConversationStateService:

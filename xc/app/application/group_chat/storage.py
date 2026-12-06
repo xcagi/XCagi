@@ -13,8 +13,8 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from app.application.group_chat.employee_registry import _safe_json_line
 from app.infrastructure.tenant_scope import current_tenant_id
+from app.utils.path_io.json_records import encode_json_line as _safe_json_line
 from app.utils.path_io.path_utils import get_app_data_dir
 
 _UNSCOPED_DENIED_DIR = "tenants/_unscoped_denied"

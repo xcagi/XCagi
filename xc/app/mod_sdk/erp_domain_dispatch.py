@@ -9,6 +9,7 @@ from functools import lru_cache
 from typing import Any
 
 from app.mod_sdk.erp_domain_compat import ERP_DOMAIN_BRIDGE_MOD_ID, is_erp_domain_via_mod_enabled
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -25,16 +26,10 @@ except ImportError:  # pragma: no cover - sqlalchemy 为运行时强依赖
     pass
 
 
-def _truthy_env(name: str) -> bool:
-    import os
-
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def is_erp_domain_handlers_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_ERP_DOMAIN_HANDLERS"):
+    if env_flag("XCAGI_DISABLE_ERP_DOMAIN_HANDLERS"):
         return False
-    if _truthy_env("XCAGI_ERP_DOMAIN_HANDLERS"):
+    if env_flag("XCAGI_ERP_DOMAIN_HANDLERS"):
         return True
     if not is_erp_domain_via_mod_enabled():
         return False
