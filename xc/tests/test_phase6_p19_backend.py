@@ -1683,45 +1683,53 @@ class TestPredictActionIndex:
             pnn._policy = old_policy
         assert result == -1
 
-    def test_with_in_memory_model(self):
+    @pytest.fixture
+    def published_policy(self, tmp_path, monkeypatch):
         import app.neuro_bus.routing.policy_nn as pnn
 
         if pnn.torch is None:
             pytest.skip("PyTorch not installed")
 
-        from app.neuro_bus.routing.policy_nn import RoutingMLP
+        # Only the temporary test artifact location is redirected. Exercise the
+        # real loader, release checks, digest, model deserialization and inference.
+        monkeypatch.setattr(pnn, "_policy", None)
+        monkeypatch.setattr(pnn, "_policy_device", "cpu")
+        monkeypatch.delenv("XCAGI_ROUTING_POLICY_VERSION", raising=False)
+        monkeypatch.setattr(pnn, "resolve_policy_file", lambda name: tmp_path / name)
+        weights = tmp_path / "policy_v1.pt"
+        pnn.save_policy_state_dict(weights, pnn.RoutingMLP())
+        manifest = tmp_path / "manifest.json"
+        entry = {
+            "version": "1",
+            "path": weights.name,
+            "acceptance": "PASS",
+            "status": "active",
+            "stage": "active",
+            "sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
+            "model_spec": pnn.policy_model_spec(),
+        }
+        document = {"active_version": "1", "policies": [entry]}
+        manifest.write_text(json.dumps(document), encoding="utf-8")
+        return pnn, manifest, document
 
-        old_policy = pnn._policy
-        old_device = pnn._policy_device
-        pnn._policy = RoutingMLP()
-        pnn._policy_device = "cpu"
-        try:
-            result = pnn.predict_action_index([0.1] * 16)
-        finally:
-            pnn._policy = old_policy
-            pnn._policy_device = old_device
+    def test_with_in_memory_model(self, published_policy):
+        pnn, _, document = published_policy
+        result, _, receipt = pnn.predict_with_receipt([0.1] * 16)
         assert 0 <= result < 3
+        assert receipt["weights_sha256"] == document["policies"][0]["sha256"]
+        assert 0 <= pnn.predict_action_index([0.1] * 16) < 3
 
-    def test_with_mask(self):
-        import app.neuro_bus.routing.policy_nn as pnn
+    def test_with_mask(self, published_policy):
+        pnn, _, _ = published_policy
+        result = pnn.predict_action_index([0.1] * 16, mask=[True, True, False])
+        assert 0 <= result < 2
 
-        if pnn.torch is None:
-            pytest.skip("PyTorch not installed")
-
-        from app.neuro_bus.routing.policy_nn import RoutingMLP
-
-        old_policy = pnn._policy
-        old_device = pnn._policy_device
-        pnn._policy = RoutingMLP()
-        pnn._policy_device = "cpu"
-        try:
-            result = pnn.predict_action_index([0.1] * 16, mask=[True, True, False])
-        finally:
-            pnn._policy = old_policy
-            pnn._policy_device = old_device
-        assert 0 <= result < 3
-        # With mask[2]=False, should not select action 2 (but could if logits dictate)
-        # This is a smoke test - the mask just sets logits[2] to -inf
+    def test_cached_policy_does_not_survive_release_revocation(self, published_policy):
+        pnn, manifest, document = published_policy
+        assert 0 <= pnn.predict_action_index([0.1] * 16) < 3
+        document["policies"][0]["status"] = "revoked"
+        manifest.write_text(json.dumps(document), encoding="utf-8")
+        assert pnn.predict_with_receipt([0.1] * 16) == (-1, 0.0, {})
 
 
 class TestSavePolicyStateDict:
