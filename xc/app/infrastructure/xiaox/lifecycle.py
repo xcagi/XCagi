@@ -119,10 +119,22 @@ def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
     return (
         terminal.get("state") not in _TERMINAL
         or any(terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt"))
-        or (
-            terminal.get("state") == "completed"
-            and any(item.get("state") not in _TERMINAL for item in terminal.get("items", {}).values())
-        )
+        or native_item_completion_missing(metadata)
+    )
+
+
+def native_item_completion_missing(metadata: dict[str, Any]) -> bool:
+    """Identify unfinished items on the authenticated completed native turn."""
+    prior = metadata.get("runtime_attempt") or {}
+    if not prior:
+        return False
+    turn = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
+        prior.get("turn_id")
+    ) or {}
+    return (
+        turn.get("state") == "completed"
+        and all(turn.get(key) == prior.get(key) for key in ("generation", "host_attempt"))
+        and any(item.get("state") not in _TERMINAL for item in (turn.get("items") or {}).values())
     )
 
 
