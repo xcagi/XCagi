@@ -124,20 +124,19 @@ echo.
 
 :: 健康检查
 echo 正在检查后端服务...
-for /l %%i in (1,1,5) do (
+for /l %%i in (1,1,40) do (
     curl -fsS http://localhost:5000/health/readiness >nul 2>&1 && (
         echo [✓] 后端服务健康检查通过
         goto health_ok
     )
-    echo 等待后端服务启动 (尝试 %%i/5)...
+    echo 等待后端服务启动 (尝试 %%i/40)...
     timeout /t 3 /nobreak >nul
 )
 echo [警告] 后端服务健康检查未通过，请查看日志
-goto health_check_end
+exit /b 1
 
 :health_ok
 echo [✓] 所有服务启动成功!
-:health_check_end
 
 echo.
 echo ════════════════════════════════════════

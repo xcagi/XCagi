@@ -50,7 +50,8 @@ cmd_up() {
     fi
     sleep 2
   done
-  echo "⚠️  Backend 30 秒内未就绪,请检查日志: bash scripts/dev/local_staging.sh logs"
+  echo "⚠️  Backend 60 秒内未就绪,请检查日志: bash scripts/dev/local_staging.sh logs"
+  return 1
 }
 
 # 停止 staging
