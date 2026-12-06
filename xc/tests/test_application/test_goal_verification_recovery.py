@@ -157,6 +157,14 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
 
             raise httpx.ReadTimeout("injected response loss after request admission")
         value = fixture_goal_review(prompt, kind="reply" if reply_only else "write")
+        for goal in value["goals"]:
+            matches = [
+                span["span_id"]
+                for span in prompt.get("source_batch", [])
+                if span["source_id"] == goal["source_id"] and span["text"] == goal["source"]
+            ]
+            if len(matches) == 1:
+                goal["source_span_ids"] = matches
         if fault.endswith("_after_needs_work"):
             value["goals"][1].update(
                 status="unmet",
