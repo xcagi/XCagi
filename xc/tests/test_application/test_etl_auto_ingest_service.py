@@ -745,3 +745,22 @@ def test_damaged_ledger_cannot_be_replaced_by_new_batch(ledger_root, monkeypatch
         )
     assert rejected.value.code == "ELT_AUTO_INGEST_LEDGER_INVALID"
     assert path.read_text(encoding="utf-8") == damaged
+
+
+def test_batch_update_uses_shared_seconds_clock(ledger_root, monkeypatch):
+    from datetime import UTC, datetime
+
+    import app.utils.time as utc_clock
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 6, 4, 52, 18, 123456, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(utc_clock, "datetime", FixedClock)
+    ais._save_ledger(7, {"batches": {"b1": {"batch_id": "b1", "status": "running"}}})
+    updated = ais._patch_batch(7, "b1", status="completed")
+    assert ais._utcnow is utc_clock.utc_now_iso_z
+    assert updated["updated_at"] == "2026-12-06T04:52:18Z"
+    assert ais._load_ledger(7)["batches"]["b1"] == updated
+    assert ais._load_ledger(8) == {"batches": {}}

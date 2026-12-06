@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from fastapi import Request
+from starlette.concurrency import run_in_threadpool
 
 from .customer_service_ports import (
     Employee,
@@ -176,11 +177,13 @@ class IntakeHandlers:
         finalize_intake_submission = self.services.finalize_intake_submission
         load_pipeline = self.records.load_pipeline
         uid = int(body.market_user_id)
-        doc = load_pipeline(uid, username=body.username)
+        doc = await run_in_threadpool(load_pipeline, uid, username=body.username)
         if not doc.get("intake_submitted_at"):
             return {
                 "success": False,
                 "error": "尚未同步到需求提交记录，请先同步官网表单或校验审核码",
             }
-        doc, meta = finalize_intake_submission(uid, doc, username=body.username, notify_wechat=True)
+        doc, meta = await run_in_threadpool(
+            finalize_intake_submission, uid, doc, username=body.username, notify_wechat=True
+        )
         return {"success": True, "data": {"pipeline": doc, "finalize": meta}}

@@ -60,7 +60,9 @@ def get_crm_bundle_for_market_user(market_user_id: int) -> dict[str, Any]:
 
 def sync_crm_from_pipeline_doc(doc: dict[str, Any]) -> dict[str, Any]:
     doc = dict(doc)
-    doc["crm_funnel_synced_at"] = doc.get("crm_funnel_synced_at") or doc.get("updated_at") or ""
+    doc["crm_funnel_synced_at"] = (
+        doc.get("crm_funnel_synced_at") or doc.get("updated_at") or datetime.now(UTC).isoformat()
+    )
     return doc
 
 

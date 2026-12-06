@@ -9,6 +9,7 @@ from typing import Any
 
 from app.infrastructure.rag import RetrievedChunk
 from app.infrastructure.rag.citation_tracker import Citation
+from app.utils.time import utc_now_iso_z
 
 
 @dataclass(frozen=True)
@@ -210,7 +211,7 @@ def _citation_to_dict(citation: Citation) -> dict[str, Any]:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return utc_now_iso_z(timespec="auto")
 
 
 def _source_synced_at(metadata: dict[str, Any] | None) -> datetime | None:

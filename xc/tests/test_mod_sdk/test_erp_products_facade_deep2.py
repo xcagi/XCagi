@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.mod_sdk import erp_products_facade as pf
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 
@@ -94,31 +95,31 @@ def _patch_norm_model(monkeypatch: pytest.MonkeyPatch):
 class TestTruthyEnvDeep:
     def test_uppercase_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "TRUE")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_mixed_case_yes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "Yes")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_uppercase_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "ON")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_with_whitespace(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "  true  ")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_zero_is_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "0")
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
     def test_no_is_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "no")
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
     def test_off_is_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "off")
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
 
 # ── is_erp_products_via_service_enabled deep ─────────────────────────────────

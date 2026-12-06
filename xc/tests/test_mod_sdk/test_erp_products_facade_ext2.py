@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.mod_sdk import erp_products_facade as pf
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
 
@@ -95,31 +96,31 @@ def _patch_norm_model(monkeypatch: pytest.MonkeyPatch):
 class TestTruthyEnv:
     def test_truthy_env_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "true")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_truthy_env_yes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "yes")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_truthy_env_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "on")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_truthy_env_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "1")
-        assert pf._truthy_env("TEST_VAR") is True
+        assert env_flag("TEST_VAR") is True
 
     def test_truthy_env_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "false")
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
     def test_truthy_env_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("TEST_VAR", raising=False)
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
     def test_truthy_env_random(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_VAR", "random")
-        assert pf._truthy_env("TEST_VAR") is False
+        assert env_flag("TEST_VAR") is False
 
 
 class TestIsErpProductsViaServiceEnabled:

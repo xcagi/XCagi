@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import secrets
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -88,3 +92,35 @@ class TestModstorePaymentWebhook:
         assert kwargs["timestamp"] == "1710000000"
         assert kwargs["event_id"] == "w9"
         assert kwargs["raw"] is not None
+
+    def test_signed_delivery_writes_reconciliation(self, monkeypatch, tmp_path) -> None:
+        from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+
+        secret = secrets.token_hex(32)
+        monkeypatch.setenv("MODSTORE_ORDER_WEBHOOK_SECRET", secret)
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+        envelope = _envelope()
+        order_ref = "LOCAL-" + secrets.token_hex(8)
+        event_id = envelope["id"] = f"payment.paid:{order_ref}"
+        envelope["aggregate_id"] = envelope["data"]["out_trade_no"] = order_ref
+        raw = json.dumps(envelope).encode()
+        timestamp = "1710000000"
+        digest = hmac.new(
+            secret.encode(), f"{timestamp}.{event_id}.".encode() + raw, hashlib.sha256
+        ).hexdigest()
+        with _client() as client:
+            response = client.post(
+                "/api/xcmax/webhooks/modstore/payment",
+                content=raw,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Modstore-Webhook-Id": event_id,
+                    "X-Modstore-Webhook-Timestamp": timestamp,
+                    "X-Modstore-Webhook-Signature": f"sha256={digest}",
+                },
+            )
+        assert response.status_code == 200
+        receipt_path = _pipeline_file(42)
+        assert receipt_path.is_relative_to(tmp_path)
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))["reconciliation"]
+        assert (receipt["order_ref"], receipt["amount_yuan"]) == (order_ref, "99.00")

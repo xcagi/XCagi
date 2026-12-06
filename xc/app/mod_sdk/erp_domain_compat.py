@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import Request
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import mod_source_dir
@@ -38,10 +39,6 @@ DOMAIN_SPECS: tuple[dict[str, Any], ...] = (
         "facade_prefix": f"/api/mod/{ERP_DOMAIN_BRIDGE_MOD_ID}/shipment",
     },
 )
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_mod_dir() -> Path | None:
@@ -96,9 +93,9 @@ def is_erp_domain_mod_installed() -> bool:
 
 
 def is_erp_domain_via_mod_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_ERP_DOMAIN_MOD"):
+    if env_flag("XCAGI_DISABLE_ERP_DOMAIN_MOD"):
         return False
-    if _truthy_env("XCAGI_ERP_DOMAIN_VIA_MOD"):
+    if env_flag("XCAGI_ERP_DOMAIN_VIA_MOD"):
         return True
     if not is_erp_domain_mod_installed():
         return False
