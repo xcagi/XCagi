@@ -102,6 +102,19 @@ class InstrumentedProvider:
                     _telemetry_call(span.add_event, "gen_ai.provider.empty_result")
                 return None
 
+            # The provider has already performed the call, even if its output is withheld.
+            try:
+                from app.infrastructure.llm.platform_billing_pass import record_platform_billing
+
+                record_platform_billing(
+                    result,
+                    source=f"instrumented:{self.provider_id}",
+                    user_id=str(kwargs.get("user_id") or ""),
+                    run_id=str(kwargs.get("run_id") or ""),
+                )
+            except RECOVERABLE_ERRORS:
+                pass
+
             choices = result.get("choices") or []
             content = str((choices[0].get("message") or {}).get("content") or "") if choices else ""
             if content:
@@ -117,17 +130,6 @@ class InstrumentedProvider:
 
             if span is not None:
                 _telemetry_call(telemetry.record_response, span, result, request_messages=messages)
-        try:
-            from app.infrastructure.llm.platform_billing_pass import record_platform_billing
-
-            record_platform_billing(
-                result,
-                source=f"instrumented:{self.provider_id}",
-                user_id=str(kwargs.get("user_id") or ""),
-                run_id=str(kwargs.get("run_id") or ""),
-            )
-        except RECOVERABLE_ERRORS:
-            pass
         return result
 
     @property
@@ -217,6 +219,10 @@ class InstrumentedProvider:
         max_tokens: int = 2000,
         **kwargs: Any,
     ) -> Iterator[telemetry.GenAISpan | None]:
+        if not telemetry.trace_enabled() and not guardrails.guardrails_enabled():
+            yield None
+            return
+
         def start():
             captured = (
                 [
@@ -297,9 +303,7 @@ class InstrumentedProvider:
 
 
 def wrap_provider(provider: LLMProvider, *, profile: str | None = None) -> LLMProvider:
-    """按开关包裹 provider；双开关全关或已包裹时原样返回。"""
+    """Keep platform usage accounting active independently of optional observation."""
     if getattr(provider, "_xcagi_instrumented", False):
-        return provider
-    if not telemetry.trace_enabled() and not guardrails.guardrails_enabled():
         return provider
     return InstrumentedProvider(provider, profile=profile)

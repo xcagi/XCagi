@@ -26,6 +26,7 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 logger = logging.getLogger("customer_retest")
 
@@ -224,11 +225,17 @@ def run(args: argparse.Namespace) -> int:
         return 1
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     receipt = retest(spec, args.base_url, expect_version=args.expect_version)
+    if attempt := getattr(args, "attempt_id", None):
+        receipt["attempt_id"] = str(attempt)
     retest_dir = _retest_dir()
     retest_dir.mkdir(parents=True, exist_ok=True)
     key12 = str(spec.get("dedup_key") or "")[:12]
     out = retest_dir / f"receipt-{key12}.json"
-    out.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+    encoded = json.dumps(receipt, ensure_ascii=False, indent=2)
+    if attempt:
+        with (retest_dir / f"attempt-{attempt}.json").open("x", encoding="utf-8") as handle:
+            handle.write(encoded)
+    out.write_text(encoded, encoding="utf-8")
     logger.info("retest receipt: %s verdict=%s", out, receipt["verdict"])
     if receipt["verdict"] == "pass":
         _record_knowledge(key12)
@@ -248,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spec", default="", help="复现规格路径（缺省取最新一份）")
     parser.add_argument("--base-url", default="http://127.0.0.1:8787")
     parser.add_argument("--expect-version", default="", help="校验客户机应用版本（更新到位证据）")
+    parser.add_argument("--attempt-id", type=UUID, help="关联本次原工单复验调用")
     parser.add_argument("--issue-comment", default="", help="把回执摘要评论到工单 issue")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)

@@ -618,30 +618,33 @@ def test_runtime_social_admission_preserves_history_when_recognition_fails(monke
     recognize.assert_called_once_with("你好")
 
 
-def test_production_rule_pipeline_is_private_to_intent_service():
+@pytest.mark.parametrize("directory", ["app", "mods", "mods_admin"])
+def test_production_rule_pipeline_is_private_to_intent_service(directory):
     import ast
     from pathlib import Path
 
-    app = Path(__file__).resolve().parents[2] / "app"
-    assert app.is_dir()
+    root = Path(__file__).resolve().parents[2]
     pipeline = "app.domain.shared_services.intent_recognition_pipeline"
-    facade = app / "domain/shared_services/intent_service.py"
+    facade = root / "app/domain/shared_services/intent_service.py"
     violations = []
-    for path in app.rglob("*.py"):
+    source_root = root / directory
+    assert source_root.is_dir()
+    for path in source_root.rglob("*.py"):
         if path == facade:
             continue
         source = path.read_text(encoding="utf-8")
         if "intent_recognition_pipeline" not in source:
             continue
         for node in ast.walk(ast.parse(source, filename=str(path))):
-            if isinstance(node, ast.ImportFrom) and (
-                node.module == pipeline
-                or (node.module or "").endswith("intent_recognition_pipeline")
-                or any(alias.name == "intent_recognition_pipeline" for alias in node.names)
+            if (
+                isinstance(node, ast.ImportFrom)
+                and (
+                    node.module == pipeline
+                    or (node.module or "").endswith("intent_recognition_pipeline")
+                    or any(alias.name == "intent_recognition_pipeline" for alias in node.names)
+                )
+                or isinstance(node, ast.Import)
+                and any(alias.name == pipeline for alias in node.names)
             ):
-                violations.append(f"{path.relative_to(app)}:{node.lineno}")
-            elif isinstance(node, ast.Import) and any(
-                alias.name == pipeline for alias in node.names
-            ):
-                violations.append(f"{path.relative_to(app)}:{node.lineno}")
+                violations.append(f"{path.relative_to(root)}:{node.lineno}")
     assert not violations, violations

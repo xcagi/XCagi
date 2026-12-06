@@ -58,10 +58,38 @@ _ALREADY_REGISTERED_RE = re.compile(
 )
 
 
-def looks_like_issue_report(message: str) -> bool:
+def issue_intake_excluded(text: str) -> bool:
+    # Reject intake withdrawal commands, not defect descriptions such as
+    # "cannot cancel an order" or error messages containing "not found".
+    text = text.strip()
+    query = re.match(r"^(?:请|帮我|给我|麻烦|\s)*(?:查询|查一下|查查|查看|统计)", text)
+    if query:
+        ui_failure = re.match(
+            r"[^，。！？；,\n]{0,12}(?:按钮|功能|页面|界面|模块|组件)"
+            r"[^，。！？；,\n]{0,20}(?:报错|失败|异常|失效|没反应|无法|不能|卡死|闪退)",
+            text[query.end() :],
+        )
+        if not ui_failure:
+            return True
+    return bool(
+        re.search(
+            r"已(?:经)?(?:解决|修复)(?:了|完成)?(?:[，,\s]*(?:谢谢|感谢)(?:你|您)?)?[。！!?\s]*$"
+            r"|(?:^|[，。！？；,!?;\n])\s*(?:我|请|帮我|给我|麻烦)*"
+            r"(?:(?:取消|撤回|停止|不要|不用|别|无需|不必|不想|暂不|不需要)"
+            r"(?:再|继续|帮我|给我|替我|这个|这次|该|本次|\s)*"
+            r"(?:工单|建单|处理|(?:登记|提交|上报|反馈|创建|建立)(?!按钮|功能|页面|界面|模块|组件))"
+            r"|(?:取消|算了|不用了)(?:[，。！？；,!?;\s]|$))",
+            text,
+        )
+    )
+
+
+def looks_like_issue_report(message: str, *, awaiting_description: bool = False) -> bool:
     text = str(message or "")
-    if _manufacturing_intake(text):
+    if issue_intake_excluded(text) or _manufacturing_intake(text):
         return False
+    if awaiting_description and re.search(r"卡死|闪退|按钮失效", text):
+        return True
     # “我有个问题，帮我查账单” is a question, not a software defect report.
     # Keep explicit ticket requests and concrete failure symptoms on the intake path.
     if _plain_intake_match(text) or _EXPLICIT_INTAKE_RE.search(text):
@@ -151,6 +179,8 @@ def report_message_with_context(message: str, context: dict[str, Any]) -> str:
             return message
         if item.get("role") != "user" or not content or content == message.strip():
             continue
+        if issue_intake_excluded(content):
+            break
         if not (_plain_intake_match(content) or _manufacturing_intake(content)) and (
             _REPORT_RE.search(content)
             or _SOFTWARE_CONTEXT_RE.search(content)
@@ -185,6 +215,8 @@ def resolve_issue_report_message(
         if text:
             candidates.append(text)
     for index, text in enumerate(candidates):
+        if issue_intake_excluded(text):
+            return ""
         merged = report_message_with_context(text, context)
         if looks_like_issue_report(merged):
             return merged
@@ -259,7 +291,7 @@ def _attached_screenshots(attachments: Any) -> list[bytes]:
 
 def classify_explicit_report(message: str) -> dict[str, Any] | None:
     """Recognize an explicit defect report without requiring a model or credentials."""
-    if _manufacturing_intake(message):
+    if issue_intake_excluded(message) or _manufacturing_intake(message):
         return None
     fields = dict.fromkeys(("expected", "actual"), "")
     for key in fields:
@@ -281,42 +313,46 @@ def classify_explicit_report(message: str) -> dict[str, Any] | None:
 
 
 def classify_report(client: Any, message: str, assistant_reply: str) -> dict[str, Any] | None:
+    if issue_intake_excluded(message):
+        return None
     explicit = classify_explicit_report(message)
     if explicit is not None:
         return explicit
     try:
-        from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot
+        from app.infrastructure.llm.client import create_owner_completion
 
-        with model_call_slot(None, profile="product_issue_intake"):
-            admit_model_call(None, profile="product_issue_intake")
-            response = client.chat.completions.create(
-                model=client.default_model,
-                temperature=0,
-                max_tokens=300,
-                response_format={"type": "json_object"},
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "依据客户原话及答复（无答复时只看原话）分类，只输出 JSON："
-                            '{"type":"usage_question|product_defect|uncertain","confidence":0到1,'
-                            '"expected":"...","actual":"...","missing_evidence":["..."]}。'
-                            "咨询归 usage_question；明确软件行为错误才归 product_defect；缺失信息列入 missing_evidence。不要补造事实。"
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {
-                                "customer": str(message)[:8000],
-                                "assistant": str(assistant_reply)[:8000],
-                            },
-                            ensure_ascii=False,
-                        ),
-                    },
-                ],
-            )
-        raw = response.choices[0].message.content
+        response = create_owner_completion(
+            client,
+            model=client.default_model,
+            profile="product_issue_intake",
+            temperature=0,
+            max_tokens=300,
+            response_format={"type": "json_object"},
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "依据客户原话及答复（无答复时只看原话）分类，只输出 JSON："
+                        '{"type":"usage_question|product_defect|uncertain","confidence":0到1,'
+                        '"expected":"...","actual":"...","missing_evidence":["..."]}。'
+                        "咨询归 usage_question；明确软件行为错误才归 product_defect；缺失信息列入 missing_evidence。不要补造事实。"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "customer": str(message)[:8000],
+                            "assistant": str(assistant_reply)[:8000],
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+        )
+        if response is None:
+            return None
+        raw = (response.get("choices") or [])[0].get("message", {}).get("content")
         triage = json.loads(raw) if isinstance(raw, str) else {}
         confidence = float(triage.get("confidence") or 0)
         if triage.get("type") not in {"usage_question", "product_defect", "uncertain"}:
