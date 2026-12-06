@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from app.domain.neuro.reflex_arc import ReflexType, get_reflex_arc
+from app.domain.neuro.reflex_patterns import ReflexPatternMatcher
 from app.domain.shared_services.intent_recognition_pipeline import (
     recognize_intents_impl as _recognize_intents_impl,
 )
@@ -33,6 +34,7 @@ from app.domain.shared_services.intent_slot_helpers import (
 )
 from app.domain.shared_services.rule_engine import get_rule_engine as get_rule_engine
 from app.domain.shared_services.rule_engine import reload_rule_engine
+from app.domain.shared_services.tools_workflow_common import _normalize_business_db_entity
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.performance.cache_manager import get_intent_rule_cache
 from resources.config.intent_config import get_intent_config, reload_intent_config
@@ -232,6 +234,31 @@ def is_confirmation(message: str) -> bool:
         return True
     msg_lower = (message or "").lower()
     return any(w in msg_lower for w in ("好的", "可以", "确认", "是的", "ok", "yes"))
+
+
+def is_standalone_stop(message: str) -> bool:
+    """Match a whole control reply, so a stop word inside a query stays data."""
+    command = (message or "").strip().rstrip("！!.。").strip().lower()
+    return any(
+        re.fullmatch(rule.pattern, command) for rule in ReflexPatternMatcher.EMERGENCY_STOP_PATTERNS
+    )
+
+
+def cancellation_reference_read(message: str) -> dict[str, Any]:
+    """Resolve current entity lookups without offering a mutation during cancellation."""
+    try:
+        matches = get_rule_engine().match_intents(message)
+        if matches:
+            best = matches[0]
+            # Resolve only the rule-selected key through the business_db.read entity map.
+            # Passing the utterance here would also match mutation labels containing an entity.
+            if not best["block_if_negated"] and _normalize_business_db_entity(best["tool_key"]):
+                current = recognize_intents(message)
+                if current.get("tool_key") == best["tool_key"]:
+                    return current
+    except RECOVERABLE_ERRORS as exc:
+        logger.warning("Could not resolve cancellation reference to a current read: %s", exc)
+    return {}
 
 
 def is_negation_intent(message: str) -> bool:

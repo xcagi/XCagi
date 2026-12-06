@@ -329,7 +329,12 @@ def check_subtask_write(db: Any, repository: Any, run_id: str) -> None:
     run = read(run_id)
     if run is None:
         raise SubtaskContractError("subtask_run_unavailable", "业务写入缺少原任务记录")
-    check_subtask_execution(run, read, read_control=lambda identity: _read_control(db, identity))
+    check_subtask_execution(
+        run,
+        read,
+        read_control=lambda identity: _read_control(db, identity),
+        check_uncontracted_control=True,
+    )
 
 
 import copy

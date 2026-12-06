@@ -226,6 +226,62 @@ def _stored_task_facts(factory):
         }
 
 
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("live", None),
+        (
+            "expired",
+            {"code": "worker_lease_expired", "confirmed": False, "source": "diagnostic"},
+        ),
+        (
+            "stalled",
+            {"code": "progress_stalled", "confirmed": False, "source": "diagnostic"},
+        ),
+        ("timed_out", {"code": "timeout", "confirmed": True, "source": "queue"}),
+    ],
+)
+def test_task_detail_exposes_timeout_observation_without_writing(
+    state_book, monkeypatch, case, expected
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.fastapi_routes.domains.agent import task_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, run = state_book
+    factory = runs._session_factory
+    now = datetime.now(UTC)
+    past = (now - timedelta(minutes=20)).isoformat()
+    with factory.begin() as db:
+        row = db.get(AgentTaskExecutionRecord, run.run_id)
+        if case == "expired":
+            row.lease_expires_at = past
+        elif case == "stalled":
+            record = db.get(AgentRunRecord, run.run_id)
+            payload = json.loads(record.payload_json)
+            payload["updated_at"] = past
+            record.updated_at = past
+            record.payload_json = json.dumps(payload)
+        elif case == "timed_out":
+            row.state = "timed_out"
+            row.lease_owner = row.lease_expires_at = row.heartbeat_at = None
+            row.finished_at = now.isoformat()
+            row.last_error_code = "timeout"
+    monkeypatch.setattr(task_routes, "get_task_execution_repository", lambda: queue)
+    before = _stored_task_facts(factory)
+    principal = AgentPrincipal(user_id="owner", tenant_id="tenant")
+    detail = task_routes._read_task_envelope(runs, "task", principal)
+    assert detail["success"] is True
+    assert detail["data"]["timeout_observation"] == expected
+    denied = task_routes._read_task_envelope(
+        runs, "task", AgentPrincipal(user_id="owner", tenant_id="other")
+    )
+    assert denied.status_code == 404
+    assert _stored_task_facts(factory) == before
+
+
 @pytest.mark.asyncio
 async def test_legacy_task_dimensions_preserve_approval_across_task_views(
     admission_sessions, monkeypatch

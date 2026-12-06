@@ -265,7 +265,10 @@ def _validate_tree(plan: dict[str, Any]) -> dict[str, list[str]]:
     dependencies: dict[str, set[str]] = {
         key: set() for key in nodes if not children[key] and key != ROOT_NODE_ID
     }
-    for key, node in nodes.items():
+    # A persisted JSON object may be read back in a different key order.
+    # The direct atomic resolution exception must see its parent first.
+    for key in sorted(nodes, key=lambda key: (len(_ancestors(key, nodes)), key)):
+        node = nodes[key]
         ancestors = _ancestors(key, nodes)
         if len(ancestors) > MAX_DEPTH:
             _reject("hierarchy_depth_limit", "递归深度已达边界，请直接执行、缩减或保留阻塞")
@@ -428,12 +431,22 @@ def revise_hierarchy(
                 row["source"] == original[row["requirement_id"]]["source"] for row in requirements
             )
         )
+        # A frozen inventory is authoritative, not a menu of optional source
+        # fragments. Keep the historical whole-request sentinel only when it
+        # actually includes every obligation's source (and no external source).
+        legacy_whole_request = requirements == [
+            {"requirement_id": "original", "source": original_goal}
+        ] and all(
+            row.get("source_id", "request") == "request" and row["source"] in original_goal
+            for row in original.values()
+        )
         if (
             not requirements
             or len({row["requirement_id"] for row in requirements}) != len(requirements)
-            or (not mapped and any(row["source"] not in original_goal for row in requirements))
+            or (bool(original) and not (mapped or legacy_whole_request))
+            or (not original and any(row["source"] not in original_goal for row in requirements))
         ):
-            _reject("hierarchy_requirement_invalid", "需求必须唯一且绑定原始目标连续原文")
+            _reject("hierarchy_requirement_invalid", "需求必须完整绑定冻结义务或原始目标连续原文")
         plan = {
             "protocol": PROTOCOL,
             "version": 0,
@@ -598,6 +611,32 @@ def hierarchy_identity(
     )
 
 
+def _dependency_receipts_verified(
+    node_id: str,
+    nodes: dict[str, dict[str, Any]],
+    dependencies: dict[str, list[str]],
+    snapshots: dict[str, dict[str, Any]],
+) -> bool:
+    """Require current evidence across the full prerequisite DAG, not just its frontier.
+
+    A downstream receipt remains evidence of its own action, but cannot substitute
+    for an upstream receipt that has become unknown or lost its verification.
+    """
+    pending = list(dependencies.get(node_id, []))
+    seen: set[str] = set()
+    while pending:
+        prerequisite = pending.pop()
+        if prerequisite in seen:
+            continue
+        seen.add(prerequisite)
+        if snapshots[prerequisite]["state"] != "verified" or any(
+            nodes[parent]["blocked_on"] for parent in _ancestors(prerequisite, nodes)
+        ):
+            return False
+        pending.extend(dependencies.get(prerequisite, []))
+    return True
+
+
 def hierarchy_snapshot(
     plan: dict[str, Any] | None, calls: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -741,7 +780,7 @@ def hierarchy_snapshot(
                 if nodes[key]["kind"] == "atomic"
                 and snapshots[key]["state"] == "pending"
                 and not any(nodes[parent]["blocked_on"] for parent in _ancestors(key, nodes))
-                and all(snapshots[item]["state"] == "verified" for item in dependencies[key])
+                and _dependency_receipts_verified(key, nodes, dependencies, snapshots)
             ],
         }
     digest = hierarchy_identity(plan, calls)
@@ -799,9 +838,8 @@ def validate_hierarchy_call(
     ):
         _reject("hierarchy_capability_mismatch", "实际业务能力与当前原子目标的契约不一致")
     snapshot = hierarchy_snapshot(plan, calls)
-    if any(
-        snapshot["nodes"][dependency]["state"] != "verified"
-        for dependency in plan["execution_dependencies"].get(node_id, [])
+    if not _dependency_receipts_verified(
+        node_id, plan["nodes"], plan["execution_dependencies"], snapshot["nodes"]
     ):
         _reject("hierarchy_dependency_pending", "原子目标的执行依赖尚未获得独立核验回执")
     resolved: dict[str, Any] = copy.deepcopy(node)

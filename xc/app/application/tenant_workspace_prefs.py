@@ -223,7 +223,12 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
 
     from app.db.models import UserPreference
     from app.db.session import get_host_db
-    from app.domain.identity import LIFE_IDENTITY_KEY, LIFE_IDENTITY_OWNER_PREFIX, LifeIdentity
+    from app.domain.identity import (
+        LIFE_IDENTITY_ANCHOR_KEY,
+        LIFE_IDENTITY_KEY,
+        LIFE_IDENTITY_OWNER_PREFIX,
+        LifeIdentity,
+    )
     from app.domain.shared_services.user_preference_service import _lock_preference_write
 
     if type(actor_id) is not int or actor_id <= 0:
@@ -266,13 +271,34 @@ def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
                 UserPreference.preference_key == LIFE_IDENTITY_KEY,
             )
         )
-        if row is None and reference is not None:
+        # A reserved anchor records the original UUID independently of the
+        # profile. An established life must not silently be born again.
+        anchor = db.scalar(
+            select(UserPreference).where(
+                UserPreference.user_id == storage_owner,
+                UserPreference.preference_key == LIFE_IDENTITY_ANCHOR_KEY,
+            )
+        )
+        if row is None and (reference is not None or anchor is not None):
             raise ValueError("life_identity_record_missing")
         identity = (
             LifeIdentity.restore(row.preference_value)
             if row is not None
             else LifeIdentity(owner_user_id=principal_id, tenant_id=tenant.id if tenant else None)
         ).bind(principal_id, tenant.id if tenant else None)
+        life_id = str(identity.life_id)
+        if anchor is not None and anchor.preference_value != life_id:
+            raise ValueError("life_identity_anchor_conflict")
+        if anchor is None:
+            # Backfill complete legacy profiles without changing their identity.
+            # Both rows commit under the existing account write lock.
+            db.add(
+                UserPreference(
+                    user_id=storage_owner,
+                    preference_key=LIFE_IDENTITY_ANCHOR_KEY,
+                    preference_value=life_id,
+                )
+            )
         encoded = identity.model_dump_json()
         if row is None:
             db.add(
@@ -471,7 +497,12 @@ def _personal_runtime_level(
 
     from app.db.models import UserPreference
     from app.db.session import get_host_db
-    from app.domain.identity import LIFE_IDENTITY_KEY, LIFE_IDENTITY_OWNER_PREFIX, LifeIdentity
+    from app.domain.identity import (
+        LIFE_IDENTITY_ANCHOR_KEY,
+        LIFE_IDENTITY_KEY,
+        LIFE_IDENTITY_OWNER_PREFIX,
+        LifeIdentity,
+    )
     from app.fastapi_routes.market_account import fetch_market_subscription_level
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.xiaox.binding import XiaoxBindingError
@@ -495,15 +526,18 @@ def _personal_runtime_level(
                     UserPreference.preference_key == "life_owner",
                 )
             ) != str(actor_id):
-                return None
-            return db.scalar(
-                record.where(
-                    UserPreference.user_id == f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}",
-                    UserPreference.preference_key == LIFE_IDENTITY_KEY,
-                )
+                return None, None
+            account_records = record.where(
+                UserPreference.user_id == f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}"
+            )
+            return (
+                db.scalar(account_records.where(UserPreference.preference_key == LIFE_IDENTITY_KEY)),
+                db.scalar(
+                    account_records.where(UserPreference.preference_key == LIFE_IDENTITY_ANCHOR_KEY)
+                ),
             )
 
-    raw = current_identity_record()
+    raw, anchor = current_identity_record()
     if not raw or selected is None:
         raise denied
     try:
@@ -512,7 +546,11 @@ def _personal_runtime_level(
         raise denied from exc
     try:
         snapshot = {"owner_id": owner, "editable": True, "life_identity": identity}
-        if identity["owner_user_id"] != actor_id or str(identity["tenant_id"] or "") != tenant:
+        if (
+            identity["owner_user_id"] != actor_id
+            or str(identity["tenant_id"] or "") != tenant
+            or (anchor is not None and anchor != identity["life_id"])
+        ):
             raise denied
         if (_host_verified_autonomy_level(identity) or 0) < selected:
             raise denied
@@ -524,7 +562,7 @@ def _personal_runtime_level(
         if (
             type(membership) is not int
             or not selected <= membership <= 6
-            or current_identity_record() != raw
+            or current_identity_record() != (raw, anchor)
             or workspace_membership_binding(actor_id, snapshot) != binding
             or (_host_verified_autonomy_level(identity) or 0) < selected
             or workspace_intelligence_level(get_workspace_prefs(owner, strict=True), personal=True)

@@ -77,6 +77,7 @@ def _completed_run(plan):
         "extra",
         "wrong_plan",
         "wrong_assignment",
+        "wrong_dependency",
         "wrong_employee_receipt",
     ],
 )
@@ -101,6 +102,8 @@ def test_completed_group_status_does_not_override_original_node_receipts(fault):
         run.plan_id = "unrelated-plan"
     elif fault == "wrong_assignment":
         run.steps[0].params["employee_id"] = "another-employee"
+    elif fault == "wrong_dependency":
+        run.steps[1].depends_on = []
     elif fault == "wrong_employee_receipt":
         run.steps[0].output["employee_id"] = "another-employee"
         outputs[run.steps[0].node_id] = dict(run.steps[0].output)
@@ -115,7 +118,42 @@ def test_completed_group_status_does_not_override_original_node_receipts(fault):
         }
     else:
         assert not result["node_outputs"]
+        assert not result["completed_node_ids"]
+        assert not any(row["success"] for row in result["node_results"])
     assert result["independent_verified"] is False
+
+
+@pytest.mark.parametrize("fault", ["failed", "missing_receipt", "wrong_employee_receipt"])
+def test_unverified_upstream_does_not_credit_completed_dependent(fault):
+    plan = EmployeeOrchestrator(_graph()).build_plan("lead", "review", include_root=False)
+    assert plan is not None
+    run = _completed_run(plan)
+    upstream = run.steps[0]
+    assert upstream.params["employee_id"] == "warehouse"
+    outputs = run.final_output["node_outputs"]
+    if fault == "failed":
+        upstream.status = "failed"
+    elif fault == "missing_receipt":
+        outputs.pop(upstream.node_id)
+    else:
+        upstream.output["employee_id"] = "other"
+        outputs[upstream.node_id] = dict(upstream.output)
+
+    result = _project_collaboration_result("lead", plan, run)
+    ids = plan.metadata["employee_task_ids"]
+    assert result["success"] is False
+    assert result["partial_completion"] is True
+    assert result["completed_node_ids"] == [ids["finance"]]
+    assert result["remaining_node_ids"] == sorted([ids["sales"], ids["warehouse"]])
+    assert set(result["node_outputs"]) == {ids["finance"]}
+    assert {row["employee_id"]: row["success"] for row in result["node_results"]} == {
+        "warehouse": False,
+        "sales": False,
+        "finance": True,
+    }
+    # A projection must not rewrite original execution status or receipts.
+    assert run.steps[1].status == "completed"
+    assert outputs[ids["sales"]]["success"] is True
 
 
 def test_tenant_mismatch_blocks_before_execution():
