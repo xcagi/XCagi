@@ -8,8 +8,12 @@ permissions:
 jobs:
   read-installer:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 81e5ba8198fa45d2b715eb31c9891fc106c52313
+          persist-credentials: false
       - name: Hash original Windows archive and inspect the exact installer
         shell: pwsh
         env:
@@ -66,7 +70,36 @@ jobs:
             authenticode = $signature.Status.ToString()
           }
           $record | ConvertTo-Json -Depth 3 | Tee-Object -FilePath (Join-Path $root 'windows-receipt.json')
+      - name: Verify the original unsigned policy, install and run the isolated installer smoke
+        shell: pwsh
+        env:
+          SOURCE_SHA: 81e5ba8198fa45d2b715eb31c9891fc106c52313
+          EXPECTED_EXE_SHA: e2c8aa4f81a5247ee3eaf5ccad1c9837064d8f83144fa6bc41a2c06c1eb2db4e
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_SHA) { throw 'Wrong source checkout.' }
+          $pkg = Join-Path $env:RUNNER_TEMP 'XCAGI-Enterprise-Setup-1.0.0.8-x64.exe'
+          $info = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'windows-receipt.json') | ConvertFrom-Json
+          if ($info.sha256 -ne $env:EXPECTED_EXE_SHA -or $info.size -ne 614207162 -or $info.pe_machine -ne '0x8664') { throw 'Wrong frozen installer.' }
+          if ($info.product_version -ne "1.0.0.8+$env:SOURCE_SHA" -or $info.file_version -ne '1.0.0.8') { throw 'Unexpected original build identity.' }
+          if ($info.authenticode -ne 'NotSigned') { throw 'Expected the independently recorded unsigned original.' }
+          $policyBlob = (git rev-parse HEAD:xc/config/windows_signing_acceptance.json).Trim()
+          if ($policyBlob -ne '8e0439a8285dcdeabadef6c6f98dfa2f87f47a03') { throw 'Acceptance record changed.' }
+          @'
+          import datetime, pathlib, runpy
+          cfg = pathlib.Path("xc/config/windows_signing_acceptance.json")
+          script = runpy.run_path("xc/scripts/package/generate-windows-hotfix-pointer.py")
+          record = script["load_acceptance"](cfg, datetime.datetime.now(datetime.timezone.utc))
+          assert record["id"] == "WSA-2026-09-17-01"
+          assert record["scope"] == "public_download" and record["windows_stable_feed"] == "closed"
+          print("Verified current owner-reviewed manual-package exception:", record["id"], record["expires_at"])
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned policy failed; original installer never started.' }
+          Set-Location xc
+          & ./scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $pkg -ExpectedBuildSha $env:SOURCE_SHA -ExpectedProductVersion '1.0.0.8' -AllowUnsigned
+          if (-not $?) { throw 'Installed original package smoke failed.' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: original-windows-installation-receipt
           path: ${{ runner.temp }}/windows-receipt.json
