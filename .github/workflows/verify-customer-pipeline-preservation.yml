@@ -1,0 +1,120 @@
+name: Pinned customer-pipeline-preservation regression
+on:
+  push:
+    branches: [verification/customer-pipeline-preservation-60e5bec9]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 60e5bec97751adc0f9343cd88f203d0454dc70bb
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 60e5bec97751adc0f9343cd88f203d0454dc70bb
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_pipeline.py tests/test_services/test_user_cs_intake_notice.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          for trial in 1 2; do
+            uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_storage.py::test_cold_read_does_not_replace_customer_committed_by_another_process tests/test_services/test_user_cs_pipeline_storage.py::test_two_processes_only_publish_complete_snapshots --junitxml="$RUNNER_TEMP/receipt/concurrent-${trial}.xml"
+          done
+          PYTHONPATH="$PWD" uv run --no-sync python - <<'PY' | tee "$RUNNER_TEMP/receipt/public-readback.log"
+          """Drive a disposable customer bridge over loopback and reread its original bytes."""
+          import hashlib
+          import importlib.util
+          import json
+          import os
+          import socket
+          import tempfile
+          import threading
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+          
+          from fastapi import FastAPI
+          import uvicorn
+          from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+          
+          def digest(value):
+              return hashlib.sha256(value).hexdigest()
+          
+          with tempfile.TemporaryDirectory() as work:
+              os.environ["XCAGI_DATA_DIR"]=work
+              uid=74001
+              first=load_pipeline(uid)
+              path=Path(work)/"data"/"user_cs_pipelines"/f"{uid}.json"
+              assert first==json.loads(path.read_bytes())==load_pipeline(uid)
+              saved=save_pipeline({**first,"stage":"reconciled","reconciliation":{"status":"matched","record":"isolated-reference"}})
+              healthy=path.read_bytes()
+              assert saved==json.loads(healthy)
+              broken=healthy[:-3]
+              path.write_bytes(broken)
+              mod="xcagi-customer-service-bridge"
+              entry=Path("mods/bridge")/mod/"backend"/"blueprints.py"
+              spec=importlib.util.spec_from_file_location("pipeline_readback",entry)
+              module=importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(module)
+              app=FastAPI()
+              module.register_fastapi_routes(app,mod)
+              with socket.socket() as sock:
+                  sock.bind(("127.0.0.1",0))
+                  server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False))
+                  worker=threading.Thread(target=server.run,kwargs={"sockets":[sock]})
+                  worker.start()
+                  try:
+                      for attempt in range(200):
+                          if server.started:break
+                          time.sleep(.025)
+                      assert server.started
+                      endpoint=f"http://127.0.0.1:{sock.getsockname()[1]}/api/mod/{mod}/user-cs/pipeline?market_user_id={uid}&auto_advance=false"
+                      def get():
+                          try:
+                              with urllib.request.urlopen(endpoint,timeout=10) as response: return response.status,response.read()
+                          except urllib.error.HTTPError as error:
+                              try: return error.code,error.read()
+                              finally: error.close()
+                      failed,body=get()
+                      assert failed>=500 and b"isolated-reference" not in body
+                      assert path.read_bytes()==broken
+                      try:save_pipeline(saved)
+                      except OSError:pass
+                      else:raise AssertionError("ordinary save overwrote the damaged source")
+                      assert path.read_bytes()==broken
+                      path.write_bytes(healthy)
+                      ok,body=get()
+                      assert ok==200,body[:70]
+                      reopened=json.loads(body)["data"]["pipeline"]
+                      assert reopened["stage"]=="reconciled" and reopened["reconciliation"]==saved["reconciliation"]
+                      assert healthy==path.read_bytes() and saved==load_pipeline(uid)
+                      print("CUSTOMER_PIPELINE_READBACK",json.dumps({"platform":os.name,"first_receipt_exact":True,"corrupt_read_http":failed,"corrupt_bytes_preserved":len(broken),"corrupt_sha256":digest(broken),"restored_http":ok,"restored_sha256":digest(healthy),"restored_stage":reopened["stage"],"reconciled":True,"remaining_temporary_files":len(list(path.parent.glob("*.tmp")))},ensure_ascii=False))
+                  finally:
+                      server.should_exit=True
+                      worker.join(12)
+                      assert not worker.is_alive()
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: customer-pipeline-preservation-60e5bec9-${{ runner.os }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
