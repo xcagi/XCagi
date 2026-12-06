@@ -176,7 +176,7 @@ def _backfill_task_records(repository: AgentRunRepository, principal: AgentPrinc
         pass
 
 
-def _matches_current_task_run(task: Any, run: Any, viewer: AgentPrincipal | None) -> bool:
+def matches_current_task_run(task: Any, run: Any, viewer: AgentPrincipal | None) -> bool:
     if run is None:
         return False
     context = task_context_of(run)
@@ -207,7 +207,7 @@ def project_task_dimensions(
     # Old rows remain unchanged in storage. Only their exact current run can
     # supply phase facts; historical attention is never approval evidence.
     run = read_run(task.active_run_id) if task.active_run_id else None
-    matched = _matches_current_task_run(task, run, viewer)
+    matched = matches_current_task_run(task, run, viewer)
     if (
         matched
         and run.status == "completed"
@@ -265,7 +265,7 @@ def _task_envelope(
     else:
         active = orchestrator.get_run(task.active_run_id) if task.active_run_id else None
         runs = []
-    if not _matches_current_task_run(task, active, viewer):
+    if not matches_current_task_run(task, active, viewer):
         active = None
     task = project_task_dimensions(task, lambda _: active, viewer)
     if executions is None:
@@ -721,7 +721,7 @@ def get_agent_task(
         if task is None or not task_scope_matches(orchestrator, task, principal):
             return JSONResponse({"success": False, "message": "任务不存在"}, status_code=404)
         active = orchestrator.get_run(str(task.active_run_id or ""))
-        if active is not None and _matches_current_task_run(task, active, principal):
+        if active is not None and matches_current_task_run(task, active, principal):
             from app.application.agent_orchestrator.cross_module_chain import (
                 project_rejected_approval,
             )
@@ -782,7 +782,7 @@ def _task_delivery(
         if task is None or not task_scope_matches(orchestrator, task, principal):
             return JSONResponse({"success": False, "message": "任务不存在"}, status_code=404)
         run = orchestrator.get_run(str(task.active_run_id or ""))
-        if run is None or not _matches_current_task_run(task, run, principal):
+        if run is None or not matches_current_task_run(task, run, principal):
             return JSONResponse(
                 {"success": False, "code": "delivery_changed", "message": "任务成果版本已变化"},
                 status_code=409,

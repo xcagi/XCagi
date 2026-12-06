@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from fastapi import FastAPI
@@ -42,7 +43,7 @@ class _FakeUser:
 
 def _client(ports: TaskRoutesPorts) -> TestClient:
     app = FastAPI()
-    routes = TaskRoutes(ports, lambda: _FakeUser())
+    routes = TaskRoutes(lambda: nullcontext(ports), lambda: _FakeUser())
     app.include_router(routes.router, prefix="/api/mobile/v1")
     return TestClient(app)
 
@@ -149,6 +150,10 @@ def test_task_summary_uses_only_owned_run_mod_binding():
         client.get("/api/mobile/v1/tasks").json()["data"]["items"][0]["active_mod_id"]
         == "customer-erp"
     )
+    # A Mod binding belongs to the current attempt, even for the same user and task.
+    task.attempt += 1
+    assert "active_mod_id" not in client.get(url).json()["data"]
+    task.attempt -= 1
     run.metadata["runtime_context"]["tenant_id"] = "other"
     assert "active_mod_id" not in client.get(url).json()["data"]
     run.metadata["runtime_context"]["tenant_id"] = "tenant-a"

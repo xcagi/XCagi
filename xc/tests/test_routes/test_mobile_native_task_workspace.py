@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +14,7 @@ from app.application.agent_orchestrator.task_execution_repository import (
     set_task_execution_repository_for_tests,
 )
 from app.application.agent_orchestrator.task_models import AgentTask
+from app.fastapi_routes.mobile_extensions import backends
 from app.fastapi_routes.mobile_extensions.routes_tasks import TaskRoutes, task_summary
 from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 
@@ -26,7 +25,7 @@ def native():
     set_agent_run_repository_for_tests(repo)
     set_task_execution_repository_for_tests(InMemoryTaskExecutionRepository())
     app = FastAPI()
-    app.include_router(TaskRoutes(SimpleNamespace(), lambda: None).router, prefix="/api/mobile/v1")
+    app.include_router(TaskRoutes(backends.task_reader, lambda: None).router, prefix="/api/mobile/v1")
     app.dependency_overrides[require_agent_principal] = lambda: AgentPrincipal(
         user_id="owner", tenant_id="tenant"
     )
