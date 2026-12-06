@@ -797,28 +797,41 @@ class TestUserMemoryVectorIngestApplicationService:
         assert result["success"] is True
         assert result["written"] == 0
 
-    def test_ingest_chunks_writes_to_store(self):
+    def test_ingest_chunks_rejects_raw_and_forged_records_before_io(self):
         store = _make_fake_vector_store()
-        store.upsert_chunks = MagicMock(return_value=2)
         svc = UserMemoryVectorIngestApplicationService(vector_store=store)
         chunks = [
             UserMemoryVectorChunk(chunk_id="c1", content="hello", metadata={}),
-            UserMemoryVectorChunk(chunk_id="c2", content="world", metadata={}),
+            UserMemoryVectorChunk(
+                chunk_id="c2",
+                content="forged",
+                metadata={"source_memory_id": "fake", "source_revision": 1},
+            ),
         ]
         result = svc.ingest_chunks("u1", chunks)
-        assert result["success"] is True
-        assert result["written"] == 2
+        assert result["success"] is False
+        assert result["error_code"] == "memory_governance_required"
+        assert result["written"] == 0
+        store.create_or_update_index.assert_not_called()
+        store.upsert_chunks.assert_not_called()
+
+    def test_governed_projection_writes_to_store(self):
+        store = _make_fake_vector_store()
+        store.upsert_chunks = MagicMock(return_value=1)
+        svc = UserMemoryVectorIngestApplicationService(vector_store=store)
+        assert svc.upsert_governed(
+            user_id="u1", source_memory_id="mem1", revision=1, text="hello"
+        )
         store.create_or_update_index.assert_called_once_with(index_id="u1", user_id="u1")
         store.upsert_chunks.assert_called_once()
 
-    def test_ingest_chunks_store_without_create_index(self):
+    def test_governed_projection_store_without_create_index(self):
         store = _make_fake_vector_store(with_create=False)
         store.upsert_chunks = MagicMock(return_value=1)
         svc = UserMemoryVectorIngestApplicationService(vector_store=store)
-        chunk = UserMemoryVectorChunk(chunk_id="c1", content="hi", metadata={})
-        result = svc.ingest_chunks("u1", [chunk])
-        assert result["success"] is True
-        assert result["written"] == 1
+        assert svc.upsert_governed(
+            user_id="u1", source_memory_id="mem1", revision=1, text="hi"
+        )
 
 
 class TestUserMemoryRagApplicationService:

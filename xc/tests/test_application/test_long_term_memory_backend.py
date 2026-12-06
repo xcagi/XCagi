@@ -54,12 +54,19 @@ def test_confirmed_authority_is_recalled_across_sessions(governed_memory) -> Non
         assert runtime.rag.query(foreign, "张三 单价")["hits"] == []
 
 
-def test_raw_remember_is_retained_only_as_untrusted_archive(governed_memory) -> None:
+def test_raw_remember_is_rejected_and_old_archive_is_quarantined(governed_memory) -> None:
     runtime = governed_memory
-    assert runtime.backend.remember(
+    assert not runtime.backend.remember(
         user_id=owner_id(),
         user_message="客户张三的单价为9999元",
         assistant_message="未确认建议",
+        metadata={"session_id": "raw", "source": "chat"},
+    )
+    assert runtime.native_rows() == []
+    assert runtime.authority.list_memories(owner_id()) == []
+    runtime.seed_legacy_native_row(
+        owner=owner_id(),
+        text="客户张三的单价为9999元",
         metadata={"session_id": "raw", "source": "chat"},
     )
     assert len(runtime.native_rows()) == 1
@@ -73,6 +80,18 @@ def test_empty_input_is_ignored(backend) -> None:
     assert backend.remember(user_id="", user_message="内容", assistant_message="回复") is False
     assert backend.remember(user_id="u", user_message="", assistant_message="") is False
     assert backend.recall(user_id="u", query="", limit=3) == []
+
+
+def test_raw_remember_never_opens_storage(monkeypatch) -> None:
+    service = mem0_backend.Mem0LongTermMemory()
+
+    def forbidden():
+        pytest.fail("raw write must not initialize the backend")
+
+    monkeypatch.setattr(service, "_active", forbidden)
+    assert not service.remember(
+        user_id=owner_id(), user_message="unreviewed", assistant_message="untrusted"
+    )
 
 
 def test_legacy_backend_disables_memory(tmp_path, monkeypatch) -> None:
