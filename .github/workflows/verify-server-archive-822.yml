@@ -1,0 +1,38 @@
+name: Verify the candidate server archive from its own checkout
+on:
+  push:
+    branches: [codex/verify-service-package-822]
+permissions:
+  contents: read
+jobs:
+  build-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Verify the source and build the original frontend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/dev/verify_version_anchors.py
+          source scripts/deploy/lib/version.sh
+          echo "PRODUCT_VERSION=$(product_version)" >> "$GITHUB_ENV"
+          bash scripts/build-frontend.sh
+      - name: Execute the candidate production packaging and reload its archive without publication
+        run: bash scripts/package/build-server-candidate.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verification-server-receipt
+          path: ${{ runner.temp }}/xcagi-server-receipt/
+          if-no-files-found: error
+          retention-days: 7
