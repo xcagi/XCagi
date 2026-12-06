@@ -324,6 +324,19 @@ def replacement_effects_safe(run: AgentRun, step: AgentStep) -> bool:
     return True
 
 
+def effect_safe_completion_steps(run: AgentRun) -> list[AgentStep]:
+    """Select the active graph only when every removed step has settled effects."""
+    planned = active_plan_steps(run, include_compensations=True)
+    active_ids = {step.step_id for step in planned}
+    if any(
+        not replacement_effects_safe(run, step)
+        for step in run.steps
+        if step.step_id not in active_ids
+    ):
+        return []
+    return planned
+
+
 def classify_local_failure(run: AgentRun, step: AgentStep) -> FailureResult:
     if step.status not in {"failed", "running", "retrying", "waiting_user"}:
         raise PlanRevisionError(

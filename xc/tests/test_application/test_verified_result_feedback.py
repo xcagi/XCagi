@@ -120,7 +120,9 @@ def test_unavailable_source_is_diagnostic_only(monkeypatch, remember):
 @pytest.mark.parametrize(
     "hooks,capture,context_disabled,reason",
     [
-        (None, "1", False, "memory_hooks_disabled"),
+        (None, "0", False, "memory_capture_disabled"),
+        (None, "1", True, "memory_capture_disabled"),
+        ("", "1", False, "memory_hooks_disabled"),
         ("0", "1", False, "memory_hooks_disabled"),
         ("1", "0", False, "memory_capture_disabled"),
         ("1", "1", True, "memory_capture_disabled"),
@@ -129,11 +131,8 @@ def test_unavailable_source_is_diagnostic_only(monkeypatch, remember):
 def test_disabled_memory_writeback_is_observable_and_respects_capture(
     monkeypatch, hooks, capture, context_disabled, reason
 ):
-    calls = []
-    monkeypatch.setattr(
-        "app.application.agent_runtime.pipeline.record_run_outcome",
-        lambda **kwargs: calls.append(kwargs) or True,
-    )
+    writer = MagicMock()
+    monkeypatch.setattr("app.application.agent_runtime.pipeline.record_run_outcome", writer)
     if hooks is None:
         monkeypatch.delenv("XCAGI_AGENT_RUNTIME_HOOKS", raising=False)
     else:
@@ -145,7 +144,7 @@ def test_disabled_memory_writeback_is_observable_and_respects_capture(
     repository = InMemoryAgentRunRepository()
     repository.save(run)
     RunKnowledge(repository).remember_run_outcome_for(run)
-    assert not calls
+    writer.assert_not_called()
     assert run.status == "completed"
     assert run.events[-1].event_type == "runtime.memory_writeback"
     receipt = run.events[-1].data

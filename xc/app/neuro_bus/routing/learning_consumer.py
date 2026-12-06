@@ -283,6 +283,13 @@ def _improved(evaluation: dict[str, Any]) -> bool:
     )
 
 
+def _release_artifact_available(scope: str, policy: dict[str, Any]) -> bool:
+    try:
+        return load_learned_policy(scope, policy) is not None
+    except RECOVERABLE_ERRORS:
+        return False
+
+
 def _publish_reviewed(
     scope: str, state: dict[str, Any], candidate: dict[str, Any], stage: str
 ) -> bool:
@@ -303,11 +310,7 @@ def _publish_reviewed(
         ):
             candidate["acceptance_reason"] = "baseline_policy_changed"
             return False
-    try:
-        available = load_learned_policy(scope, candidate) is not None
-    except RECOVERABLE_ERRORS:
-        available = False
-    if not available:
+    if not _release_artifact_available(scope, candidate):
         candidate["acceptance_reason"] = "candidate_artifact_or_lineage_unavailable"
         return False
     if stage == "canary":
@@ -386,6 +389,7 @@ def _rollback(scope: str, state: dict[str, Any], candidate: dict[str, Any], reas
         or previous.get("lineage_status") == "INVALID"
         or previous.get("stage") != "full"
         or not reviewed_release(scope, previous, "full")
+        or not _release_artifact_available(scope, previous)
     ):
         previous = None
     state.update(

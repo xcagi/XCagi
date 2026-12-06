@@ -212,6 +212,28 @@ def _tool_source_id(call: ToolCall) -> str:
     )
 
 
+def append_runtime_user_answer(
+    run: AgentRun,
+    *,
+    question: dict[str, Any] | None,
+    answer: str,
+    input_data: Any,
+    request_key: Any,
+) -> RunEvent:
+    event = run.add_event(
+        "runtime.input_answered",
+        "已收到原任务补充信息" if question else "已收到原任务调整意见",
+        {
+            "question": question.get("question") if question else None,
+            "answer": answer,
+            "input_data": copy.deepcopy(input_data),
+            **({"request_key": request_key} if isinstance(request_key, str) else {}),
+        },
+    )
+    record_user_feedback(run, event)
+    return event
+
+
 def record_user_feedback(
     run: AgentRun, event: RunEvent, *, step: AgentStep | None = None
 ) -> dict[str, Any]:

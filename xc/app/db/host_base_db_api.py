@@ -7,6 +7,7 @@ HOST_BASE_DB_API_PREFIXES: tuple[str, ...] = (
     "/api/approval/",
     "/api/market/",
     "/api/service-bridge/",
+    "/api/mobile/v1/service-bridge/",
     "/api/wechat/",
     "/api/auth/",
     "/api/rbac/",

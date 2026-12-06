@@ -619,7 +619,11 @@ class SuperEmployeeService:
         if not cli_path:
             yield CliExecutionError(self._p.display_tool, "unavailable", started=False).event()
             return
-        base_cwd = self._cli_workspace(ctx)
+        try:
+            base_cwd = self._cli_workspace(ctx)
+        except CliExecutionError as exc:
+            yield exc.event()
+            return
         is_task = self._is_task_intent(text, ctx)
         if is_task and self._dev_loop_enabled() and (self._cli_runner is subprocess.run):
             yield {"type": "status", "text": f"{self._p.display_tool} 开始开发任务…"}

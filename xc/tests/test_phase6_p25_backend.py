@@ -96,18 +96,24 @@ class TestConversationServiceUncoveredBranches:
             assert session.user_id == 7 and session.message_count == 1
             assert session.title == "existing"
 
-    def test_save_message_user_id_none_stores_none(self, conversation_storage):
+    def test_unowned_new_message_refused_and_legacy_history_preserved(self, conversation_storage):
         from app.domain.shared_services.conversation_service import ConversationService
 
         svc = ConversationService()
-        msg_id = svc.save_message("s", None, "user", "hi")
+        with pytest.raises(PermissionError, match="durable conversation owner"):
+            svc.save_message("new", None, "user", "hi")
 
-        with conversation_storage() as db:
-            assert db.get(AIConversation, msg_id).user_id is None
-            session = db.query(AIConversationSession).one()
-            assert session.user_id is None and session.message_count == 1
+        with conversation_storage.begin() as db:
+            assert db.query(AIConversation).count() == db.query(AIConversationSession).count() == 0
+            db.add(AIConversationSession(session_id="legacy", user_id=None, message_count=1))
+            db.flush()
+            db.add(AIConversation(session_id="legacy", role="user", content="historical message"))
         with pytest.raises(PermissionError, match="another user"):
-            svc.save_message("s", "1", "user", "cannot claim unowned history")
+            svc.save_message("legacy", "1", "user", "cannot claim unowned history")
+        with conversation_storage() as db:
+            assert db.query(AIConversationSession).one().user_id is None
+            original = db.query(AIConversation).one()
+            assert original.user_id is None and original.content == "historical message"
 
     def test_save_message_db_rollback_on_flush_error(self, conversation_storage):
         from app.domain.shared_services.conversation_service import ConversationService
@@ -218,7 +224,7 @@ class TestConversationServiceUncoveredBranches:
             session = db.query(AIConversationSession).one()
             assert session.session_id == session_id and session.user_id == 7
             assert session.deleted_at is not None and session.revision == 1
-            assert session.title == session.summary == ""
+            assert session.title is None and session.summary is None
             assert session.message_count == 0
             assert db.query(AIConversation).count() == 0
 
@@ -239,22 +245,13 @@ class TestConversationServiceUncoveredBranches:
 
         assert isinstance(sid, str)
 
-    def test_create_session_empty_user_id_normalized_none(self):
+    def test_create_session_empty_user_id_creates_no_row(self, conversation_storage):
         from app.domain.shared_services.conversation_service import ConversationService
 
-        svc = ConversationService()
-        mock_db = MagicMock()
-
-        with (
-            patch(
-                "app.domain.shared_services.conversation_service.get_db",
-                return_value=_mock_db_ctx(mock_db),
-            ),
-            patch.object(svc, "_normalize_user_id", return_value=None),
-        ):
-            sid = svc.create_session(user_id="", title="T")
-
-        assert isinstance(sid, str)
+        with pytest.raises(PermissionError, match="durable conversation owner"):
+            ConversationService().create_session(user_id="", title="T")
+        with conversation_storage() as db:
+            assert db.query(AIConversationSession).count() == 0
 
     def test_normalize_user_id_negative_numeric_string(self):
         from app.domain.shared_services.conversation_service import ConversationService
