@@ -15,9 +15,9 @@
     "notarized_platforms": ["macos"],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.0.7",
-  "marketing_version": "1.0.0.7",
-  "download_version": "1.0.0.7",
+  "version_lock": "1.0.0.8",
+  "marketing_version": "1.0.0.8",
+  "download_version": "1.0.0.8",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -38,9 +38,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.0.7-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.0.7-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.0.7-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.0.8-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.0.8-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.0.8-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },

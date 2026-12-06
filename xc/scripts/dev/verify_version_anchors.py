@@ -17,6 +17,11 @@ ANCHORS: list[tuple[str, str, str]] = [
     ("VERSION.md", r'(?m)^\| \*\*工具链兼容版本\*\* \| `([\d.]+)`', TOOLCHAIN_VERSION),
     ("Dockerfile", r'(?m)^LABEL version="([\d.]+)"', PRODUCT_VERSION),
     ("pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
+    (
+        "uv.lock",
+        r'(?m)^name = "xcagi"\nversion = "([\d.]+)"\nsource = \{ editable = "\." \}$',
+        PRODUCT_VERSION,
+    ),
     ("XCAGI/pyproject.toml", r'version\s*=\s*"([\d.]+)"', PRODUCT_VERSION),
     ("frontend/package.json", r'"version"\s*:\s*"([\d.]+)"', TOOLCHAIN_VERSION),
     ("desktop/package.json", r'"version"\s*:\s*"([\d.]+)"', TOOLCHAIN_VERSION),

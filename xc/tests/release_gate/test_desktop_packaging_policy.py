@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def _desktop_runtime_source(*names: str) -> str:
     return "\n".join((REPO_ROOT / "desktop" / name).read_text(encoding="utf-8") for name in names)
+
+
+@pytest.mark.parametrize(
+    ("target", "command", "installer"),
+    [
+        ("win", ["powershell", "-ExecutionPolicy", "Bypass", "-File"], "build-installer.ps1"),
+        ("mac", ["bash"], "build-installer.sh"),
+    ],
+)
+def test_npm_installer_entry_uses_native_defaults(target, command, installer):
+    scripts = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]
+    path = Path("scripts/package", installer)
+    assert shlex.split(scripts[f"desktop:dist:{target}"]) == [*command, path.as_posix()]
+    assert (REPO_ROOT / path).is_file()
 
 
 def test_weekly_backup_keeps_cadence_after_missed_sunday() -> None:
