@@ -764,3 +764,25 @@ class TestDailyDigestHtml:
         html = autonomy_daily_digest_html(days=1)
         assert "边界复盘" in html
         assert "revision" in html
+
+
+
+def test_committed_audit_survives_mirror_failure_and_repair(tmp_path, monkeypatch):
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    good_path = _jsonl_path()
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(tmp_path))
+    result = append_autonomy_audit({"action_id": "mirror-fault", "action": "check"})
+    assert result["mirror_persisted"] is False
+    with closing(sqlite3.connect(_db_path())) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM autonomy_audit_log WHERE action_id = 'mirror-fault'"
+        ).fetchone()[0] == 1
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(good_path))
+    assert reconcile_autonomy_audit_mirror() >= 1
+    assert reconcile_autonomy_audit_mirror() == 0
+    matches = [
+        json.loads(line) for line in good_path.read_text().splitlines()
+        if json.loads(line).get("action_id") == "mirror-fault"
+    ]
+    assert len(matches) == 1 and matches[0]["id"] == result["id"]

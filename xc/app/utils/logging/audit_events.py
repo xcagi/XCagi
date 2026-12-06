@@ -1,16 +1,10 @@
-"""审计事件落盘（v10 线内迭代 · §6 测试燃尽）。
-
-
-可选地把审计事件以 JSONL 追加到 ``AUDIT_LOG_PATH`` 指向的文件；未配置该环境变量时为 no-op
-（默认不落盘，生产行为不变）。所有写入异常均被吞掉——审计落盘失败绝不可中断主流程。
-
-契约见 ``tests/test_utils/test_audit_logger_failure_paths.py``。
-"""
+"""Optional structured audit sink with an explicit persistence receipt."""
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,26 +13,36 @@ from app.utils.logging.audit_sanitizer import sanitize_audit_record
 
 
 def audit_log_path() -> str:
-    """审计 JSONL 落盘路径（``AUDIT_LOG_PATH``，去空白）；未配置返回空串。"""
+    """Return the configured JSONL path; empty means this sink is disabled."""
     return (os.environ.get("AUDIT_LOG_PATH") or "").strip()
 
 
-def append_audit_event(record: dict[str, Any]) -> None:
-    """把审计事件追加为一行 JSON。
+def append_audit_event(record: dict[str, Any]) -> bool:
+    """Return True only after a complete, flushed append to the configured file.
 
-    - 未配置 ``AUDIT_LOG_PATH`` → 直接跳过。
-    - 自动创建父目录；缺失 ``ts`` 字段时补当前 UTC 时间戳（已有则保留）。
-    - 任何打开/写入失败都被静默吞掉（审计不可阻断主流程）。
+    Disabled, failed and uncertain writes never grant a persistence receipt.
+    Do not automatically replay an append whose outcome is uncertain.
     """
     path = audit_log_path()
     if not path:
-        return
+        return False
     try:
         payload = sanitize_audit_record(record)
         payload.setdefault("ts", datetime.now(UTC).isoformat())
+        encoded = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    except OSError:
-        return
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(target, flags, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            if os.write(fd, encoded) != len(encoded):
+                return False
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+    return True

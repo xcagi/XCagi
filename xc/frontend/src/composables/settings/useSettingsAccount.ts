@@ -106,6 +106,9 @@ export function useSettingsAccount() {
       const res = await adminAuditApi.list(30, 0)
       auditLogs.value = res?.data?.items || []
       auditLogsTotal.value = res?.data?.total || 0
+      if (res?.data?.source_status && res.data.source_status !== 'ready') {
+        auditLogsError.value = t('settings.auditLoadFailed') + ` (${res.data.source_status})`
+      }
     } catch (e: unknown) {
       auditLogsError.value = errorMessage(e, t('settings.auditLoadFailed'))
     } finally {

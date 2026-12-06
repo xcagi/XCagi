@@ -75,3 +75,23 @@ def test_admin_audit_logs_returns_items(
         assert body["data"]["total"] >= 1
     finally:
         client.app.dependency_overrides.pop(get_logged_in_user, None)
+
+
+
+def test_audit_source_reports_corrupt_or_unavailable(tmp_path, monkeypatch):
+    from app.domain.app_pure.audit_log_reader import (
+        AuditSourceUnavailable,
+        export_audit_log_csv,
+        list_audit_log_entries,
+    )
+
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path))
+    assert list_audit_log_entries()["source_status"] == "unavailable"
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    assert list_audit_log_entries()["source_status"] == "not_found"
+    path.write_text('{"action":"valid"}\n{broken', encoding="utf-8")
+    data = list_audit_log_entries()
+    assert data["source_status"] == "partial" and data["total"] == 1
+    with pytest.raises(AuditSourceUnavailable):
+        export_audit_log_csv()

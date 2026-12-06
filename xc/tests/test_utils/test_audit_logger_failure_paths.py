@@ -143,7 +143,7 @@ def test_append_audit_event_open_failure_silent(tmp_path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(audit_events, "audit_log_path", lambda: "/dev/null/forbidden/path")
     # open 必定失败；append_audit_event 必须吞掉
-    append_audit_event({"action": "x"})  # 不抛错
+    assert append_audit_event({"action": "x"}) is False
 
 
 @pytest.mark.parametrize("argument", ["details", "payload"])
@@ -220,3 +220,25 @@ def test_direct_audit_append_sanitizes_nested_credentials_without_object_repr(
     assert stored["actor"] == "user-a"
     assert "cookie" not in stored
     assert stored["details"] == {"object": "<omitted>"}
+
+
+
+def test_audit_receipt_requires_confirmed_append(tmp_path, monkeypatch):
+    from app.utils.logging.audit_logger import audit_log
+
+    assert audit_log("not-configured") is None
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path))
+    assert audit_log("unwritable") is None
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    receipt = audit_log("persisted", actor_id="synthetic")
+    assert isinstance(receipt, int)
+    assert json.loads(path.read_text())["audit_id"] == receipt
+
+
+def test_fsync_failure_never_grants_receipt(tmp_path, monkeypatch):
+    from app.utils.logging.audit_logger import audit_log
+
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    with patch("app.utils.logging.audit_events.os.fsync", side_effect=OSError("fixture")):
+        assert audit_log("uncertain") is None

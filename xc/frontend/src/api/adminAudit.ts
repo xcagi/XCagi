@@ -6,6 +6,7 @@ export type AuditLogsResponse = {
   items: AuditLogEntry[]
   total: number
   path_configured?: boolean
+  source_status?: 'ready' | 'not_configured' | 'not_found' | 'unavailable' | 'partial'
 }
 
 export const adminAuditApi = {

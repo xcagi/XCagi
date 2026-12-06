@@ -50,3 +50,17 @@
 - 反代层开启访问日志，并与应用 `request_id` 关联（在网关注入 `X-Request-ID`）。
 - `AUDIT_LOG_PATH` 目录单独轮转与权限控制；生产环境避免 world-readable。
 - 流式接口的「完整会话时长」需结合网关日志或 APM Span；当前应用内 `duration_ms` 仅反映到响应对象返回为止的耗时。
+
+
+### 审计回执与恢复边界
+
+- `AUDIT_LOG_PATH` 未配置、不可写或刷盘失败时，不签发持久审计编号；
+  通用日志中的 `persistence_status=unconfirmed` 不是持久化成功。
+  GDPR 回执用 `audit_persisted` 单独报告审计结果，不把已经提交的业务更正伪报为未提交。
+- 管理端 JSON 列表使用 `source_status` 区分完整、未配置、缺文件、不可用和部分损坏；
+  不完整的 CSV 导出返回 503。该接口仍只读取原通用审计源，不跨租户聚合业务审计表。
+- 自治审计以既有 SQLite 表为权威；镜像故障不撤销已提交的决定。
+  在同一授权环境、同一 DB 与镜像配置下，可调用
+  `app.domain.autonomy.audit_log.reconcile_autonomy_audit_mirror()`
+  补齐缺失记录，不改写原历史。损坏或身份冲突须人工核对，不覆盖原件。
+- Mod SDK 返回独立的数据库提交确认；现有业务和权限规则不因诊断审计失败被更改。

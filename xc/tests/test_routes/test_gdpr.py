@@ -207,6 +207,7 @@ class TestGdprExportEndpoint:
         data = resp.json()
         assert data["success"] is False
         assert data["status"] == "not_accepted"
+        assert data["audit_persisted"] is True
         assert data["error_code"] == "gdpr_task_executor_unavailable"
         assert "task_id" not in data and "download_url" not in data
         audit = json.loads(audit_path.read_text(encoding="utf-8"))

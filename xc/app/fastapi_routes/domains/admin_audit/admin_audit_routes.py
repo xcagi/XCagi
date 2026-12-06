@@ -5,7 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from app.domain.app_pure.audit_log_reader import export_audit_log_csv, list_audit_log_entries
+from app.domain.app_pure.audit_log_reader import (
+    AuditSourceUnavailable,
+    export_audit_log_csv,
+    list_audit_log_entries,
+)
 from app.infrastructure.auth.dependencies import get_logged_in_user
 
 router = APIRouter(prefix="/api/admin", tags=["admin-audit"])
@@ -33,7 +37,13 @@ def admin_audit_logs(
 ):
     fmt = (format or "json").strip().lower()
     if fmt == "csv":
-        csv_text = export_audit_log_csv(limit=max(limit, 500))
+        try:
+            csv_text = export_audit_log_csv(limit=max(limit, 500))
+        except AuditSourceUnavailable as exc:
+            return JSONResponse(
+                {"success": False, "source_status": str(exc), "message": "审计来源不完整或不可用"},
+                status_code=503,
+            )
         return PlainTextResponse(
             csv_text,
             media_type="text/csv; charset=utf-8",
