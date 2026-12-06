@@ -1,5 +1,6 @@
 """Read the frozen verification protocol from the management service, never the candidate."""
 
+import argparse
 import json
 import os
 import re
@@ -7,12 +8,9 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 
-def prepare(env=os.environ, opener=urlopen):
+def read_request(env, opener):
     request_id = env["PARA_GITHUB_REQUEST_ID"]
-    if (
-        not re.fullmatch(r"[0-9a-f-]{36}", request_id)
-        or env["GITHUB_RUN_ATTEMPT"] != "1"
-    ):
+    if not re.fullmatch(r"[0-9a-f-]{36}", request_id) or env["GITHUB_RUN_ATTEMPT"] != "1":
         raise ValueError("invalid verification identity")
     request = Request(
         f"https://xiu-ci.com/api/service/mac-control/github-runs/{request_id}",
@@ -28,34 +26,62 @@ def prepare(env=os.environ, opener=urlopen):
         or state.get("conclusion") != "success"
     ):
         raise ValueError("unconfirmed employee execution")
-    protocol = state.get("benchmark_protocol")
+    return {
+        "benchmark_protocol": state.get("benchmark_protocol"),
+        "target_sha": state.get("target_sha"),
+    }
+
+
+def validate_protocol(env, request):
+    protocol = request["benchmark_protocol"]
     with Path(env["GITHUB_OUTPUT"]).open("a") as output:
-        output.write(f"retort={'true' if protocol else 'false'}\n")
         if not protocol:
+            output.write("retort=false\n")
             return
         from retort_engine.evolution_contract import digest
 
         if (
-            protocol["request_id"] != request_id
+            protocol["request_id"] != env["PARA_GITHUB_REQUEST_ID"]
             or protocol["source_sha"] != env["GITHUB_SHA"]
             or protocol["repository"] != env["GITHUB_REPOSITORY"]
             or digest({k: v for k, v in protocol.items() if k != "protocol_digest"})
             != protocol["protocol_digest"]
-            or not re.fullmatch(r"[0-9a-f]{40}", state.get("target_sha", ""))
-            or state["target_sha"] == protocol["source_sha"]
+            or not re.fullmatch(r"[0-9a-f]{40}", request["target_sha"] or "")
+            or request["target_sha"] == protocol["source_sha"]
             or not re.fullmatch(
                 r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}",
                 protocol.get("container_image", ""),
             )
         ):
             raise ValueError("frozen protocol identity or test image mismatch")
-        Path(env["RUNNER_TEMP"], "retort-protocol.json").write_text(
-            json.dumps(protocol)
-        )
+        Path(env["RUNNER_TEMP"], "retort-protocol.json").write_text(json.dumps(protocol))
         output.write(
-            f"target_sha={state['target_sha']}\nimage={protocol['container_image']}\n"
+            f"retort=true\ntarget_sha={request['target_sha']}\nimage={protocol['container_image']}\n"
         )
+
+
+def prepare(env=os.environ, opener=urlopen, *, stage="direct"):
+    if stage == "direct":
+        validate_protocol(env, read_request(env, opener))
+        return
+    receipt = Path(env["RUNNER_TEMP"], "retort-request.json")
+    if stage == "discover":
+        request = read_request(env, opener)
+        required = bool(request["benchmark_protocol"])
+        if required:
+            receipt.write_text(json.dumps(request), encoding="utf-8")
+        with Path(env["GITHUB_OUTPUT"]).open("a") as output:
+            output.write(f"retort={'true' if required else 'false'}\n")
+    elif stage == "verify":
+        request = json.loads(receipt.read_text(encoding="utf-8"))
+        if not request["benchmark_protocol"]:
+            raise ValueError("missing frozen verification protocol")
+        validate_protocol(env, request)
+    else:
+        raise ValueError("unknown verification stage")
 
 
 if __name__ == "__main__":
-    prepare()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stage", choices=("direct", "discover", "verify"), default="direct")
+    prepare(stage=parser.parse_args().stage)
