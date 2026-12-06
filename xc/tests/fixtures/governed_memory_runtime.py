@@ -53,6 +53,17 @@ class GovernedMemoryRuntime:
         assert result["projection"] == {"user_vector": "current", "mem0": "current"}
         return result["memory"]
 
+    def seed_legacy_native_row(self, *, owner: str, text: str, metadata: dict):
+        """Test-only historical contamination; never call a retired production writer."""
+        native = self.backend._active()
+        result = native.add(
+            messages=[{"role": "user", "content": text}],
+            user_id=owner,
+            metadata={"memory_type": "utterance", **metadata},
+            infer=False,
+        )
+        assert result
+
     def native_rows(self, owner: str | None = None):
         return self.backend._active().get_all(
             filters={"user_id": owner or owner_id()}, top_k=100, show_expired=True
