@@ -425,10 +425,16 @@ def test_real_lease_binds_main_head_and_releases(lease_environment):
     assert integration.check_integration_lease(2, SHA) == (False, "integration_lease_required")
 
 
-def test_directory_claim_covers_all_files_and_renamed_source(independent_source_boundary):
+@pytest.mark.parametrize("reverse_order", [False, True], ids=["forward", "reverse"])
+def test_directory_claim_covers_all_files_and_renamed_source(
+    independent_source_boundary, reverse_order
+):
     facts = LeaseFacts()
-    facts.files = [{"filename": f"xc/app/file_{i}.py"} for i in range(300)]
+    destinations = [f"xc/app/file_{i}.py" for i in range(300)]
+    facts.files = [{"filename": path} for path in destinations]
     facts.files[0]["previous_filename"] = "docs/old.py"
+    if reverse_order:
+        facts.files.reverse()
     store = MemoryStateStore(facts.snapshot())
     with integration.integration_lease(
         2,
@@ -440,8 +446,15 @@ def test_directory_claim_covers_all_files_and_renamed_source(independent_source_
         clock=lambda: NOW,
         receipt_resolver=store.resolve_receipt,
     ):
-        assert store.state["claims"]["main-integration"]["scopes"] == ["xc", "docs"]
+        lease = store.state["claims"]["main-integration"]
+        assert lease["scopes"] == ["docs", "xc"]
+        paths, scopes = integration._integration_paths({"files": facts.files})
+        assert paths == sorted([*destinations, "docs/old.py"])
+        assert scopes == lease["scopes"]
         assert integration.check_integration_lease(2, SHA) == (True, "ok")
+        binding = {key: lease[key] for key in integration.LEASE_BINDING_KEYS}
+        with pytest.raises(coordination.CoordinationBlocked, match="outside the current"):
+            coordination.check_claim(store.state, **binding, paths=["docs-archive/old.py"], now=NOW)
 
 
 def test_dry_run_reads_facts_without_claim_or_write(lease_environment):
