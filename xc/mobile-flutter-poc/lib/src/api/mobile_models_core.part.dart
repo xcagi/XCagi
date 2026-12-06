@@ -40,6 +40,7 @@ class MobileTaskSummary {
     required this.workspaceId,
     required this.conversationId,
     required this.updatedAt,
+    this.approvalStatus = '',
     this.activeModId = '',
     this.activeRunId = '',
     this.attempt,
@@ -53,6 +54,7 @@ class MobileTaskSummary {
   final String status;
   final String attentionState;
   final bool approvalRequired;
+  final String approvalStatus;
   final String executionTarget;
   final int progressPercent;
   final String workspaceId;
@@ -65,13 +67,32 @@ class MobileTaskSummary {
   final Map<String, List<String>> employeeAssignments;
   final bool outcomeUncertain;
 
+  bool get resultNeedsReconciliation => outcomeUncertain || status == 'unknown';
+
+  bool get needsApproval => !resultNeedsReconciliation &&
+      (approvalRequired || attentionState == 'approval_required' || approvalStatus == 'pending');
+
+  String get presentationStatus {
+    if (resultNeedsReconciliation) return 'unknown';
+    if (const {'cancelled', 'rejected', 'paused'}.contains(status)) return status;
+    if (needsApproval) return 'waiting_approval';
+    if (status == 'waiting_user' && attentionState == 'input_required') return 'waiting_input';
+    return status;
+  }
+
   String employeeStatus(String id) {
-    if (outcomeUncertain) return 'unknown';
+    if (resultNeedsReconciliation) return 'unknown';
     if (const {'paused', 'cancelled', 'failed', 'blocked', 'rejected', 'timed_out'}.contains(status)) return status;
     final own = employeeAssignments[id] ?? const <String>[];
-    if (own.isEmpty) return employeeIds.length > 1 ? 'unknown' : status;
-    if (own.any((state) => const {'running', 'claimed', 'retrying'}.contains(state))) return status == 'waiting_user' ? status : 'running';
-    for (final state in ['waiting_user', 'failed', 'blocked', 'pending']) {
+    if (own.isEmpty) return employeeIds.length > 1 ? 'unknown' : presentationStatus;
+    if (own.any((state) => const {'running', 'claimed', 'retrying'}.contains(state))) {
+      return employeeIds.length == 1 && status == 'waiting_user' ? presentationStatus : 'running';
+    }
+    if (own.contains('waiting_user') && employeeIds.length == 1 &&
+        const {'waiting_approval', 'waiting_input'}.contains(presentationStatus)) {
+      return presentationStatus;
+    }
+    for (final state in ['waiting_approval', 'waiting_input', 'waiting_user', 'failed', 'blocked', 'pending']) {
       if (own.contains(state)) return state;
     }
     if (own.every((state) => state == 'completed')) return 'completed';
@@ -87,6 +108,9 @@ class MobileTaskSummary {
       ).toString();
 
   factory MobileTaskSummary.fromJson(Map<String, Object?> json) {
+    final metadata = _readMap(json['metadata']);
+    final dimensions = _readMap(metadata['state_dimensions']);
+    final approval = json['approval_status'] ?? dimensions['approval_status'];
     final ids = json['employee_ids'];
     final rows = json['employee_assignments'];
     final assignments = <String, List<String>>{};
@@ -102,7 +126,9 @@ class MobileTaskSummary {
     return MobileTaskSummary(
       employeeIds: {...assignments.keys, if (ids is List) ...ids.whereType<String>()}.toList(growable: false),
       employeeAssignments: assignments,
-      outcomeUncertain: json['outcome_uncertain'] == true,
+      outcomeUncertain: json['outcome_uncertain'] == true ||
+          metadata['reconciliation_required'] == true ||
+          _readMap(metadata['recovery'])['state'] == 'manual_reconciliation_required',
       taskId: _readString(json, const ['task_id']),
       activeModId: _readString(json, const ['active_mod_id']),
       activeRunId: _readString(json, const ['active_run_id']),
@@ -110,7 +136,8 @@ class MobileTaskSummary {
       title: _readString(json, const ['title']),
       status: _readString(json, const ['status']),
       attentionState: _readString(json, const ['attention_state']),
-      approvalRequired: _readBool(json, const ['approval_required']),
+      approvalRequired: json['approval_required'] == true,
+      approvalStatus: approval is String ? approval : '',
       executionTarget: _readString(json, const ['execution_target']),
       progressPercent: _readInt(json, const ['progress_percent'], 0),
       workspaceId: _readString(json, const ['workspace_id']),

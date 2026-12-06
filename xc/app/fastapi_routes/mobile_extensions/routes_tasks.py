@@ -80,6 +80,8 @@ def task_summary(task: Any) -> dict[str, Any]:
         and metadata["employee_id"]
     ):
         employee_ids = [metadata["employee_id"]]
+    target = metadata.get("execution_target")
+    execution_target = target.strip() if isinstance(target, str) else ""
     return {
         "employee_ids": employee_ids,
         "employee_assignments": employee_assignments,
@@ -100,11 +102,11 @@ def task_summary(task: Any) -> dict[str, Any]:
             )
         },
         "attention_state": str(payload.get("attention_state") or ""),
-        "approval_required": bool(payload.get("approval_required")),
+        "approval_required": payload.get("approval_required") is True,
         "workspace_id": str(payload.get("workspace_id") or ""),
         "workspace_isolation": str(payload.get("workspace_isolation") or ""),
         "conversation_id": str(payload.get("conversation_id") or ""),
-        "execution_target": str(metadata.get("execution_target") or "cloud"),
+        "execution_target": execution_target or "unknown",
         "progress_percent": max(0, min(100, percent)),
         "updated_at": str(payload.get("updated_at") or ""),
     }

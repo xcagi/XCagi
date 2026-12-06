@@ -127,6 +127,35 @@ def test_empty_tenant_task_feeds_exclude_scoped_tasks(path):
     assert "own unscoped task" in response.text
 
 
+@pytest.mark.parametrize(
+    "evidence,attention,uncertain",
+    [
+        ({}, "", False),
+        ({"needs_user_input": True}, "input_required", False),
+        ({"pending_approval": True}, "approval_required", False),
+        ({"outcome_unknown": True}, "", True),
+    ],
+)
+def test_run_observer_reads_host_wait_and_receipt_facts(evidence, attention, uncertain):
+    run = AgentRun(user_id="u1", message="观察原任务", status="waiting_user")
+    run.steps = [
+        AgentStep(
+            node_id="original",
+            tool_id="super_employee",
+            action="execute",
+            status="waiting_user",
+            output=evidence,
+        )
+    ]
+    get_agent_run_repository().save(run)
+    response = _client().get(f"/api/agent/runs/{run.run_id}")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["attention_state"] == attention
+    assert data["outcome_uncertain"] is uncertain
+    assert (data["approval_status"] == "pending") is (attention == "approval_required")
+
+
 def test_empty_tenant_does_not_deduplicate_another_tenants_task():
     body = {
         "task_id": "same-id",

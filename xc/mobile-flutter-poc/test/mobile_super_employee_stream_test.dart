@@ -75,6 +75,9 @@ void main() {
         response.write(jsonEncode({'success': true, 'data': {
           'run_id': scenario == 'foreign_snapshot' ? 'run-foreign' : 'run-original',
           'status': state,
+          if (state == 'waiting_user' && scenario == 'input') 'attention_state': 'input_required',
+          if (state == 'waiting_user' && scenario == 'approval') 'approval_status': 'pending',
+          if (scenario == 'uncertain') ...{'approval_status': 'pending', 'outcome_uncertain': true},
           'metadata': {'runtime_context': {'turn_id': 'original-turn',
             'conversation_id': scenario == 'foreign_conversation' ? 'conversation-foreign' : 'conversation-original'}},
           'steps': [{'step_id': 'step-original', 'tool_id': 'super_employee',
@@ -158,6 +161,32 @@ void main() {
     expect(tokens, ['original ', 'output']);
     expect(statuses, contains('正在执行'));
     expect(cursors, [null, 'e2']);
+    expect(requests.where((request) => request.startsWith('POST ')), hasLength(1));
+  });
+
+  for (final wait in [
+    ('generic', '等待处理，请在任务工作区查看'),
+    ('input', '等待补充信息，请在任务工作区查看'),
+    ('approval', '等待审批，请在任务工作区确认'),
+  ]) {
+    test('observer describes the original run wait for ${wait.$1}', () async {
+      scenario = wait.$1;
+      final statuses = <String>[];
+      expect(await invoke(onStatus: statuses.add), 'original output');
+      expect(statuses, contains(wait.$2));
+      if (scenario != 'approval') expect(statuses, isNot(contains('等待审批，请在任务工作区确认')));
+      expect(requests.where((request) => request.startsWith('POST ')), hasLength(1));
+    });
+  }
+
+  test('uncertain original run requests reconciliation even with a pending approval', () async {
+    scenario = 'uncertain';
+    final statuses = <String>[];
+    await expectLater(invoke(onStatus: statuses.add), throwsA(isA<MobileApiException>()
+        .having((error) => error.body['execution_state'], 'state', 'unknown')
+        .having((error) => error.message, 'message', contains('结果待核对'))));
+    expect(statuses, isNot(contains('等待审批，请在任务工作区确认')));
+    expect(streams, 0);
     expect(requests.where((request) => request.startsWith('POST ')), hasLength(1));
   });
 

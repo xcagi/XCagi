@@ -634,7 +634,8 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     final seen = <String>{};
     MobileApiException pending([String state = 'unknown']) => MobileApiException(
         statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
-        message: '原任务仍在处理，请在任务工作区查看；未重新派发。',
+        message: state == 'unknown' ? '原任务结果待核对，请在任务工作区查看。'
+            : '原任务仍在处理，请在任务工作区查看；未重新派发。',
         body: {'run_id': runId, 'turn_id': turnId, 'execution_state': state,
           'requires_reconciliation': state == 'unknown'});
     Future<void> checkScope() async {
@@ -665,6 +666,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           (requestId.isNotEmpty && nextRequestId != requestId)) {
         throw pending();
       }
+      if (MobileTaskSummary.fromJson(run).resultNeedsReconciliation) throw pending();
       stepId = nextStepId;
       requestId = nextRequestId;
       return run;
@@ -693,7 +695,13 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         final result = finished(run);
         if (result != null) return result;
         if (const {'unknown', 'blocked', 'paused'}.contains(state)) throw pending(state);
-        if (state == 'waiting_user' || state == 'waiting_approval') onStatus?.call('等待审批，请在任务工作区确认');
+        final waitMessage = const {
+          'waiting_approval': '等待审批，请在任务工作区确认',
+          'waiting_input': '等待补充信息，请在任务工作区查看',
+          'waiting_user': '等待处理，请在任务工作区查看',
+          'waiting_auth': '等待授权，请在任务工作区查看',
+        }[MobileTaskSummary.fromJson(run).presentationStatus];
+        if (waitMessage != null) onStatus?.call(waitMessage);
         request = await _open('GET', '$path/events/stream', baseUrl: baseUrl,
             query: {if (cursor.isNotEmpty) 'after_event_id': cursor});
         await _requireStreamScope(generation, sessionBase, request: request);

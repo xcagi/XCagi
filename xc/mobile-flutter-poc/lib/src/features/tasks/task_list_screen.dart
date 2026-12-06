@@ -146,7 +146,7 @@ class _TaskListScreenState extends State<TaskListScreen>
                   final taskIndexById = <String, int>{};
                   for (var i = 0; i < tasks.length; i++) {
                     final task = tasks[i];
-                    if (task.approvalRequired) pendingApprovals++;
+                    if (task.needsApproval) pendingApprovals++;
                     if (task.taskId.isNotEmpty) {
                       taskIndexById.putIfAbsent(task.taskId, () => i);
                     }
@@ -340,16 +340,17 @@ class _TaskCell extends StatelessWidget {
   }
 
   static String _statusText(MobileTaskSummary task) {
-    if (task.approvalRequired ||
-        task.attentionState == 'approval_required' ||
-        task.status == 'waiting_user') {
-      return '待审批';
-    }
+    final status = task.presentationStatus;
+    if (status == 'unknown') return '结果待核对';
+    if (status == 'waiting_approval' || status == 'awaiting_approval') return '待审批';
     if (task.attentionState == 'result_unread') return '有结果待查看';
-    if (task.status == 'running' || task.status == 'claimed') {
+    if (status == 'running' || status == 'claimed') {
       return '进行中 ${task.progressPercent.clamp(0, 100)}%';
     }
     return const {
+          'waiting_user': '等待处理',
+          'waiting_input': '等待补充信息',
+          'waiting_auth': '等待授权',
           'queued': '排队中',
           'planning': '规划中',
           'retrying': '重试中',
@@ -360,13 +361,14 @@ class _TaskCell extends StatelessWidget {
           'blocked': '已阻断',
           'pending': '待执行',
           'skipped': '已跳过',
-        }[task.status] ??
+        }[status] ??
         '状态待同步';
   }
 
   static String _targetLabel(String target) {
     final value = target.trim();
-    if (value.isEmpty || value == 'cloud') return '云端';
+    if (value.isEmpty || value == 'unknown') return '执行端未知';
+    if (value == 'cloud') return '云端';
     if (value.startsWith('desktop:')) return '桌面端';
     return value;
   }

@@ -169,6 +169,43 @@ class TaskControlCommand:
         }
 
 
+def run_outcome_uncertain(run: AgentRun) -> bool:
+    recovery = run.metadata.get("recovery")
+    if (
+        run.status == "unknown"
+        or run.metadata.get("reconciliation_required") is True
+        or isinstance(recovery, dict) and recovery.get("state") == "manual_reconciliation_required"
+    ):
+        return True
+    goal_review = run.metadata.get("runtime_goal_verification")
+    goal_review = goal_review if isinstance(goal_review, dict) else {}
+    reply_result = run.final_output.get("xiaox_result")
+    reply_result = reply_result if isinstance(reply_result, dict) else {}
+    verified_reply = (
+        run.metadata.get("runtime_type") == "xiaox"
+        and run.status == "completed"
+        and goal_review.get("status") == "verified"
+        and goal_review.get("accepted") is True
+        and goal_review.get("mode") == "reply"
+        and reply_result.get("ok") is True
+        and reply_result.get("execution_state") == "completed"
+    )
+    # A verified reply has no business write to complete; its business summary
+    # must not turn a successful read-only answer into an unknown task outcome.
+    outcome = reply_result if verified_reply else run.final_output
+    return any(
+        execution_result_outcome_unknown(output)
+        or (
+            run.status == "completed"
+            and bool(
+                execution_result_error(output)
+                or execution_result_requires_reconciliation(output)
+            )
+        )
+        for output in [outcome, *(step.output for step in run.steps)]
+    )
+
+
 def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentTask:
     from app.application.agent_orchestrator.run_state_dimensions import (
         run_requires_input,
@@ -236,22 +273,6 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
         if row["status"] in {"running", "retrying"}
     }
     current_ids = active_employee_ids or employee_ids
-    goal_review = run.metadata.get("runtime_goal_verification")
-    goal_review = goal_review if isinstance(goal_review, dict) else {}
-    reply_result = run.final_output.get("xiaox_result")
-    reply_result = reply_result if isinstance(reply_result, dict) else {}
-    verified_reply = (
-        run.metadata.get("runtime_type") == "xiaox"
-        and run.status == "completed"
-        and goal_review.get("status") == "verified"
-        and goal_review.get("accepted") is True
-        and goal_review.get("mode") == "reply"
-        and reply_result.get("ok") is True
-        and reply_result.get("execution_state") == "completed"
-    )
-    # A verified reply has no business write to complete; its business summary
-    # must not turn a successful read-only answer into an unknown task outcome.
-    outcome = reply_result if verified_reply else run.final_output
     current.metadata = {
         **dict(current.metadata or {}),
         "state_dimensions": dimensions,
@@ -265,17 +286,7 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
         if employee_assignments
         else str(runtime.get("employee_id") or ""),
         "employee_assignments": employee_assignments,
-        "reconciliation_required": any(
-            execution_result_outcome_unknown(output)
-            or (
-                run.status == "completed"
-                and bool(
-                    execution_result_error(output)
-                    or execution_result_requires_reconciliation(output)
-                )
-            )
-            for output in [outcome, *(step.output for step in run.steps)]
-        ),
+        "reconciliation_required": run_outcome_uncertain(run),
         "parent_run_id": str(context.get("parent_run_id") or ""),
         "parent_task_id": str(runtime.get("parent_task_id") or ""),
         "progress": task_progress_snapshot(run),

@@ -111,6 +111,25 @@ def test_task_list_scopes_to_current_user_and_tenant() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "target,expected",
+    [(None, "unknown"), ("  ", "unknown"), ("cloud", "cloud"), ("desktop:mac-1", "desktop:mac-1")],
+)
+def test_mobile_list_and_detail_preserve_only_explicit_execution_targets(target, expected):
+    from app.application.agent_orchestrator.task_models import AgentTask
+
+    task = AgentTask(
+        task_id="task-1", user_id="39", tenant_id="tenant-a", title="执行记录",
+        metadata={} if target is None else {"execution_target": target},
+    )
+    client = _client(TaskRoutesPorts(list_tasks=lambda **_: [task], get_task=lambda **_: task))
+    listing = client.get("/api/mobile/v1/tasks")
+    detail = client.get("/api/mobile/v1/tasks/task-1")
+    assert listing.status_code == detail.status_code == 200
+    assert listing.json()["data"]["items"][0]["execution_target"] == expected
+    assert detail.json()["data"]["execution_target"] == expected
+
+
 def test_task_detail_returns_not_found_for_other_tenant() -> None:
     client = _client(
         TaskRoutesPorts(
