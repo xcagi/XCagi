@@ -76,6 +76,7 @@ def test_only_exact_checked_nightly_head_can_be_pushed(
     case_env = {
         **os.environ,
         "CHECK_LOG": str(tmp_path / "checks"),
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"),
         "CHECK_MODE": mode,
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "OTHER_REPO": str(other),
@@ -106,11 +107,14 @@ def test_only_exact_checked_nightly_head_can_be_pushed(
     records = [json.loads(line) for line in Path(case_env["CHECK_LOG"]).read_text().splitlines()]
     assert len(records) == checks
     pushed = git(bare, "rev-parse", "main")
+    output = Path(case_env["GITHUB_OUTPUT"])
     if accepted:
+        assert output.read_text() == f"source_sha={pushed}\n"
         assert pushed != previous
         assert records[-1] == [pushed, git(bare, "rev-parse", "main^")]
         if mode == "race-on-push":
             assert records[0] != records[1]
     else:
+        assert not output.exists()
         assert pushed == previous
         assert git(bare, "ls-tree", "--name-only", "main", "candidate") == ""

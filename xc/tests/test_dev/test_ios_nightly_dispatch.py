@@ -10,6 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 NIGHTLY = ROOT / ".github/workflows/nightly-release.yml"
 PRODUCT = "2.1.0.3"
+SOURCE = "c" * 40
 STORE = {"marketing_version": "2.1.0", "build_number": "010"}
 
 
@@ -35,6 +36,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "inputs.ios_candidate_versions || vars.NIGHTLY_IOS_CANDIDATE_VERSIONS"
         in (dispatch["env"]["APPROVED_IOS_VERSIONS"])
     )
+    assert dispatch["env"]["SOURCE_SHA"] == "${{ steps.publish_candidate.outputs.source_sha }}"
     gh = tmp_path / "gh"
     gh.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$ARGV_LOG"\n')
     gh.chmod(0o700)
@@ -48,6 +50,7 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "REPO": "example/test",
         "APPROVED_IOS_VERSIONS": mapping,
         "PRODUCT_VERSION": PRODUCT,
+        "SOURCE_SHA": SOURCE,
     }
     subprocess.run(["bash", "-c", dispatch["run"]], env=env, check=True)
     argv = argv_log.read_text().splitlines()
@@ -60,10 +63,17 @@ def test_nightly_dispatch_binds_approved_store_inputs_to_product(tmp_path, mappi
         "--ref",
         "main",
     ]
-    assert argv[7:11] == ["-f", f"version={PRODUCT}", "-f", "ios_signing_mode=offline"]
+    assert argv[7:13] == [
+        "-f",
+        f"version={PRODUCT}",
+        "-f",
+        f"source_sha={SOURCE}",
+        "-f",
+        "ios_signing_mode=offline",
+    ]
     if approved:
-        assert argv[11:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=010"]
+        assert argv[13:] == ["-f", "ios_marketing_version=2.1.0", "-f", "ios_build_number=010"]
         assert "BLOCKED" not in summary.read_text()
     else:
-        assert argv[11:] == []
+        assert argv[13:] == []
         assert "iOS BLOCKED" in summary.read_text()
