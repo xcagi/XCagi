@@ -7,7 +7,7 @@
 - ``record_run_outcome``：原会话回执与受治理的 MemoryV2 终态候选分别记录
 
 约定：
-- 编排器由 ``XCAGI_AGENT_RUNTIME_HOOKS`` 启用终态回写，采集还需满足任务与全局设置。
+- 编排器默认启用终态回写；``XCAGI_AGENT_RUNTIME_HOOKS`` 可显式关闭，采集还需满足任务与全局设置。
 - 会话、待审候选和已确认记忆分别返回处理状态。回写失败不改变原业务结果。
 """
 
@@ -30,11 +30,11 @@ _SHORT_TERM_MAX_CHARS = 4000
 def agent_runtime_hooks_enabled() -> bool:
     """终态任务回执的记忆写回开关。
 
-    显式 on（``XCAGI_AGENT_RUNTIME_HOOKS=1/true/yes/on``）才启用；
-    未配置或其它值默认关闭（灰度门控，与 langgraph legacy 默认门同一惯例）。
+    未配置时启用；显式配置仅接受 ``1/true/yes/on``。
+    显式关闭、空字符串或其它值保持关闭；任务采集授权仍需另行检查。
     计费计量不经过本开关，始终生效。
     """
-    raw = str(os.environ.get("XCAGI_AGENT_RUNTIME_HOOKS", "")).strip().lower()
+    raw = str(os.environ.get("XCAGI_AGENT_RUNTIME_HOOKS", "1")).strip().lower()
     return raw in _ON_VALUES
 
 

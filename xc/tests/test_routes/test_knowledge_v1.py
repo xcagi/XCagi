@@ -75,7 +75,8 @@ def _sources(client):
 @pytest.mark.parametrize(
     ("hooks", "capture", "rag", "expected"),
     [
-        (None, None, None, (False, True, True)),
+        (None, None, None, (True, True, True)),
+        ("", None, None, (False, True, True)),
         ("true", "no", "off", (True, False, False)),
         ("0", "on", "yes", (False, True, True)),
     ],

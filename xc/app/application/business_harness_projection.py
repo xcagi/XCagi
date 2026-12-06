@@ -161,6 +161,7 @@ def _enterprise_content(summary: dict[str, Any]) -> str:
         "deleted": "已删除，未重新创建",
         "retry_required": "写入待重试",
         "not_written": "尚未写入",
+        "skipped": "已按记忆停用设置跳过",
     }.get(summary["memory_status"], "待核对")
     return (
         f"经营指标核验：{summary['entity_type']} {summary['entity_id']} 的 {summary['metric']} "

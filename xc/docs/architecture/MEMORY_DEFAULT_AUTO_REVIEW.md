@@ -10,7 +10,7 @@
 
 ## Checking terminal memory and document retrieval on a deployment
 
-Start the target backend with `XCAGI_AGENT_RUNTIME_HOOKS=1` to enable terminal memory delivery. The default is off. After restarting the backend, `GET /api/knowledge/v1/health` reports `terminal_memory_hooks_enabled`, `memory_capture_enabled` and `rag_enabled` for the serving API process. For a separate worker, apply the same settings to its process and verify its delivery using the run receipt. A task-level capture opt-out still applies.
+Terminal memory delivery is enabled when `XCAGI_AGENT_RUNTIME_HOOKS` is unset or explicitly set to `1`, `true`, `yes` or `on`. Set it to `0` to opt out; an explicit empty or invalid value also disables delivery. After restarting the backend, `GET /api/knowledge/v1/health` reports `terminal_memory_hooks_enabled`, `memory_capture_enabled` and `rag_enabled` for the serving API process. For a separate worker, apply the same settings to its process and verify its delivery using the run receipt. A task-level capture opt-out still applies.
 
 For a deployment acceptance run, use an authorized test account and a document owned by its test tenant. Record the deployment revision, the document ID and the IDs from these steps.
 

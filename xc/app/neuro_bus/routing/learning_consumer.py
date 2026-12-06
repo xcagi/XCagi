@@ -75,6 +75,42 @@ def _task_identity(row: dict[str, Any]) -> str:
     return str(extra.get("root_run_id") or extra["task_id"])
 
 
+def _latest_evaluation_feedback(
+    state: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    source_current: Callable[[dict[str, Any]], bool],
+) -> list[dict[str, Any]]:
+    """Keep one current outcome per task root when replaying evaluation pages.
+
+    Ingestion and evaluation acknowledge different SQL offsets. A late unknown
+    outcome must remove an older label, including after a crash between those
+    checkpoints. Do not replay a superseded positive or negative label just
+    because the replacement is ineligible for policy evaluation.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.get("outcome") == "feedback:task_outcome" and row.get("extra", {}).get("task_id"):
+            key = _task_identity(row)
+            if key not in latest or row["sequence"] > latest[key]["sequence"]:
+                latest[key] = row
+    touched = set(latest)
+    # The ingestion checkpoint may already know a newer outcome than this
+    # evaluation page. Do not consume that newer page ahead of its own ACK.
+    for row in state.get("outcome_window", []):
+        key = _task_identity(row)
+        if key in latest and row["sequence"] > latest[key]["sequence"]:
+            latest.pop(key)
+    for name in ("shadow_window", "monitor_window"):
+        state[name] = [
+            row for row in state.get(name, []) if _task_identity(row) not in touched
+        ]
+    return [
+        row for row in latest.values()
+        if _eligible_sample(row, monitoring=True) and source_current(row)
+    ]
+
+
 def _holdout(row: dict[str, Any]) -> bool:
     # All revisions and retries of a business task stay in the same partition.
     return int(digest(_task_identity(row))[:8], 16) % 5 == 0
@@ -814,6 +850,10 @@ def _consume_scope(
                     outcomes[key] = row
                     window.pop(key, None)
                     holdout.pop(key, None)
+                    for name in ("shadow_window", "monitor_window"):
+                        state[name] = [
+                            old for old in state.get(name, []) if _task_identity(old) != key
+                        ]
                 continue
             if (
                 row.get("purpose") == "replanning"
@@ -856,12 +896,10 @@ def _consume_scope(
         # Evaluation has its own durable ACK within this same control record.
         # A crash after ingestion cannot discard shadow/canary business results.
         evaluation_rows = store.samples(scope, int(state.get("evaluation_offset") or 0))
-        evaluation_eligible = [
-            row
-            for row in evaluation_rows
-            if _eligible_sample(row, monitoring=True) and source_current(row)
-        ]
         evaluated_state = copy.deepcopy(state)
+        evaluation_eligible = _latest_evaluation_feedback(
+            evaluated_state, evaluation_rows, source_current=source_current
+        )
         _advance_candidate(scope, evaluated_state, evaluation_eligible)
         if evaluation_rows:
             evaluated_state["evaluation_offset"] = evaluation_rows[-1]["sequence"]
