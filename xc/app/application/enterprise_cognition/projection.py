@@ -450,6 +450,14 @@ def consume_entity_event(event, *, service=None) -> bool:
                 notify_changed_receivable(service, int(str(tenant)), entity_id)
             except RECOVERABLE_ERRORS:
                 logger.info("Order signal unavailable for enterprise owner", exc_info=True)
+        if event.event_type == "enterprise.entity_changed" and entity_type == "inventory":
+            from app.application.employee_runtime.inventory_review import consider_inventory_source
+            from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+            try:
+                consider_inventory_source(int(tenant), mod_id, payload.get("event_log_id"), entity_id)
+            except RECOVERABLE_ERRORS:
+                logger.info("Inventory review unavailable; original source retained", exc_info=True)
         return invalidated
     finally:
         reset_current_http_request(request_token)

@@ -255,6 +255,17 @@ def actor_tool_denial(
     re-reading the session and mod rows for every action.
     """
     ctx = dict(context or {})
+    if "_inventory_review_duty" in ctx:
+        marker = ctx["_inventory_review_duty"]
+        if (
+            not isinstance(marker, dict)
+            or (tool_id, action) != ("inventory", "replenishment_suggest")
+            or (params is not None and params != {"source_event_log_id": marker.get("source_event_log_id")})
+        ):
+            return _denial(
+                "tool_permission_denied", "库存审核委任仅限核对原流水", context=ctx,
+                tool_id=tool_id, action=action, reason="inventory_duty_review_only",
+            )
     if (tool_id, action) == ("employee", "execute") and (
         "_employee_event_binding" in ctx or (
             str(ctx.get("task_id", "")).startswith("employee_event_")
