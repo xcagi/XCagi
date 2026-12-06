@@ -156,6 +156,7 @@ def read_manifest_dicts() -> list[dict[str, Any]]:
             ),
             "version": str(raw.get("version") or ""),
             "author": str(raw.get("author") or ""),
+            "dependencies": raw.get("dependencies"),
             "primary": bool(raw.get("primary")),
         }
         # 兼容：菜单在顶层 ``menu``，或在 ``frontend.menu``（与 sz-qsm-pro 等 manifest 一致）
