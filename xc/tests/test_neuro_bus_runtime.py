@@ -148,23 +148,35 @@ def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(mo
     monkeypatch.setattr(rt, "_get_bundle", lambda: bundle)
     monkeypatch.setattr(bridge, "_stack_on", lambda: True)
     context = {
-        "tenant_id": 7, "local_user_id": 3, "conversation_id": "session",
-        "turn_id": "turn", "task_id": "original-task",
+        "tenant_id": 7,
+        "local_user_id": 3,
+        "conversation_id": "session",
+        "turn_id": "turn",
+        "task_id": "original-task",
     }
     bridge.neuro_notify_chat_received("user", "same", None, context)
     bridge.neuro_notify_chat_received("user", "same", None, {**context, "tenant_id": 8})
     bridge.neuro_notify_chat_received("user", "same", None, {**context, "turn_id": "other"})
     bridge.neuro_notify_chat_completed(
-        "user", "same", {"success": False, "run_id": "original-run",
-                         "history_persistence": {"status": "failed"}},
-        dict(context), "waiting_approval",
+        "user",
+        "same",
+        {
+            "success": False,
+            "run_id": "original-run",
+            "history_persistence": {"status": "failed"},
+        },
+        dict(context),
+        "waiting_approval",
     )
     received, other_tenant, other_turn, returned = bus.events
     assert received.metadata.correlation_id == returned.metadata.correlation_id
     assert received.metadata.correlation_id == received.payload["request_id"]
     assert len({received.metadata.event_id, returned.metadata.event_id}) == 2
-    assert len({received.metadata.correlation_id, other_tenant.metadata.correlation_id,
-                other_turn.metadata.correlation_id}) == 3
+    assert len({
+        received.metadata.correlation_id,
+        other_tenant.metadata.correlation_id,
+        other_turn.metadata.correlation_id,
+    }) == 3
     assert returned.payload["task_id"] == "original-task"
     assert returned.payload["run_id"] == "original-run"
     assert returned.payload["execution_state"] == "waiting_approval"
