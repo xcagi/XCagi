@@ -1,0 +1,73 @@
+name: Measure the original and corrected long-list protocol on real Chromium
+on:
+  push:
+    branches: [verification/long-list-browser-256ce172]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 256ce172da750fcb83c3368a42c60a6fc1cc7a89
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2772204700c037f4f8d611b0af444d054d4baeef
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Collect original DOM and Chromium heap curves on one worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/receipt"
+          mkdir -p "$root"
+          test "$(git -C candidate rev-parse HEAD)" = 256ce172da750fcb83c3368a42c60a6fc1cc7a89
+          test "$(git -C baseline rev-parse HEAD)" = 2772204700c037f4f8d611b0af444d054d4baeef
+          git -C candidate rev-parse HEAD > "$root/tested-commit.txt"
+          git -C baseline rev-parse HEAD > "$root/baseline-commit.txt"
+          for side in candidate baseline; do
+            git -C "$side" rev-parse HEAD:xc/frontend/src/components/DataTable.vue > "$root/$side-product-blob.txt"
+            git -C "$side" rev-parse HEAD:xc/frontend/list-perf/long-list.spec.ts > "$root/$side-original-protocol.txt"
+            (cd "$side/xc/frontend" && npm ci --no-audit --no-fund)
+          done
+          (cd candidate/xc/frontend && npx --no-install playwright install --with-deps chromium && npx --no-install playwright --version) | tee "$root/browser-install.log"
+          (cd candidate/xc/frontend && node --test list-perf/compare-memory.test.mjs) | tee "$root/comparator-tests.txt"
+          (cd baseline/xc/frontend && SOURCE_SHA=2772204700c037f4f8d611b0af444d054d4baeef LIST_PERF_ASSERT_BOUNDED=0 UI_PERF_OUTPUT_DIR="$root/original/long-list" npx --no-install playwright test -c playwright.long-list-perf.config.ts)
+          cp candidate/xc/frontend/list-perf/long-list.spec.ts baseline/xc/frontend/list-perf/long-list.spec.ts
+          cmp candidate/xc/frontend/list-perf/long-list.spec.ts baseline/xc/frontend/list-perf/long-list.spec.ts
+          for side in baseline candidate; do
+            strict=0
+            if [ "$side" = candidate ]; then strict=1; fi
+            revision=$(git -C "$side" rev-parse HEAD)
+            (cd "$side/xc/frontend" && SOURCE_SHA="$revision" LIST_PERF_ASSERT_BOUNDED="$strict" UI_PERF_OUTPUT_DIR="$root/$side/long-list" npx --no-install playwright test -c playwright.long-list-perf.config.ts)
+          done
+          node candidate/xc/frontend/list-perf/compare-memory.mjs "$root"
+          python - "$root" <<'PY'
+          import json, pathlib,sys
+          r=pathlib.Path(sys.argv[1])
+          original=json.loads(next((r/"original").rglob("memory-curve.json")).read_text())
+          old=[x for x in original["points"] if x["label"].startswith("soak-loaded-")]
+          assert len(old)==6 and all("1000" in x["loaded_label"] for x in old)
+          curve=json.loads((r/"long-list-comparison.json").read_text())
+          assert curve["baseline_sha"]=="2772204700c037f4f8d611b0af444d054d4baeef" and curve["candidate_sha"]=="256ce172da750fcb83c3368a42c60a6fc1cc7a89"
+          for side,pts in curve["raw"].items():
+              loaded=[x for x in pts if x["label"].startswith("soak-loaded-")]
+              cleared=[x for x in pts if x["label"].startswith("soak-cleared-")]
+              assert len(loaded)==len(cleared)==30 and all(x["loaded_records"]==10000 and x["chromium_heap_used_bytes"]>0 for x in loaded)
+              assert all(x["mounted_business_rows"]==x["loaded_records"]==0 for x in cleared)
+              print(side, "samples",len(pts),"10k cycles",len(loaded),"maximum mounted",max(x["mounted_business_rows"] for x in loaded))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: long-list-real-curves-256ce172
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
