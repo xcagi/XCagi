@@ -156,7 +156,7 @@ def test_original_external_completion_stays_completed_without_business_success(
     assert source["execution_status"] == "completed"
     assert source["verification_status"] == "contract_checked"
     assert source["evidence"][0]["verification_status"] == "contract_checked"
-    assert source["evidence"][0]["output"] == child.tool_calls[0].output
+    assert source["evidence"][0]["output_sha256"] == canonical_digest(child.tool_calls[0].output)
     review_source = next(
         row for row in _review_result_manifest(manifest)["sources"] if row["run_id"] == child.run_id
     )
