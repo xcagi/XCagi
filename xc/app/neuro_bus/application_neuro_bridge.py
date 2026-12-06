@@ -147,19 +147,43 @@ def neuro_trace_service_call(
     _publish("service.module.trace", payload, dom)
 
 
+def _chat_event_identity(user_id: str, context: dict[str, Any] | None) -> dict[str, Any]:
+    """Project the admitted turn identity; never treat telemetry as authorization."""
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    ctx = context or {}
+    turn_id = str(ctx.get("turn_id") or "").strip()
+    if not turn_id:
+        return {}
+    conversation_id = str(ctx.get("conversation_id") or ctx.get("session_id") or "")
+    identity = {
+        "turn_id": turn_id,
+        "conversation_id": conversation_id,
+        "tenant_id": str(ctx.get("tenant_id") or ""),
+        "mod_id": str(ctx.get("mod_id") or ctx.get("active_mod_id") or ""),
+        "actor_id": str(ctx.get("local_user_id") or ctx.get("actor_id") or user_id),
+    }
+    return {
+        **identity,
+        "request_id": canonical_digest(identity),
+        "task_id": str(ctx.get("task_id") or ""),
+    }
+
+
 def neuro_notify_chat_received(
     user_id: str,
     message: str,
     source: str | None = None,
+    context: dict[str, Any] | None = None,
 ) -> None:
-    """AI 聊天应用服务：用户消息进入编排（Application 层）。"""
+    """An admitted chat turn entered orchestration."""
     _publish(
         "application.chat.received",
         {
             "user_id": user_id,
             "source": source,
             "message_preview": (message or "")[:500],
-            "request_id": str(uuid.uuid4()),
+            **_chat_event_identity(user_id, context),
         },
         domain="ai_service",
     )
@@ -169,17 +193,27 @@ def neuro_notify_chat_completed(
     user_id: str,
     user_message: str,
     response: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    status: str = "unknown",
 ) -> None:
-    """AI 聊天应用服务：单次编排返回前（含 workflow 早退）。"""
-    ok = bool(response.get("success", True))
+    """Orchestration returned, not necessarily a completed business task."""
+    history = response.get("history_persistence")
     _publish(
         "application.chat.completed",
         {
             "user_id": user_id,
-            "success": ok,
+            "success": bool(response.get("success", True)),
             "action": response.get("action"),
             "message_preview": (user_message or "")[:200],
             "response_keys": list(response.keys())[:40],
+            **_chat_event_identity(user_id, context),
+            "run_id": str(response.get("run_id") or response.get("agent_run_id") or ""),
+            "execution_state": status,
+            "history_status": (
+                str(history.get("status") or "unknown")
+                if isinstance(history, dict)
+                else "not_reported"
+            ),
         },
         domain="ai_service",
     )

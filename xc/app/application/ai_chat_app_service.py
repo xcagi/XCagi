@@ -86,13 +86,33 @@ class AIChatApplicationService:
             prepared = prepare_chat_turn(message, context)
             if prepared is not None:
                 return prepared
+            from app.application.agent_orchestrator.business_harness import (
+                ensure_business_harness_context,
+            )
             from app.infrastructure.chat_stream_lifetime import publish_stream_note
+
+            context = ensure_business_harness_context(context, message=message)
 
             publish_stream_note("正在分析你的需求…")
             try:
                 return self._process_chat_impl(user_id, message, context, source, file_context)
             except RECOVERABLE_ERRORS:
-                settle_chat_turn(message, context, None, "failed")
+                try:
+                    settle_chat_turn(message, context, None, "failed")
+                except RECOVERABLE_ERRORS:
+                    logger.warning(
+                        "Failed to persist the failed chat turn",
+                        extra={"turn_id": context.get("turn_id"), "task_id": context.get("task_id")},
+                        exc_info=True,
+                    )
+                try:
+                    from app.neuro_bus.application_neuro_bridge import neuro_notify_chat_completed
+
+                    neuro_notify_chat_completed(
+                        user_id, message, {"success": False}, context, "failed"
+                    )
+                except RECOVERABLE_ERRORS:
+                    logger.debug("neuro_notify_chat_completed skipped", exc_info=True)
                 raise
 
     def _process_chat_impl(
@@ -106,15 +126,13 @@ class AIChatApplicationService:
         try:
             from app.neuro_bus.application_neuro_bridge import neuro_notify_chat_received
 
-            neuro_notify_chat_received(user_id, message, source)
+            neuro_notify_chat_received(user_id, message, source, context)
         except RECOVERABLE_ERRORS:
             logger.debug("neuro_notify_chat_received skipped", exc_info=True)
-        from app.application.agent_orchestrator.business_harness import (
-            business_write_requested,
-            ensure_business_harness_context,
-        )
+        from app.application.agent_orchestrator.business_harness import business_write_requested
 
-        ctx = ensure_business_harness_context(context, message=message)
+        # Keep the admitted identity unchanged even if enrichment mutates its copy.
+        ctx = dict(context)
 
         def _finalize(resp: dict[str, Any]) -> dict[str, Any]:
             def unknown_result(payload: dict[str, Any]) -> dict[str, Any]:
@@ -158,12 +176,6 @@ class AIChatApplicationService:
                 resp = attach_visible_business_result_to_chat_payload(resp)
             except RECOVERABLE_ERRORS:
                 logger.debug("visible business result attach skipped", exc_info=True)
-            try:
-                from app.neuro_bus.application_neuro_bridge import neuro_notify_chat_completed
-
-                neuro_notify_chat_completed(user_id, message, resp)
-            except RECOVERABLE_ERRORS:
-                logger.debug("neuro_notify_chat_completed skipped", exc_info=True)
             from app.domain.shared_services.conversation_service import ConversationRevisionError
 
             try:
@@ -191,6 +203,7 @@ class AIChatApplicationService:
                     )
             except RECOVERABLE_ERRORS as memory_err:
                 logger.warning("跨会话记忆写入失败（已返回对话结果）: %s", memory_err)
+            status: str = "unknown"
             try:
                 from app.application.agent_orchestrator.trace_payloads import _payload_status
                 from app.application.ai_chat.dialogue_memory import settle_chat_turn
@@ -199,7 +212,7 @@ class AIChatApplicationService:
                     execution_result_wait_reason,
                 )
 
-                status: str = _payload_status(resp)
+                status = _payload_status(resp)
                 if status == "waiting_user":
                     status = (
                         "waiting_approval"
@@ -211,6 +224,12 @@ class AIChatApplicationService:
                 settle_chat_turn(message, ctx, resp, status)
             except RECOVERABLE_ERRORS:
                 logger.warning("dialogue turn settle failed", exc_info=True)
+            try:
+                from app.neuro_bus.application_neuro_bridge import neuro_notify_chat_completed
+
+                neuro_notify_chat_completed(user_id, message, resp, context, status)
+            except RECOVERABLE_ERRORS:
+                logger.debug("neuro_notify_chat_completed skipped", exc_info=True)
             return resp
 
         from app.application.agent_runtime.chat import (
