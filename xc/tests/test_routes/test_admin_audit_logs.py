@@ -95,3 +95,20 @@ def test_audit_source_reports_corrupt_or_unavailable(tmp_path, monkeypatch):
     assert data["source_status"] == "partial" and data["total"] == 1
     with pytest.raises(AuditSourceUnavailable):
         export_audit_log_csv()
+
+
+
+def test_admin_audit_csv_refuses_incomplete_source(client, tmp_path, monkeypatch):
+    path = tmp_path / "audit.jsonl"
+    path.write_text('{"action":"valid"}\n{broken', encoding="utf-8")
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    client.app.dependency_overrides[get_logged_in_user] = lambda: SimpleNamespace(
+        id=1, username="admin", role="admin"
+    )
+    try:
+        listed = client.get("/api/admin/audit-logs")
+        assert listed.json()["data"]["source_status"] == "partial"
+        exported = client.get("/api/admin/audit-logs?format=csv")
+        assert exported.status_code == 503
+    finally:
+        client.app.dependency_overrides.pop(get_logged_in_user, None)

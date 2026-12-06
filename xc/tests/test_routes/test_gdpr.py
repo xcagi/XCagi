@@ -215,6 +215,15 @@ class TestGdprExportEndpoint:
         assert audit["actor"] == 42 and audit["success"] is False
         assert audit["details"]["format"] == "json"
 
+    @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
+    def test_export_does_not_claim_unwritten_audit(self, mock_enabled, tmp_path, monkeypatch):
+        monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path))
+        response = _make_app().post("/api/gdpr/export", json={"format": "json"})
+        assert response.status_code == 503
+        receipt = response.json()
+        assert receipt["status"] == "not_accepted"
+        assert receipt["audit_persisted"] is False and "audit_id" not in receipt
+
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=False)
     def test_export_disabled(self, mock_enabled):
         client = _make_app()
@@ -330,6 +339,16 @@ class TestGdprRectifyEndpoint:
                         "linked-avatar",
                     )
                     assert audit.read_bytes() == saved_audit
+
+            monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path))
+            result = client.post(
+                path, json={"fields": {"display_name": "final"}, "reason": "synthetic"}
+            )
+            assert result.status_code == 200
+            assert result.json()["audit_persisted"] is False
+            assert result.json()["audit_id"] is None
+            assert read_profile()[0] == "final"
+            assert audit.read_bytes() == saved_audit
 
     @patch("app.fastapi_routes.gdpr.is_enabled", return_value=True)
     def test_rectify_invalid_field(self, mock_enabled):

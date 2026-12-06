@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from app.utils.process_lock import exclusive_file_lock
+
 _FHD_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DB_PATH = _FHD_ROOT / "metrics" / "autonomy-audit.sqlite3"
 _DEFAULT_JSONL_PATH = _FHD_ROOT / "metrics" / "autonomy-audit-log.jsonl"
@@ -141,7 +143,7 @@ def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
         "source": str(record.get("source") or "") or None,
         "metadata": record.get("metadata") if isinstance(record.get("metadata"), dict) else {},
     }
-    with _LOCK:
+    with _LOCK, _projection_lock():
         with _connect() as conn:
             cur = conn.execute(
                 """
@@ -168,11 +170,7 @@ def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
             row["id"] = int(cur.lastrowid or 0)
 
         try:
-            with _connect() as conn:
-                # Serialize projection writes across processes using the original DB.
-                conn.execute("BEGIN IMMEDIATE")
-                if not _mirror_contains_row(row):
-                    _append_mirror_row(row)
+            _append_mirror_row(row)
             row["mirror_persisted"] = True
         except (OSError, sqlite3.DatabaseError, ValueError) as exc:
             logger.warning("Autonomy audit mirror unconfirmed: %s", type(exc).__name__)
@@ -181,34 +179,32 @@ def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _mirror_contains_row(row: dict[str, Any]) -> bool:
-    # Repair may have projected this record after its SQL commit but before this
-    # writer acquired the projection lock. Compare the complete stored record.
-    normalized = json.loads(json.dumps(row, ensure_ascii=False, default=str))
-    try:
-        with _jsonl_path().open("r", encoding="utf-8") as stream:
-            for line in stream:
-                if not line.strip():
-                    continue
-                if not line.endswith("\n"):
-                    raise ValueError("incomplete autonomy audit mirror")
-                item = json.loads(line)
-                if not isinstance(item, dict):
-                    raise ValueError("invalid autonomy audit mirror record")
-                if item.get("id") == row["id"]:
-                    if any(item.get(key) != value for key, value in normalized.items()):
-                        raise ValueError("conflicting autonomy audit mirror identity")
-                    return True
-    except FileNotFoundError:
-        pass
-    return False
+def _projection_lock():
+    # Hold the existing cross-platform process lock across the SQL commit and
+    # mirror append/repair. Ordinary writes never scan the entire audit log.
+    db = _db_path().resolve()
+    return exclusive_file_lock(
+        db.with_name(db.name + ".mirror.lock"),
+        blocking=True,
+        timeout=10,
+        reject_symlink=True,
+    )
 
 
 def _append_mirror_row(row: dict[str, Any]) -> None:
     mirror = _jsonl_path()
+    db = _db_path().resolve()
+    if mirror.resolve() in {db, db.with_name(db.name + ".mirror.lock")}:
+        raise ValueError("autonomy mirror overlaps its authority or lock")
     mirror.parent.mkdir(parents=True, exist_ok=True)
-    with mirror.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    encoded = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+    with mirror.open("a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                raise ValueError("incomplete autonomy audit mirror")
+        stream.write(encoded)
         stream.flush()
         os.fsync(stream.fileno())
 
@@ -217,10 +213,13 @@ def reconcile_autonomy_audit_mirror() -> int:
     """Append missing SQL records without rewriting historical mirror evidence.
 
     Refuse damaged or conflicting originals. Run with the existing DB and mirror
-    configuration; the same DB lock serializes normal append and recovery.
+    configuration; the same process lock serializes normal append and recovery.
     """
-    with _LOCK, _connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    if not _db_path().is_file():
+        raise FileNotFoundError("autonomy audit authority is absent")
+    if _jsonl_path().resolve() == _db_path().resolve():
+        raise ValueError("autonomy mirror overlaps its authority")
+    with _LOCK, _projection_lock(), _connect() as conn:
         rows = {}
         for raw in conn.execute("SELECT * FROM autonomy_audit_log ORDER BY id"):
             item = dict(raw)

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.logging.audit_sanitizer import sanitize_audit_record
+from app.utils.process_lock import exclusive_file_lock
 
 
 def audit_log_path() -> str:
@@ -17,32 +18,43 @@ def audit_log_path() -> str:
     return (os.environ.get("AUDIT_LOG_PATH") or "").strip()
 
 
-def append_audit_event(record: dict[str, Any]) -> bool:
-    """Return True only after a complete, flushed append to the configured file.
-
-    Disabled, failed and uncertain writes never grant a persistence receipt.
-    Do not automatically replay an append whose outcome is uncertain.
-    """
-    path = audit_log_path()
-    if not path:
-        return False
+def append_audit_record(path: Path, record: dict[str, Any]) -> bool:
+    """Append one complete sanitized record; confirm only after file fsync."""
     try:
         payload = sanitize_audit_record(record)
         payload.setdefault("ts", datetime.now(UTC).isoformat())
         encoded = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-        target = Path(path)
+        target = path.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(target, flags, 0o600)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
-            if os.write(fd, encoded) != len(encoded):
-                return False
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with exclusive_file_lock(
+            target.with_name(target.name + ".lock"),
+            blocking=True,
+            timeout=2,
+            reject_symlink=True,
+        ):
+            flags = os.O_RDWR | os.O_APPEND | os.O_CREAT
+            flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(target, flags, 0o600)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    return False
+                # A torn previous append must not absorb the next valid record.
+                if info.st_size:
+                    os.lseek(fd, -1, os.SEEK_END)
+                    if os.read(fd, 1) != b"\n":
+                        return False
+                if os.write(fd, encoded) != len(encoded):
+                    return False
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     except (OSError, ValueError):
         return False
     return True
+
+
+def append_audit_event(record: dict[str, Any]) -> bool:
+    """Use the existing configured sink. Never replay an uncertain append."""
+    path = audit_log_path()
+    return bool(path) and append_audit_record(Path(path), record)

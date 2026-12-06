@@ -786,3 +786,18 @@ def test_committed_audit_survives_mirror_failure_and_repair(tmp_path, monkeypatc
         if json.loads(line).get("action_id") == "mirror-fault"
     ]
     assert len(matches) == 1 and matches[0]["id"] == result["id"]
+
+
+
+def test_mirror_repair_refuses_torn_history(tmp_path, monkeypatch):
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    path = tmp_path / "torn.jsonl"
+    path.write_bytes(b'{"id":')
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(path))
+    result = append_autonomy_audit({"action_id": "torn-mirror", "action": "check"})
+    assert result["mirror_persisted"] is False
+    assert path.read_bytes() == b'{"id":'
+    with pytest.raises(ValueError):
+        reconcile_autonomy_audit_mirror()
+    assert path.read_bytes() == b'{"id":'
