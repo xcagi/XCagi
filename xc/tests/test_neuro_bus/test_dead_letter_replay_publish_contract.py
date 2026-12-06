@@ -232,6 +232,7 @@ def test_replay_without_publisher_preserves_original_for_later_delivery(tmp_path
     finally:
         dlq.close()
 
+
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize(
     ("method", "kwargs", "message"),
@@ -282,9 +283,7 @@ def test_invalid_schedule_rejected_before_any_publication(
             assert entry.original_event.metadata.event_id == event_id
             assert not dlq._deduplicator.is_replayed(entry_id, entry.retry_count)
             if persistent:
-                assert [row["action"] for row in dlq.get_audit_history(entry_id)] == [
-                    "enqueued"
-                ]
+                assert [row["action"] for row in dlq.get_audit_history(entry_id)] == ["enqueued"]
 
         assert dlq.replay_all(rate_limit_qps=0, batch_size=2) == 4
         assert sorted(seen) == sorted(events.values())
