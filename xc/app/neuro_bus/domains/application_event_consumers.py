@@ -5,12 +5,13 @@
 消费者**订阅这些精确 event_type —— 事件进入总线后命中 ``No handlers for event`` 被直接丢弃，
 属于「只发布、无消费」的 SHALLOW 采用。
 
-本模块为其中三个服务补齐**真实消费者 + 持久副作用**，使其达到「真实落地（REAL）」标准
+本模块为核心业务服务补齐**真实消费者 + 持久副作用**，使其达到「真实落地（REAL）」标准
 （produce → consume → 持久 side-effect，且在运行期默认路径生效）：
 
 - ``unit_products_import`` → ``application.products.imported``：持久落库 + 失效产品列表缓存。
 - ``conversation``         → ``application.conversation.message_saved``：持久落库（会话消息投影）。
 - ``customer``             → ``application.customer.changed``：持久落库 + 失效产品/客户读缓存。
+- ``chat`` / ``approval``   → 对话轮次与审批变更的脱敏身份、状态审计。
 
 副作用统一写入 :class:`app.db.models.neuro_event_log.NeuroEventLog`（应用主库，dev/test/prod
 一致可用、可查询、可对账），不依赖仅在特定部署存在的 Redis；产品/客户缓存失效为**尽力而为**的
@@ -37,8 +38,77 @@ logger = logging.getLogger(__name__)
 _ensured_binds: set[int] = set()
 
 
-def _persist_event_log(event: NeuroEvent, *, side_effect: str = "") -> int | None:
-    """将一条已消费事件持久化到 ``neuro_event_log``，返回行 id（失败返回 None）。
+# Keep audit projections bounded; never cut a serialized JSON document in half.
+_AUDIT_LIMIT = 4000
+_IDENTITY_FIELDS = (
+    "tenant_id",
+    "life_id",
+    "task_id",
+    "run_id",
+    "request_id",
+    "turn_id",
+    "conversation_id",
+    "session_id",
+    "user_id",
+    "actor_id",
+    "mod_id",
+    "approval_id",
+    "approval_request_no",
+    "approval_row_id",
+    "flow_id",
+    "applicant_id",
+    "message_id",
+    "message_ids",
+    "order_id",
+    "customer_id",
+    "product_id",
+)
+_OBSERVATION_FIELDS = (*_IDENTITY_FIELDS, "action", "success", "execution_state", "history_status")
+_OBSERVATION_TYPES = {
+    "application.chat.received",
+    "application.chat.completed",
+    "application.approval.changed",
+}
+
+
+def _audit_payload(event: NeuroEvent) -> str:
+    payload = event.payload
+    if event.event_type in _OBSERVATION_TYPES:
+        # Do not persist chat previews, response contents, approval opinions or
+        # arbitrary extension data in the new audit projection.
+        payload = {
+            key: value
+            for key in _OBSERVATION_FIELDS
+            if (value := payload.get(key)) is not None
+            and (
+                type(value) in (str, int, bool)
+                or (
+                    key == "message_ids"
+                    and isinstance(value, list)
+                    and all(type(item) is int and item > 0 for item in value)
+                )
+            )
+        }
+    encoded = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(encoded) <= _AUDIT_LIMIT:
+        return encoded
+
+    # Older producers may include large business data. Preserve complete
+    # identity/status fields that fit and explicitly mark the omitted content.
+    projection: dict[str, Any] = {"_audit_truncated": True}
+    for key in _OBSERVATION_FIELDS:
+        if key not in payload:
+            continue
+        candidate = {**projection, key: payload[key]}
+        if len(json.dumps(candidate, ensure_ascii=False, default=str)) <= _AUDIT_LIMIT:
+            projection = candidate
+    return json.dumps(projection, ensure_ascii=False, default=str)
+
+
+def _persist_event_log(
+    event: NeuroEvent, *, side_effect: str = "", raise_on_failure: bool = False
+) -> int | None:
+    """将一条已消费事件持久化到 ``neuro_event_log``，返回行 id（兼容调用失败返回 None；总线消费者传播失败）。
 
     durable side-effect：写应用主库一行。表按需惰性创建（``checkfirst``），因此无需依赖
     ``init_db`` 的建表顺序，在 dev/test/prod 任意环境都成立。
@@ -65,20 +135,27 @@ def _persist_event_log(event: NeuroEvent, *, side_effect: str = "") -> int | Non
                 trace_id=meta.trace_id,
                 span_id=meta.span_id,
                 parent_span_id=meta.parent_span_id,
-                payload=json.dumps(event.payload, ensure_ascii=False, default=str)[:4000],
+                payload=_audit_payload(event),
                 side_effect=side_effect,
             )
             db.add(row)
+            db.flush()
+            row_id = int(row.id)
             db.commit()
-            db.refresh(row)
             logger.debug(
                 "[ApplicationConsumers] 持久化事件 %s -> neuro_event_log#%s",
                 event.event_type,
-                row.id,
+                row_id,
             )
-            return int(row.id)
+            return row_id
     except RECOVERABLE_ERRORS as exc:  # 总线层已隔离，这里只保证不静默丢可观测性
-        logger.warning("[ApplicationConsumers] 持久化事件失败 type=%s: %s", event.event_type, exc)
+        logger.warning(
+            "[ApplicationConsumers] 持久化事件失败 type=%s: %s",
+            event.event_type,
+            type(exc).__name__,
+        )
+        if raise_on_failure:
+            raise
         return None
 
 
@@ -100,13 +177,14 @@ async def handle_products_imported(event: NeuroEvent) -> dict[str, Any]:
     row_id = _persist_event_log(
         event,
         side_effect="product_cache_invalidated" if invalidated else "persisted",
+        raise_on_failure=True,
     )
     return {"success": row_id is not None, "event_log_id": row_id, "cache_invalidated": invalidated}
 
 
 async def handle_conversation_message_saved(event: NeuroEvent) -> dict[str, Any]:
     """消费 ``application.conversation.message_saved``：持久落库（会话消息投影）。"""
-    row_id = _persist_event_log(event, side_effect="persisted")
+    row_id = _persist_event_log(event, side_effect="persisted", raise_on_failure=True)
     return {"success": row_id is not None, "event_log_id": row_id}
 
 
@@ -119,8 +197,15 @@ async def handle_customer_changed(event: NeuroEvent) -> dict[str, Any]:
     row_id = _persist_event_log(
         event,
         side_effect="customer_cache_invalidated" if invalidated else "persisted",
+        raise_on_failure=True,
     )
     return {"success": row_id is not None, "event_log_id": row_id, "cache_invalidated": invalidated}
+
+
+async def handle_application_observation(event: NeuroEvent) -> dict[str, Any]:
+    """Persist observations, not business success or authorization facts."""
+    row_id = _persist_event_log(event, side_effect="persisted", raise_on_failure=True)
+    return {"success": row_id is not None, "event_log_id": row_id}
 
 
 # 发布端 event_type → 消费者 的精确映射（与 application_neuro_bridge 的 _publish 一一对应）。
@@ -128,11 +213,14 @@ _CONSUMERS: tuple[tuple[str, Any], ...] = (
     ("application.products.imported", handle_products_imported),
     ("application.conversation.message_saved", handle_conversation_message_saved),
     ("application.customer.changed", handle_customer_changed),
+    ("application.chat.received", handle_application_observation),
+    ("application.chat.completed", handle_application_observation),
+    ("application.approval.changed", handle_application_observation),
 )
 
 
 def register_application_event_consumers(bus) -> int:
-    """注册三个核心 app service 的真实消费者到总线。返回注册数量。"""
+    """注册核心 app service 的真实消费者到总线。返回注册数量。"""
     count = 0
     for event_type, handler in _CONSUMERS:
         subscribe_domain_consumer(bus, event_type, handler)
