@@ -11,7 +11,6 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 from starlette.websockets import WebSocketDisconnect
 
 from app.application import agent_tool_lifecycle as service
@@ -37,9 +36,7 @@ from tests.fixtures.agent_tool_lifecycle_support import _base_body
 
 @pytest.fixture
 def authorized_http(tmp_path, monkeypatch):
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    engine = create_engine(f"sqlite:///{tmp_path / 'host.sqlite3'}")
     Base.metadata.create_all(
         engine,
         tables=[
@@ -101,6 +98,20 @@ def authorized_http(tmp_path, monkeypatch):
     finally:
         service.reset_for_tests(None)
         engine.dispose()
+
+
+def test_fixture_readers_cannot_observe_or_discard_uncommitted_profile_edits(authorized_http):
+    _, engine, _, _ = authorized_http
+    with Session(engine) as writer:
+        user = writer.get(User, 1)
+        previous_name = user.display_name
+        user.display_name = "Edited profile"
+        writer.flush()
+        with Session(engine) as reader:
+            assert reader.get(User, 1).display_name == previous_name
+        writer.commit()
+    with Session(engine) as reader:
+        assert reader.get(User, 1).display_name == "Edited profile"
 
 
 @pytest.mark.parametrize("credential", ["cookie", "session-header", "bearer"])
