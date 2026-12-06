@@ -12,6 +12,10 @@ from typing import Any
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+class HistoricalSyncSourceError(ValueError):
+    """Reserved source belongs to the historical reconciliation inventory."""
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -436,7 +440,7 @@ def import_attendance_workbook(
 
     source_file = (source_file_key or "").strip() or str(excel_path.resolve())
     if source_file == "xcmax_sync":
-        raise ValueError("Historical sync source is reserved for reconciliation")
+        raise HistoricalSyncSourceError("Historical sync source is reserved for reconciliation")
     departments, employees, workbook_kind = _parse_workbook(excel_path)
     month_label = _infer_month_from_filename(excel_path)
     imported_at = datetime.now().isoformat(timespec="seconds")
