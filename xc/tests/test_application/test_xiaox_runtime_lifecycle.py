@@ -7,6 +7,8 @@ import copy
 
 import pytest
 
+from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+from app.infrastructure.xiaox import XiaoxTransportError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_runtime import Store, Transport, completed, event
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
@@ -166,3 +168,50 @@ def test_completed_turn_with_open_message_requires_original_readback(setup_runti
     assert not result["ok"] and not result["reply_completed"]
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize(
+    "failure,expected_code",
+    [
+        (ConnectionResetError("reset"), "xiaox_connection_lost"),
+        (EOFError("closed pipe"), "xiaox_connection_lost"),
+        (TimeoutError("read timeout"), "xiaox_timeout"),
+        (
+            XiaoxTransportError("xiaox_new_transport_error", "lost", outcome_unknown=True),
+            "xiaox_new_transport_error",
+        ),
+    ],
+)
+def test_transport_interruption_has_durable_unknown_terminal(
+    setup_runtime, started, failure, expected_code
+):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    events = []
+    if started:
+        events = [
+            completed()[0],
+            event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}}),
+            event("item/agentMessage/delta", {"delta": "未核验的断线草稿"}, item_id="message-one"),
+        ]
+    transport = Transport(store, events, error=failure)
+    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+
+    assert store.run.status == "blocked"
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["native_failure_code"] == expected_code
+    assert result["execution_state"] == result["exit_status"] == "unknown"
+    assert result["reconciliation_required"] is True and result["retryable"] is False
+    assert not result["ok"] and not result["runtime_completed"] and not result["reply_completed"]
+    assert result["state_dimensions"]["execution_status"] == "unknown"
+    assert store.run.final_output["xiaox_result"]["state_dimensions"]["execution_status"] == "unknown"
+    assert "未核验的断线草稿" not in result["output"]
+    assert store.run.metadata["non_retryable"] is True
+    assert store.run.metadata["xiaox_runtime"]["coordinator_active"] is False
+    assert len(transport.inputs) == 1
+    assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
+    finished = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
+    assert finished.data["native_terminal_observed"] is False
+
+    assert run_state_dimensions(store.run)["execution_status"] == "unknown"
