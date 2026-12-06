@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from retort_engine.contracts import validate_contract
 from retort_engine.product_mainline_absorption_proof import (
     build_product_mainline_absorption_proof,
@@ -12,10 +14,11 @@ from retort_engine.product_mainline_absorption_proof import (
 from retort_engine.service import RetortService
 
 
+@pytest.mark.parametrize("layout", ["packages/retort_engine", "xc/packages/retort_engine", "."])
 def test_product_mainline_absorption_proof_requires_merge_with_behavior_and_tests(
-    tmp_path: Path,
+    tmp_path: Path, layout: str,
 ) -> None:
-    project = _write_git_merge_fixture(tmp_path)
+    project = _write_git_merge_fixture(tmp_path, layout=layout)
 
     result = build_product_mainline_absorption_proof(project)
 
@@ -67,8 +70,41 @@ def test_product_mainline_absorption_proof_cli_outputs_contract(tmp_path: Path) 
     assert payload["summary"]["is_merge_commit"] is True
 
 
-def _write_git_merge_fixture(root: Path) -> Path:
-    project = root / "packages" / "retort_engine"
+def test_old_layout_changes_cannot_satisfy_new_package_proof(tmp_path: Path) -> None:
+    _write_git_merge_fixture(tmp_path)
+    project = tmp_path / "xc" / "packages" / "retort_engine"
+    (project / "docs").mkdir(parents=True)
+    _write_quality(project)
+
+    result = build_product_mainline_absorption_proof(project)
+
+    assert result["status"] == "needs_product_mainline_absorption_merge"
+    assert result["changed_files"] == []
+    assert result["summary"]["behavior_source_changed_count"] == 0
+    assert result["summary"]["behavior_test_changed_count"] == 0
+
+
+def test_new_package_docs_only_merge_is_not_behavior_evidence(tmp_path: Path) -> None:
+    project = _write_git_merge_fixture(tmp_path, layout="xc/packages/retort_engine")
+    _git(tmp_path, "checkout", "-b", "docs-only")
+    (project / "docs" / "notes.md").write_text("docs only\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "docs only")
+    _git(tmp_path, "checkout", "main")
+    _git(tmp_path, "merge", "--no-ff", "docs-only", "-m", "merge docs")
+
+    result = build_product_mainline_absorption_proof(project)
+
+    assert result["status"] == "needs_product_mainline_absorption_merge"
+    assert result["summary"]["docs_only"] is True
+    assert result["summary"]["behavior_source_changed_count"] == 0
+    assert result["summary"]["behavior_test_changed_count"] == 0
+
+
+def _write_git_merge_fixture(
+    root: Path, *, layout: str = "packages/retort_engine"
+) -> Path:
+    project = root / layout
     source = project / "retort_engine" / "mainline_behavior.py"
     test = project / "tests" / "test_mainline_behavior.py"
     docs = project / "docs"
