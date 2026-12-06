@@ -335,6 +335,8 @@
   "/api/mobile/v1/nav-menu",
   "/api/mobile/v1/notifications/inbox",
   "/api/mobile/v1/notifications/pending",
+  "/api/mobile/v1/notifications/pending/ack-required",
+  "/api/mobile/v1/notifications/{notification_id}/delivered",
   "/api/mobile/v1/notifications/{notification_id}/read",
   "/api/mobile/v1/onboarding/industries",
   "/api/mobile/v1/onboarding/industry-baseline",

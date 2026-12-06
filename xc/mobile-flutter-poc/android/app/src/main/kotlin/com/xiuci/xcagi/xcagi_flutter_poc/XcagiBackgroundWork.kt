@@ -160,7 +160,8 @@ class XcagiPushPollWorker(
             val response =
                 XcagiWorkerHttp.getJson(
                     session = session,
-                    path = "api/mobile/v1/notifications/pending",
+                    // A distinct route fails closed against a pre-ACK host instead of consuming its queue.
+                    path = "api/mobile/v1/notifications/pending/ack-required",
                     query = "limit=50",
                 )
             if (!response.optBoolean("success", response.optBoolean("ok", false))) {
@@ -170,10 +171,22 @@ class XcagiPushPollWorker(
             val items = data.optJSONArray("notifications") ?: data.optJSONArray("items")
             if (items != null) {
                 for (index in 0 until items.length()) {
-                    val row = items.optJSONObject(index) ?: continue
+                    val row = items.optJSONObject(index) ?: return Result.retry()
+                    val id = row.optInt("id", -1)
+                    if (id <= 0) return Result.retry()
+                    var displayed = false
                     if (!WorkerSessionFile.ifCurrent(session.file, session.raw) {
-                            XcagiNotification.show(applicationContext, row)
-                        }) return Result.retry()
+                            displayed = XcagiNotification.show(applicationContext, row)
+                        } || !displayed) return Result.retry()
+                    if (!WorkerSessionFile.ifCurrent(session.file, session.raw) {}) return Result.retry()
+                    val receipt = XcagiWorkerHttp.postJson(
+                        session, "api/mobile/v1/notifications/$id/delivered", JSONObject(),
+                    )
+                    val delivered = receipt.optJSONObject("data")
+                    if (!receipt.optBoolean("success", receipt.optBoolean("ok", false)) ||
+                        delivered?.optInt("id", -1) != id ||
+                        delivered?.optBoolean("delivered", false) != true
+                    ) return Result.retry()
                 }
             }
             Result.success()
@@ -335,18 +348,24 @@ private object XcagiWorkerHttp {
 private object XcagiNotification {
     private const val ChannelId = "xcagi_mobile"
 
-    fun show(context: Context, row: JSONObject) {
+    fun show(context: Context, row: JSONObject): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
+        val notifications = NotificationManagerCompat.from(context)
+        if (!notifications.areNotificationsEnabled()) return false
 
         val title = row.optString("title").ifBlank { "XCAGI" }
         val body = row.optString("body")
         val route = row.optString("route")
         ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.getSystemService(NotificationManager::class.java)
+                .getNotificationChannel(ChannelId)?.importance == NotificationManager.IMPORTANCE_NONE
+        ) return false
         val intent =
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -367,8 +386,10 @@ private object XcagiNotification {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setContentIntent(pending)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
                 .build()
-        NotificationManagerCompat.from(context).notify(row.optInt("id", title.hashCode()), notification)
+        notifications.notify(row.optInt("id"), notification)
+        return true
     }
 
     private fun ensureChannel(context: Context) {

@@ -96,6 +96,27 @@ def test_notification_read_is_independent_of_delivery_and_scoped(tmp_path):
             historical.recipient_scope,
             historical.read_at,
         ) == ("unbound legacy", True, "", None)
+    # A lost response or an interrupted client must leave the item pending.
+    for path in ("/notifications/pending", "/notifications/pending/ack-required"):
+        for _ in range(2):
+            pending = mobile.get(path).json()["data"]["notifications"]
+            assert [item["id"] for item in pending] == [5]
+    with database() as db:
+        assert db.get(MobileNotificationOutbox, 5).delivered is False
+        assert db.get(MobileNotificationOutbox, 5).delivered_at is None
+    for denied_id in (2, 3, 4, 99):
+        assert mobile.post(f"/notifications/{denied_id}/delivered").status_code == 404
+    delivery = mobile.post("/notifications/5/delivered").json()["data"]
+    assert delivery == {"id": 5, "delivered": True, "delivered_at": now.isoformat()}
+    now += timedelta(seconds=10)
+    assert mobile.post("/notifications/5/delivered").json()["data"] == delivery
+    assert mobile.get("/notifications/pending/ack-required").json()["data"]["notifications"] == []
+    with database() as db:
+        assert db.get(MobileNotificationOutbox, 5).read_at.isoformat() == receipt["read_at"]
+        assert db.get(MobileNotificationOutbox, 2).delivered is False
+        assert db.get(MobileNotificationOutbox, 3).delivered is False
     principal = SimpleNamespace(id=7, tenant_id=2, is_active=True)
     assert desktop.get("/notifications/inbox").status_code == 401
+    assert mobile.get("/notifications/pending/ack-required").status_code == 401
+    assert mobile.post("/notifications/5/delivered").status_code == 401
     engine.dispose()
