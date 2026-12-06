@@ -17,7 +17,7 @@ import re
 import stat
 import sys
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, Inexact, InvalidOperation
 from pathlib import Path
 
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -317,7 +317,12 @@ def _ledger(value: dict, days: int, now: datetime) -> None:
             if any(type(row[k]) is not str for k in ("revenue", "cost", "profit")):
                 raise ValueError("ledger amounts must be decimal strings")
             revenue, cost, profit = (Decimal(row[k]) for k in ("revenue", "cost", "profit"))
-            if not all(x.is_finite() for x in (revenue, cost, profit)) or revenue - cost != profit:
+            if not all(x.is_finite() for x in (revenue, cost, profit)):
+                raise ValueError("invalid ledger amounts")
+            # An exact match fits within the reported profit's digits. Check for lost
+            # nonzero digits without allocating precision proportional to an exponent gap.
+            context = Context(prec=len(row["profit"]), Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
+            if context.subtract(revenue, cost) != profit or context.flags[Inexact]:
                 raise ValueError("revenue/cost/profit not independently reconciled")
         except (KeyError, InvalidOperation, TypeError) as exc:
             raise ValueError("invalid ledger amounts") from exc
