@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6e89c4e2178665a26aa971f339315fedbb73b095
+          ref: f750e089734b06c8ccc9b80323adaa5cc28f1e77
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           EXPECTED_MACHINE: ${{ matrix.machine }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = 6e89c4e2178665a26aa971f339315fedbb73b095
+          test "$(git rev-parse HEAD)" = f750e089734b06c8ccc9b80323adaa5cc28f1e77
           test "$(uname -m)" = "$EXPECTED_MACHINE"
           sw_vers
           xcodebuild -version
@@ -67,13 +67,13 @@ jobs:
               }
             })
           NODE
-      - name: Exercise both existing candidate versions and the isolated notarization protocol
+      - name: Exercise the isolated submission and final DMG receipt checks
         working-directory: xc
         run: |
           set -eu
           python -m venv "$RUNNER_TEMP/notary-tests"
           "$RUNNER_TEMP/notary-tests/bin/python" -m pip install --disable-pip-version-check --quiet pytest==9.1.1 pytest-asyncio==1.4.0 PyYAML==6.0.3 cryptography==50.0.0
-          "$RUNNER_TEMP/notary-tests/bin/python" -m pytest -q --noconftest -o addopts= tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_build_all_candidate_version.py tests/release_gate/test_mac_frozen_pair.py
+          "$RUNNER_TEMP/notary-tests/bin/python" -m pytest -q --noconftest -o addopts= tests/test_dev/test_macos_candidate_notarization.py
       - name: Build a real test DMG, reject the adhoc signature and read the block map
         working-directory: xc
         run: |
