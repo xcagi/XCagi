@@ -1,6 +1,8 @@
 import logging
 import os
 
+from app.utils.deployment import load_project_dotenv
+from app.utils.excel.elt_env import reject_legacy_elt_env
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -8,20 +10,7 @@ logger = logging.getLogger(__name__)
 # 仓库根目录：本文件位于 ``app/config.py``，故此处为上一级目录（含 ``app/``、``backend/``、``XCAGI/`` 的一体化仓库根）。
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# 本地开发：加载仓库根目录 ``.env``。与 ``XCAGI/run_fastapi.py`` 先加载的 ``XCAGI/.env`` 并存时，python-dotenv 默认不覆盖已有环境变量，故先执行的启动脚本里的变量优先生效。
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv(os.path.join(BASE_DIR, ".env"))
-    # 与 XCAGI/run_fastapi.py 一致：热重载子进程只 import app，不会执行 run_fastapi.main()
-    _xcagi_env = os.path.join(BASE_DIR, "XCAGI", ".env")
-    if os.path.isfile(_xcagi_env):
-        load_dotenv(_xcagi_env, override=False)
-except ImportError:
-    pass
-
-from app.utils.excel.elt_env import reject_legacy_elt_env
-
+load_project_dotenv()
 reject_legacy_elt_env()
 
 try:

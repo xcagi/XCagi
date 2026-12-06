@@ -14,7 +14,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
-from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import or_
 
@@ -30,6 +29,23 @@ from app.application.tools.workflow_spreadsheet_scope import (
 )
 from app.db.models.elt import EltUpload
 from app.db.session import get_db
+from app.domain.workflow.elt_receipts import (
+    CONFIRMATION_KEY,
+    PREVIEW_PENDING,
+    _companion_is_deferred,
+    _companion_is_empty,
+    _companion_preview_ready,
+    _companion_summary,
+    _interrupted_linked_preview,
+    _linked_companion_preview,
+    _linked_shipment_id,
+    _pending_mappings,
+    _resumable_linked_preview,
+    _review_summary,
+    _split_run_ids,
+    _summary,
+    durable_elt_checkpoint_ids,
+)
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
@@ -38,7 +54,6 @@ if TYPE_CHECKING:
 
     from app.application.elt.service import EltService
 
-PREVIEW_PENDING = {"queued", "previewing"}
 EXECUTION_PENDING = {"queued", "executing", "persisting"}
 EXECUTION_UNCERTAIN = EXECUTION_PENDING | {"outcome_unknown"}
 PREVIEW_TIMEOUT_SECONDS = 120
@@ -375,30 +390,6 @@ def _execution_message(summary: dict, notes: str) -> str:
         if executed == 0:
             message += "（本次全部判定为重复，业务库没有新增数据）"
     return f"{message}{notes}。"
-
-
-def _summary(data: dict) -> dict[str, Any]:
-    return {
-        "run_id": data.get("id"),
-        **{
-            key: data.get(key)
-            for key in ("target_type", "status", "preview_revision", "stage", "total_rows")
-        },
-        **{
-            f"{key}_rows": data.get("summary", {}).get(key)
-            for key in ("new", "update", "skip", "error", "executed")
-        },
-        "error": data.get("error"),
-        "reversible": data.get("reversible"),
-        "customer_products": _linked_companion_preview(data),
-    }
-
-
-def _pending_mappings(data: dict) -> list[dict]:
-    """与执行阶段共用同一判定，避免把已自动确认的映射误报成待确认。"""
-    from app.application.elt.service_execution import _unconfirmed_mappings
-
-    return _unconfirmed_mappings((data.get("draft") or {}).get("field_mappings"))
 
 
 def _error_row_details(run_id: str, owner_id: int, limit: int = 5) -> list[dict[str, Any]]:
@@ -1006,7 +997,6 @@ def _finalize_import(
 
     from app.application.elt.errors import EltConflict
     from app.application.elt.operation_owner import claim_operation, finish_operation
-    from app.application.elt.preview_confirmation import CONFIRMATION_KEY
     from app.application.elt.service_support import dump_json, load_json
     from app.db.models.elt import EltRun
 
@@ -1369,35 +1359,6 @@ def _confirmed_written_rows(result: dict) -> int:
     return rows
 
 
-def _interrupted_linked_preview(run: dict) -> bool:
-    return run.get("status") != "queued" and _resumable_linked_preview(run)
-
-
-def _linked_shipment_id(run: dict) -> str:
-    if run.get("target_type") != "customer_products":
-        return ""
-    details = run.get("details") or {}
-    return str(details.get("linked_from_shipment_preview") or "")
-
-
-def _resumable_linked_preview(run: dict) -> bool:
-    status = run.get("status")
-    return (
-        bool(_linked_shipment_id(run))
-        and (
-            status == "queued"
-            or status in {"failed", "interrupted"}
-            and (run.get("error") or {}).get("code")
-            in {"ELT_EXECUTION_INTERRUPTED", "ELT_OPERATION_LEASE_LOST"}
-        )
-        and "confirmed_at" in run
-        and run["confirmed_at"] is None
-        and "executed_at" in run
-        and run["executed_at"] is None
-        and (run.get("summary") or {}).get("executed") == 0
-    )
-
-
 def _verified_companion_source(
     service, db, owner_id: int, current: dict, *, context: dict | None = None
 ):
@@ -1482,61 +1443,6 @@ def _wait_linked_preview(service, owner_id: int, data: dict, context: dict) -> d
     return {**(current or {"status": "outcome_unknown"}), "id": run_id}
 
 
-def _companion_summary(run: dict) -> dict:
-    if not run:
-        return {}
-    summary = _review_summary(run)
-    if summary["status"] == "preview_ready" and summary["total_rows"] == 0:
-        summary["empty_preview"] = True
-    if _interrupted_linked_preview(run):
-        summary["preview_interrupted"] = True
-    return summary
-
-
-def _companion_is_empty(companion: dict) -> bool:
-    return (
-        companion.get("empty_preview") is True
-        or (companion.get("error") or {}).get("code") == "ELT_PREVIEW_EMPTY"
-    )
-
-
-def _companion_preview_ready(companion: dict) -> bool:
-    return (
-        not companion
-        or companion.get("status") in {"completed", "preview_ready"}
-        or _companion_is_empty(companion)
-    )
-
-
-def _companion_is_deferred(companion: dict) -> bool:
-    return not _companion_is_empty(companion) and (
-        companion.get("status") in PREVIEW_PENDING | {"preview_ready"}
-        or companion.get("preview_interrupted") is True
-    )
-
-
-def _linked_companion_preview(data: dict) -> dict[str, Any]:
-    """Disclose the separate target without inheriting shipment execution consent."""
-    raw_details = data.get("details")
-    details = raw_details if isinstance(raw_details, dict) else {}
-    link = details.get("linked_customer_products_preview") or {}
-    if not isinstance(link, dict):
-        return {}
-    run_id = str(link.get("run_id") or "")
-    if not run_id:
-        return {}
-    return {
-        "run_id": run_id,
-        "target_type": "customer_products",
-        "status": str(link.get("status") or "queued"),
-        "preview_revision": link.get("preview_revision"),
-        "total_rows": link.get("total_rows"),
-        "summary": link.get("summary") or {},
-        "preview_only": link.get("status") in PREVIEW_PENDING | {"preview_ready"},
-        "requires_user_confirmation": link.get("status") == "preview_ready",
-    }
-
-
 def _read_linked_companion(service, actor, data: dict) -> dict[str, Any]:
     link = _linked_companion_preview(data)
     if not link:
@@ -1553,18 +1459,6 @@ def _read_linked_companion(service, actor, data: dict) -> dict[str, Any]:
         return _companion_summary(child)
     except EltError:
         return {"run_id": link["run_id"], "status": "unavailable"}
-
-
-def _review_summary(data: dict) -> dict[str, Any]:
-    return {
-        **_summary(data),
-        "mapping_pending": [
-            f"{item.get('source') or '未指定来源'} → {item.get('target') or '未指定字段'}"
-            for item in _pending_mappings(data)
-        ],
-        "preview_only": data.get("status") in PREVIEW_PENDING | {"preview_ready"},
-        "requires_user_confirmation": data.get("status") == "preview_ready",
-    }
 
 
 def _review_existing(run_id: str, params: dict, runtime_context: dict) -> dict:
@@ -1719,20 +1613,6 @@ def _split_paths(value: object) -> list[str]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
-def _split_run_ids(value: object) -> list[str]:
-    """run_id 可能写成单个编号、逗号分隔字符串，或被包成只含一个字符串的数组。"""
-    import re
-
-    if isinstance(value, (list, tuple)):
-        raw = [str(item) for item in value]
-    else:
-        raw = [str(value or "")]
-    parts: list[str] = []
-    for item in raw:
-        parts.extend(re.split(r"[,;，；\s]+", item))
-    return list(dict.fromkeys(part.strip() for part in parts if part.strip()))
-
-
 _MAX_BATCH_IMPORTS = 50
 _IMPORT_SUFFIXES = (".xlsx", ".xlsm", ".xls", ".csv", ".docx", ".pdf")
 _DIRECTORY_SCAN_LIMIT = 400
@@ -1798,22 +1678,6 @@ def _batch_checkpoint_ids(paths: list[str], context: dict) -> dict[str, str]:
     if claim is None or claim[0] != context.get("run_id") or not step_id:
         raise PermissionError("导入批次缺少原任务与步骤的执行绑定。")
     return durable_elt_checkpoint_ids(claim[0], step_id, paths)
-
-
-def durable_elt_checkpoint_ids(run_id: str, step_id: str, upload_ids: list[str]) -> dict[str, str]:
-    """Locate native ELT receipts for a previously authorized task and step."""
-    try:
-        if not all(
-            isinstance(upload_id, str) and str(UUID(upload_id)) == upload_id
-            for upload_id in upload_ids
-        ):
-            raise ValueError
-    except ValueError as exc:
-        raise PermissionError("导入批次需要原审批绑定的上传编号。") from exc
-    return {
-        upload_id: str(uuid5(NAMESPACE_URL, f"xcagi:elt:{run_id}:{step_id}:{upload_id}"))
-        for upload_id in upload_ids
-    }
 
 
 def _checkpoint_submitted(run: dict) -> bool:

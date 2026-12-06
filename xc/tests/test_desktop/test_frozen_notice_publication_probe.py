@@ -29,8 +29,8 @@ def record(monkeypatch, tmp_path):
     def forbid_startup(*_args):
         raise AssertionError("notice probe entered normal app/session startup")
 
+    monkeypatch.setattr("app.utils.deployment.load_project_dotenv", forbid_startup)
     for name in (
-        "_load_dotenv_if_present",
         "_apply_desktop_bootstrap",
         "_apply_no_console_child_defaults",
         "_bootstrap_stage",

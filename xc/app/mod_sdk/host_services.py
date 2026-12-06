@@ -31,19 +31,19 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "_authorization_from_request",
     ),
     "_customer_row_matches_keyword": (
-        "app.fastapi_routes.domains.db.queries",
+        "app.infrastructure.persistence.compat_db.queries",
         "_customer_row_matches_keyword",
     ),
     "_customers_schema_hint_if_empty": (
-        "app.fastapi_routes.domains.db.queries",
+        "app.infrastructure.persistence.compat_db.queries",
         "_customers_schema_hint_if_empty",
     ),
     "_load_customers_rows": (
-        "app.fastapi_routes.domains.db.queries",
+        "app.infrastructure.persistence.compat_db.queries",
         "_load_customers_rows",
     ),
     "_load_products_list_impl_pg": (
-        "app.fastapi_routes.domains.db.product_queries",
+        "app.infrastructure.persistence.compat_db.product_queries",
         "_load_products_list_impl_pg",
     ),
     "_primary_contact_name": (

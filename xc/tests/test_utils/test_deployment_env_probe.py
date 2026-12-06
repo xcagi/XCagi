@@ -235,3 +235,44 @@ def test_env_float_fallback(monkeypatch, raw, expected):
 
     monkeypatch.setenv("MEMORY_NUMBER", raw)
     assert env_float("MEMORY_NUMBER", 0.7) == expected
+
+
+@pytest.mark.parametrize("root_file", [True, False], ids=["root-and-legacy", "legacy-only"])
+def test_desktop_loads_project_environment_before_bootstrap(monkeypatch, tmp_path, root_file):
+    import os
+    import sys
+
+    from XCAGI import run_fastapi
+
+    legacy = tmp_path / "XCAGI"
+    legacy.mkdir()
+    (legacy / ".env").write_text(
+        "XC_TEST_SHARED=legacy\nXC_TEST_LEGACY_ONLY=fallback\n"
+        "XC_TEST_EMPTY=legacy\nXC_TEST_PROCESS=legacy\n",
+        encoding="utf-8",
+    )
+    if root_file:
+        (tmp_path / ".env").write_text(
+            "XC_TEST_SHARED=root\nXC_TEST_EMPTY=\nXC_TEST_PROCESS=root\n"
+            "XC_TEST_EXPANDED=\u0024{XC_TEST_PROCESS}\n", encoding="utf-8"
+        )
+    monkeypatch.setattr(os, "environ", {"XC_TEST_PROCESS": "process"})
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(run_fastapi, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run_fastapi, "_XCAGI_DIR", legacy)
+
+    class ReachedBootstrap(Exception):
+        pass
+
+    def observe(_args):
+        assert os.environ["XC_TEST_SHARED"] == ("root" if root_file else "legacy")
+        assert os.environ["XC_TEST_EMPTY"] == ("" if root_file else "legacy")
+        assert os.environ["XC_TEST_PROCESS"] == "process"
+        assert os.environ["XC_TEST_LEGACY_ONLY"] == "fallback"
+        if root_file:
+            assert os.environ["XC_TEST_EXPANDED"] == "process"
+        raise ReachedBootstrap
+
+    monkeypatch.setattr(run_fastapi, "_apply_desktop_bootstrap", observe)
+    with pytest.raises(ReachedBootstrap):
+        run_fastapi.main(["--desktop"])

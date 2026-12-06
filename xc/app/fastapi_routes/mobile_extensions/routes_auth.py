@@ -23,7 +23,7 @@ async def mobile_auth_qr_confirm(body: AuthQrConfirmBody, request: Request):
     """手机确认 PC 扫码登录。"""
     from app.application.auth_app_service import get_auth_app_service
     from app.application.enterprise_login_flow import run_market_first_login
-    from app.application.session_account_meta import normalize_account_kind
+    from app.domain.auth import normalize_account_kind
     from app.fastapi_routes.domains.auth.auth_routes import (
         _jit_create_local_user_for_enterprise,
         _market_user_email_from_raw,
@@ -120,7 +120,7 @@ async def mobile_auth_oidc_exchange(body: OidcExchangeBody):
     """Android Custom Tabs OIDC 回调换 mobile JWT。"""
     from app.application.auth_app_service import get_auth_app_service
     from app.application.enterprise_login_flow import finalize_auth_after_oidc
-    from app.application.session_account_meta import normalize_account_kind
+    from app.domain.auth import normalize_account_kind
     from app.infrastructure.auth.oidc_provider import (
         exchange_oidc_authorization,
         verify_oidc_state,

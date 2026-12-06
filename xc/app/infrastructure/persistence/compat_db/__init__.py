@@ -1,3 +1,1 @@
-"""Compat DB 查询/写入 — 自 fastapi_routes/domains/db 下沉至 infrastructure。"""
-
-from . import db_base as db_base
+"""共享数据库查询、写入与 SQL 辅助函数。"""

@@ -122,7 +122,7 @@ def test_real_desktop_entry_exports_current_wallet_before_retiring_sqlite(monkey
 
 
 def _patch_desktop_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(run_fastapi, "_load_dotenv_if_present", lambda _path: None)
+    monkeypatch.setattr("app.utils.deployment.load_project_dotenv", lambda _path=None: None)
     monkeypatch.setattr(run_fastapi, "_apply_desktop_bootstrap", lambda _args: None)
     monkeypatch.setattr(run_fastapi, "_apply_desktop_local_market_env", lambda: None)
     monkeypatch.setattr(run_fastapi, "_ensure_sys_path", lambda: None)

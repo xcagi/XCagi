@@ -108,7 +108,7 @@ def test_probe_cli_isolates_before_imports_and_bypasses_normal_bootstrap(
 
     monkeypatch.setattr(run_fastapi, "_apply_no_console_child_defaults", forbid_normal_startup)
     monkeypatch.setattr(run_fastapi, "_apply_desktop_bootstrap", forbid_normal_startup)
-    monkeypatch.setattr(run_fastapi, "_load_dotenv_if_present", forbid_normal_startup)
+    monkeypatch.setattr("app.utils.deployment.load_project_dotenv", forbid_normal_startup)
     monkeypatch.setattr(run_fastapi, "_verify_frozen_critical_runtime", critical_runtime)
     monkeypatch.setattr(faulthandler, "dump_traceback_later", watchdog)
     monkeypatch.setattr(

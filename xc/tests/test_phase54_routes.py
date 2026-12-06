@@ -317,8 +317,10 @@ def test_inventory_transactions_with_iso_dates(
 def test_inventory_alert_primary_and_alias(
     inventory_client: TestClient, mock_inventory_svc: MagicMock
 ) -> None:
-    assert inventory_client.get("/api/inventory/inventory/alert").status_code == 200
-    assert inventory_client.get("/api/inventory/alert").status_code == 200
+    canonical = inventory_client.get("/api/inventory/alert")
+    legacy = inventory_client.get("/api/inventory/inventory/alert")
+    assert canonical.status_code == legacy.status_code == 200
+    assert canonical.json() == legacy.json()
     assert mock_inventory_svc.get_inventory_alert.call_count == 2
 
 

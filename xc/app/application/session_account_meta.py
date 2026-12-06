@@ -3,26 +3,16 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal, cast
+from typing import Any
 
 from app.db.models.user import Session as UserSession
 from app.db.session import get_host_db
+from app.domain.auth import VALID_ACCOUNT_KINDS as VALID_ACCOUNT_KINDS
+from app.domain.auth import AccountKind
+from app.domain.auth import normalize_account_kind as normalize_account_kind
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-AccountKind = Literal["personal", "enterprise", "admin"]
-VALID_ACCOUNT_KINDS: frozenset[str] = frozenset({"personal", "enterprise", "admin"})
-
-
-def normalize_account_kind(raw: Any, *, default: str = "enterprise") -> AccountKind:
-    v = str(raw or default).strip().lower()
-    if v in VALID_ACCOUNT_KINDS:
-        return cast("AccountKind", v)
-    normalized_default = str(default).strip().lower()
-    if normalized_default in VALID_ACCOUNT_KINDS:
-        return cast("AccountKind", normalized_default)
-    return "enterprise"
 
 
 def derive_account_kind_from_user(
