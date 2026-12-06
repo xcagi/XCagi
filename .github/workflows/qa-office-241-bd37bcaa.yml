@@ -1,0 +1,87 @@
+name: Office case inventory candidate bd37bcaa
+on:
+  push:
+    branches: [qa/office-241-candidate-bd37bcaa]
+    paths: [.github/workflows/qa-office-241-bd37bcaa.yml]
+permissions:
+  contents: read
+jobs:
+  office-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: bd37bcaab27a7b43b29f121648f237bf43676f4f
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Collect the exact module in two different processes and ZIP time buckets
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = bd37bcaab27a7b43b29f121648f237bf43676f4f
+          cat > "$RUNNER_TEMP/xc_office_case_inventory.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          import zipfile
+          from io import BytesIO
+          from pathlib import Path
+          
+          
+          def pytest_collection_finish(session):
+              items = session.items
+              documents = []
+              for item in items:
+                  if getattr(item, "originalname", None) != "test_reject_mislabeled_office_content":
+                      continue
+                  name = item.callspec.params["name"]
+                  content = item.callspec.params["content"]
+                  record = {"name": name, "nodeid": item.nodeid, "input_hash": hashlib.sha256(content).hexdigest()}
+                  if name == "fake.docx":
+                      with zipfile.ZipFile(BytesIO(content)) as archive:
+                          record["members"] = archive.namelist()
+                          record["archive_time"] = archive.infolist()[0].date_time
+                  documents.append(record)
+              ids = [i.nodeid for i in items]
+              Path(os.environ["XC_OFFICE_INVENTORY"]).write_text(json.dumps({"ids": ids, "documents": documents}, indent=2)+"\n")
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          for attempt in 1 2; do
+            XC_OFFICE_INVENTORY="$RUNNER_TEMP/proof/inventory-$attempt.json" uv run --no-sync python -m pytest --collect-only -q -p xc_office_case_inventory tests/test_application/test_pr3126_office_receipts.py > "$RUNNER_TEMP/proof/collect-$attempt.txt"
+            if [ "$attempt" = 1 ]; then sleep 3; fi
+          done
+          python - "$RUNNER_TEMP/proof/inventory-1.json" "$RUNNER_TEMP/proof/inventory-2.json" > "$RUNNER_TEMP/proof/comparison.json" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+          
+          a, b = [json.loads(Path(p).read_text()) for p in sys.argv[1:3]]
+          assert len(a["ids"]) == len(b["ids"]) >= 4
+          ids = ["invalid-pdf", "presentation-as-docx", "invalid-pptx", "unsupported-exe"]
+          def zip_case(report):
+              return next(d for d in report["documents"] if d["name"] == "fake.docx")
+          za, zb = zip_case(a), zip_case(b)
+          assert za["archive_time"] != zb["archive_time"] and za["input_hash"] != zb["input_hash"]
+          assert za["members"] == zb["members"] == ["[Content_Types].xml", "ppt/presentation.xml"]
+          for report in (a,b):
+              assert [d["nodeid"].split("[")[-1][:-1] for d in report["documents"]] == ids
+          assert a["ids"] == b["ids"]
+          print(json.dumps({"module_count":len(a["ids"]), "ordered_inventory_sha256":hashlib.sha256("\n".join(a["ids"]).encode()).hexdigest(),"sample_ids":ids, "different_sample_hashes":[za["input_hash"],zb["input_hash"]]},indent=2))
+          PY
+          uv run --no-sync pytest -q tests/test_application/test_pr3126_office_receipts.py::test_reject_mislabeled_office_content --junitxml="$RUNNER_TEMP/proof/samples.xml"
+      - name: Preserve both complete module collections and sample outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: office-inventory-candidate-bd37bcaa
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
