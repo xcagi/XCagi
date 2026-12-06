@@ -37,15 +37,23 @@ def project_after_commit(
         self: _Operation, user_id: str, *args: _Params.args, **kwargs: _Params.kwargs
     ) -> dict[str, Any]:
         result = method(self, user_id, *args, **kwargs)
+        retired_ids = result.pop("_retired_observation_ids", [])
+
+        def list_records(owner: str) -> list[dict[str, Any]]:
+            memory = self.access.get_memory(owner)
+            return memory.memory_v2_records if memory is not None else []
+
         if result.get("success") and isinstance(result.get("memory"), dict):
-
-            def list_records(owner: str) -> list[dict[str, Any]]:
-                memory = self.access.get_memory(owner)
-                return memory.memory_v2_records if memory is not None else []
-
             result["projection"] = sync_memory_projection(
                 user_id, result["memory"], list_records=list_records
             )
+        if retired_ids:
+            result["retired_observation_projections"] = {
+                source_id: sync_memory_projection(
+                    user_id, {"memory_id": source_id}, list_records=list_records
+                )
+                for source_id in retired_ids
+            }
         return result
 
     return wrapped
@@ -66,9 +74,9 @@ def _projection_signature(record: dict[str, Any] | None) -> tuple[Any, ...] | No
 
 
 def employee_observation_metadata(
-    owner: str, record: dict[str, Any]
+    owner: str, record: dict[str, Any], *, expired: bool = False
 ) -> dict[str, Any] | None:
-    """Only scoped, live MemoryV2 observations can back employee projections.
+    """Validate scoped live observations, or expired ones for authority retirement.
 
     Pending execution summaries remain observations, never confirmed facts.
     Recompute ownership from the authority evidence, not from vector metadata.
@@ -97,7 +105,10 @@ def employee_observation_metadata(
     except ValueError:
         return None
     ttl_days, _ = _memory_vector_limits()
-    if recorded.tzinfo is None or recorded < datetime.now(UTC) - timedelta(days=ttl_days):
+    if recorded.tzinfo is None:
+        return None
+    outside_retention = recorded < datetime.now(UTC) - timedelta(days=ttl_days)
+    if outside_retention != expired:
         return None
     evidence = record.get("evidence")
     if not isinstance(evidence, list):
