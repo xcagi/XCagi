@@ -40,7 +40,8 @@ def operations_signoff_status():
 def operations_reconciliation_status():
     from app.application.operations_line_app_service import get_reconciliation_status
 
-    return JSONResponse({"success": True, "data": get_reconciliation_status()})
+    data = get_reconciliation_status()
+    return JSONResponse({"success": data.get("success", True), "data": data})
 
 
 @router.post("/reconciliation/run")

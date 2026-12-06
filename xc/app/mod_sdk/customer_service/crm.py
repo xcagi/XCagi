@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from starlette.concurrency import run_in_threadpool
+
 from .customer_service_ports import CrmServices, Payload, PipelineRepository
 from .models import (
     PipelineBody,
@@ -21,13 +23,15 @@ class CrmHandlers:
 
     async def user_cs_crm_sync(self, body: PipelineBody) -> Payload:
         get_crm_bundle_for_market_user = self.services.get_crm_bundle_for_market_user
-        load_pipeline = self.records.load_pipeline
-        save_pipeline = self.records.save_pipeline
-        sync_crm_from_pipeline_doc = self.services.sync_crm_from_pipeline_doc
         uid = int(body.market_user_id)
-        doc = load_pipeline(uid, username=body.username)
-        doc = sync_crm_from_pipeline_doc(doc)
-        doc = save_pipeline(doc)
+
+        def sync_current(current: Payload) -> bool:
+            current.update(self.services.sync_crm_from_pipeline_doc(current))
+            return True
+
+        doc, _ = await run_in_threadpool(
+            self.records.mutate_pipeline, uid, sync_current, username=body.username
+        )
         return {
             "success": True,
             "data": {"pipeline": doc, "crm": get_crm_bundle_for_market_user(uid)},

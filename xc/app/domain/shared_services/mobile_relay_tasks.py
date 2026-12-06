@@ -22,6 +22,11 @@ ENVELOPE_ALG = "x25519-hkdf-sha256-aesgcm"
 DESKTOP_ONLINE_LEASE_SECONDS = 30
 
 
+def _lease_cutoff(now: str, seconds: int) -> str:
+    """Derive a lease boundary from the operation's recorded UTC timestamp."""
+    return (datetime.fromisoformat(now) - timedelta(seconds=seconds)).isoformat()
+
+
 def is_e2ee_envelope(value: Any, *, require_epk: bool = True, strict: bool = False) -> bool:
     """手机↔桌面端到端加密信封：云端只做密文中转，不接触明文。"""
     if not isinstance(value, dict):
@@ -161,11 +166,7 @@ class RelayTaskQueue:
         if not is_e2ee_envelope(wire_payload, strict=True) or not public_key:
             raise ValueError("new relay payload requires end-to-end encryption and a desktop key")
         now = _utc_now()
-        online_since = (
-            (datetime.now(UTC) - timedelta(seconds=DESKTOP_ONLINE_LEASE_SECONDS))
-            .replace(microsecond=0)
-            .isoformat()
-        )
+        online_since = _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS)
         try:
             with self.ports.database() as db:
                 self.ports.ensure_tables(db)
@@ -384,11 +385,7 @@ class RelayTaskQueue:
                 return None
             # Apply retention before lease cancellation changes updated_at.
             self._purge_expired(db)
-            online_since = (
-                (datetime.now(UTC) - timedelta(seconds=DESKTOP_ONLINE_LEASE_SECONDS))
-                .replace(microsecond=0)
-                .isoformat()
-            )
+            online_since = _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS)
             # An unclaimed request may not wait for an offline executor and later
             # replay automatically. Keep its stable receipt, and never reset running work.
             db.execute(
@@ -421,11 +418,7 @@ class RelayTaskQueue:
                 stale_ttl = max(60, int(os.environ.get("XCAGI_RELAY_RUNNING_TTL_SEC") or "900"))
             except (TypeError, ValueError):
                 stale_ttl = 900
-            stale_before = (
-                (datetime.now(UTC) - timedelta(seconds=stale_ttl))
-                .replace(microsecond=0)
-                .isoformat()
-            )
+            stale_before = _lease_cutoff(now, stale_ttl)
             db.execute(
                 text(
                     """
