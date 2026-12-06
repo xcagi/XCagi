@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 
@@ -21,3 +23,26 @@ def test_market_wallet_cross_process_debit_and_refund() -> None:
     result = run_cross_process_eval()
 
     assert result["passed"] is True, result
+
+
+def test_balanced_duplicate_entries_fail_the_wallet_receipt(monkeypatch) -> None:
+    from evals import run_market_wallet_cross_process_eval as wallet_eval
+
+    original_read = wallet_eval._read_wallet_receipt
+
+    def duplicate_entries(db_path, user_id):
+        with closing(sqlite3.connect(db_path)) as db, db:
+            inserted = db.execute(
+                "INSERT INTO transactions (user_id, amount, txn_type, status, description, created_at) "
+                "SELECT user_id, amount, txn_type, status, description, created_at FROM transactions "
+                "WHERE user_id = ? AND txn_type IN ('ai_preauth', 'ai_refund') ORDER BY id",
+                (user_id,),
+            )
+            assert inserted.rowcount == 2
+        return original_read(db_path, user_id)
+
+    monkeypatch.setattr(wallet_eval, "_read_wallet_receipt", duplicate_entries)
+    result = run_cross_process_eval()
+    assert result["checks"]["wallet_sql_balance"] is True
+    assert result["checks"]["wallet_sql_transactions"] is False
+    assert result["passed"] is False and len(result["wallet_sql_readback"]["transactions"]) == 5

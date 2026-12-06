@@ -161,7 +161,7 @@ def _attach_employee(router: APIRouter, mod_id: str, employee_id: str) -> None:
                 if inspect.isawaitable(output):
                     output = asyncio.run(output)
             except BOUNDARY_ERRORS:
-                logger.exception("workflow employee run failed")
+                logger.error("workflow employee run failed")
                 return _failed(_unified_err("employee run failed", employee_id=employee_id))
             return {
                 "success": output.get("ok") is True,
