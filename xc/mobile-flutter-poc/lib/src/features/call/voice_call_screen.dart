@@ -14,14 +14,13 @@ import '../../policy/mobile_error_policy.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_avatar.dart';
 
-/// 通话方式选择；没有识别适配的平台保留文字聊天。
+/// 通话方式选择。
 Future<void> showCallOptionsSheet(
   BuildContext context, {
   required VoidCallback onVoice,
 }) {
   final colors = AppTheme.colors(context);
   final textTheme = Theme.of(context).textTheme;
-  final unavailable = unsupportedSpeechRecognitionMessage;
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: colors.surface,
@@ -45,22 +44,18 @@ Future<void> showCallOptionsSheet(
           const SizedBox(height: 8),
           ListTile(
             key: const ValueKey('call_option_voice'),
-            enabled: unavailable == null,
             leading: Icon(
-              unavailable == null ? Icons.call : Icons.phone_disabled,
-              color: unavailable == null ? colors.brand : colors.textTertiary,
+              Icons.call,
+              color: colors.brand,
             ),
             title: Text(
               '语音通话',
               style: textTheme.bodyLarge?.copyWith(color: colors.textPrimary),
             ),
-            subtitle: unavailable == null ? null : Text(unavailable),
-            onTap: unavailable != null
-                ? null
-                : () {
-                    Navigator.of(sheetContext).pop();
-                    onVoice();
-                  },
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              onVoice();
+            },
           ),
           ListTile(
             key: const ValueKey('call_option_video'),
@@ -166,11 +161,6 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
   }
 
   Future<void> _prepare() async {
-    final unavailable = unsupportedSpeechRecognitionMessage;
-    if (unavailable != null) {
-      _endWithError(unavailable);
-      return;
-    }
     _pluginsStarted = true;
     try {
       await _tts.setLanguage('zh-CN');
