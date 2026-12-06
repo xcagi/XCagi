@@ -175,9 +175,11 @@ def test_two_independent_writers_commit_one_native_observation(lifecycle, method
         calls = [
             pool.submit(_record, lifecycle, notice, store=_reopen(lifecycle)) for _ in range(2)
         ]
-        assert sum(call.result(timeout=15) for call in calls) == 1
+        results = [call.result(timeout=15) for call in calls]
     persisted = _reopen(lifecycle).get(lifecycle.run.run_id)
-    assert len(_events(persisted.run)) == persisted.metadata["lifecycle"]["sequence"] == 1
+    events = _events(persisted.run)
+    assert len(events) == persisted.metadata["lifecycle"]["sequence"] == 1
+    assert [event.to_dict() for event in results if event is not None] == [events[0].to_dict()]
 
 
 def test_cas_retry_keeps_other_committed_facts_and_no_phantom_event(lifecycle, monkeypatch):
