@@ -25,33 +25,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: draft-806-integration-with-fixed-main
-            source: b9e0acd81ce66d059a79fc829ab5d680135fb5fd
-            targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py tests/test_application/test_xiaox_lifecycle.py
+          - suite: attendance-cold-import-312-candidate
+            source: 60c3ec5dde742658f392dc2466452cd71a8101e4
+            targets: tests/test_mod_sdk/test_attendance_sdk_loader.py tests/test_dev/test_signed_mod_build.py tests/test_deep_mods/test_sunbird_conversion.py tests/test_deep_mods/test_sunbird_components.py
+          - suite: authorized-office-drafts-673-candidate
+            source: 5c6b739900c18228b0d96efeaecf810afc728471
+            targets: tests/test_application/test_xiaox_office_drafts.py tests/test_application/test_xiaox_artifact_version_feedback.py tests/test_application/test_xiaox_employee_workbook_tools.py tests/test_application/test_xiaox_workbook_receipt_recovery.py tests/test_application/test_xiaox_workbook_write.py tests/test_application/test_xiaox_plan_revision_workbook.py
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.source }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Join the exact draft source with main in the disposable checkout
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = b9e0acd81ce66d059a79fc829ab5d680135fb5fd
-          git fetch --no-tags origin refs/pull/806/head
-          test "$(git rev-parse FETCH_HEAD)" = 972a22664943527234699cfa9e91b150a36cba1a
-          if ! git -c user.name=Verification -c user.email=verification@example.invalid merge --no-ff --no-commit FETCH_HEAD; then
-            test "$(git diff --name-only --diff-filter=U)" = xc/CHANGELOG.md
-            git show :1:xc/CHANGELOG.md > "$RUNNER_TEMP/base"
-            git show :2:xc/CHANGELOG.md > "$RUNNER_TEMP/ours"
-            git show :3:xc/CHANGELOG.md > "$RUNNER_TEMP/theirs"
-            git merge-file --union -p "$RUNNER_TEMP/ours" "$RUNNER_TEMP/base" "$RUNNER_TEMP/theirs" > xc/CHANGELOG.md
-            git add -- xc/CHANGELOG.md
-          fi
-          test -z "$(git ls-files -u)"
-          git diff --cached --name-only
-          git write-tree
-          echo "Read-only temporary integration of 972a22664943527234699cfa9e91b150a36cba1a and b9e0acd81ce66d059a79fc829ab5d680135fb5fd; no remote writes." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -69,18 +54,15 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           read -r -a tests <<< "$TEST_FILES"
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA+972a22664943527234699cfa9e91b150a36cba1a" \
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
             --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
-      - name: Check SQLite and PostgreSQL both ran
+      - name: Verify original report contains executed cases
         run: |
           python - <<'PY'
           import os, xml.etree.ElementTree as ET
-          root=ET.parse(os.path.join(os.environ['RUNNER_TEMP'],'pinned-results.xml')).getroot()
-          cases=root.findall('.//testcase')
-          assert cases and all(case.find('skipped') is None for case in cases)
-          both=[case.get('name') for case in cases if 'test_two_independent_writers_commit_one_native_observation' in case.get('name','')]
-          assert len(both)==6 and sum('postgres-' in name for name in both)==3 and sum('sqlite-' in name for name in both)==3, both
-          print(f'{len(cases)} executed, with all six original concurrent cases')
+          cases=ET.parse(os.path.join(os.environ['RUNNER_TEMP'],'pinned-results.xml')).findall('.//testcase')
+          assert cases and all(all(x.find(tag) is None for tag in ('skipped','error','failure')) for x in cases)
+          print(len(cases), "passed")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
