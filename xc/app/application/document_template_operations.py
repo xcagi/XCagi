@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from datetime import datetime
@@ -77,8 +78,206 @@ def run_archive_template_create(payload: dict | None) -> tuple[dict, int]:
     return _unpack_response(_tpl.create_template_with_payload(payload or {}))
 
 
+def update_template_with_payload(payload: dict | None):
+    """Apply document-template updates at the existing application boundary."""
+    return _update_template_with_payload_inner(payload or {})
+
+
+def _update_template_with_payload_inner(payload: dict):
+    from app.domain.shared_services.document_templates import crud as _crud
+
+    try:
+        from datetime import datetime
+
+        from sqlalchemy import text
+
+        from app.db.session import get_db
+        from app.infrastructure.templates.template_store_impl import (
+            append_template_update_log,
+            update_template_fields,
+        )
+
+        _crud._ensure_template_tables_ready()
+        db_id = _crud._normalize_db_template_id(payload.get("id"))
+        if db_id is None:
+            return _crud._j({"success": False, "message": "模板 id 无效"}, 400)
+        from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
+
+        tenant_sql, tenant_bind = templates_tenant_where_sql()
+        with get_db() as db:
+            row = db.execute(
+                text(
+                    f"""
+                    SELECT id, template_name, template_type, original_file_path,
+                           analyzed_data, editable_config, business_rules
+                    FROM templates
+                    WHERE id = :id AND ({tenant_sql})
+                """
+                ),
+                {"id": db_id, **tenant_bind},
+            ).fetchone()
+            if not row:
+                return _crud._j({"success": False, "message": "模板不存在"}, 404)
+            existing_analyzed_data = _crud._parse_json_dict(getattr(row, "analyzed_data", None))
+            existing_business_rules = _crud._parse_json_dict(getattr(row, "business_rules", None))
+            existing_scope = str(
+                existing_business_rules.get("business_scope")
+                or existing_analyzed_data.get("business_scope")
+                or _crud._infer_business_scope(getattr(row, "template_type", ""))
+                or ""
+            ).strip()
+
+            incoming_template_type = str(
+                payload.get("template_type") or getattr(row, "template_type", "") or ""
+            ).strip()
+            incoming_scope = str(
+                payload.get("business_scope")
+                or existing_scope
+                or _crud._infer_business_scope(incoming_template_type)
+                or ""
+            ).strip()
+            enforce_scope_match = bool(
+                payload.get("enforce_scope_match") or payload.get("replace_mode")
+            )
+            if (
+                enforce_scope_match
+                and existing_scope
+                and incoming_scope
+                and existing_scope != incoming_scope
+            ):
+                return _crud._j(
+                    {
+                        "success": False,
+                        "message": f"仅允许替换同业务范围模板：当前为 {existing_scope}，目标为 {incoming_scope}",
+                    },
+                    400,
+                )
+            params = {"updated_at": datetime.now()}
+
+            new_name = str(payload.get("name") or payload.get("template_name") or "").strip()
+            if new_name:
+                params["template_name"] = new_name
+
+            if incoming_template_type:
+                params["template_type"] = incoming_template_type
+
+            file_path = str(
+                payload.get("file_path") or payload.get("original_file_path") or ""
+            ).strip()
+            if file_path:
+                params["original_file_path"] = file_path
+
+            incoming_fields = payload.get("fields")
+            incoming_preview_data = payload.get("preview_data")
+            source = str(
+                payload.get("source")
+                or existing_business_rules.get("source")
+                or existing_analyzed_data.get("source")
+                or "db"
+            ).strip()
+            fields_for_validation = (
+                incoming_fields
+                if isinstance(incoming_fields, list)
+                else (
+                    existing_analyzed_data.get("fields")
+                    if isinstance(existing_analyzed_data.get("fields"), list)
+                    else []
+                )
+            )
+            if incoming_scope:
+                valid, missing_terms = _crud._validate_required_terms(
+                    {}, fields_for_validation, incoming_scope
+                )
+                if not valid:
+                    return _crud._j(
+                        {
+                            "success": False,
+                            "message": "必填字段未匹配，不能替换模板",
+                            "business_scope": incoming_scope,
+                            "missing_terms": missing_terms,
+                        },
+                        400,
+                    )
+            new_analyzed_data = {
+                **existing_analyzed_data,
+                "source": source,
+                "business_scope": incoming_scope,
+            }
+            incoming_category = str(payload.get("category") or "").strip().lower()
+            if incoming_category in ("excel", "word"):
+                new_analyzed_data["category"] = incoming_category
+            if isinstance(incoming_fields, list):
+                new_analyzed_data["fields"] = incoming_fields
+                params["editable_config"] = json.dumps(incoming_fields, ensure_ascii=False)
+            if isinstance(incoming_preview_data, dict):
+                merged_preview = {
+                    **(
+                        existing_analyzed_data.get("preview_data")
+                        if isinstance(existing_analyzed_data.get("preview_data"), dict)
+                        else {}
+                    ),
+                    **incoming_preview_data,
+                }
+                new_analyzed_data["preview_data"] = merged_preview
+
+            if file_path:
+                preview = new_analyzed_data.get("preview_data")
+                if isinstance(preview, dict):
+                    new_analyzed_data["preview_data"] = {
+                        key: value for key, value in preview.items() if key != "content_fingerprint"
+                    }
+
+            params["analyzed_data"] = json.dumps(new_analyzed_data, ensure_ascii=False)
+
+            new_business_rules = {
+                **existing_business_rules,
+                "business_scope": incoming_scope,
+                "source": source,
+            }
+            if isinstance(incoming_preview_data, dict):
+                selected_sheet_name = incoming_preview_data.get(
+                    "selected_sheet_name"
+                ) or incoming_preview_data.get("sheet_name")
+                if selected_sheet_name:
+                    new_business_rules["selected_sheet_name"] = selected_sheet_name
+            params["business_rules"] = json.dumps(new_business_rules, ensure_ascii=False)
+
+            if not update_template_fields(db, db_id, params):
+                return _crud._j({"success": False, "message": "模板不存在"}, 404)
+            record_template_mutation(db, db_id, "update")
+            db.commit()
+
+            try:
+                append_template_update_log(db, db_id)
+                db.commit()
+            except RECOVERABLE_ERRORS as e:
+                _crud.logger.warning("记录模板更新日志失败: %s", e)
+
+            refreshed = db.execute(
+                text(
+                    f"""
+                    SELECT id, template_name, template_type, original_file_path,
+                           analyzed_data, business_rules
+                    FROM templates
+                    WHERE id = :id AND ({tenant_sql})
+                """
+                ),
+                {"id": db_id, **tenant_bind},
+            ).fetchone()
+
+        return _crud._j(
+            {
+                "success": True,
+                "message": "模板更新成功",
+                "template": _crud._build_template_payload_from_row(refreshed),
+            }
+        )
+    except RECOVERABLE_ERRORS as e:
+        return _crud._j({"success": False, "message": f"更新失败：{str(e)}"}, 500)
+
+
 def run_archive_template_update(payload: dict | None) -> tuple[dict, int]:
-    return _unpack_response(_tpl.update_template_with_payload(payload or {}))
+    return _unpack_response(update_template_with_payload(payload or {}))
 
 
 def deactivate_template_row(template_id: int, *, allow_unassigned: bool, log_usage: bool) -> bool:

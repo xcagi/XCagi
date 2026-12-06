@@ -138,14 +138,17 @@ class TestRunArchiveTemplateUpdate:
     """Tests for run_archive_template_update."""
 
     def test_calls_update_with_payload(self) -> None:
-        mock_tpl = MagicMock()
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True}
         mock_resp.status_code = 200
-        mock_tpl.update_template_with_payload.return_value = (mock_resp, 200)
-        with patch("app.application.document_template_operations._tpl", mock_tpl):
+        with patch(
+            "app.application.document_template_operations.update_template_with_payload",
+            return_value=(mock_resp, 200),
+        ) as update:
             data, code = run_archive_template_update({"id": 1})
             assert data["success"] is True
+            assert code == 200
+            update.assert_called_once_with({"id": 1})
 
 
 class TestRunArchiveTemplateAnalyze:
