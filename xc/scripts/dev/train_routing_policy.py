@@ -213,14 +213,6 @@ def _next_version(manifest: dict[str, Any]) -> int:
     return (max(versions) + 1) if versions else 1
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def save_policy(
     model: Any,
     manifest_path: Path,
@@ -244,7 +236,8 @@ def save_policy(
     version = _next_version(manifest)
     weights_path = manifest_path.parent / f"policy_v{version}.pt"
     torch.save(model.state_dict(), weights_path)
-    sha = _sha256_file(weights_path)
+    with weights_path.open("rb") as weights_file:
+        sha = hashlib.file_digest(weights_file, "sha256").hexdigest()
 
     entry = {
         "version": str(version),
