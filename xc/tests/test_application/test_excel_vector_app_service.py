@@ -148,8 +148,7 @@ class TestExcelVectorIngestApplicationService:
         assert result["success"] is False
         assert "没有可索引" in result["message"]
 
-    def test_ingest_with_create_or_update_index(self, svc, mock_store, tmp_path):
-        mock_store.create_or_update_index = MagicMock()
+    def test_ingest_uses_atomic_replace_index(self, svc, mock_store, tmp_path):
         df = pd.DataFrame({"col": ["val"]})
         file_path = tmp_path / "test.xlsx"
         df.to_excel(str(file_path), index=False)
@@ -186,7 +185,7 @@ class TestBuildChunks:
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
         # 3 row chunks + 1 window chunk (3 rows fit in one window of 20)
-        # upsert_chunks was called, so we know chunks were built
+        # replace_index received the complete chunk snapshot.
 
     def test_multiple_sheets(self, svc, tmp_path):
         with pd.ExcelWriter(str(tmp_path / "multi.xlsx")) as writer:
@@ -369,9 +368,32 @@ def test_excel_vector_filter_applies_before_top_k(tmp_path):
         "scope",
         "source.xlsx",
         [
-            {"chunk_id": "wrong", "content": "wrong", "embedding": [1.0, 0.0], "metadata": {"sheet": "A"}},
-            {"chunk_id": "right", "content": "right", "embedding": [0.0, 1.0], "metadata": {"sheet": "B"}},
+            {
+                "chunk_id": "wrong",
+                "content": "wrong",
+                "embedding": [1.0, 0.0],
+                "metadata": {"sheet": "A", "flag": 1},
+            },
+            {
+                "chunk_id": "right",
+                "content": "right",
+                "embedding": [0.0, 1.0],
+                "metadata": {"sheet": "B", "flag": True},
+            },
         ],
     )
-    assert store.query("scope", [1.0, 0.0], top_k=1, filters={"sheet": "B"})[0]["chunk_id"] == "right"
+    hits = store.query("scope", [1.0, 0.0], top_k=1, filters={"sheet": "B"})
+    assert hits[0]["chunk_id"] == "right"
+    hits = store.query("scope", [1.0, 0.0], top_k=1, filters={"flag": True})
+    assert hits[0]["chunk_id"] == "right"
     assert store.query("scope", [1.0, 0.0], filters={"sheet": "absent"}) == []
+
+
+def test_excel_ingest_does_not_report_partial_store_receipt_as_success(tmp_path):
+    path = tmp_path / "items.xlsx"
+    pd.DataFrame({"item": ["new"]}).to_excel(path, index=False)
+    store = MagicMock()
+    store.replace_index.return_value = 1
+    result = ExcelVectorIngestApplicationService(store, HashEmbedder(64)).ingest_excel(str(path))
+    assert result["success"] is False
+    assert result["chunk_count"] == 1

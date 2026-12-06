@@ -13,6 +13,21 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
 
 
+def _json_values_equal(actual: Any, expected: Any) -> bool:
+    """Match JSONB equality, without conflating JSON booleans and numbers."""
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return type(actual) is type(expected) and actual == expected
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _json_values_equal(value, expected[key]) for key, value in actual.items()
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _json_values_equal(left, right) for left, right in zip(actual, expected)
+        )
+    return actual == expected
+
+
 def rank_sqlite_vector_rows(
     rows: Iterable[sqlite3.Row | tuple[Any, ...]],
     query_vector: list[float],
@@ -31,7 +46,7 @@ def rank_sqlite_vector_rows(
             if not isinstance(parsed_metadata, dict):
                 continue
             if filters and any(
-                key not in parsed_metadata or parsed_metadata[key] != expected
+                key not in parsed_metadata or not _json_values_equal(parsed_metadata[key], expected)
                 for key, expected in filters.items()
             ):
                 continue

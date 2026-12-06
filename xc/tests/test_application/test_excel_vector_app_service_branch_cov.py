@@ -15,8 +15,7 @@ Focus:
   minimum (clamped to 5), exactly 5, large value, None vector_store (uses
   get_vector_store), None embedder (uses HashEmbedder).
 * ``ingest_excel`` — file not exists, empty excel (no chunks), successful
-  ingest with create_or_update_index absent, successful ingest with
-  create_or_update_index present, index_name fallback to path.stem, index_id
+  ingest through atomic index replacement, index_name fallback to path.stem, index_id
   fallback to uuid.
 * ``_build_chunks`` — df None, df empty, single row, multiple rows, row with
   all empty values (skipped), window with all empty rows (skipped), multiple
@@ -309,7 +308,7 @@ class TestIngestExcelBranches:
         assert result["success"] is False
         assert "不存在" in result["message"]
 
-    def test_successful_ingest_without_create_or_update_index(self, svc, mock_store, tmp_path):
+    def test_successful_ingest_without_legacy_index_api(self, svc, mock_store, tmp_path):
         # Ensure create_or_update_index is NOT present
         if hasattr(mock_store, "create_or_update_index"):
             delattr(mock_store, "create_or_update_index")
@@ -320,8 +319,7 @@ class TestIngestExcelBranches:
         assert result["success"] is True
         assert result["chunk_count"] == 3
 
-    def test_successful_ingest_with_create_or_update_index(self, svc, mock_store, tmp_path):
-        mock_store.create_or_update_index = MagicMock()
+    def test_successful_ingest_uses_replace_index(self, svc, mock_store, tmp_path):
         df = pd.DataFrame({"col": ["val1"]})
         file_path = tmp_path / "test.xlsx"
         df.to_excel(str(file_path), index=False)
