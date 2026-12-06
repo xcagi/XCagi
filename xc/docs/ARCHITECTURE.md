@@ -572,30 +572,30 @@ def save(self, product: Product) -> Product:
 - 复杂查询使用原生 SQL
 - 使用 joinedload 优化 N+1 问题
 
-### 5.3 混合意图识别架构
+### 5.3 意图识别入口与专业识别器
 
-**决策**: 规则系统 + RASA NLU + BERT 模型
+宿主对话的规则与语义识别唯一正式入口为
+`app/domain/shared_services/intent_service.py::recognize_intents`。
+`intent_recognition_pipeline.py::recognize_intents_impl` 是该服务的内部实现，
+生产调用方不得直接导入。Agent Runtime 的独立寒暄判断、意图测试 API
+及其 SDK 兼容投影均复用该入口；识别失败时保留原任务上下文，不凭空
+确认意图或授予执行权限。
 
-**架构**:
+```text
+宿主对话 / 意图测试 / SDK 规则识别
+                 ↓
+      intent_service.recognize_intents
+                 ↓
+      内部规则、反射弧、语义兜底
+                 ↓
+      意图结果（不等于执行授权）
 ```
-用户输入
-    ↓
-┌──────────────────────────────┐
-│  统一意图识别器              │
-├──────────────────────────────┤
-│  1. 规则系统 (快速匹配)       │
-│  2. RASA NLU (变体处理)      │
-│  3. BERT 模型 (深度语义)      │
-└──────────────────────────────┘
-    ↓
-意图结果
-```
 
-**理由**:
-- ✅ 快速响应（规则系统）
-- ✅ 处理口语化（RASA）
-- ✅ 深度理解（BERT）
-- ✅ 离线可用（本地模型）
+`UnifiedIntentRecognizer` 为已有上下文及模型组合识别器，内部规则事实
+复用上述入口。BERT、蒸馏、DeepSeek 和 Rasa 等专业识别器保留各自
+模型诊断、训练或明确兼容契约；不将单模型预测接口当作第二宿主
+执行入口，也不因收敛改动而改变其返回格式。现行任务执行依旧经
+Agent Runtime，不由识别结果直接发起写操作。
 
 #### 5.3.1 能力落地证据（RASA / pgvector）
 
@@ -605,7 +605,7 @@ def save(self, product: Product) -> Product:
 | 维度 | 落地位置 | 证据 / 复现方式 |
 |------|----------|----------------|
 | RASA 客户端 | `app/ai_engines/rasa/nlu_service.py` | 支持嵌入式 (`RASA_MODEL_PATH`) / 服务器 (`RASA_SERVER_URL`) 双模，`get_status()` 暴露结构化状态。 |
-| RASA 接入统一识别器 | `app/domain/services/unified_intent_recognizer.py` | `recognize()` 中新增 RASA 分支，阈值来自 `RASA_CONFIDENCE_THRESHOLD`；`get_engine_status()` 报告每个子引擎是否真正加载。 |
+| RASA 专业识别 | `app/domain/shared_services/hybrid_intent_service.py` | 现有 Hybrid 服务按自身配置调用 Rasa；统一识别器不将 Rasa 描述为默认已加载的内部分支。 |
 | pgvector 落库 DDL | `app/infrastructure/persistence/pg_vector_store.py`、`user_memory_vector_store.py` | `CREATE EXTENSION vector`、`vector(256)` 列、`ivfflat (... vector_cosine_ops)` 索引与 `<=>` 余弦距离查询。 |
 | 运行时健康探针 | `GET /health/readiness`、`GET /health/details` | `checks.rasa` / `checks.pgvector` 分项报告 `healthy / degraded / disabled / unhealthy` 与成因。 |
 | 深度诊断端点 | `GET /api/diagnostics/capabilities` | 同时返回 RASA 配置快照、pgvector 扩展版本 + `ivfflat` 索引数 + 挂载的向量表，以及 `intent_engines` 加载明细。 |
@@ -616,7 +616,7 @@ def save(self, product: Product) -> Product:
 
 - `ENABLE_RASA`：全局开关，`0` 时健康检查返回 `disabled` 而非误报 `healthy`。
 - `RASA_MODEL_PATH` / `RASA_SERVER_URL` / `RASA_USE_SERVER`：模型与模式控制。
-- `RASA_CONFIDENCE_THRESHOLD`：`UnifiedIntentRecognizer` 决策阈值。
+- Rasa 专业识别的启用和阈值以实际调用服务配置为准，不等同于宿主运行时资格。
 - `VECTOR_DB_URL`（回退 `DATABASE_URL`）：未设置或非 Postgres 时 pgvector 探针报告
   `disabled`，并给出 `reason`，避免和 "SQLite 场景" 混淆。
 
