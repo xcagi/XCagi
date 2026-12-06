@@ -1,0 +1,32 @@
+name: Verify real employee HTTP sessions and pending SQL approvals
+on:
+  push:
+    branches: [verification/real-im-admin-03f8c40b]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 03f8c40ba88fce641d6f97ed2dbc56b44eb17856
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 03f8c40ba88fce641d6f97ed2dbc56b44eb17856
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_routes/test_im_routes_branch_cov.py tests/test_application/test_super_employee_canonical.py::test_public_invocation_requires_real_actor_and_current_admin tests/test_application/test_super_employee_canonical.py::test_public_sync_and_stream_share_waiting_sql_run_without_native_execution --junitxml="$RUNNER_TEMP/receipts/admin-http.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
