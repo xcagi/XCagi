@@ -136,7 +136,8 @@ def _local_outcome(
         _check_deadline(deadline)
         unavailable = ""
         try:
-            require_goal_inventory(run)
+            if "declared_source_spans" not in decision["local_contract"]:
+                require_goal_inventory(run)
         except AgentRuntimeContractError:
             unavailable = "original_goal_inventory_unavailable"
         if not unavailable:
@@ -443,28 +444,34 @@ def recall_replanning_experiences(
         store=store,
         deadline=deadline,
     )
-    groups: dict[str, list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in reversed(rows):
         _check_deadline(deadline)
         projection = row["extra"]["replanning_experience"]
-        if (
-            type(projection["root_outcome"]["success"]) is not bool
-            or not set(projection["required_actions"]) <= actions
-        ):
+        if not set(projection["required_actions"]) <= actions:
             continue
         decision = projection["decision"]
-        key = digest(
-            [row["action"], decision["before_state"]["counts"], projection["required_actions"]]
-        )
-        groups.setdefault(key, []).append(row)
+        structure = [
+            row["action"],
+            decision["before_state"]["counts"],
+            projection["required_actions"],
+        ]
+        if type(projection["root_outcome"]["success"]) is bool:
+            basis = "root_outcome"
+        elif projection["training_eligible"] is True:
+            # SQL readback independently revalidated the local result. Compare
+            # it only with decisions having the same predeclared obligations.
+            basis = "local_outcome"
+            structure.append(sorted(decision["local_contract"]["obligation_sha256"].values()))
+        else:
+            continue
+        groups.setdefault((basis, digest(structure)), []).append(row)
     found = []
-    for group in groups.values():
+    for (basis, _), group in groups.items():
         row = group[0]
         projection = row["extra"]["replanning_experience"]
         decision = projection["decision"]
-        outcomes = {
-            item["extra"]["replanning_experience"]["root_outcome"]["success"] for item in group
-        }
+        outcomes = {item["extra"]["replanning_experience"][basis]["success"] for item in group}
         found.append(
             {
                 "source_event_id": row["event_id"],
@@ -479,6 +486,7 @@ def recall_replanning_experiences(
                 "credit_assignment": projection["credit_assignment"],
                 "evidence_level": "FACT",
                 "interpretation": projection["interpretation"],
+                "conflict_outcome_scope": basis,
                 "conflict_status": "mixed_observed_outcomes"
                 if len(outcomes) > 1
                 else "no_conflict_in_bounded_window",

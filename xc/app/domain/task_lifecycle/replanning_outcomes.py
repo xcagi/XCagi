@@ -29,9 +29,11 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 from app.domain.task_lifecycle.goal_review_models import (
     VERIFIER_VERSION,
     goal_json_text,
+    goal_review_spans,
     normalize_review_provenance,
     readonly_goal_response_text,
     review_obligations,
+    reviews_at_delivery,
     unique_goal_json,
     validate_inventory_contract,
 )
@@ -68,6 +70,62 @@ def original_obligations(run: Any) -> list[dict[str, Any]]:
         return []
 
 
+def _revision_goals(run: Any, plan: dict, decision: dict) -> tuple[dict, dict]:
+    """Freeze only the host's original bytes that this revision explicitly covers."""
+    contract = run.metadata.get("runtime_goal_contract") or {}
+    if not reviews_at_delivery(contract) or contract.get("obligations"):
+        goals = {row["goal_id"]: row for row in original_obligations(run)}
+        return goals, {"inventory_sha256": (contract.get("obligations") or {}).get("digest")}
+    try:
+        validate_runtime_goal(run)
+        spans = [
+            row
+            for row in goal_review_spans(contract, goal_answers(run))
+            if row["source_id"] == "request"
+        ]
+    except (KeyError, TypeError, ValueError):
+        return {}, {}
+    original = [
+        event
+        for event in run.events[: decision["event_sequence"] - 1]
+        if event.event_type == "runtime.goal.bound"
+        and event.run_id == run.run_id
+        and event.data.get("goal_digest") == contract["digest"]
+    ]
+    if len(original) != 1:
+        return {}, {}
+    requirements = plan.get("requirements") or []
+    by_text = {row["text"]: row for row in spans}
+    if (
+        not spans
+        or len(by_text) != len(spans)
+        or len(requirements) != len(spans)
+        or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("source"), str)
+            or not isinstance(row.get("requirement_id"), str)
+            or not row["requirement_id"]
+            for row in requirements
+        )
+        or len({row["requirement_id"] for row in requirements}) != len(requirements)
+        or {row["source"] for row in requirements} != by_text.keys()
+    ):
+        return {}, {}
+    goals = {
+        row["requirement_id"]: {
+            "goal_id": row["requirement_id"],
+            "source": row["source"],
+            "source_id": "request",
+            "span_id": by_text[row["source"]]["span_id"],
+        }
+        for row in requirements
+    }
+    return goals, {
+        "source_binding_event_id": original[0].event_id,
+        "declared_source_spans": goals,
+    }
+
+
 def _rows(run: Any) -> list[dict[str, Any]]:
     runtime = run.metadata.get("xiaox_runtime") or {}
     calls = runtime.get("calls") or {}
@@ -86,6 +144,22 @@ def _scope_nodes(plan: dict, parent: str) -> list[str]:
     raise ValueError("invalid local hierarchy scope")
 
 
+def _satisfied_before(review: dict, source_spans: dict | None) -> set[str]:
+    satisfied = [row for row in review["goals"] if row["status"] == "satisfied"]
+    if source_spans is None:
+        return {row["goal_id"] for row in satisfied}
+    # Reviewers assign their own goal IDs. Even a partially satisfied span
+    # cannot be counted as a new accomplishment of a later revision.
+    return {
+        key
+        for key, source in source_spans.items()
+        if any(
+            row["source_id"] == source["source_id"] and source["span_id"] in row["source_span_ids"]
+            for row in satisfied
+        )
+    }
+
+
 def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: dict) -> dict:
     """Freeze criteria in the original decision CAS; legacy plans remain executable."""
     base = {
@@ -94,7 +168,7 @@ def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: 
         "rules_sha256": digest(LOCAL_RULES),
         "verifier_version": VERIFIER_VERSION,
     }
-    goals = {row["goal_id"]: row for row in original_obligations(run)}
+    goals, original = _revision_goals(run, plan, decision)
     requirements = plan.get("requirements") or []
     if not goals or (
         len(requirements) != len(goals)
@@ -117,11 +191,14 @@ def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: 
     if isinstance(report, dict) and isinstance(job, dict):
         try:
             review, _, _ = _review_basis(run, _rows(run), report, job, current=False)
-            baseline.update(
-                row["goal_id"] for row in review["goals"] if row["status"] == "satisfied"
-            )
+            baseline.update(_satisfied_before(review, original.get("declared_source_spans")))
         except (KeyError, TypeError, ValueError):
-            pass  # An unavailable old report cannot supply a completed baseline.
+            if "declared_source_spans" in original:
+                return _finished(
+                    {**base, "status": "unavailable", "reason": "prior_review_unavailable"},
+                    "sha256",
+                )
+            # An unavailable historical report cannot supply a completed baseline.
     for old in run.metadata.get("replanning_decisions") or []:
         observed = validated_local_outcome(run, old)
         if observed["success"] is True:
@@ -129,7 +206,7 @@ def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: 
     selected = sorted(
         key
         for key in covered - baseline
-        if key in goals and goals[key]["kind"] in {"read", "write"}
+        if key in goals and ("span_id" in goals[key] or goals[key]["kind"] in {"read", "write"})
     )
     if not selected or not covered <= goals.keys():
         return _finished(
@@ -146,7 +223,7 @@ def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: 
             "root_run_id": decision["root_run_id"],
             "decision_id": decision["decision_id"],
             "goal_contract_digest": contract["digest"],
-            "inventory_sha256": contract["obligations"]["digest"],
+            **original,
             "answers_sha256": digest(goal_answers(run)),
             "goal_ids": selected,
             "obligation_sha256": {key: digest(goals[key]) for key in selected},
@@ -176,7 +253,7 @@ def _event(run: Any, event_id: str, kind: str) -> tuple[int, Any]:
 
 def _contract(run: Any, decision: dict) -> dict:
     value = decision.get("local_contract") or {}
-    goals = {row["goal_id"]: row for row in original_obligations(run)}
+    goals, original = _revision_goals(run, run.metadata.get("runtime_hierarchy") or {}, decision)
     current = run.metadata.get("runtime_goal_contract") or {}
     if (
         not isinstance(value, dict)
@@ -191,7 +268,8 @@ def _contract(run: Any, decision: dict) -> dict:
         or value.get("root_run_id") != decision.get("root_run_id")
         or value.get("decision_id") != decision.get("decision_id")
         or value.get("goal_contract_digest") != current.get("digest")
-        or value.get("inventory_sha256") != (current.get("obligations") or {}).get("digest")
+        or not original
+        or any(value.get(k) != v for k, v in original.items())
         or value.get("answers_sha256") != digest(goal_answers(run))
         or value.get("before_state_sha256") != decision.get("before_state_sha256")
         or value.get("after_version") != decision.get("after_version")
@@ -200,7 +278,8 @@ def _contract(run: Any, decision: dict) -> dict:
         or not value.get("goal_ids")
         or len(set(value["goal_ids"])) != len(value["goal_ids"])
         or any(
-            key not in goals or goals[key]["kind"] not in {"read", "write"}
+            key not in goals
+            or ("span_id" not in goals[key] and goals[key]["kind"] not in {"read", "write"})
             for key in value["goal_ids"]
         )
         or value.get("obligation_sha256") != {key: digest(goals[key]) for key in value["goal_ids"]}
@@ -226,7 +305,7 @@ def _contract(run: Any, decision: dict) -> dict:
     return value
 
 
-def _judgments(review: dict) -> dict:
+def _judgments(review: dict, *, source_spans: bool = False) -> dict:
     if (
         not isinstance(review, dict)
         or not isinstance(review.get("goals"), list)
@@ -234,11 +313,17 @@ def _judgments(review: dict) -> dict:
     ):
         raise ValueError("original reviewer supplied malformed judgments")
     keys = ("goal_id", "source_id", "source", "kind", "status", "evidence_ids")
+    disposition = review.get("feedback_disposition")
+    if source_spans:
+        keys += ("source_span_ids",)
+        # The delivery batch merger emits "none" for an empty feedback block.
+        if disposition is None and not review.get("feedback"):
+            disposition = "none"
     return {
         "goals": [{key: row.get(key) for key in keys} for row in review["goals"]],
         "violations": review.get("violations", []),
         "uncovered_sources": review.get("uncovered_sources", []),
-        "feedback_disposition": review.get("feedback_disposition"),
+        "feedback_disposition": disposition,
     }
 
 
@@ -308,7 +393,11 @@ def _model_source(
                 object_pairs_hook=unique_goal_json,
             )
             decoded = normalize_review_provenance(decoded, run.metadata["runtime_goal_contract"])
-            if _judgments(decoded) != _judgments(report["review"]):
+            contract = run.metadata["runtime_goal_contract"]
+            delivery = reviews_at_delivery(contract) and not contract.get("obligations")
+            if _judgments(decoded, source_spans=delivery) != _judgments(
+                report["review"], source_spans=delivery
+            ):
                 continue
         except (KeyError, TypeError, ValueError):
             continue
@@ -354,7 +443,9 @@ def _review_basis(
 ) -> tuple[dict, dict, dict]:
     contract = run.metadata["runtime_goal_contract"]
     validate_runtime_goal(run)
-    validate_inventory_contract(contract)
+    delivery = reviews_at_delivery(contract) and not contract.get("obligations")
+    if not delivery:
+        validate_inventory_contract(contract)
     snapshot = goal_evidence_snapshot(contract, rows, job["output"], goal_answers(run))
     identity = {
         "version": VERIFIER_VERSION,
@@ -419,11 +510,38 @@ def _review_basis(
         or review["violations"]
         or review["uncovered_sources"]
         or review.get("feedback_disposition") == "blocking"
-        or {row["goal_id"] for row in review["goals"]}
-        != {row["goal_id"] for row in review_obligations(contract, goal_answers(run))}
+        or (
+            not delivery
+            and {row["goal_id"] for row in review["goals"]}
+            != {row["goal_id"] for row in review_obligations(contract, goal_answers(run))}
+        )
     ):
         raise ValueError("original independent goal judgment is incomplete or vetoed")
     return review, snapshot, _model_source(run, report, job, pinned_request_id=pinned_request_id)
+
+
+def _selected_judgments(contract: dict, review: dict) -> list[dict]:
+    if "declared_source_spans" in contract:
+        selected = []
+        for key in contract["goal_ids"]:
+            source = contract["declared_source_spans"][key]
+            matches = [
+                row for row in review["goals"] if source["span_id"] in row["source_span_ids"]
+            ]
+            if (
+                len(matches) != 1
+                or matches[0]["source_span_ids"] != [source["span_id"]]
+                or matches[0]["source_id"] != source["source_id"]
+                or matches[0]["source"] != source["source"]
+                or matches[0]["kind"] not in {"read", "write"}
+            ):
+                raise ValueError(
+                    "independent business judgment does not match the predeclared original source"
+                )
+            selected.append(matches[0])
+    else:
+        selected = [row for row in review["goals"] if row["goal_id"] in contract["goal_ids"]]
+    return selected
 
 
 def _label(
@@ -460,8 +578,8 @@ def _label(
         run.metadata["runtime_goal_contract"], owned, job["output"], goal_answers(run)
     )
     allowed = {row["evidence_id"] for row in evidence["evidence"]}
-    selected = [row for row in review["goals"] if row["goal_id"] in contract["goal_ids"]]
-    if any(
+    selected = _selected_judgments(contract, review)
+    if not selected or any(
         not row["evidence_ids"]
         or not set(row["evidence_ids"]) <= allowed
         or row["status"] not in {"satisfied", "unmet"}

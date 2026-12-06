@@ -227,6 +227,20 @@ def complexity_outcome_projection(run: AgentRun) -> dict[str, Any]:
         return blocked
 
 
+def record_terminal_learning_feedback(run: AgentRun) -> None:
+    """Observe committed terminal facts through the single SQL learning writer."""
+    if run.status not in AGENT_TERMINAL_STATES:
+        return
+    try:
+        from app.application.neuro_learning import record_verified_run_feedback
+
+        record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
+    except _DELIVERY_ERRORS as exc:
+        # The existing learner reconciles unacknowledged terminal source rows.
+        # Never replay the original business operation to repair this projection.
+        logger.warning("verified learning feedback deferred: %s", type(exc).__name__)
+
+
 class RunKnowledge:
     def __init__(self, repository: AgentRunRepository) -> None:
         self.repository = repository
@@ -235,12 +249,7 @@ class RunKnowledge:
         """Write accepted results back through the existing memory namespace."""
         # Learning has its own durable acknowledgement. It remains active when
         # the optional memory/RAG projection is disabled or unavailable.
-        try:
-            from app.application.neuro_learning import record_verified_run_feedback
-
-            record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
-        except _DELIVERY_ERRORS as exc:
-            logger.warning("verified learning feedback deferred: %s", type(exc).__name__)
+        record_terminal_learning_feedback(run)
         self.observe_complexity_outcome_for(run)
         try:
             # Uncertain adopted effects must withdraw advice even when they are
