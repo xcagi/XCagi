@@ -447,21 +447,26 @@ def test_install_injects_creationflags_into_real_popen(monkeypatch):
     assert seen == [no_console_children.CREATE_NO_WINDOW]
 
 
-def test_orm_reuses_explicit_desktop_postgres_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scheme", ["postgres", "postgresql", "postgresql+psycopg"])
+def test_orm_reuses_explicit_desktop_postgres_profile(tmp_path, monkeypatch, scheme):
     import app.db as database
 
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+    monkeypatch.delenv("XCAGI_DESKTOP_VECTOR_DB_URL", raising=False)
     monkeypatch.setattr(database, "_get_test_db_manager", lambda: None)
-    url = "postgresql+psycopg://user:secret@db/company"
+    address = "user:test%40value@[::1]:5433/company?application_name=profile%20test"
+    url = f"{scheme}://{address}"
+    expected = f"postgresql+psycopg://{address}"
     path, _ = save_profile(
         tmp_path, {"mode": "remote", "remote": {"enabled": True, "database_url": url}}
     )
     original = path.read_bytes()
-    assert database._get_database_url() == url
+    assert database._get_database_url() == expected
     assert path.read_bytes() == original
-    assert os.environ["DATABASE_URL"] == url
+    assert os.environ["DATABASE_URL"] == expected
+    assert os.environ["VECTOR_DB_URL"] == expected
 
 
 @pytest.mark.parametrize(

@@ -138,9 +138,12 @@ def apply_database_profile_to_env(
     os.environ["XCAGI_MOD_ISOLATED_DATABASES"] = "0"
 
     if use_remote:
+        # All accepted profile schemes use the packaged psycopg 3 driver.
+        # Keep credentials, IPv6 hosts and query parameters exactly as entered.
+        runtime_url = "postgresql+psycopg:" + remote_url.partition(":")[2]
         os.environ["XCAGI_DESKTOP_KEEP_DATABASE_URL"] = "1"
-        os.environ["DATABASE_URL"] = remote_url
-        os.environ["VECTOR_DB_URL"] = os.environ.get("XCAGI_DESKTOP_VECTOR_DB_URL") or remote_url
+        os.environ["DATABASE_URL"] = runtime_url
+        os.environ["VECTOR_DB_URL"] = os.environ.get("XCAGI_DESKTOP_VECTOR_DB_URL") or runtime_url
         profile["mode"] = "remote"
     else:
         os.environ.pop("XCAGI_DESKTOP_KEEP_DATABASE_URL", None)
