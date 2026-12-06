@@ -13,6 +13,7 @@ from typing import Any
 import jwt
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.application.agent_orchestrator.run_events import RunEvent
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,10 @@ _EVIDENCE_KEY = "_tool_approval_grants"
 
 class ApprovalGrantError(ValueError):
     pass
+
+
+class ManualApprovalRequired(ApprovalGrantError):
+    """A waiting step requires an explicit decision in the original task."""
 
 
 class ApprovalGrantStorageError(ApprovalGrantError):
@@ -273,11 +278,14 @@ def approval_receipt_claims(
     return expected if claims is None else {key: str(claims.get(key) or "") for key in expected}
 
 
-def approval_scope_matches(run: AgentRun, step: AgentStep) -> bool:
+def approval_scope_matches(
+    run: AgentRun, step: AgentStep, *, receipt: dict[str, Any] | None = None
+) -> bool:
     if step.tool_id == "catalog_products_v1":
         # The catalog validates its consumed original grant in its own transaction.
         return True
-    receipt = run.metadata.get("approval_receipt")
+    if receipt is None:
+        receipt = run.metadata.get("approval_receipt")
     try:
         claims = approval_receipt_claims(run, step)
     except ApprovalGrantError:
@@ -386,6 +394,13 @@ def waiting_step(run: AgentRun) -> AgentStep | None:
     return step
 
 
+def latest_wait_event(run: AgentRun, step: AgentStep) -> RunEvent | None:
+    event = next(
+        (item for item in reversed(run.events) if item.event_type == "step.waiting_user"), None
+    )
+    return event if event is not None and event.data.get("step_id") == step.step_id else None
+
+
 def issue_approval_grant(
     run: AgentRun, *, principal_id: str, ttl_seconds: int = 300
 ) -> dict[str, Any] | None:
@@ -395,6 +410,9 @@ def issue_approval_grant(
     now = int(time.time())
     expires_at = now + max(30, min(int(ttl_seconds), 900))
     action_claims = _action_claims(run, step, principal_id)
+    event = latest_wait_event(run, step)
+    if event is not None and step.tool_id != "catalog_products_v1":
+        action_claims["waiting_event_id"] = event.event_id
     claims = {
         "aud": _AUDIENCE,
         "iss": _ISSUER,
@@ -438,6 +456,10 @@ def validate_approval_grant(token: str, *, run: AgentRun, principal_id: str) -> 
 
     step = waiting_step(run)
     expected = _action_claims(run, step, principal_id) if step else {}
+    if step is not None and "waiting_event_id" in claims:
+        event = latest_wait_event(run, step)
+        if event is None or event.event_id != claims["waiting_event_id"]:
+            raise ApprovalGrantError("原等待事件已变化，请刷新审批")
     if (
         step is None
         or ("resume_params_sha256" in claims) != ("resume_params_sha256" in expected)

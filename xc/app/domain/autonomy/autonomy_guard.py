@@ -29,6 +29,8 @@ UTC = timezone.utc  # noqa: UP017 - MODstore imports this module on Python 3.10
 
 
 class AutonomyGuard:
+    _preview_only = False
+
     def __init__(
         self,
         *,
@@ -51,6 +53,8 @@ class AutonomyGuard:
         self._record_config_state()
 
     def _audit(self, record: dict[str, Any]) -> dict[str, Any]:
+        if self._preview_only:
+            return record
         if self._audit_sink is not None:
             result = self._audit_sink(record)
             return result if isinstance(result, dict) else record
@@ -142,6 +146,14 @@ class AutonomyGuard:
         payload: dict[str, Any] | None = None,
     ) -> tuple[RiskLevel, str]:
         return self._policy.assess_employee_risk(manifest, handlers, payload)
+
+    def preview(
+        self, action: Any, context: dict[str, Any], *, action_id: str, source: str
+    ) -> RiskDecision:
+        """Read the current policy and cooldown without recording a grant before execution."""
+        preview = copy.copy(self)
+        preview._preview_only = True
+        return preview.evaluate(action, context, action_id=action_id, source=source)
 
     def evaluate(
         self,

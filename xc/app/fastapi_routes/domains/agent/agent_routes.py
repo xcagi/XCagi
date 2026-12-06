@@ -13,6 +13,7 @@ from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.approval_grant import (
     ApprovalGrantError,
     ApprovalGrantStorageError,
+    ManualApprovalRequired,
 )
 from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
 from app.application.agent_orchestrator.catalog_product_edit import create_edit, original
@@ -564,6 +565,11 @@ def continue_agent_run(
             )
         notify_agent_task_dispatcher()
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
+    except ManualApprovalRequired as exc:
+        return JSONResponse(
+            {"success": False, "error_code": "manual_approval_required", "message": str(exc)},
+            status_code=409,
+        )
     except ApprovalGrantStorageError:
         return JSONResponse(
             {"success": False, "message": "审批存储暂时不可用，请稍后重试"}, status_code=503
