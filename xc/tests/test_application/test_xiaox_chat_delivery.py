@@ -261,6 +261,20 @@ def test_same_input_resume_updates_original_waiting_reply(
     completed = state.drain(queued["run_id"])
     assert completed.status == "completed"
     assert completed.metadata["runtime_requests"][original_key] == original_receipt
+
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+
+    stale = copy.deepcopy(completed)
+    repair_key = stale.metadata["_xiaox_queued_request"]["request_key"]
+    repaired_result = stale.metadata["runtime_requests"][repair_key]["result"]
+    assert repaired_result["output"] == stale.final_output["xiaox_result"]["output"]
+    repaired_result["business_completed"] = not bool(
+        stale.final_output["xiaox_result"].get("business_completed")
+    )
+    projected, repaired = queued_delivery_result(stale, context["turn_id"])
+    assert repaired is False
+    assert projected == original_receipt["result"]
+
     for _ in range(2):
         if recovered_by == "maintenance":
             reconcile_pending_chat_replies(repository=state.repository)
@@ -827,3 +841,40 @@ def test_delivery_cas_preserves_concurrent_verification_update(runtime_entry, mo
     assert delivery_receipt(delivered, context["turn_id"])["message_ids"] == [ack["message_ids"][1]]
     assert queued_delivery_status(delivered) == "delivered"
     assert len(state.calls) == 1 and state.queue.get(delivered.run_id).execution_count == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_same_text_repair_requires_current_complete_public_result(changed):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    run = AgentRun("owner", "original task", status="completed")
+    original_key = canonical_digest({"turn_id": "original", "owner": run.user_id})
+    repair_key = canonical_digest({"turn_id": "repair", "owner": run.user_id})
+    original = {"run_id": run.run_id, "ok": False, "execution_state": "blocked"}
+    repair = {
+        "run_id": run.run_id,
+        "ok": True,
+        "execution_state": "completed",
+        "output": "same text",
+        "business_completed": True,
+    }
+    run.final_output["xiaox_result"] = {**repair, "business_completed": not changed}
+    run.metadata.update(
+        _xiaox_input_data={},
+        runtime_current_request_key=repair_key,
+        _xiaox_queued_request={
+            "request_key": repair_key,
+            "task": run.message,
+            "input_data": {},
+            "answer_to_waiting_input": False,
+        },
+        runtime_requests={
+            original_key: {"turn_id": "original", "state": "returned", "result": original},
+            repair_key: {"turn_id": "repair", "state": "returned", "result": repair},
+        },
+    )
+    assert queued_delivery_result(run, "original") == (
+        (original, False) if changed else (repair, True)
+    )

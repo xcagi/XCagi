@@ -239,7 +239,10 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
       _route = resolveMobileStartupRoute(session: session, appConfig: _appConfig);
       _autoLoginStarted = false;
     });
-    if (_route == MobileStartupRoute.legal) return;
+    if (_route == MobileStartupRoute.legal) {
+      unawaited(widget.backgroundWorkScheduler.cancelIosRefresh());
+      return;
+    }
     await _continueAfterDeviceUnlock();
   }
 
@@ -261,7 +264,10 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
         _autoLoginStarted = false;
       }
     });
-    if (_route == MobileStartupRoute.legal) return;
+    if (_route == MobileStartupRoute.legal) {
+      unawaited(widget.backgroundWorkScheduler.cancelIosRefresh());
+      return;
+    }
     unawaited(_continueAfterDeviceUnlock());
   }
 

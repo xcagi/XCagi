@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xcagi_flutter_poc/src/api/encrypted_session_store.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_session_store.dart';
 
@@ -14,6 +17,64 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('iOS authenticates old bare envelopes before using or wrapping them',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final legacyToken = base64.encode(List.filled(46, 1));
+    final legacyPassword = base64.encode(List.filled(38, 2));
+    final ordinaryToken = base64.encode(List.filled(47, 3));
+    final encryptedPlaintexts = {
+      'enc:v1:$legacyToken': 'token',
+      'enc:v1:$legacyPassword': password,
+    };
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'decrypt') {
+        return encryptedPlaintexts[call.arguments['stored']] ?? '';
+      }
+      expect(call.method, 'encrypt');
+      final encoded = 'enc:v1:${call.arguments['plain']}';
+      encryptedPlaintexts[encoded] = call.arguments['plain'] as String;
+      return encoded;
+    });
+    final inner = MemoryMobileSessionStore(MobileSessionData(
+      accessToken: legacyToken,
+      savedPassword: legacyPassword,
+      marketAccessToken: ordinaryToken,
+    ));
+    final store = EncryptedMobileSessionStore(inner);
+    final api = MobileApiClient(sessionStore: store);
+    addTearDown(api.dispose);
+    final session = await api.loadSession();
+    expect(session.accessToken, 'token');
+    expect(session.savedPassword, password);
+    expect(session.marketAccessToken, ordinaryToken);
+    await api.saveLocalSettings(themeMode: 'dark');
+    final raw = await inner.load();
+    expect(raw.accessToken, 'enc:v1:token');
+    expect(raw.savedPassword, 'enc:v1:$legacyPassword');
+    expect(raw.marketAccessToken, 'enc:v1:$ordinaryToken');
+  });
+
+  test('a temporarily locked keychain cannot erase the stored session',
+      () async {
+    final inner = MemoryMobileSessionStore(const MobileSessionData(
+      accessToken: encrypted,
+      savedPassword: encrypted,
+      userId: 9,
+    ));
+    final api = MobileApiClient(sessionStore: EncryptedMobileSessionStore(inner));
+    addTearDown(api.dispose);
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      throw PlatformException(code: 'credential_unavailable');
+    });
+    await expectLater(api.saveLocalSettings(themeMode: 'dark'), throwsA(isA<PlatformException>()));
+    final raw = await inner.load();
+    expect(raw.accessToken, encrypted);
+    expect(raw.savedPassword, encrypted);
+    expect(raw.userId, 9);
+  });
 
   for (final available in [true, false]) {
     test(

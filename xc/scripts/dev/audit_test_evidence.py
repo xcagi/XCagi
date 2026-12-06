@@ -39,15 +39,23 @@ def inspect_reports(paths: list[Path], required: tuple[str, ...] = ()) -> dict[s
             root = ET.fromstring(raw)
             if root.tag not in {"testsuite", "testsuites"}:
                 raise ValueError("expected testsuite or testsuites")
-            report_cases = list(root.iter("testcase"))
-            if not report_cases:
-                raise ValueError("report contains no test cases")
+            # Only cases directly owned by a legal suite are execution
+            # evidence; arbitrary XML inside logs/properties is not a test.
+            suites = [root]
+            for suite in suites:
+                suites.extend(child for child in suite if child.tag == "testsuite")
+            report_cases = [
+                case for suite in suites if suite.tag == "testsuite"
+                for case in suite if case.tag == "testcase"
+            ]
+            if len(report_cases) != sum(1 for _ in root.iter("testcase")):
+                problems.append(f"{path.name}: test case outside a legal suite")
             for parent in root.iter():
                 if parent.tag != "testcase" and any(child.tag in _OUTCOMES for child in parent):
                     problems.append(f"{path.name}: outcome outside a test case")
-            for suite in root.iter():
-                if suite.tag not in {"testsuite", "testsuites"}:
-                    continue
+            if not report_cases:
+                raise ValueError("report contains no test cases")
+            for suite in suites:
                 children = list(suite.iter("testcase"))
                 actual = {"tests": len(children)}
                 actual.update(

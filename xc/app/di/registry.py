@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     from app.domain.shared_services.session_service import SessionService
     from app.domain.shared_services.user_preference_service import UserPreferenceService
     from app.domain.shared_services.user_service import UserService
+    from app.infrastructure.persistence.contract_expiry_notification_repository import (
+        ContractExpiryNotificationRepository,
+    )
     from app.infrastructure.session.session_manager import SessionManager
 
 _lock = threading.RLock()
@@ -97,6 +100,14 @@ class ServiceContainer:
         from app.infrastructure.session.session_manager import get_session_manager
 
         return get_session_manager()
+
+    @property
+    def contract_expiry_notifications(self) -> ContractExpiryNotificationRepository:
+        from app.infrastructure.persistence.contract_expiry_notification_repository import (
+            get_contract_expiry_notification_repository,
+        )
+
+        return get_contract_expiry_notification_repository()
 
     @property
     def session_service(self) -> SessionService:
