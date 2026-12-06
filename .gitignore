@@ -32,3 +32,6 @@ playwright-report/
 /xc/templates/admin-vue-dist/
 /xc/templates/vue-dist/
 /xc/templates/sunbird-vue-dist/
+
+# Root-level local test reports (xc has its own historical-evidence exceptions).
+/test_reports/
