@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -308,3 +309,36 @@ def test_deployment_host_observation_never_forwards_implicit_session(workflow_ap
     }
     assert observed == [httpx.URL("https://configured.example/api/shipment/list?limit=5")]
     assert not env.reads
+
+
+def test_member_execution_error_keeps_receipt_and_logs_private(workflow_api, monkeypatch, caplog):
+    from app.infrastructure.tenant_scope import tenant_scope
+    from app.mod_sdk import mods_bus
+
+    env = workflow_api
+    root = REPO_ROOT / "mods" / "employees" / MOD_ID
+    member = mods_bus.import_mod_backend_py(str(root), MOD_ID, "employees/label_print")
+    diagnostic = "private-local-employee-diagnostic"
+
+    async def fail_member(*_args, **_kwargs):
+        raise RuntimeError(diagnostic)
+
+    monkeypatch.setattr(member, "run", fail_member)
+    caplog.set_level(logging.ERROR)
+    response = env.client.post(
+        f"{env.base}/label_print/run",
+        headers=env.actor.headers,
+        json={"action": "signal_ack", "line": "fixture"},
+    )
+    assert response.status_code == 200
+    receipt = response.json()
+    assert receipt["execution_state"] == "failed"
+    with tenant_scope(7):
+        run = env.repo.get(receipt["run_id"])
+    assert len(run.tool_calls) == 1
+    assert diagnostic not in json.dumps(receipt) and diagnostic not in json.dumps(run.to_dict())
+    errors = [
+        record for record in caplog.records if record.getMessage() == "workflow employee run failed"
+    ]
+    assert len(errors) == 1 and errors[0].levelno == logging.ERROR
+    assert diagnostic not in caplog.text
