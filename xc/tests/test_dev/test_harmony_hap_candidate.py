@@ -268,7 +268,7 @@ def test_signed_hap_receipt_requires_native_verification(tmp_path, mode):
     java.write_text(
         "#!/usr/bin/env bash\nset -eu\n"
         '[[ "$1" == -jar && "$2" == sdk.jar && "$3" == verify-app && "$4" == -inFile ]]\n'
-        '[[ -s "$5" && "$6" == -outCertchain && "$8" == -outProfile ]]\n'
+        '[[ -s "$5" && "$6" == -outCertChain && "$8" == -outProfile ]]\n'
         '[[ "$MODE" != failed ]]\n'
         'if [[ "$MODE" != missing_chain ]]; then echo chain > "$7"; fi\n'
         'if [[ "$MODE" != missing_profile ]]; then echo profile > "$9"; fi\n'

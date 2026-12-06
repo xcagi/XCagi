@@ -9,7 +9,7 @@ test -s "$hap"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/xcagi-hap-verify.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 java -jar "$tool" verify-app -inFile "$hap" \
-  -outCertchain "$work/certificates.cer" -outProfile "$work/profile.p7b"
+  -outCertChain "$work/certificates.cer" -outProfile "$work/profile.p7b"
 test -s "$work/certificates.cer"
 test -s "$work/profile.p7b"
 (cd "$(dirname -- "$hap")" && sha256sum -- "$(basename -- "$hap")") > "$work/checksum"
