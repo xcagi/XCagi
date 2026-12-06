@@ -9,8 +9,8 @@
     "lint": "eslint static/js/",
     "desktop:dev": "npm --prefix desktop run dev",
     "desktop:build": "npm --prefix desktop run build",
-    "desktop:dist:win": "powershell -ExecutionPolicy Bypass -File scripts/package/build-all-skus.ps1",
-    "desktop:dist:mac": "bash scripts/package/build-installer.sh 1.0.0.0 all"
+    "desktop:dist:win": "powershell -ExecutionPolicy Bypass -File scripts/package/build-installer.ps1",
+    "desktop:dist:mac": "bash scripts/package/build-installer.sh"
   },
   "devDependencies": {
     "jest": "^29.7.0",

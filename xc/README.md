@@ -484,6 +484,8 @@ Codex 在同一 thread 内发现能力、读取完整 JSON Schema 和 `schema_di
 
 产品版本与工具链映射以 [VERSION.md](VERSION.md) 为准；仓根 [GitHub workflows](../.github/workflows/) 是执行入口，生成的子树副本不独立调度。发布流程见 [CI_SSOT](../docs/CI_SSOT.md)。
 
+在 Windows 或 macOS 的 `xc/` 目录执行 `npm run desktop:dist:win` 或 `npm run desktop:dist:mac`，企业版安装器从当前检出的 `VERSION.md` 读取产品版本。
+
 产品修复通过审查和必需检查后合入 `main`。交付包须来自明确的主线 SHA；包内身份、运行后台与业务验收记录必须一致。分支测试、demo 和历史包不证明新候选通过。
 
 交付验收复用现有成熟组件：安装与更新沿用 `electron-builder 26.18.0`、`electron-updater 6.8.11`（[electron-builder](https://github.com/electron-userland/electron-builder)，MIT），安装后的 UI 与进程测量沿用 lockfile 固定的 [Playwright 1.65.1](https://github.com/microsoft/playwright/tree/v1.65.1)（Apache-2.0）。构建来源复用上文已固定的 GitHub artifact attestations、GitHub REST 与原 `verify_modstore_release_approval`，工作流检查复用 `measure_required_checks`，客户交付复用原 SQLAlchemy 工作流、Outbox、订单及制品读取器。通用组件负责构建、传输、签名、浏览器操作和事务；产品适配只核对发布 SHA、原始 run/attempt、制品摘要、原订单和客户目标，不新建证据账本或自行实现更新器。
