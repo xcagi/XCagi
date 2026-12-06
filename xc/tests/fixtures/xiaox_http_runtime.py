@@ -609,9 +609,8 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
 
         def __init__(self, app):
             state.servers.append(app)
-            app.state.xiaox_http_client_factory = lambda **kwargs: httpx.AsyncClient(
-                transport=httpx.MockTransport(upstream), **kwargs
-            )
+            wrap = getattr(state, "wrap_model_provider", None)
+            use_model_transport(app, wrap(upstream) if wrap else upstream)
 
         def __enter__(self):
             return self

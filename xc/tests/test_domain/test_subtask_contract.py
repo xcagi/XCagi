@@ -134,6 +134,10 @@ def test_same_task_handoff_is_explicit_and_still_requires_an_independent_run():
     "changes",
     [
         {"owner_id": 71},
+        {"tenant_id": ""},
+        {"tenant_id": " "},
+        {"tenant_id": "", "allowed_actions": ["super_employee.develop", "business_db.read"]},
+        {"tenant_id": "", "allowed_actions": ["super_employee.develop"], "mod_id": "sales"},
         {"version": True},
         {"version": "1"},
         {"revision": True},

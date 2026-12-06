@@ -35,7 +35,7 @@ def _xcmax_repo_root() -> Path:
     env = str(
         os.environ.get("XCMAX_REPO_ROOT") or os.environ.get("MODSTORE_REPO_ROOT") or ""
     ).strip()
-    if env and Path(env).exists():
+    if env:
         return Path(env)
     here = Path(__file__).resolve()
     for parent in here.parents:

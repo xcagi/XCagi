@@ -70,6 +70,10 @@ def _registered_router_client_product_issue(action, params, runtime_context, pro
 
 
 def _registered_router_super_employee(action, params, runtime_context, profile, user_message):
+    if action == "develop":
+        from app.application.super_employee.engineering_action import execute_development
+
+        return execute_development(params, runtime_context)
     from app.application.super_employee.canonical import execute
 
     return execute(action, params, runtime_context)

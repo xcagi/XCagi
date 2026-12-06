@@ -70,6 +70,10 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         MODEL_QUOTA_EXHAUSTED,
         MODEL_SCHEMA_REJECTED,
     )
+    from app.infrastructure.xiaox.model_checkpoint import (
+        missing_reconciled_inventory_response,
+        original_model_response,
+    )
     from app.infrastructure.xiaox.model_gateway import (
         _ZERO_USAGE,
         _finish,
@@ -96,8 +100,9 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         lease = observed.get("reconciliation_after", 0)
         if type(lease) not in (int, float) or not math.isfinite(lease):
             continue
+        repair_inventory = missing_reconciled_inventory_response(observed)
         if (
-            observed.get("state") not in ("unknown", "reserved")
+            (observed.get("state") not in ("unknown", "reserved") and not repair_inventory)
             or observed.get("gateway_kind") != "market"
             or lease > time.time()
             or re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", key) is None
@@ -124,18 +129,18 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
             )
             if not connection.auth_token or endpoint != authorized_endpoint:
                 continue
-            claimed = False
+            claimed: dict[str, Any] | None = None
 
             def claim(_parent: AgentRun, current: dict[str, Any]) -> None:
                 nonlocal claimed
-                claimed = False
+                claimed = None
                 call = (current.get("model_requests") or {}).get(key)
                 if not current.get("coordinator_active") and call == observed:
                     call.update(reconciliation_after=time.time() + 30)
-                    claimed = True
+                    claimed = copy.deepcopy(call)
 
             store.update(run.run_id, claim)
-            if not claimed:
+            if claimed is None:
                 continue
             with httpx.Client(
                 timeout=max(0.1, min(connection.timeout, 3.0, deadline - time.monotonic())),
@@ -167,7 +172,9 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                     def record_pending(parent: AgentRun, current: dict[str, Any]) -> None:
                         pending = (current.get("model_requests") or {}).get(key) or {}
                         if (
-                            pending.get("state") in {"reserved", "unknown"}
+                            not current.get("coordinator_active")
+                            and pending == claimed
+                            and pending.get("state") in {"reserved", "unknown"}
                             and pending.get("gateway_receipt_state") != gateway_state
                         ):
                             pending["gateway_receipt_state"] = gateway_state
@@ -181,20 +188,16 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                 continue
             live = store.get(run.run_id).metadata
             call = (live.get("model_requests") or {}).get(key) or {}
-            if live.get("coordinator_active") or any(
-                call.get(name) != observed.get(name)
-                for name in (
-                    "state",
-                    "receipt_scope",
-                    "receipt_endpoint",
-                    "route_identity",
-                    "usage_key",
-                    "reserved_units",
-                )
-            ):
+            if live.get("coordinator_active") or call != claimed:
                 continue
             rejection = payload.get("rejection")
             if isinstance(rejection, dict):
+                if (
+                    repair_inventory
+                    or call.get("provider_response_id")
+                    or call.get("provider_response_digest")
+                ):
+                    continue
                 code = rejection.get("code")
                 if code in (
                     MODEL_SCHEMA_REJECTED,
@@ -223,12 +226,8 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                         expected_request=copy.deepcopy(call),
                     )
                 continue
-            terminal = payload.get("response")
-            if (
-                not isinstance(terminal, dict)
-                or terminal.get("model") != expected.response_model
-                or terminal.get("status") not in ("completed", "failed", "incomplete")
-            ):
+            terminal = original_model_response(call, payload.get("response"), expected.response_model)
+            if terminal is None:
                 continue
             raw_headers = payload.get("headers")
             if not isinstance(raw_headers, dict) or any(
@@ -258,6 +257,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                     verification_response=terminal
                     if call.get("purpose") == "verification"
                     else None,
+                    inventory_response=terminal if call.get("inventory_job_id") else None,
                 )
         except receipt_errors:
             logger.warning("原模型请求回执尚未核对；保留未知状态，不重发", exc_info=False)

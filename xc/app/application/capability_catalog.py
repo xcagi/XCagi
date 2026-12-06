@@ -121,6 +121,13 @@ def _authorized_registry(
                 entity_schema["enum"] = entities
                 params["entity"] = entities[0]
             if denied(tool_id, action, params) is None:
+                if (tool_id, action) == ("super_employee", "develop"):
+                    from app.application.workspaces import get_workspace_registry
+
+                    ids = sorted(workspace.id for workspace in get_workspace_registry().list())
+                    if not ids:
+                        continue
+                    projected["input_schema"]["properties"]["workspace_id"]["enum"] = ids
                 actions[action] = projected
         if actions:
             visible[tool_id] = {**tool, "actions": actions}
@@ -133,7 +140,7 @@ def _authorized_registry(
                 if (tool_id, action) not in approvals
                 # Platform external tools retain their live admin gate and core
                 # approval without inventing a business tenant for the operator.
-                or (tool_id, action) == ("super_employee", "execute")
+                or (tool_id == "super_employee" and action in {"execute", "develop"})
             }
             if not visible[tool_id]["actions"]:
                 del visible[tool_id]

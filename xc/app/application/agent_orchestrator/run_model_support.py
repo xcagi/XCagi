@@ -190,6 +190,12 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
             "verification_job_id",
             "verification_input_digest",
             "verification_version",
+            "inventory_job_id",
+            "inventory_input_digest",
+            "inventory_phase",
+            "inventory_version",
+            "inventory_request_digest",
+            "inventory_wire_digest",
             "usage_key",
         ):
             if key in original and key in candidate and original[key] != candidate[key]:
@@ -209,6 +215,7 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
                 "cost_units",
                 "finished_at",
                 "verification_response_digest",
+                "inventory_response_digest",
             )
         ):
             raise ValueError("terminal model request receipt cannot change")
@@ -216,6 +223,7 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
             for key in (
                 "observed_model",
                 "provider_response_id",
+                "provider_response_digest",
                 "model_identity_verified",
                 "gateway_attempts_verified",
             ):
@@ -235,19 +243,18 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
                 and canonical_digest(original[field]) != canonical_digest(candidate[field])
                 for field in (
                     "verification_response",
+                    "inventory_response",
                     "reconciled_response",
                     "reconciled_rejection",
                 )
             ):
                 raise ValueError("terminal model request receipt response cannot change")
         merged[request_id] = {**copy.deepcopy(original), **copy.deepcopy(candidate)}
-        digest = merged[request_id].get("verification_response_digest")
-        if (
-            digest
-            and "verification_response" in merged[request_id]
-            and (canonical_digest(merged[request_id]["verification_response"]) != digest)
-        ):
-            raise ValueError("model request receipt response does not match its digest")
+        for prefix in ("verification", "inventory"):
+            row = merged[request_id]
+            body, digest = f"{prefix}_response", f"{prefix}_response_digest"
+            if body in row and digest in row and canonical_digest(row[body]) != row[digest]:
+                raise ValueError("model request receipt response does not match its digest")
     new["model_requests"] = merged
     required = bool((new if compare_and_swap else old).get("model_reconciliation_required"))
     required = required or any(

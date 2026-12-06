@@ -1,5 +1,7 @@
 """Original Responses readback is bounded, owner-bound and never a replay."""
 
+import copy
+
 import httpx
 import pytest
 
@@ -11,12 +13,67 @@ from tests.test_application.test_xiaox_model_gateway_settlement import (
 )
 
 
+def _original_billing_receipt(key, usage):
+    return {
+        "schema": "xcmax.responses-billing.v1",
+        "provider": "enterprise",
+        "model": "local-agent",
+        "key_source": "platform",
+        "config_revision": "rev-1",
+        "client_request_id": key,
+        "request_id": "original-platform-request",
+        "hold_no": "original-hold",
+        "billed": True,
+        "charge_amount": "0.02",
+        "billing_status": "settled",
+        "usage": usage,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "inventory_job_id",
+        "inventory_input_digest",
+        "inventory_response",
+        "inventory_response_digest",
+    ],
+)
+def test_repository_preserves_original_inventory_checkpoint(gateway, change):
+    from app.application.agent_orchestrator.run_model_support import preserve_model_requests
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    _, store, *_ = gateway
+    run = store.run
+    body = {"id": "original"}
+    run.metadata["xiaox_runtime"]["model_requests"] = {
+        "original-request": {
+            "state": "completed",
+            "inventory_job_id": "original-job",
+            "inventory_input_digest": "original-input",
+            "inventory_response": body,
+            "inventory_response_digest": canonical_digest(body),
+        },
+    }
+    update = copy.deepcopy(run)
+    entry = update.metadata["xiaox_runtime"]["model_requests"]["original-request"]
+    entry[change] = {"id": "new"} if change == "inventory_response" else "changed"
+    with pytest.raises(ValueError, match="cannot change"):
+        preserve_model_requests(update, run, compare_and_swap=True)
+
+
 @pytest.mark.parametrize(
     "defect",
     [
         None,
         "settling",
         "foreign_request",
+        "different_response_id",
+        "different_observed_model",
+        "different_terminal_digest",
+        "fallback_used",
+        "_fallback_used",
+        "conflicting_verification_digest",
         "changed_config",
         "missing_usage",
         "unverified_attempts",
@@ -43,25 +100,22 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
         verification_job_id="original-review",
         verification_input_digest="original-evidence",
     )
-    receipt = {
-        "schema": "xcmax.responses-billing.v1",
-        "provider": "enterprise",
-        "model": "local-agent",
-        "key_source": "platform",
-        "config_revision": "rev-1",
-        "client_request_id": key,
-        "request_id": "original-platform-request",
-        "hold_no": "original-hold",
-        "billed": True,
-        "charge_amount": "0.02",
-        "billing_status": "settled",
-        "usage": response["usage"],
-    }
+    receipt = _original_billing_receipt(key, response["usage"])
     if defect == "foreign_request":
         receipt["client_request_id"] = "another-request"
     if defect == "changed_config":
         receipt["config_revision"] = "different-revision"
     payload = {**response, "xcagi": receipt}
+    if defect == "different_response_id":
+        original["provider_response_id"] = "original-response-id"
+    if defect == "different_observed_model":
+        original["observed_model"] = "different-deployment"
+    if defect == "different_terminal_digest":
+        original["provider_response_digest"] = "different-terminal"
+    if defect in {"fallback_used", "_fallback_used"}:
+        payload[defect] = True
+    if defect == "conflicting_verification_digest":
+        original["verification_response_digest"] = "different-verification-response"
     if defect in {"zero_usage_missing_receipt", "zero_usage_missing_hold"}:
         payload["usage"] = receipt["usage"] = {
             "input_tokens": 0,
@@ -156,11 +210,105 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
         assert original["state"] == "completed"
         assert not store.binding.metadata["model_reconciliation_required"]
         assert original["reconciled_response"]["xcagi"]["client_request_id"] == key
+        assert original["gateway_receipt_state"] == "completed"
+        assert original["provider_response_id"] == payload["id"]
         assert original["verification_response"] == payload
         assert original["verification_job_id"] == "original-review"
         assert original["verification_input_digest"] == "original-evidence"
         assert len(store.run.llm_calls) == 1 and store.run.metadata["reserved_cost_units"] == 0
     assert ledger.get_model_wallet("71")["balance_units"] == 100
+
+
+@pytest.mark.parametrize("historical", [None, "matching", "changed"])
+def test_interrupted_goal_inventory_consumes_original_response_once(
+    market_gateway, monkeypatch, historical
+):
+    from app.application.agent_runtime.goal_admission import (
+        INVENTORY_HEADER,
+        advance_goal_inventory,
+        inventory_recovery_ready,
+    )
+    from app.application.market_llm.protocols import Connection
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from app.infrastructure.xiaox.model_gateway import MODEL_PATH
+    from app.infrastructure.xiaox.receipt_projection import reconcile_model_receipts
+    from tests.fixtures.xiaox_goal_review import response as model_response
+    from tests.test_application.test_goal_obligation_inventory import _inventory_phase
+
+    client, store, calls, response, _, control = market_gateway
+    job = _inventory_phase(store)
+    control["status"] = 503
+    attempted = client.post(
+        MODEL_PATH,
+        headers={"authorization": "Bearer model-secret", INVENTORY_HEADER: job["job_id"]},
+        json={"model": "enterprise/local-agent", **job["request"]},
+    )
+    assert attempted.status_code == 502
+    key, original = next(iter(store.binding.metadata["model_requests"].items()))
+    store.run.status = "blocked"
+    receipt = _original_billing_receipt(key, response["usage"])
+    output = model_response(
+        {
+            "obligations": [
+                {
+                    "source_id": "request",
+                    "source": store.run.message,
+                    "kind": "read",
+                    "acceptance": "取得查询结果",
+                }
+            ],
+            "unresolved": [],
+        }
+    )["output"]
+    terminal = {**response, "output": output, "xcagi": receipt}
+    reads = []
+
+    def read(request):
+        reads.append(request)
+        assert request.method == "GET" and request.url.path.endswith("/" + key)
+        return httpx.Response(
+            200,
+            json={
+                "client_request_id": key,
+                "state": "completed",
+                "response": terminal,
+                "headers": {"x-xcmax-upstream-attempts": "1", "x-xcmax-upstream-fallbacks": "0"},
+            },
+        )
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "app.application.agent_runtime.configuration._account_connection",
+        lambda owner: Connection("http://127.0.0.1:9876", "original-account-session", None, 5),
+    )
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(read), **kw)
+    )
+    assert not inventory_recovery_ready(store.run)
+    reconcile_model_receipts(store, store.run)
+    if historical:
+        original.pop("inventory_response")
+        original.pop("inventory_response_digest")
+        original.pop("provider_response_digest")
+        original.pop("provider_response_id")
+        original["reconciliation_after"] = 0
+        if historical == "changed":
+            terminal["id"] = "different-original"
+        assert not inventory_recovery_ready(store.run)
+    reconcile_model_receipts(store, store.run)
+    reconcile_model_receipts(store, store.run)
+    assert len(reads) == (2 if historical else 1)
+    assert len(calls) == len(store.run.llm_calls) == 1
+    assert len(ledger.list_model_usage_entries(run_id=store.run.run_id)) == 1
+    assert store.run.status == "blocked" and not store.run.tool_calls
+    if historical == "changed":
+        assert "inventory_response" not in original
+        assert not inventory_recovery_ready(store.run)
+    else:
+        assert original["inventory_response_digest"] == canonical_digest(terminal)
+        assert original["inventory_response"] == terminal
+        assert inventory_recovery_ready(store.run)
+        assert advance_goal_inventory(store.run, store.binding.metadata)["phase"] == "review"
 
 
 @pytest.mark.parametrize(

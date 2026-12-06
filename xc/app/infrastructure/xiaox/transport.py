@@ -21,7 +21,9 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -224,7 +226,9 @@ def _close_sdk_client(client: Any, job: WindowsRuntimeJob | None = None) -> None
             # on a blocked writer when a descendant still owns the pipe reader.
             if process.stdin is not None and client._lock.acquire(blocking=False):
                 try:
-                    process.stdin.close()
+                    # Buffered close can flush a failed readback to a dead process.
+                    with suppress(BrokenPipeError):
+                        process.stdin.close()
                 finally:
                     client._lock.release()
 
@@ -419,6 +423,7 @@ class XiaoxTransport:
         timeout: float | None = None,
         **kwargs: Any,
     ) -> Any:
+        @wraps(fn)
         def invoke() -> Any:
             # StopIteration cannot safely cross an asyncio Future on all supported
             # Python versions. Normalize EOF inside the SDK worker, not after await.
@@ -570,22 +575,39 @@ class XiaoxTransport:
         from openai_codex.generated.v2_all import ThreadReadResponse
 
         try:
-            response = await self._call(
-                self._client.request,
-                "thread/read",
-                {"threadId": self.thread_id, "includeTurns": True},
-                response_model=ThreadReadResponse,
-                timeout=min(self.config.timeout_seconds, 5.0),
-            )
-        except XiaoxTransportError:
+            async with asyncio.timeout(min(self.config.timeout_seconds, 5.0)):
+                # The notification can disappear just before the original turn
+                # commits. Only an exact in-progress match warrants another read.
+                for delay in (0, 0.2, 0.5):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    try:
+                        response = await self._call(
+                            self._client.request,
+                            "thread/read",
+                            {"threadId": self.thread_id, "includeTurns": True},
+                            response_model=ThreadReadResponse,
+                        )
+                    except XiaoxTransportError:
+                        return None
+                    thread = response.thread.model_dump(
+                        by_alias=True, mode="json", exclude_unset=True
+                    )
+                    if thread.get("id") != self.thread_id:
+                        raise XiaoxTransportError(
+                            "xiaox_scope_mismatch", "Readback belongs to another thread"
+                        )
+                    matches = [row for row in thread.get("turns", []) if row.get("id") == turn_id]
+                    if len(matches) != 1:
+                        return None
+                    status = matches[0].get("status")
+                    if status in {"completed", "failed", "interrupted"}:
+                        return matches[0]
+                    if status != "inProgress":
+                        return None
+        except TimeoutError:
             return None
-        thread = response.thread.model_dump(by_alias=True, mode="json", exclude_unset=True)
-        if thread.get("id") != self.thread_id:
-            raise XiaoxTransportError("xiaox_scope_mismatch", "Readback belongs to another thread")
-        matches = [row for row in thread.get("turns", []) if row.get("id") == turn_id]
-        if len(matches) != 1 or matches[0].get("status") not in {"completed", "failed", "interrupted"}:
-            return None
-        return matches[0]
+        return None
 
     def _readback_items(self, turn: dict[str, Any], open_items: dict[str, str]):
         """Recover observed items only from the full original native terminal turn."""
