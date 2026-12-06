@@ -434,8 +434,10 @@ def import_attendance_workbook(
     if not excel_path.is_file():
         raise FileNotFoundError(f"Excel 文件不存在: {excel_path}")
 
-    departments, employees, workbook_kind = _parse_workbook(excel_path)
     source_file = (source_file_key or "").strip() or str(excel_path.resolve())
+    if source_file == "xcmax_sync":
+        raise ValueError("Historical sync source is reserved for reconciliation")
+    departments, employees, workbook_kind = _parse_workbook(excel_path)
     month_label = _infer_month_from_filename(excel_path)
     imported_at = datetime.now().isoformat(timespec="seconds")
 
