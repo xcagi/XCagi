@@ -53,6 +53,7 @@ from app.application.enterprise_cognition.service import (
     get_cognition_service,
 )
 from app.domain.enterprise_cognition.contracts import CognitionRequest
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
     internal_error_response,
@@ -893,6 +894,6 @@ def cognition(
         raise HTTPException(422, "企业认知请求参数无效") from exc
     except ValueError as exc:
         raise HTTPException(409, "实体、目标、指标或原任务请求不一致") from exc
-    except RECOVERABLE_ERRORS as exc:
+    except (GoalDispatchReceiptError, *RECOVERABLE_ERRORS) as exc:
         logger.exception("enterprise cognition request unavailable")
         raise HTTPException(503, "企业状态或原任务回执暂不可用，请保留原请求编号核对") from exc
