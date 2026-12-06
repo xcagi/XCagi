@@ -8,7 +8,7 @@
 | --- | ---: | --- |
 | `routes/` | 17 | FastAPI 的 `register_deferred_routes` 默认注册兼容路由，Mod 宿主服务也引用其中的商品接口。 |
 | `lan/` | 0 | 旧包退役；LAN 门面登记由 `app/application/lan_app_service.py` 提供，Mod 宿主 SDK 与解耦状态共用该实现。 |
-| `documents/` | 1 | 发货单生成器调用 `load_legacy_shipment_document_generator` 加载旧版生成器。 |
+| `documents/` | 0 | 宿主直接使用原生发货单生成器。旧资源入口供兼容调用，工作簿实现与正式入口共用。 |
 | `chat/`、`workflow/` | 0 | 空子包初始化文件已清退；保留禁止旧工作流执行器的负控检查。 |
 
 退役时按[兼容模块登记表](../../app/legacy/README.md)核对相应退出条件。静态检查需覆盖直接导入和按模块名加载的调用，例如 [Mod 宿主服务](../../app/mod_sdk/host_services.py)。

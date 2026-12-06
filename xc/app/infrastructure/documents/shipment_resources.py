@@ -19,8 +19,7 @@ class LegacyGeneratorLoadResult:
     legacy_dir: str
 
 
-def load_legacy_shipment_document_generator(*, caller_file: str) -> LegacyGeneratorLoadResult:
-    """Resolve the existing resource locations, then load exactly one file."""
+def _resource_directories(caller_file: str) -> list[str]:
     current_dir = os.path.dirname(os.path.abspath(caller_file))
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))
 
@@ -33,7 +32,7 @@ def load_legacy_shipment_document_generator(*, caller_file: str) -> LegacyGenera
         resources_ai_assistant_dir = None
         resources_ai_assistant_alt = None
 
-    possible_dirs = [
+    return [
         *([resources_ai_assistant_dir] if resources_ai_assistant_dir else []),
         *([resources_ai_assistant_alt] if resources_ai_assistant_alt else []),
         os.path.join(project_root, "AI助手"),
@@ -42,6 +41,20 @@ def load_legacy_shipment_document_generator(*, caller_file: str) -> LegacyGenera
         os.path.join(project_root, "AI 助手", "AI助手"),
         os.path.join(project_root, "AI助手2"),
     ]
+
+
+def shipment_data_directory(*, caller_file: str) -> str:
+    """Preserve the installed template, output and database root as data."""
+    candidates = _resource_directories(caller_file)
+    for directory in candidates:
+        if os.path.isfile(os.path.join(directory, "shipment_document.py")):
+            return directory
+    return next((directory for directory in candidates if os.path.isdir(directory)), candidates[0])
+
+
+def load_legacy_shipment_document_generator(*, caller_file: str) -> LegacyGeneratorLoadResult:
+    """Explicit compatibility entry point for installations supplying a generator file."""
+    possible_dirs = _resource_directories(caller_file)
     legacy_dir: str | None = None
     for dir_path in possible_dirs:
         if os.path.isdir(dir_path) and os.path.exists(

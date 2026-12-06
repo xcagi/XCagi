@@ -28,9 +28,6 @@ from app.domain.shipment.shipment_quantities import (
 from app.infrastructure.lookups.purchase_unit_resolver import (
     resolve_purchase_unit,
 )
-from app.legacy.documents.legacy_shipment_document import (
-    load_legacy_shipment_document_generator,
-)
 from app.utils.path_io.path_utils import get_base_dir, get_resource_path, get_shipment_output_dir
 
 logger = logging.getLogger(__name__)
@@ -258,7 +255,7 @@ class SimpleLabelGenerator:
 
 class LegacyShipmentDocumentGenerator(ShipmentDocumentGeneratorPort):
     """
-    基于旧版 AI助手/shipment_document.py 的文档生成适配器。
+    根据主库中的客户与产品，使用宿主发货单工作簿生成器。
 
     约束：
     - 产品匹配只使用主库 `products` 表（不再走客户专属 sqlite 库）
@@ -321,10 +318,10 @@ class LegacyShipmentDocumentGenerator(ShipmentDocumentGeneratorPort):
                 "file_path": None,
             }
 
-        # 2) 加载 legacy 生成器
-        loaded = load_legacy_shipment_document_generator(caller_file=__file__)
-        ShipmentDocumentGenerator = loaded.ShipmentDocumentGenerator
-        PurchaseUnitInfo = loaded.PurchaseUnitInfo
+        from app.infrastructure.documents.shipment_workbook import (
+            PurchaseUnitInfo,
+            ShipmentDocumentGenerator,
+        )
 
         # 3) 构造 purchase_unit_info
         purchase_unit_info = PurchaseUnitInfo(
@@ -356,7 +353,7 @@ class LegacyShipmentDocumentGenerator(ShipmentDocumentGeneratorPort):
             "products": parsed_products,
         }
 
-        # 5) 调用 legacy 生成逻辑
+        # 5) 生成工作簿
         from app.db.init_db import get_db_path
 
         generator = ShipmentDocumentGenerator(
