@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 24343f46a34843758c6384d9fe7d7a50aac88ac9
+          ref: 0d1907d2072335b2c3e8a0e8c39d26e1cdc707aa
           fetch-depth: 0
           persist-credentials: false
 
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          "$SCAN_DIR/gitleaks" detect --source . --config .github/gitleaks-config.toml \
+          "$SCAN_DIR/gitleaks" detect --source . --log-opts=HEAD --config .github/gitleaks-config.toml \
             --redact --no-banner --exit-code 10 --report-format sarif \
             --report-path "$SCAN_DIR/private/gitleaks.json" >"$SCAN_DIR/private/gitleaks.log" 2>&1 || status=$?
           GITHUB_SHA="$(git rev-parse HEAD)" python3 xc/scripts/security/daily_scan_counts.py gitleaks "$status"

@@ -39,7 +39,9 @@ def test_daily_reports_are_persistent_and_scanner_gate_is_not_weakened(workflow)
             assert f'daily_scan_counts.py {scanner} "$status"' in scan["run"]
             assert "--exit-code 10" in scan["run"]
             assert f'>"$SCAN_DIR/private/{scanner}.log" 2>&1' in scan["run"]
-        assert "--redact" in next(s for s in steps if s.get("id") == "gitleaks")["run"]
+        gitleaks = next(s for s in steps if s.get("id") == "gitleaks")
+        assert "--redact" in gitleaks["run"]
+        assert "--log-opts=HEAD" in gitleaks["run"]
         trivy = next(s for s in steps if s.get("id") == "trivy")
         assert "--severity CRITICAL,HIGH,MEDIUM" in trivy["run"]
         upload = next(s for s in steps if "upload-artifact" in s.get("uses", ""))
