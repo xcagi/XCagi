@@ -28,6 +28,27 @@ def test_ledger_digest_reuses_runtime_authority():
     assert canonical_hash is canonical_digest
 
 
+def test_host_consumers_import_runtime_digest_directly():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "app"
+    legacy_module = "app.application.agent_orchestrator.business_action_ledger"
+    offenders = []
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "canonical_hash" not in source or "business_action_ledger" not in source:
+            continue
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module == legacy_module
+                and any(alias.name == "canonical_hash" for alias in node.names)
+            ):
+                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not offenders, offenders
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.enterprise_cognition.contracts import INPUT_MODELS
 from app.domain.enterprise_cognition.world_observation import (
     delivery_scenario,

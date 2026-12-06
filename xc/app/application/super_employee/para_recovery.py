@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 from dataclasses import replace
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 
 def pending_original(step, call) -> bool:

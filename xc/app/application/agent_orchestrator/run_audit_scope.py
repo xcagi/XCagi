@@ -398,7 +398,7 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
     source remains an explicit conflict. A successful parent never conceals it.
     The manifest is a derived index, not another result store or verifier.
     """
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.results import ResultManifest
 
     # Native bindings also admit authorized personal runs with an empty tenant.
@@ -600,7 +600,7 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
 
 def _result_source(run: Any) -> dict[str, Any]:
     """Bind every result version to original step/call/report/byte identities."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.clarification import control_verification_report
     from app.application.agent_orchestrator.result_verification import (
         latest_step_call,

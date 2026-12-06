@@ -316,7 +316,7 @@ def verify_agent_closed_loop_read(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict:
     """Independently re-read the complete sales observation, without replaying a command."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
     from app.utils.json_safe import json_safe
@@ -358,7 +358,7 @@ def verify_agent_closed_loop(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Bind the original sales transaction receipt to current, read-only ledger evidence."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,

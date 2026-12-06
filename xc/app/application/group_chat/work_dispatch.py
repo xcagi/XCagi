@@ -287,7 +287,7 @@ class WorkDispatch:
 
     def _read_contract_reports(self, order: dict) -> list[dict[str, Any]]:
         """Read original SQL and independent evidence; group text cannot prove success."""
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.result_verification import (
             latest_step_call,
             pending_execution_receipt,

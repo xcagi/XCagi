@@ -147,7 +147,7 @@ def _file_sha256(workspace, relative_path: str) -> str:
 
 async def run_employee(request: Request, mod_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     from app.application.admin_control.employee_run import execute_admitted_employee
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.domain.task_lifecycle.employee_work import EmployeeWork
     from app.fastapi_routes.admin_control.employee_execution import _request_key

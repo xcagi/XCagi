@@ -281,7 +281,7 @@ def _original_unsettled(run: AgentRun) -> bool:
 def _bound_compensation(
     run: AgentRun, step_id: Any, tool_id: Any, action: Any, source_step_id: str = ""
 ) -> AgentStep | None:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     for step in run.steps:
         if step.step_id == step_id and (step.tool_id, step.action) == (tool_id, action):
@@ -406,7 +406,7 @@ def registered_compensation_steps(run: AgentRun) -> list[Any]:
     ]
     if not admissions:
         return []
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import _binding_valid, _scope
 
     planned = {node.get("node_id") for node in (run.metadata.get("plan") or {}).get("nodes", [])}
@@ -486,7 +486,7 @@ def execute_authorized_compensation(
     reconcile_only: bool = False,
 ) -> dict[str, Any]:
     """Undo is a new action, not authority inherited from an approved create."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
     from app.domain.task_lifecycle.budget import budget_exceeded_payload

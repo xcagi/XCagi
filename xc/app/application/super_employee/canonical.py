@@ -137,7 +137,7 @@ def external_service(tool: str):
 
 
 def external_task_id(user_id, tool, request_id, relay=None) -> str:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     identity = (
         [str(user_id), "encrypted_relay", relay["relay_id"], relay["client_request_id"]]
@@ -577,7 +577,7 @@ def _record_stream_events(
 ) -> bool:
     """Append bounded original-call observations; a missed batch never replays a tool."""
     from app.application.agent_orchestrator.approval_grant import approval_scope_matches
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 
     run_id = str(context.get("agent_run_id") or "")
@@ -659,7 +659,7 @@ def _record_stream_events(
 def verify_receipt(*, run, step, call, output, context) -> dict[str, Any]:
     """Read the existing outbox; never re-run a CLI, re-dispatch, or promote an ACK."""
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.super_employee.relay import observe_remote, report
 
     if (

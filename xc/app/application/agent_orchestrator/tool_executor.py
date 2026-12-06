@@ -294,7 +294,7 @@ def _employee_runtime_gate_denial(
             # Explicit employee plans have no model parent. The persisted
             # canonical run binds the same employee gate for initial dispatch,
             # approval, and recovery; caller context alone cannot opt into it.
-            from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
             from app.application.employee_runtime.task_continuity import (
                 CANONICAL_PROTOCOL,
                 SOURCE,

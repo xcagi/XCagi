@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.employee_runtime.loader import (
     list_installed_pack_records,
     verify_direct_python_pack_trust,

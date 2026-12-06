@@ -229,7 +229,7 @@ def _can_settle_queue(
 
 
 def _settlement_body(body: dict[str, Any], run: AgentRun, state: str, now: str) -> None:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.control import remember
 
     body["effects"] = []
@@ -525,7 +525,7 @@ def verification_can_finalize(run: AgentRun) -> bool:
 
 def checkpoint_readback_source(run: AgentRun) -> str:
     """Identify an original read checkpoint, never permission to retry an action."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import _binding_valid
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.application.workflow.workflow_types import (

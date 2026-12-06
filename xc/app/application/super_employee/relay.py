@@ -7,7 +7,7 @@ import json
 
 from cryptography.fernet import InvalidToken
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.auth.agent_mod_scope import _actor_proof, actor_binding_is_sealed
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

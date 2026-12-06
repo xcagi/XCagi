@@ -17,7 +17,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     omitted record or fabricated empty answer cannot pass merely by validating
     individual returned IDs. A changed database needs a fresh observation.
     """
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
@@ -529,7 +529,7 @@ def _verify_independent_write(
     *,
     verify_empty_fields: bool = False,
 ) -> dict[str, Any]:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _ENTITY_READ_PERMISSIONS,
         _fingerprint,

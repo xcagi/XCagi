@@ -12,7 +12,7 @@ import time
 from dataclasses import asdict
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _report
 from app.domain.autonomy.browser_policy import BROWSER_ACTIONS, BROWSER_OBSERVATIONS
 from app.domain.browser_receipt import assertion_value, evidence_hash

@@ -134,7 +134,7 @@ def _files(
         inspect_run_file_structure,
         read_verified_run_file,
     )
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     artifacts = output.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts or len(artifacts) > 32:
@@ -231,7 +231,7 @@ def _files(
 
 
 def _employee_admission(run, step, call, output, context) -> dict[str, Any]:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.employee_runtime.task_continuity import (
         SOURCE,
         _public_task,
