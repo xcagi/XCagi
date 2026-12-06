@@ -170,15 +170,6 @@ def _register_early_critical_routes(app: FastAPI) -> None:
     )
 
 
-def _register_personnel_compat_routes(app: FastAPI) -> None:
-    """Mount personnel compat routes (register_*_routes pattern)."""
-    _register_compat_func(
-        app,
-        "app.legacy.routes.xcmax_personnel_compat",
-        register_func_name="register_xcmax_personnel_routes",
-    )
-
-
 def _register_xcagi_compat_routes(app: FastAPI) -> None:
     """Mount xcagi_compat aggregator (prefix=/api). Must come after early critical routes."""
     _mount_router(
@@ -432,7 +423,11 @@ def register_legacy_compat_routes(app: FastAPI) -> None:
     6. approval + service_bridge — must mount last (service_bridge CI-strict)
     """
     _register_early_critical_routes(app)
-    _register_personnel_compat_routes(app)
+    _register_compat_func(
+        app,
+        "app.legacy.routes.xcmax_personnel_compat",
+        register_func_name="register_xcmax_personnel_routes",
+    )
     _register_xcagi_compat_routes(app)
     _register_document_routes(app)
     _register_shipment_routes(app)

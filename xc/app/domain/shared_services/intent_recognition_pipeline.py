@@ -141,7 +141,7 @@ def recognize_intents_impl(message: str) -> dict[str, Any]:
     ) > 5:
         order_patterns = ["桶", "规格", "公斤", "kg", "件", "箱"]
         has_order_info = any(pattern in msg for pattern in order_patterns)
-        if has_order_info and not result["tool_key"]:
+        if has_order_info and not result["tool_key"] and not result["is_negated"]:
             result["primary_intent"] = "shipment_generate"
             result["tool_key"] = "shipment_generate"
             if "shipment_generate" not in result["intent_hints"]:

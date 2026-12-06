@@ -233,3 +233,28 @@ class TestProductionChain:
         monkeypatch.setattr(wo, "record_transition", fake_transition)
         assert kb.close_work_order("WO-kbtest") is True
         assert calls == [("WO-kbtest", "closed")]
+
+
+def test_orchestrated_receipt_records_knowledge_without_advancing_work_order(loop_dirs, monkeypatch):
+    from uuid import uuid4
+
+    _write_artifacts(loop_dirs)
+    attempt = str(uuid4())
+    path = loop_dirs / "retest" / f"receipt-{KEY12}.json"
+    row = json.loads(path.read_bytes())
+    row["attempt_id"] = attempt
+    original = path.with_name(f"attempt-{attempt}.json")
+    original.write_text(json.dumps(row))
+    path.write_text(json.dumps({**row, "verdict": "fail"}))
+    monkeypatch.setattr(kb, "close_work_order", lambda *_: pytest.fail("knowledge closed the work order"))
+    assert kb.main(["--record", KEY, "--attempt-id", attempt]) == 0
+    (case,) = kb.load_cases()
+    assert case["retest"]["verdict"] == "pass" and case["retest"]["path"] == str(original)
+
+
+def test_knowledge_rejects_mismatched_work_order_even_with_shared_prefix(loop_dirs):
+    _write_artifacts(loop_dirs)
+    path = loop_dirs / "retest" / f"receipt-{KEY12}.json"
+    row = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**row, "dedup_key": KEY12 + "foreign"}))
+    assert kb.compose_case(KEY) is None

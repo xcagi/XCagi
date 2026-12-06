@@ -16,9 +16,15 @@ from app.application.elt.errors import EltConflict
 from app.application.elt.service_source import SourceServiceMixin
 from app.application.elt.service_support import MAX_FILE_BYTES, dump_json, load_json, new_id
 from app.db.models.elt import EltRun, EltRunRow, EltTargetConfig, EltUpload
+from app.domain.workflow.elt_receipts import (
+    CONFIRMATION_KEY,
+    _companion_summary,
+    _split_run_ids,
+    _summary,
+    durable_elt_checkpoint_ids,
+)
 
 REVIEW_KEY = "_preview_review"
-CONFIRMATION_KEY = "execution_confirmation"
 
 
 def _changed() -> EltConflict:
@@ -319,19 +325,16 @@ def _execution_source_hash(db: Session, run: EltRun) -> str:
 
 
 def _execution_run_ids(params: dict[str, Any]) -> list[str]:
-    from app.domain.shared_services.tools_workflow_elt import _split_run_ids
-
     return _split_run_ids(params.get("run_ids")) or _split_run_ids(params.get("run_id"))
 
 
 def capture_agent_execution(run: Any, step: Any, context: dict[str, Any]) -> dict[str, Any]:
     """Freeze every original target before dispatch, retaining single-run contracts."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.elt_checkpoint_recovery import checkpoint_step
     from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
     from app.application.elt.chat_recall import _REQUIRED_IDENTITY
     from app.application.elt.preview_verification import capture_preview_inputs
-    from app.domain.shared_services.tools_workflow_elt import durable_elt_checkpoint_ids
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     run_ids = _execution_run_ids(step.params)
     paths = step.params.get("file_paths")
@@ -385,7 +388,6 @@ def _capture_execution_target(run_id: str, context: dict[str, Any]) -> dict[str,
     from app.application.elt.auxiliary_verification import capture_auxiliary_sources
     from app.application.elt.row_verification import ROW_TARGETS
     from app.application.elt.service_history import HistoryServiceMixin
-    from app.domain.shared_services.tools_workflow_elt import _companion_summary
     from app.utils.operational_errors import RECOVERABLE_ERRORS
 
     try:
@@ -514,13 +516,13 @@ def verify_agent_execution(
     step: Any, call: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Read the original approved SQL import and its rows; never recover or execute a run."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
         idempotency_scope_key,
     )
     from app.application.agent_orchestrator.verification_readback import _report
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.results import (
         execution_result_error,
         execution_result_requires_reconciliation,
@@ -651,7 +653,6 @@ def _verify_execution_target(
     receipt_sha256: str,
 ) -> dict[str, Any]:
     """Reuse the original single-target SQL proof after binding the whole durable receipt."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
     from app.application.elt.auxiliary_verification import verify_auxiliary_receipts
@@ -662,7 +663,7 @@ def _verify_execution_target(
     from app.application.elt.errors import EltError
     from app.application.elt.row_verification import _execution_rows_current
     from app.application.elt.service_history import HistoryServiceMixin
-    from app.domain.shared_services.tools_workflow_elt import _summary
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     returned = output.get("data")
     if not isinstance(returned, dict) or returned.get("run_id") != params.get("run_id"):

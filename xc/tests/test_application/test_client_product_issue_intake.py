@@ -108,6 +108,50 @@ def test_spoken_business_question_does_not_enter_defect_intake():
     assert looks_like_issue_report("请提交产品问题工单")
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "不要提交产品问题工单",
+        "查询提交工单失败的客户端日志",
+        "提交工单：客户端报错已解决，谢谢",
+    ],
+)
+def test_current_intake_exclusion_applies_to_registered_action_and_im_clarification(message):
+    from app.application.client_product_issue_intake import (
+        classify_explicit_report,
+        resolve_issue_report_message,
+    )
+
+    assert not looks_like_issue_report(message)
+    assert not looks_like_issue_report(message, awaiting_description=True)
+    assert classify_explicit_report(message) is None
+    client, calls = _client('{"type":"product_defect","confidence":0.99}')
+    assert classify_report(client, message, "") is None and not calls
+    assert (
+        resolve_issue_report_message(
+            message,
+            {"recent_messages": [{"role": "user", "content": "请提交产品问题工单，保存时报错"}]},
+        )
+        == ""
+    )
+
+
+def test_withdrawn_last_turn_cannot_supply_issue_details_for_later_confirmation():
+    from app.application.client_product_issue_intake import (
+        report_message_with_context,
+        resolve_issue_report_message,
+    )
+
+    history = {
+        "recent_messages": [
+            {"role": "user", "content": "请提交产品问题工单，保存时报错"},
+            {"role": "user", "content": "不用了，客户端报错已经解决了"},
+        ]
+    }
+    assert report_message_with_context("请提交工单", history) == "请提交工单"
+    assert resolve_issue_report_message("确认", history) == ""
+
+
 def test_polite_request_to_submit_ticket_is_intake_not_usage_question():
     # 语音里「你能不能给我提交个工单」是请求，不是询问怎么提交。
     assert looks_like_issue_report(

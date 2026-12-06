@@ -114,6 +114,9 @@ class AutonomyGuard:
     ) -> None:
         self._policy.register_actions(tool_id, description=description, actions=actions)
 
+    def replace_mcp_tools(self, snapshot: dict[str, Any]) -> None:
+        self._policy.replace_mcp_tools(snapshot)
+
     def get_action_spec(self, tool_id: str, operation: str) -> dict[str, Any] | None:
         return self._policy.get_action_spec(tool_id, operation)
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.domain.workflow.elt_receipts import durable_elt_checkpoint_ids
 
 if TYPE_CHECKING:
     from app.infrastructure.auth.agent_principal import AgentPrincipal
@@ -247,7 +248,6 @@ def _legacy_prefix_for_tail(
 
 
 def _elt_file_progress(run: AgentRun, viewer: AgentPrincipal) -> dict[str, Any]:
-    from app.domain.shared_services.tools_workflow_elt import durable_elt_checkpoint_ids
     from app.http.request_context import reset_current_http_request, set_current_http_request
     from app.infrastructure.tenant_scope import owned_tenant_scope
     from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id

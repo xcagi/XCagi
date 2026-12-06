@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import BackgroundTasks, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.application.session_account_meta import AccountKind
+from app.domain.auth import AccountKind
 from app.domain.auth.ports import (
     AttachCookie,
     ErrorTypes,

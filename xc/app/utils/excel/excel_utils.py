@@ -2,11 +2,22 @@
 
 import logging
 from collections.abc import Iterable
+from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-from typing import Any
+
+_DANGEROUS_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def neutralize_spreadsheet_formula(value: Any) -> Any:
+    """防止导出 CSV/XLSX 时触发公式注入。"""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip().startswith(_DANGEROUS_FORMULA_PREFIXES):
+        return "'" + value
+    return value
 
 
 def get_header_indices(

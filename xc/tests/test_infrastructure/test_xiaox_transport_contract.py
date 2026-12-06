@@ -139,7 +139,7 @@ def test_frozen_launcher_reenters_backend_without_starting_the_server(monkeypatc
 
     monkeypatch.setattr(run_fastapi, "_apply_desktop_bootstrap", forbidden)
     monkeypatch.setattr(run_fastapi, "_apply_no_console_child_defaults", forbidden)
-    monkeypatch.setattr(run_fastapi, "_load_dotenv_if_present", forbidden)
+    monkeypatch.setattr("app.utils.deployment.load_project_dotenv", forbidden)
     run_fastapi.main(list(arguments[1:]))
     assert launched == [str(plan)]
 

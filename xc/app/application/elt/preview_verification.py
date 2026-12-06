@@ -10,6 +10,7 @@ from app.application.elt.preview_confirmation import verify_preview
 from app.application.elt.service_history import HistoryServiceMixin
 from app.application.elt.service_support import load_json
 from app.db.models.elt import EltRun, EltRunRow
+from app.domain.workflow.elt_receipts import _pending_mappings, _summary
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -83,8 +84,6 @@ def capture_preview_inputs(
 
 
 def _native_preview(db, summary, source, context, owner):
-    from app.domain.shared_services.tools_workflow_elt import _summary
-
     if not isinstance(summary, dict):
         raise ValueError("missing native preview")
     native = _owned_run(db, summary.get("run_id"), context, owner)
@@ -121,7 +120,6 @@ def _native_preview(db, summary, source, context, owner):
 
 def read_preview_evidence(call, output: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     from app.application.agent_orchestrator.verification_readback import _report
-    from app.domain.shared_services.tools_workflow_elt import _pending_mappings
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
     sources = (call.metadata.get("verification_contract") or {}).get("elt_preview_inputs")

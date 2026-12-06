@@ -67,6 +67,36 @@ def test_employee_projection_refuses_misbound_virtual_user(world):
         assert profile is not None and profile.employee_id == "employee-a"
 
 
+def test_ordinary_employee_reads_reflect_identity_and_workload_changes_within_cache_ttl(world):
+    service, sessions, clock, _permissions = world
+    with sessions.begin() as db:
+        db.add(
+            User(
+                id=10,
+                username="ai-employee:employee-a",
+                password="hash",
+                tenant_id=11,
+                role="ai_employee",
+                is_active=True,
+            )
+        )
+    first = get(service, "employee", "employee-a")
+    assert first["state"]["identity_active"] is True
+    assert first["state"]["workload"]["status"] == "no_history"
+
+    with sessions.begin() as db:
+        db.get(User, 10).is_active = False
+        db.add(EmployeeRunLog(employee_id="employee-a", tenant_id=11, user_id=1, status="running"))
+    clock[0] += 1
+    current = get(service, "employee", "employee-a")
+    assert current["state"]["identity_active"] is False
+    assert current["state"]["workload"]["running_count"] == 1
+    assert current["state"]["performance"]["recorded_runs"] == 1
+    assert current["source_version"] != first["source_version"]
+    previous = get(service, "employee", "employee-a", as_of=first["observed_at"])
+    assert previous["observation"]["state"]["identity_active"] is True
+
+
 def test_employee_performance_is_scoped_persisted_and_not_business_acceptance(world):
     service, sessions, clock, _permissions = world
     finished = datetime.now(UTC)

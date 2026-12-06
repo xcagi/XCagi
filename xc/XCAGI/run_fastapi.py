@@ -45,19 +45,6 @@ def _persist_runtime_port(port: int) -> None:
         pass
 
 
-def _load_dotenv_if_present(env_path: Path) -> None:
-    if not env_path.is_file():
-        return
-    try:
-        from dotenv import dotenv_values
-
-        for k, v in dotenv_values(str(env_path)).items():
-            if v is not None and k not in os.environ:
-                os.environ[k] = v
-    except ImportError:
-        pass
-
-
 _LOCAL_MARKET_ENV_KEYS = frozenset(
     {
         "XCAGI_MARKET_BASE_URL",
@@ -538,8 +525,9 @@ def main(argv: list[str] | None = None) -> None:
         print(f"XCAGI_BACKUP_VALID={backup}")
         return
 
-    _load_dotenv_if_present(_XCAGI_DIR / ".env")
-    _load_dotenv_if_present(_REPO_ROOT / ".env")
+    from app.utils.deployment import load_project_dotenv
+
+    load_project_dotenv(_REPO_ROOT)
 
     # Clash 常注入 ALL_PROXY=socks5://…；无 socksio 时 httpx 会直接失败。
     try:

@@ -2298,7 +2298,7 @@ async def _reviewed_excel_refine_body(
 
 
 def _authorize_intake(request, expected, target_type=""):
-    from app.domain.app_pure.auth_permission_resolver import require_allowed
+    from app.application.auth_permission_resolver import require_allowed
     from app.request_active_mod_ctx import get_request_active_mod_id
 
     user = _execute(request)

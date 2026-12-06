@@ -17,30 +17,21 @@ from app.application.desktop_admin_gate import (
     is_admin_account_kind,
 )
 from app.application.desktop_admin_gate import (
-    is_desktop_runtime as _gate_is_desktop_runtime,
+    is_desktop_runtime as _is_desktop_runtime,
 )
 from app.application.enterprise_login_finalize import finalize_enterprise_login
 from app.application.session_account_meta import (
-    AccountKind,
+    company_brand_from_user_blob as company_brand_from_user_blob,
+)
+from app.application.session_account_meta import (
     extract_market_user_blob,
     persist_session_account_meta,
     validate_account_kind_for_market,
 )
-from app.application.session_account_meta import (
-    company_brand_from_user_blob as _company_brand_from_user_blob,
-)
+from app.domain.auth import AccountKind
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def company_brand_from_user_blob(user_blob: dict[str, Any]) -> str:
-    """Compatibility seam retained for integrations patching the login facade."""
-    return _company_brand_from_user_blob(user_blob)
-
-
-def _is_desktop_runtime() -> bool:
-    return _gate_is_desktop_runtime()
 
 
 def _reject_admin_on_desktop(

@@ -340,7 +340,7 @@ export default {
 
     const loadLowStock = async () => {
       try {
-        const res = await get('/api/inventory/inventory/alert')
+        const res = await get('/api/inventory/alert')
         if (res.success) {
           lowStockList.value = res.data || []
         }

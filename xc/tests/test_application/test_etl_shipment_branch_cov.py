@@ -30,6 +30,7 @@ from app.application.elt import (
 from app.application.elt.errors import EltError
 from app.application.elt.parser_types import ParsedDataset, ParsedRow
 from app.application.elt.targets import TargetAdapter, TargetField
+from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 
 
 # ---------------------------------------------------------------------------
@@ -37,13 +38,13 @@ from app.application.elt.targets import TargetAdapter, TargetField
 # ---------------------------------------------------------------------------
 class TestTransforms:
     def test_neutralize_spreadsheet_formula(self):
-        assert transforms.neutralize_spreadsheet_formula("=SUM(A1)") == "'=SUM(A1)"
-        assert transforms.neutralize_spreadsheet_formula("+1") == "'+1"
-        assert transforms.neutralize_spreadsheet_formula("-1") == "'-1"
-        assert transforms.neutralize_spreadsheet_formula("@cmd") == "'@cmd"
-        assert transforms.neutralize_spreadsheet_formula("  =bad") == "'  =bad"
-        assert transforms.neutralize_spreadsheet_formula(123) == 123
-        assert transforms.neutralize_spreadsheet_formula("plain") == "plain"
+        assert neutralize_spreadsheet_formula("=SUM(A1)") == "'=SUM(A1)"
+        assert neutralize_spreadsheet_formula("+1") == "'+1"
+        assert neutralize_spreadsheet_formula("-1") == "'-1"
+        assert neutralize_spreadsheet_formula("@cmd") == "'@cmd"
+        assert neutralize_spreadsheet_formula("  =bad") == "'  =bad"
+        assert neutralize_spreadsheet_formula(123) == 123
+        assert neutralize_spreadsheet_formula("plain") == "plain"
 
     def test_apply_transform_trim(self):
         assert transforms.apply_transform("  a\tb  ", {"op": "trim"}, {}) == "a b"
