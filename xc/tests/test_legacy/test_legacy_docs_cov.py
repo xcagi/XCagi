@@ -55,8 +55,8 @@ class TestLoadLegacyShipmentDocumentGenerator:
             with pytest.raises(ImportError):
                 load_legacy_shipment_document_generator(caller_file=__file__)
 
-    def test_success_via_sys_path(self, tmp_path):
-        """Happy path: directory found + import via sys.path succeeds."""
+    def test_success_from_selected_file(self, tmp_path):
+        """Happy path: directory found and the selected file is loaded."""
         legacy_dir = tmp_path / "AI助手"
         legacy_dir.mkdir()
         doc_py = legacy_dir / "shipment_document.py"
@@ -79,7 +79,7 @@ class TestLoadLegacyShipmentDocumentGenerator:
     @pytest.mark.parametrize(
         "cached", [None, SimpleNamespace(__file__="/wrong/shipment_document.py")]
     )
-    def test_success_via_importlib_fallback(self, tmp_path, monkeypatch, cached):
+    def test_success_with_unrelated_cached_module(self, tmp_path, monkeypatch, cached):
         doc_py = tmp_path / "shipment_document.py"
         doc_py.write_text("class ShipmentDocumentGenerator: pass\nclass PurchaseUnitInfo: pass\n")
         monkeypatch.setattr(sys, "path", list(sys.path))
@@ -114,3 +114,84 @@ class TestLoadLegacyShipmentDocumentGenerator:
         ):
             with pytest.raises(ImportError):
                 load_legacy_shipment_document_generator(caller_file=__file__)
+
+
+
+def test_selected_file_does_not_execute_same_named_module(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    actual = tmp_path / "actual"
+    decoy = tmp_path / "decoy"
+    actual.mkdir()
+    decoy.mkdir()
+    (actual / "shipment_document.py").write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\nclass PurchaseUnitInfo:\n    name: str\n"
+        "class ShipmentDocumentGenerator: pass\n",
+        encoding="utf-8",
+    )
+    (decoy / "shipment_document.py").write_text(
+        "raise RuntimeError('unrelated module executed')\n", encoding="utf-8"
+    )
+    monkeypatch.delitem(sys.modules, "shipment_document", raising=False)
+    monkeypatch.setattr(sys, "path", [str(decoy), str(actual), *sys.path])
+    monkeypatch.setattr(
+        "app.utils.path_io.path_utils.get_resource_path", lambda *args: str(actual)
+    )
+    before = list(sys.path)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda _: load_legacy_shipment_document_generator(caller_file=__file__),
+                range(40),
+            )
+        )
+    first = results[0]
+    assert first.PurchaseUnitInfo("customer").name == "customer"
+    assert all(r.ShipmentDocumentGenerator is first.ShipmentDocumentGenerator for r in results)
+    assert all(r.PurchaseUnitInfo is first.PurchaseUnitInfo for r in results)
+    assert sys.path == before
+    assert "shipment_document" not in sys.modules
+
+
+def test_selected_files_are_isolated_and_failed_load_can_retry(tmp_path, monkeypatch):
+    good = tmp_path / "good"
+    bad = tmp_path / "bad"
+    good.mkdir()
+    bad.mkdir()
+    source = "class ShipmentDocumentGenerator: pass\nclass PurchaseUnitInfo: pass\n"
+    (good / "shipment_document.py").write_text(source, encoding="utf-8")
+    (bad / "shipment_document.py").write_text(
+        "class ShipmentDocumentGenerator: pass\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "app.utils.path_io.path_utils.get_resource_path", lambda *args: str(good)
+    )
+    first = load_legacy_shipment_document_generator(caller_file=__file__)
+    monkeypatch.setattr(
+        "app.utils.path_io.path_utils.get_resource_path", lambda *args: str(bad)
+    )
+    before = {name for name in sys.modules if name.startswith("_xcagi_shipment_document_")}
+    with pytest.raises(ImportError, match="PurchaseUnitInfo"):
+        load_legacy_shipment_document_generator(caller_file=__file__)
+    assert {name for name in sys.modules if name.startswith("_xcagi_shipment_document_")} == before
+    (bad / "shipment_document.py").write_text(source, encoding="utf-8")
+    second = load_legacy_shipment_document_generator(caller_file=__file__)
+    assert second.ShipmentDocumentGenerator is not first.ShipmentDocumentGenerator
+    assert second.legacy_dir == str(bad)
+
+
+def test_selected_file_is_not_added_to_global_import_path(tmp_path, monkeypatch):
+    (tmp_path / "shipment_document.py").write_text(
+        "class ShipmentDocumentGenerator: pass\nclass PurchaseUnitInfo: pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(tmp_path)])
+    monkeypatch.setattr(
+        "app.utils.path_io.path_utils.get_resource_path", lambda *args: str(tmp_path)
+    )
+    before = list(sys.path)
+    result = load_legacy_shipment_document_generator(caller_file=__file__)
+    assert result.legacy_dir == str(tmp_path)
+    assert sys.path == before
