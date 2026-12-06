@@ -24,6 +24,7 @@ from app.application.agent_orchestrator.task_models import (
     TaskControlAction,
     TaskControlCommand,
     TaskControlStatus,
+    acknowledge_task_projection,
     control_stops_execution,
     mod_id_of_run,
     task_from_run,
@@ -528,17 +529,25 @@ class InMemoryAgentRunRepository:
             }
 
     def save_task(self, task: AgentTask) -> AgentTask:
+        """Match the durable repository: project a real run or acknowledge its result."""
         with self._lock:
             key = self._task_key(task.tenant_id, task.user_id, task.task_id)
             current = self._tasks.get(key)
-            if current is not None and (
-                current.active_run_id,
-                current.attempt,
-                current.updated_at,
-            ) != (task.active_run_id, task.attempt, task.updated_at):
-                return copy.deepcopy(current)
-            self._tasks[key] = copy.deepcopy(task)
-        return copy.deepcopy(task)
+            run = None
+            if task.active_run_id:
+                run = self._runs.get(task.active_run_id)
+                if run is None:
+                    raise ValueError("任务账本缺少执行记录")
+                projection = task_from_run(run)
+                if (projection.tenant_id, projection.user_id, projection.task_id) != key:
+                    raise ValueError("任务投影与原执行记录身份不一致")
+                if current is None:
+                    current = projection
+            elif current is None:
+                raise ValueError("任务账本缺少执行记录")
+            saved = acknowledge_task_projection(current, task, run)
+            self._tasks[key] = copy.deepcopy(saved)
+            return saved
 
     def get_task(
         self, *, user_id: str, task_id: str, tenant_id: str | None = None

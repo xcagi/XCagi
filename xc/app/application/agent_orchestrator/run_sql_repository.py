@@ -50,6 +50,7 @@ from app.application.agent_orchestrator.task_models import (
     AgentTask,
     TaskControlAction,
     TaskControlCommand,
+    acknowledge_task_projection,
     control_stops_execution,
     mod_id_of_run,
     task_from_run,
@@ -1649,42 +1650,7 @@ class SQLAlchemyAgentRunRepository:
                 if task_record is None:
                     raise ValueError("任务账本缺少执行记录")
                 current = self._task_record_to_model(task_record)
-            if (current.active_run_id, current.attempt, current.updated_at) != (
-                task.active_run_id,
-                task.attempt,
-                task.updated_at,
-            ):
-                return current
-            saved = copy.deepcopy(current)
-            if run is not None:
-                saved = task_from_run(run, existing=saved)
-            saved.updated_at = current.updated_at
-            read_at = task.metadata.get("read_at")
-            attention = current.attention_state
-            if (
-                run is not None
-                and run.status == "completed"
-                and attention == "approval_required"
-                and read_at
-            ):
-                from app.application.agent_orchestrator.cross_module_execution import (
-                    settled_import_status,
-                )
-
-                if settled_import_status(run, db) is not None:
-                    attention = "result_unread"
-            if saved.status == current.status == "completed" and (
-                attention == ""
-                or (
-                    attention == "result_unread"
-                    and task.attention_state == ""
-                    and isinstance(read_at, str)
-                    and read_at
-                )
-            ):
-                saved.attention_state = ""
-                if attention == "result_unread":
-                    saved.metadata["read_at"] = read_at
+            saved = acknowledge_task_projection(current, task, run, session=db)
             self._save_task_record(db, saved)
         return copy.deepcopy(saved)
 
