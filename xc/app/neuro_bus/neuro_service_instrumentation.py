@@ -1,106 +1,36 @@
-"""
-为 Services 层类（如 HybridIntentService）包装公开方法，发出 service.module.trace。
-
-与 Application 层采样使用同一套 ``should_sample_app_service``，但使用独立 depth 计数，避免与 Application 嵌套冲突。
-"""
+"""Services 层方法观测；复用 Application 包装与采样规则，保留独立采样域。"""
 
 from __future__ import annotations
 
-import inspect
-import threading
-import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from app.neuro_bus.application_neuro_bridge import neuro_trace_service_call
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.neuro_bus.neuro_application_instrumentation import (
+    _enter_sample_scope,
+    _exit_sample_scope,
+    _wrap_sampled_trace,
+)
 
-_tls = threading.local()
+_svc_scope: ContextVar[tuple[int, bool]] = ContextVar("neuro_svc_scope", default=(0, False))
 
 
 def _svc_enter() -> bool:
-    d = getattr(_tls, "svc_depth", 0) + 1
-    _tls.svc_depth = d
-    if d == 1:
-        try:
-            from app.neuro_bus.neuro_trace_config import should_sample_app_service
-
-            _tls.svc_emit = should_sample_app_service()
-        except RECOVERABLE_ERRORS:
-            _tls.svc_emit = True
-    return bool(getattr(_tls, "svc_emit", False))
+    return _enter_sample_scope(_svc_scope)
 
 
 def _svc_exit() -> None:
-    _tls.svc_depth = max(getattr(_tls, "svc_depth", 1) - 1, 0)
-    if _tls.svc_depth == 0:
-        _tls.svc_emit = False
+    _exit_sample_scope(_svc_scope)
 
 
 def _wrap_fn(module_label: str, method_name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
-    if inspect.iscoroutinefunction(fn):
-
-        async def awrapped(*args: Any, **kwargs: Any) -> Any:
-            emit = _svc_enter()
-            t0 = time.perf_counter()
-            if emit:
-                neuro_trace_service_call(module_label, method_name, "start")
-            try:
-                out = await fn(*args, **kwargs)
-            except RECOVERABLE_ERRORS as exc:
-                if emit:
-                    neuro_trace_service_call(
-                        module_label,
-                        method_name,
-                        "error",
-                        duration_ms=(time.perf_counter() - t0) * 1000.0,
-                        error=str(exc),
-                    )
-                raise
-            else:
-                if emit:
-                    neuro_trace_service_call(
-                        module_label,
-                        method_name,
-                        "end",
-                        duration_ms=(time.perf_counter() - t0) * 1000.0,
-                    )
-                return out
-            finally:
-                _svc_exit()
-
-        return awrapped
-
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        emit = _svc_enter()
-        t0 = time.perf_counter()
-        if emit:
-            neuro_trace_service_call(module_label, method_name, "start")
-        try:
-            out = fn(*args, **kwargs)
-        except RECOVERABLE_ERRORS as exc:
-            if emit:
-                neuro_trace_service_call(
-                    module_label,
-                    method_name,
-                    "error",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
-                    error=str(exc),
-                )
-            raise
-        else:
-            if emit:
-                neuro_trace_service_call(
-                    module_label,
-                    method_name,
-                    "end",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
-                )
-            return out
-        finally:
-            _svc_exit()
-
-    return wrapped
+    return _wrap_sampled_trace(
+        module_label, method_name, fn,
+        lambda: _svc_enter(),
+        lambda: _svc_exit(),
+        lambda *args, **kwargs: neuro_trace_service_call(*args, **kwargs),
+    )
 
 
 _SKIP = frozenset({"__init__", "__new__", "__del__", "__repr__", "__str__"})
