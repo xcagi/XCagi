@@ -12,7 +12,7 @@
 注意：
 - 路由函数内部使用延迟导入，monkeypatch 必须打在源模块上
 - ``app.infrastructure.esign.esign_adapter`` / ``app.infrastructure.esign.stub_esign_store`` /
-  ``app.infrastructure.esign.fadada_fasc_client`` 尚未实现，需要在 sys.modules 中注入 mock 模块
+  ``app.infrastructure.esign.fadada_fasc_client`` 的签署动作使用测试替身；通道查询调用宿主实现。
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.fastapi_routes import contract_lifecycle_api as cl_module
+from app.infrastructure.esign import esign_adapter
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 
 # Short aliases for sys.modules access
 _EA = "app.infrastructure.esign.esign_adapter"
@@ -33,25 +35,16 @@ _SES = "app.infrastructure.esign.stub_esign_store"
 _FFC = "app.infrastructure.esign.fadada_fasc_client"
 
 
-def _install_mock_module(name: str) -> types.ModuleType:
-    """在 sys.modules 中注入一个 mock 模块（如果不存在）。"""
-    if name not in sys.modules:
-        mod = types.ModuleType(name)
-        sys.modules[name] = mod
-    return sys.modules[name]
-
-
 @pytest.fixture(autouse=True)
-def _ensure_esign_mock_modules():
-    """确保 esign 相关的三个模块在 sys.modules 中存在，并设置默认函数。"""
-    ea = _install_mock_module(_EA)
-    ea.esign_channel_status = lambda: {"provider": "stub", "needs_fadada": False}
-    ea.esign_provider_name = lambda: "stub"
+def _ensure_esign_mock_modules(monkeypatch):
+    """签署操作在本用例内替换，状态查询保留真实宿主实现。"""
+    monkeypatch.setattr(esign_adapter, "esign_provider_name", lambda: "stub")
     fake_adapter = MagicMock()
     fake_adapter.parse_webhook.return_value = {"signed": True, "market_user_id": 1}
-    ea.get_esign_adapter = lambda: fake_adapter
+    monkeypatch.setattr(esign_adapter, "get_esign_adapter", lambda: fake_adapter)
 
-    ses = _install_mock_module(_SES)
+    ses = types.ModuleType(_SES)
+    monkeypatch.setitem(sys.modules, _SES, ses)
     ses.verify_sign_token = lambda task_id, token: True
     ses.get_task = lambda task_id: {
         "task_id": task_id,
@@ -67,11 +60,10 @@ def _ensure_esign_mock_modules():
     ses.task_ttl_exceeded = lambda task: False
     ses.complete_task = lambda task_id, signer_name="": None
 
-    ffc = _install_mock_module(_FFC)
+    ffc = types.ModuleType(_FFC)
+    monkeypatch.setitem(sys.modules, _FFC, ffc)
     ffc.verify_fadada_callback_signature = lambda headers, biz_content: False
     ffc.parse_fadada_callback_biz = lambda biz_content: {}
-
-    yield
 
 
 @pytest.fixture
@@ -87,66 +79,42 @@ def client(app_with_router: FastAPI) -> TestClient:
         yield c
 
 
-# ---------------------------------------------------------------------------
-# Helper: mock _require_admin_session
-# ---------------------------------------------------------------------------
+def test_esign_channel_reports_host_capability(
+    client: TestClient, isolated_login_host_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.models.user import User
+    from app.db.session import get_host_db
+    from app.infrastructure.session.session_manager import SessionManager
 
+    with get_host_db() as db:
+        admin = User(username="test-admin", password="unused", role="admin")
+        member = User(username="test-member", password="unused", role="user")
+        db.add_all([admin, member])
+        db.flush()
+        sessions = SessionManager()
+        admin_id = sessions.create_session_with_db(db, admin.id)["session_id"]
+        member_id = sessions.create_session_with_db(db, member.id)["session_id"]
 
-def _mock_admin_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "app.fastapi_routes.contract_lifecycle_api._require_admin_session",
-        lambda request: None,
-    )
-
-
-def _mock_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastapi.responses import JSONResponse
-
-    monkeypatch.setattr(
-        "app.fastapi_routes.contract_lifecycle_api._require_admin_session",
-        lambda request: JSONResponse({"success": False, "message": "请先登录"}, status_code=401),
-    )
-
-
-def _mock_non_admin_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastapi.responses import JSONResponse
-
-    monkeypatch.setattr(
-        "app.fastapi_routes.contract_lifecycle_api._require_admin_session",
-        lambda request: JSONResponse(
-            {"success": False, "message": "需要管理员账号登录后访问"}, status_code=403
-        ),
-    )
-
-
-# ---------------------------------------------------------------------------
-# GET /api/contract-lifecycle/esign-channel
-# ---------------------------------------------------------------------------
-
-
-def test_esign_channel_success(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_admin_session(monkeypatch)
-    sys.modules[_EA].esign_channel_status = lambda: {"provider": "stub", "needs_fadada": False}
-    r = client.get("/api/contract-lifecycle/esign-channel")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["provider"] == "stub"
-
-
-def test_esign_channel_unauthorized(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_no_session(monkeypatch)
-    r = client.get("/api/contract-lifecycle/esign-channel")
-    assert r.status_code == 401
-    body = r.json()
-    assert body["success"] is False
-
-
-def test_esign_channel_forbidden(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_non_admin_session(monkeypatch)
-    r = client.get("/api/contract-lifecycle/esign-channel")
-    assert r.status_code == 403
-    body = r.json()
-    assert body["success"] is False
+    url = "/api/contract-lifecycle/esign-channel"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-Session-ID": member_id}).status_code == 403
+    for configured, provider in (
+        (None, "unconfigured"),
+        ("stub", "stub"),
+        (" FADADA ", "fadada"),
+        ("other", "unsupported"),
+    ):
+        if configured is None:
+            monkeypatch.delenv("ESIGN_PROVIDER", raising=False)
+        else:
+            monkeypatch.setenv("ESIGN_PROVIDER", configured)
+        result = client.get(url, headers={"X-Session-ID": admin_id})
+        assert result.status_code == 200
+        assert result.json() == {
+            "provider": provider,
+            "needs_fadada": provider == "fadada",
+            "available": False,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -881,7 +849,6 @@ def test_require_admin_session_admin_passes(
         "app.application.session_account_meta.load_session_account_meta",
         lambda sid: {"account_kind": "admin"},
     )
-    sys.modules[_EA].esign_channel_status = lambda: {"provider": "stub"}
     r = client.get("/api/contract-lifecycle/esign-channel")
     assert r.status_code == 200
 
