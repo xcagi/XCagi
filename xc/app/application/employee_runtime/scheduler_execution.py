@@ -252,16 +252,14 @@ def _apply_job_outcome(
             job.last_status = "failed"
             job.retry_count = 0
             job.next_retry_at = None
-    if pending or job.last_status in {"blocked_config", "failed"}:
-        _facade()._invoke_alert_hook(job.job_id, job.last_error, job.to_dict())
-    if pending:
-        return
-    if job.enabled:
+    if not pending and job.enabled:
         try:
             tz = ZoneInfo(job.timezone or "UTC")
         except ZoneInfoNotFoundError:
             tz = ZoneInfo("UTC")
         job.next_run_at = _facade()._next_daily_run(datetime.now(tz), job.hour, job.minute)
+    if pending or job.last_status in {"blocked_config", "failed"}:
+        _facade()._invoke_alert_hook(job.job_id, job.last_error, job.to_dict())
 
 
 def _slot_admitted(row: dict[str, Any], scheduled_for: datetime | None) -> bool:
