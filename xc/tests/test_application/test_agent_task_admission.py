@@ -552,6 +552,41 @@ def test_sql_task_save_only_acknowledges_canonical_result(admission_sessions, st
     assert reopened.get(original.run_id) == original
 
 
+@pytest.mark.parametrize("status", ["running", "waiting_user", "completed"])
+def test_memory_task_save_only_acknowledges_canonical_result(status):
+    from app.application.agent_orchestrator import InMemoryAgentRunRepository
+    from app.application.agent_orchestrator.task_models import AgentTask
+
+    repo = InMemoryAgentRunRepository()
+    run = _scope_run("owner", "read-task", "mod")
+    run.status = status
+    original = repo.save(run)
+    candidate = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
+    expected = candidate.to_dict()
+    candidate.status, candidate.attention_state = "completed", ""
+    candidate.title, candidate.root_run_id = "forged title", "another-root"
+    candidate.metadata = {"read_at": "2026-11-30T00:01:00+00:00", "progress": {"percent": 100}}
+    if status == "completed":
+        expected["attention_state"], expected["unread_count"] = "", 0
+        expected["metadata"] = {**expected["metadata"], "read_at": candidate.metadata["read_at"]}
+    assert repo.save_task(candidate).to_dict() == expected
+    actual = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
+    assert actual.to_dict() == expected
+    assert repo.get(original.run_id) == original
+    with pytest.raises(ValueError, match="任务"):
+        repo.save_task(AgentTask(task_id="unbound", user_id="owner", title="no run"))
+    with pytest.raises(ValueError, match="任务"):
+        repo.save_task(
+            AgentTask(
+                task_id="other-task",
+                user_id="owner",
+                tenant_id="tenant-1",
+                title="wrong identity",
+                active_run_id=original.run_id,
+            )
+        )
+
+
 def test_sql_task_backfill_uses_original_run_and_rejects_unbound_identity(admission_sessions):
     from app.application.agent_orchestrator.task_models import AgentTask, task_from_run
     from app.db.models.agent import AgentTaskRecord
