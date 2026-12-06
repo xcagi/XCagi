@@ -37,38 +37,10 @@ from app.fastapi_routes.im_routes import (
 )
 from app.utils.operational_errors import BOUNDARY_ERRORS
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-
-
-@pytest.fixture
-def admin_employee_client(trusted_actor, monkeypatch):
-    from app.db.models.user import Session as UserSession
-
-    actor = trusted_actor(user_id=1, tenant_id=7, role="admin", tier="admin")
-    with actor.factory.begin() as db:
-        session = db.get(UserSession, actor.session_row_id)
-        session.account_kind = "admin"
-        session.market_is_admin = True
-
-    monkeypatch.setattr(_mod, "HostSessionLocal", actor.factory)
-    app = FastAPI()
-    app.include_router(router)
-    with TestClient(app, headers=actor.headers, raise_server_exceptions=False) as client:
-        yield client
-
-
-def _assert_admin_employee_call(service, message, **expected_context):
-    service.invoke.assert_called_once()
-    args, kwargs = service.invoke.call_args
-    assert args == ()
-    assert set(kwargs) == {"user_id", "message", "context"}
-    assert kwargs["user_id"] == 1
-    assert kwargs["message"] == message
-    context = kwargs["context"]
-    assert context["actor_id"] == context["user_id"] == "1"
-    assert context["tenant_id"] == "7"
-    assert context["_actor_authorization"]["user_id"] == "1"
-    for key, value in expected_context.items():
-        assert context[key] == value
+from tests.fixtures.employee_test_identity import admin_employee_client as admin_employee_client
+from tests.fixtures.employee_test_identity import (
+    assert_admin_employee_call as _assert_admin_employee_call,
+)
 
 
 @pytest.mark.parametrize("employee", ["claude", "cursor", "codex"])

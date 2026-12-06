@@ -34,7 +34,7 @@ os.environ.setdefault("no_proxy", "127.0.0.1,localhost,::1")
 
 DEFAULT_BASE = "http://127.0.0.1:42423"
 ADMIN_USER = os.environ.get("XCAGI_ADMIN_USER", "admin")
-ADMIN_PASS = os.environ.get("XCAGI_ADMIN_PASS", "admin123")
+ADMIN_PASS = os.environ.get("XCAGI_ADMIN_PASS", "")
 REPO_ROOT = Path(__file__).resolve().parents[6]
 
 LOG_LINES: list[str] = []
@@ -92,6 +92,8 @@ def main() -> int:
     ap.add_argument("--base", default=DEFAULT_BASE)
     ap.add_argument("--out", default="")
     args = ap.parse_args()
+    if not ADMIN_PASS:
+        ap.error("XCAGI_ADMIN_PASS must be supplied by the authorized test environment")
 
     spec_path = Path(args.spec).resolve()
     mod = load_spec(spec_path)
@@ -140,7 +142,7 @@ def main() -> int:
         page.wait_for_timeout(2000)
         page.fill("input[name=username]", ADMIN_USER)
         page.fill("input[name=password]", ADMIN_PASS)
-        page.screenshot(path=str(shot_dir / "00-login-form.png"))
+        page.screenshot(path=str(shot_dir / "00-login-form.png"), mask=[page.locator("input[name=username]"), page.locator("input[name=password]")])
         page.click("button[type=submit], button:has-text('登')")
         page.wait_for_timeout(8000)
         me = page.evaluate(
@@ -148,9 +150,9 @@ def main() -> int:
             "return {status: r.status, body: await r.json()}; }"
         )
         logged_in = bool((me.get("body") or {}).get("success"))
-        log(f"login: url={page.url} me_success={logged_in} user={(me.get('body') or {}).get('data', {}).get('user', {}).get('username')}")
+        log(f"login: me_success={logged_in}")
         observations.append(
-            f"登录入口 {base}/admin/login，账号 {ADMIN_USER}（指纹 {fp(ADMIN_USER)}），"
+            "管理员登录入口 /admin/login，账号已脱敏，"
             f"登录后 /api/auth/me success={logged_in}。"
         )
         observations.extend(getattr(mod, "EXTRA_OBSERVATIONS", []) or [])
@@ -163,7 +165,7 @@ def main() -> int:
         for cs in cases_spec:
             cid, title = cs["id"], cs["title"]
             try:
-                observed, passed = cs["run"](page, {"base": base, "shot": shot_dir, "log": log})
+                observed, passed = cs["run"](page, {"base": base, "shot": shot_dir, "log": log, "admin_user": ADMIN_USER, "admin_password": ADMIN_PASS})
             except Exception as exc:  # noqa: BLE001 - a broken case is recorded as failed, not hidden
                 observed, passed = {"exception": f"{type(exc).__name__}: {exc}"}, False
             cases.append({
