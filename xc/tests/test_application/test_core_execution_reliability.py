@@ -327,6 +327,13 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
     client = env["client"]
     client.app.include_router(extension_router, prefix="/api/mobile/v1")
     paths = ["/api/agent/tasks/receipt", "/api/mobile/v1/workspace/agent/tasks/receipt"]
+
+    def summaries():
+        detail = client.get("/api/mobile/v1/tasks/receipt")
+        listing = client.get("/api/mobile/v1/tasks")
+        assert detail.status_code == listing.status_code == 200
+        return [detail.json()["data"], *listing.json()["data"]["items"]]
+
     try:
         rows = _models("RECEIPT")
         created = _post_task(env, "receipt", rows if partial else rows[:2])
@@ -335,6 +342,7 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
             pending = client.get(path).json()["data"]
             assert pending["active_run_id"] == run_id
             assert pending["approval_status"] == "pending"
+        assert all(task["approval_status"] == "pending" for task in summaries())
         approved = client.post(f"/api/approval/requests/{_approval_id(created)}/approve", json={})
         assert approved.status_code == 200, approved.text
         phase = "partial" if partial else "completed"
@@ -343,9 +351,15 @@ def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monk
             assert task["approval_status"] == task["active_run"]["approval_status"] == "approved"
             assert task["execution_status"] == task["active_run"]["execution_status"] == phase
             assert task["attention_state"] == "result_unread"
+        for summary in summaries():
+            assert summary["active_run_id"] == run_id
+            assert (summary["approval_status"], summary["execution_status"]) == ("approved", phase)
+            assert summary["attention_state"] == "result_unread"
+            assert summary["approval_required"] is False
         assert client.get(f"/api/agent/runs/{run_id}").json()["data"]["execution_status"] == phase
         assert client.post(paths[1] + "/read", json={}).status_code == 200
         assert client.get(paths[0]).json()["data"]["attention_state"] == ""
+        assert all(task["attention_state"] == "" for task in summaries())
         assert _product_models(env) == ["RECEIPT-1", "RECEIPT-2"]
         assert env["queue"].get(run_id).execution_count == 1
 

@@ -195,7 +195,7 @@ def _matches_current_task_run(task: Any, run: Any, viewer: AgentPrincipal | None
     )
 
 
-def _project_legacy_task_dimensions(
+def project_task_dimensions(
     task: Any, read_run: Callable[[str], Any], viewer: AgentPrincipal | None
 ) -> Any:
     snapshot = task.metadata.get("state_dimensions")
@@ -267,7 +267,7 @@ def _task_envelope(
         runs = []
     if not _matches_current_task_run(task, active, viewer):
         active = None
-    task = _project_legacy_task_dimensions(task, lambda _: active, viewer)
+    task = project_task_dimensions(task, lambda _: active, viewer)
     if executions is None:
         run_ids = [run.run_id for run in runs]
         if active is not None and active.run_id not in run_ids:
@@ -393,7 +393,7 @@ def _task_stream_envelope(
     viewer: AgentPrincipal | None = None,
 ) -> dict[str, Any]:
     if read_run is not None:
-        task = _project_legacy_task_dimensions(task, read_run, viewer)
+        task = project_task_dimensions(task, read_run, viewer)
     execution = executions.get(str(task.active_run_id or ""))
     payload = project_execution_failure(task, execution).to_dict()
     payload.update(
@@ -747,7 +747,7 @@ def mark_agent_task_read(
         )
         if task is None or not task_scope_matches(orchestrator, task, principal):
             return JSONResponse({"success": False, "message": "工作区不存在"}, status_code=404)
-        task = _project_legacy_task_dimensions(task, orchestrator.get_run, principal)
+        task = project_task_dimensions(task, orchestrator.get_run, principal)
         if task.attention_state == "result_unread":
             task.attention_state = ""
             task.metadata = {**dict(task.metadata or {}), "read_at": utc_now_iso()}
