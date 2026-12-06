@@ -69,6 +69,10 @@ def test_ios_candidate_reuses_runner_only_signing_and_checks_real_ipa():
     assert "IOS_PROVISION_PROFILE_ENTERPRISE_BASE64:-" in ios
     assert "bundle exec fastlane ios build_installed_ipa" in ios
     assert 'codesign --verify --deep --strict "$app"' in ios
+    assert "github.ref == 'refs/heads/main'" in ios
+    raw_upload = ios.split("- name: Preserve signed IPA in the private repository", 1)[1]
+    assert raw_upload.index("if: github.event.repository.private == true") < raw_upload.index("name: xcagi-ios-ipa")
+    assert "xcagi-ios-signing-receipt-" in ios
     assert "if-no-files-found: error" in ios
     fastfile = (root / "xc/mobile-flutter-poc/ios/fastlane/Fastfile").read_text()
     installed = fastfile.split("lane :build_installed_ipa do", 1)[1].split(

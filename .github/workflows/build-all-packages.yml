@@ -162,6 +162,7 @@ jobs:
           retention-days: 7
 
   mobile-ios:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: candidate-version
     name: iOS
     runs-on: macos-latest
@@ -229,7 +230,21 @@ jobs:
           security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/xcagi-embedded.plist"
           embedded=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/xcagi-embedded.plist")
           test "$(printf '%s' "$embedded" | tr '[:lower:]' '[:upper:]')" = "$IOS_PROFILE_UUID"
-      - uses: actions/upload-artifact@v4
+          shasum -a 256 "$ipa" | awk '{ print $1 "  XCAGI.ipa" }' > "$RUNNER_TEMP/ios-candidate.sha256"
+          printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\ncodesign=verified\nembedded_profile=matched\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/ios-candidate.txt"
+      - name: Preserve verified candidate receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-ios-signing-receipt-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ios-candidate.sha256
+            ${{ runner.temp }}/ios-candidate.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve signed IPA in the private repository
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
           path: xc/mobile-flutter-poc/build/ios/ipa/XCAGI.ipa
