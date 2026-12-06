@@ -30,6 +30,7 @@
         @open-original-task="openOriginalTask"
         @confirm-destructive="confirmDestructiveScope"
         :session-key="messageSessionKey"
+        :session-id="currentSessionId"
         :has-earlier="messagesHaveEarlier"
         :loading-earlier="earlierMessagesLoading"
         :earlier-error="earlierMessagesError"

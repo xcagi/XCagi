@@ -974,3 +974,66 @@ def test_initial_queue_feedback_requires_original_live_owner_and_queue_scope(
     assert not goal_answers(state.repository.get(run_id))
     assert state.repository.latest_task_control(run_id) is None
     assert state.queue.get(run_id).execution_count == 0
+
+
+def test_chat_feedback_is_bound_to_its_queue_turn_and_cannot_resume_a_paused_task(runtime_entry):
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+
+    state = runtime_entry
+    run_id = create(state, request_id="original-turn")
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    body = {
+        "request_id": "feedback",
+        "message": "请用中文",
+        "runtime_context": {"queued_feedback_for_turn": "old-turn"},
+    }
+    before = state.repository.get(run_id).to_dict()
+    for wrong in ("old-turn", None, "", 9):
+        assert (
+            state.client.post(
+                endpoint, json={**body, "runtime_context": {"queued_feedback_for_turn": wrong}}
+            ).status_code
+            == 409
+        )
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.repository.latest_task_control(run_id) is None
+    body["runtime_context"] = {"queued_feedback_for_turn": "original-turn"}
+    response = state.client.post(endpoint, json=body)
+    assert response.status_code == 202, response.text
+    receipt = response.json()["feedback_receipt"]
+    assert state.client.post(endpoint, json=body).json()["feedback_receipt"] == receipt
+    assert len(goal_answers(state.repository.get(run_id))) == 1
+    assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
+    paused = state.repository.get(run_id).to_dict()
+    command = state.repository.latest_task_control(run_id).to_dict()
+    result = state.client.post(endpoint, json={**body, "request_id": "feedback-after-pause"})
+    assert result.status_code == 409 and result.json()["success"] is False
+    assert state.repository.get(run_id).to_dict() == paused
+    assert state.repository.latest_task_control(run_id).to_dict() == command
+    assert state.queue.get(run_id).execution_count == 0
+
+
+def test_chat_feedback_cannot_resume_an_unrelated_non_xiaox_run(runtime_entry):
+    from app.application.agent_orchestrator.run_models import AgentRun
+
+    state = runtime_entry
+    parent = AgentRun(
+        user_id=str(state.actor.user_id),
+        message="legacy task",
+        status="paused",
+        metadata={"runtime_context": state.actor.context},
+    )
+    state.repository.save(parent)
+    before = state.repository.get(parent.run_id).to_dict()
+    result = state.client.post(
+        f"/api/agent/runs/{parent.run_id}/resume",
+        json={
+            "request_id": "new",
+            "message": "改变目标",
+            "runtime_context": {"queued_feedback_for_turn": "original"},
+        },
+    )
+    assert result.status_code == 409
+    assert result.json()["error_code"] == "binding_conflict"
+    assert state.repository.get(parent.run_id).to_dict() == before
+    assert state.repository.latest_task_control(parent.run_id) is None
