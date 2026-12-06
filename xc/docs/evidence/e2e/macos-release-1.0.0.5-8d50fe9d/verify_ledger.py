@@ -2,13 +2,12 @@
 """校验 总账 / 原始 JSON / 截图 / 安装结果 四者一致（全部以文件为准，不手写）。"""
 import json
 import os
-import runpy
 import sys
 from pathlib import Path
 
 DST = str(Path(__file__).resolve().parent)
-REPO_ROOT = Path(__file__).resolve().parents[5]
-runpy.run_path(str(REPO_ROOT / "成都修茈科技有限公司/scripts/evidence_assets.py"))["materialize_sources"](REPO_ROOT)
+# Original media must be restored and verified against the archive manifest before running.
+# This read-only verifier never fetches or executes historical platform scripts.
 ledger = json.load(open(os.path.join(DST, "delivery-ledger.json")))
 c2 = ledger["chain_2_ota_upgrade"]["steps"]
 fails, notes = [], []
@@ -44,6 +43,9 @@ raw_step4 = load("ui-post-ota-step4.json")
 raw_probe = load("phase-c-real-template.json")
 raw_post_build = load("post-ota-installed-build-info.json")
 raw_prior_build = load("chain2-prior-build-info.json")
+if fails:
+    print(json.dumps({"verdict": "BLOCKED", "failures": fails}, ensure_ascii=False))
+    sys.exit(1)
 
 # 2) 总账各字段 == 原始 JSON
 chk = json.loads(raw_ota_check["check_result"])
