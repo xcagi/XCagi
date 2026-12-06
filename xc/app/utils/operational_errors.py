@@ -111,6 +111,26 @@ def is_database_lock_error(error: BaseException) -> bool:
     } or message.startswith(("database table is locked: ", "database schema is locked: "))
 
 
+def is_database_transaction_conflict(error: BaseException) -> bool:
+    """Recognize DB-reported contention, not permission to replay a transaction.
+
+    PostgreSQL reports deadlock, serialization failure and lock-unavailable
+    with SQLSTATE. Keep SQLite's existing native-code classifier authoritative.
+    A connection failure may have an unknown commit outcome and is excluded.
+    """
+    if isinstance(error, _operational_extra) and error.connection_invalidated:
+        return False
+    if is_database_lock_error(error):
+        return True
+    if not isinstance(error, _operational_extra):
+        return False
+    original = error.orig
+    if isinstance(original, sqlite3.Error):
+        return False
+    state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    return state in {"40P01", "40001", "55P03"}
+
+
 def operational_failure_category(error: BaseException) -> str:
     """Classify the cause without granting permission to replay an operation."""
     if isinstance(error, (TypeError, AttributeError, LookupError, ArithmeticError, RuntimeError)):
