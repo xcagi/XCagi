@@ -153,7 +153,8 @@ jobs:
           PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PROFILE_DIR"
           echo "$IOS_PROVISION_PROFILE_BASE64" | base64 -d > "$PROFILE_DIR/xcagi.mobileprovision"
-          PROFILE_NAME=$(security cms -D -i "$PROFILE_DIR/xcagi.mobileprovision" | /usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin)
+          security cms -D -i "$PROFILE_DIR/xcagi.mobileprovision" > "$RUNNER_TEMP/xcagi-profile.plist"
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/xcagi-profile.plist")
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
       - name: Build signed IPA
         working-directory: xc/mobile-flutter-poc
