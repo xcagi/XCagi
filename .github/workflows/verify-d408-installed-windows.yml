@@ -35,3 +35,18 @@ jobs:
           if ($exe.Length -ne $r.size -or (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $r.sha256) { throw 'Executable digest or size differs from original' }
           Write-Host "Verified installer SHA256=$($r.sha256) size=$($r.size) product=$($r.version)"
           & ./xc/scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $exe.FullName -AllowUnsigned -ExpectedBuildSha $r.source_sha -ExpectedProductVersion $r.version *>&1 | ForEach-Object { "$_" -replace '(?i)(pairingCode=)[^;\s]+','$1[redacted]' }
+      - name: Record bounded installed-runtime failure diagnostics
+        if: failure()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:APPDATA 'XCAGI'
+          if (-not (Test-Path -LiteralPath $root)) { Write-Host 'Application data directory absent'; exit 0 }
+          $logs = Join-Path $root 'logs'
+          if (-not (Test-Path -LiteralPath $logs)) { Write-Host 'Application log directory absent'; exit 0 }
+          Get-ChildItem -LiteralPath $logs -File | Select-Object Name,Length | Format-Table
+          foreach ($name in @('electron-backend.log','electron-backend.old.log','main.log','backend.log','launcher.log')) {
+            $file = Join-Path $logs $name
+            if (-not (Test-Path -LiteralPath $file)) { continue }
+            Write-Host "Reading startup diagnostics in $name"
+            Get-Content -LiteralPath $file -Tail 450 | Where-Object { $_ -match '(?i)exception|failed|error|errno|traceback|cannot|unable|import|spawn|exit|listen|startup|port|migration|database|就绪|启动|失败|异常' -and $_ -notmatch '(?i)token|password|secret|authorization|cookie|username|api.key|bearer|pairingCode|[a-z0-9_-]{40,}' } | Select-Object -Last 80 | ForEach-Object { $_.Substring(0,[Math]::Min($_.Length,360)) }
+          }
