@@ -131,7 +131,7 @@ class TestReleaseTrainSnapshotEdgeCases:
 
     def test_with_valid_json_file(self, tmp_path):
         """Should read and return JSON from file."""
-        cfg_dir = tmp_path / "xc" / "config"
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         test_data = {
             "epoch": "2.0.0.0",
@@ -140,26 +140,26 @@ class TestReleaseTrainSnapshotEdgeCases:
             "day_index": 15,
         }
         (cfg_dir / "release_train.json").write_text(json.dumps(test_data), encoding="utf-8")
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             result = _release_train_snapshot()
             assert result["epoch"] == "2.0.0.0"
             assert result["day_index"] == 15
 
     def test_with_invalid_json_file(self, tmp_path):
         """Should return defaults when JSON is invalid."""
-        cfg_dir = tmp_path / "xc" / "config"
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "release_train.json").write_text("not valid json{{{")
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             result = _release_train_snapshot()
             assert "epoch" in result
 
     def test_with_non_dict_json(self, tmp_path):
         """Should return defaults when JSON is not a dict."""
-        cfg_dir = tmp_path / "xc" / "config"
+        cfg_dir = tmp_path / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "release_train.json").write_text(json.dumps([1, 2, 3]))
-        with patch.dict("os.environ", {"XCMAX_MONOREPO_ROOT": str(tmp_path)}):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             result = _release_train_snapshot()
             assert "epoch" in result
 

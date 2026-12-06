@@ -1,8 +1,7 @@
 """Deep coverage tests for xcmax_admin covering remaining branches.
 
 Focuses on:
-- _release_train_snapshot: modstore success, JSON file missing, JSON parse error,
-  non-dict JSON, mono root path, default path
+- _release_train_snapshot: product file precedence, missing or invalid JSON
 - _collect_mod_modules: manager None, registry empty, registry items error
 - _collect_employee_pack_modules: manager None, mods_root empty, packs iteration
 - _probe_remote_health_sync: success path, network error path
@@ -54,115 +53,35 @@ def client(app_with_router: FastAPI) -> TestClient:
 
 
 class TestReleaseTrainSnapshot:
-    """Cover all branches of _release_train_snapshot."""
-
-    def test_modstore_snapshot_success(self):
-        """When modstore_server.snapshot_public succeeds, should return its result."""
+    def test_installed_store_does_not_override_file(self, tmp_path):
         expected = {"epoch": "2.0.0.0", "current": "2.0.0.0", "day_index": 5}
-        # Provide a fake modstore_server module
-        fake_module = MagicMock()
-        fake_module.release_train.snapshot_public = MagicMock(return_value=expected)
-        with patch.dict(
-            "sys.modules",
-            {
-                "modstore_server": fake_module,
-                "modstore_server.release_train": fake_module.release_train,
-            },
-        ):
-            result = admin_routes._release_train_snapshot()
-        assert result == expected
-
-    def test_modstore_snapshot_error_falls_back_to_default(self, tmp_path, monkeypatch):
-        """When modstore_server.snapshot_public raises, should fall back to default."""
-        # Provide a fake modstore_server module that raises
-        fake_module = MagicMock()
-        fake_module.release_train.snapshot_public = MagicMock(
-            side_effect=RuntimeError("no modstore")
-        )
-        # Point to a non-existent mono root so the file doesn't exist
-        monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path / "nonexistent"))
+        cfg = tmp_path / "config"
+        cfg.mkdir()
+        (cfg / "release_train.json").write_text(json.dumps(expected), encoding="utf-8")
+        store = MagicMock()
+        store.snapshot_public.return_value = {"current": "different"}
         with (
-            patch.dict(
-                "sys.modules",
-                {
-                    "modstore_server": fake_module,
-                    "modstore_server.release_train": fake_module.release_train,
-                },
-            ),
-            patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (RuntimeError,)),
+            patch.dict("sys.modules", {"modstore_server.release_train": store}),
+            patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path),
         ):
+            assert admin_routes._release_train_snapshot() == expected
+        store.snapshot_public.assert_not_called()
+
+    def test_file_not_found_returns_default(self, tmp_path):
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
             result = admin_routes._release_train_snapshot()
-        assert "epoch" in result
+        assert result["epoch"] == "1.0.0.0"
+        assert result["note"] == "ssot missing"
+
+    @pytest.mark.parametrize("text", ["not valid json {{{", '["not", "a", "dict"]'])
+    def test_invalid_snapshot_returns_default(self, tmp_path, text):
+        cfg = tmp_path / "config"
+        cfg.mkdir()
+        (cfg / "release_train.json").write_text(text, encoding="utf-8")
+        with patch.object(admin_routes._catalog, "_config_root", return_value=tmp_path):
+            result = admin_routes._release_train_snapshot()
         assert result["epoch"] == "1.0.0.0"
 
-    def test_file_not_found_returns_default(self, monkeypatch, tmp_path):
-        """When JSON file doesn't exist, should return default snapshot."""
-        # Don't provide modstore_server, so import fails
-        # Point to a non-existent mono root so the file doesn't exist
-        monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path / "nonexistent"))
-        with patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)):
-            result = admin_routes._release_train_snapshot()
-        assert "epoch" in result
-        assert result["epoch"] == "1.0.0.0"
-
-    def test_json_parse_error_returns_default(self, tmp_path, monkeypatch):
-        """When JSON file has invalid content, should return default."""
-        # Create a file with invalid JSON content
-        mono_root = tmp_path / "mono"
-        fhd_dir = mono_root / "xc" / "config"
-        fhd_dir.mkdir(parents=True)
-        json_path = fhd_dir / "release_train.json"
-        json_path.write_text("not valid json {{{")
-
-        monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(mono_root))
-
-        with patch(
-            "app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS",
-            (ImportError, ValueError, json.JSONDecodeError),
-        ):
-            result = admin_routes._release_train_snapshot()
-        assert "epoch" in result
-
-    def test_non_dict_json_returns_default(self, tmp_path, monkeypatch):
-        """When JSON file contains non-dict, should return default."""
-        # Create a file with non-dict JSON content
-        mono_root = tmp_path / "mono"
-        fhd_dir = mono_root / "xc" / "config"
-        fhd_dir.mkdir(parents=True)
-        json_path = fhd_dir / "release_train.json"
-        json_path.write_text(json.dumps(["not", "a", "dict"]))
-
-        monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(mono_root))
-
-        with patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)):
-            result = admin_routes._release_train_snapshot()
-        assert "epoch" in result
-
-    def test_mono_root_env_var(self, monkeypatch, tmp_path):
-        """When XCMAX_MONOREPO_ROOT is set, should use that path."""
-        # Create the expected file structure
-        mono_root = tmp_path / "mono"
-        fhd_dir = mono_root / "xc" / "config"
-        fhd_dir.mkdir(parents=True)
-        json_path = fhd_dir / "release_train.json"
-        json_path.write_text(json.dumps({"epoch": "5.0.0.0", "current": "5.0.0.0"}))
-
-        monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(mono_root))
-
-        with patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)):
-            result = admin_routes._release_train_snapshot()
-        assert result["epoch"] == "5.0.0.0"
-
-    def test_dict_json_returns_content(self, tmp_path, monkeypatch):
-        """When JSON file contains valid dict, should return its content."""
-        # Create the expected file structure without mono root
-        monkeypatch.delenv("XCMAX_MONOREPO_ROOT", raising=False)
-
-        with patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)):
-            # We can't easily control the path resolution, so just verify
-            # the function returns something with epoch
-            result = admin_routes._release_train_snapshot()
-        assert "epoch" in result
 
 
 # ---------------------------------------------------------------------------
