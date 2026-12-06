@@ -168,3 +168,6 @@
 
 .runtime-health-labels { display: inline-flex; flex-direction: column; gap: 2px; }
 .runtime-health-labels time, .runtime-health-unchecked { font-size: 10px; opacity: 0.75; }
+
+.sidebar-section-chevron { margin-left: auto; }
+.sidebar-section-content { padding-inline-start: 12px; box-sizing: border-box; }

@@ -40,6 +40,20 @@ class LifeIdentity(BaseModel):
         return self
 
 
+class EnterpriseAutonomyGrant(BaseModel):
+    """One immutable owner decision in the host's reserved identity namespace."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    tenant_id: int = Field(gt=0)
+    life_id: UUID4
+    actor_id: int = Field(gt=0)
+    level: int | None = Field(ge=1, le=6)
+    previous_level: int | None = Field(ge=1, le=6)
+    revision: int = Field(gt=0)
+    granted_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 def autonomy_facts(
     *,
     membership: int | None,
@@ -47,24 +61,35 @@ def autonomy_facts(
     execution_level: int | None,
     verified_level: int | None = None,
     personal: bool = False,
+    authorized_level: int | None = None,
+    authorization_revoked: bool = False,
 ) -> dict:
-    """Project host-verified certification separately from rights and preferences.
-
-    Only the independent receipt verifier may supply verified_level in production.
-    This projection is not a grant and does not replace execution checks.
-    """
+    """Project the live entitlement, selection, owner decision and optional evidence."""
     member_level = membership if type(membership) is int and 1 <= membership <= 6 else None
     entitled = (member_level or 1) if personal else (6 if enterprise_active else 1)
     verified = verified_level if type(verified_level) is int and 1 <= verified_level <= 6 else None
+    # Old selections retain only the range admitted by the original certificate gate.
+    ceiling = verified if personal or authorized_level is None else authorized_level
+    if authorization_revoked:
+        ceiling = None
+    effective = (
+        min(entitled, execution_level, ceiling)
+        if execution_level is not None and ceiling is not None
+        else None
+    )
     reason = None
     if execution_level is not None:
         if execution_level > entitled:
             reason = "membership_level_insufficient" if personal else "enterprise_license_inactive"
-        elif verified is None:
-            reason = "independent_certification_missing"
-        elif execution_level > verified:
-            reason = "independent_certification_insufficient"
-    return {
+        elif ceiling is None or execution_level > ceiling:
+            if personal:
+                reason = (
+                    "independent_certification_missing"
+                    if verified is None else "independent_certification_insufficient"
+                )
+            else:
+                reason = "enterprise_authorization_required"
+    facts = {
         "subscription_level": member_level,
         "entitled_autonomy_level": entitled,
         "verified_autonomy_level": verified,
@@ -74,3 +99,6 @@ def autonomy_facts(
         ),
         "autonomy_block_reason": reason,
     }
+    if not personal:
+        facts.update(authorized_autonomy_level=authorized_level, effective_autonomy_level=effective)
+    return facts

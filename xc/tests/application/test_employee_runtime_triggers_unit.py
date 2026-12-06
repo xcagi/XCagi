@@ -14,6 +14,7 @@ from app.domain.employee.events import (
     EVENT_TASK_FAILED,
 )
 from app.domain.employee.trigger_binding import TriggerBinding
+from tests.fixtures.backend_ci_isolation import set_enterprise_autonomy_level
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 BINDING = TriggerBinding("emp-a", (EVENT_TASK_FAILED, EVENT_QUALITY_FAILED, EVENT_COVERAGE_MISSED))
@@ -340,7 +341,7 @@ def test_enterprise_subscription_requires_explicit_trusted_business_pack(monkeyp
 
 
 @pytest.mark.parametrize("level", [4, 5, 6])
-def test_enterprise_event_admission_uses_current_certification_before_sql_dispatch(
+def test_enterprise_event_admission_rechecks_owner_grant_before_sql_dispatch(
     monkeypatch, trusted_actor, level
 ):
     from app.application import tenant_workspace_prefs as prefs
@@ -370,19 +371,16 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         "manifest": {"triggers": {"on_error": True, "required_autonomy_level": level}},
     }
     monkeypatch.setattr(trig, "list_installed_pack_records", lambda: [pack])
-    prefs.patch_workspace_prefs("tenant:7", {prefs.ENTERPRISE_LEVEL_KEY: level})
-    gate = MagicMock(return_value=None)
-    monkeypatch.setattr(prefs, "_host_verified_autonomy_level", gate)
+    set_enterprise_autonomy_level(actor, level - 1)
     payload = {"employee_id": "emp-a", "task": "review a failure", "required_autonomy_level": 1}
     event = NeuroEvent(
         EVENT_TASK_FAILED, trig.bind_employee_event(EVENT_TASK_FAILED, payload, actor.context)
     )
     handle = trig._make_handler("emp-a", BINDING)
     handle(event)
-    gate.assert_called_once()
     with actor.factory() as db:
         assert db.query(AgentRunRecord).count() == 0
-    gate.return_value = level
+    set_enterprise_autonomy_level(actor, level)
     with patch(
         "app.application.employee_runtime.agent.EmployeeAgent.run",
         side_effect=AssertionError("direct trigger execution"),
@@ -408,12 +406,12 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
     with pytest.raises(RuntimeContextOwnershipError):
         merge_runtime_context(run, {"_employee_event_binding": None})
     assert trig.recheck_employee_event_admission(run)
-    gate.return_value = None
+    set_enterprise_autonomy_level(actor, level - 1)
     assert not trig.recheck_employee_event_admission(run)
     assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
         "employee_event_authority_changed"
     )
-    gate.return_value = level
+    set_enterprise_autonomy_level(actor, level)
     assert trig.recheck_employee_event_admission(run)
     # Same tenant, account, grant and manifest. An older task belongs to its original life.
     with monkeypatch.context() as changed_identity:
@@ -425,13 +423,12 @@ def test_enterprise_event_admission_uses_current_certification_before_sql_dispat
         assert actor_tool_denial("employee", "execute", queued, params)["reason"] == (
             "employee_event_authority_changed"
         )
-    # A change while the verifier is reading must also invalidate that decision.
-    with monkeypatch.context() as during_verification:
-        def verify_and_rotate(*args):
-            during_verification.setattr(prefs, "workspace_life_identity", lambda _: other_life)
-            return level
-
-        during_verification.setattr(prefs, "_host_verified_autonomy_level", verify_and_rotate)
+    # Changing the life between the admission reads also invalidates the task.
+    with monkeypatch.context() as during_admission:
+        identities = iter((original_life, other_life))
+        during_admission.setattr(
+            prefs, "workspace_life_identity", lambda _: next(identities, other_life)
+        )
         assert not trig.recheck_employee_event_admission(run)
     assert trig.recheck_employee_event_admission(run)
     with monkeypatch.context() as old_record:

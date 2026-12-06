@@ -107,8 +107,6 @@ class UserPreferenceService(NeuroEventPublisherMixin):
             raise ValueError("life_identity_is_not_a_user_preference")
         with get_db() as db:
             _lock_preference_write(db, user_id, preference_key)
-            if validate is not None:
-                validate(db)
             rows = (
                 db.query(UserPreference)
                 .filter(
@@ -118,6 +116,10 @@ class UserPreferenceService(NeuroEventPublisherMixin):
                 .limit(2)
                 .all()
             )
+            if validate is not None:
+                # A validator may append an audit decision in this transaction.
+                # Read the old value first so no flush precedes its revision check.
+                validate(db)
             if len(rows) > 1:
                 raise ValueError("Ambiguous duplicate preference rows")
             preference = rows[0] if rows else None

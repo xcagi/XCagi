@@ -3,7 +3,6 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.application import tenant_workspace_prefs as prefs
 from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -23,6 +22,7 @@ from app.db.models.ai_employee import AiEmployeeProfile
 from app.domain.context.current_request import tenant_scope
 from app.domain.shared_services.inventory_service import InventoryService
 from app.fastapi_routes.inventory import router
+from tests.fixtures.backend_ci_isolation import set_enterprise_autonomy_level
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_db.test_inventory_source_observations import observer as observer
 
@@ -57,8 +57,7 @@ def test_dispatcher_retries_one_failed_source_without_recharging_the_other(
         "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: runs
     )
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    prefs.patch_workspace_prefs("tenant:7", {prefs.ENTERPRISE_LEVEL_KEY: 4})
-    monkeypatch.setattr(prefs, "_host_verified_autonomy_level", lambda _: 4)
+    set_enterprise_autonomy_level(owner, 4)
     app = FastAPI()
     app.include_router(router)
     api = TestClient(app)

@@ -51,7 +51,8 @@ function mockSlider() {
 }
 
 function enterpriseLevel(level: number, revision: number, editable = true) {
-  return Response.json({ owner_id: `tenant:${profile.tenantId}`, editable, level, revision })
+  return Response.json({ owner_id: `tenant:${profile.tenantId}`, editable, level, revision,
+    effective_autonomy_level: level, authorized_autonomy_level: level })
 }
 
 async function openPicker() {
@@ -106,6 +107,55 @@ describe('EnterpriseIntelligencePicker', () => {
     resolveSave(enterpriseLevel(4, 8))
     await flushPromises()
     expect(trigger.attributes('aria-label')).toBe('本企业智能等级 L4 · 自治智能')
+  })
+
+  it('confirms an old selection at the same level and shows the effective grant independently of its assessment', async () => {
+    mockSlider()
+    const legacy = { owner_id: 'tenant:42', editable: true, level: 6, revision: 8,
+      authorized_autonomy_level: null, effective_autonomy_level: null, verified_autonomy_level: 2 }
+    apiFetch.mockResolvedValueOnce(Response.json(legacy)).mockResolvedValueOnce(Response.json({
+      ...legacy, revision: 9, authorized_autonomy_level: 6, effective_autonomy_level: 6,
+    }))
+    const trigger = await openPicker()
+    expect(trigger.text()).toContain('待授权')
+    expect(document.querySelector('.enterprise-level-facts')?.textContent).toContain('尚无生效的自治授权')
+    const confirm = document.querySelector<HTMLButtonElement>('.enterprise-level-panel button')!
+    expect(confirm.textContent).toBe('授权 L6')
+    confirm.click()
+    await flushPromises()
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/intelligence', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ level: 6, expected_owner_id: 'tenant:42', expected_revision: 8 }),
+    }))
+    expect(document.querySelector('.enterprise-level-facts')?.textContent).toContain('当前生效 L6')
+    expect(document.querySelector('.enterprise-level-facts')?.textContent).toContain('独立评估 L2')
+    expect(trigger.text()).not.toContain('待授权')
+    const revoke = document.querySelector<HTMLButtonElement>('.enterprise-level-panel button')!
+    expect(revoke.textContent).toBe('撤销授权')
+    apiFetch.mockResolvedValueOnce(Response.json({ ...legacy, level: null, revision: 10 }))
+    revoke.click()
+    await flushPromises()
+    expect(apiFetch).toHaveBeenLastCalledWith('/api/workspace/intelligence', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ level: null, expected_owner_id: 'tenant:42', expected_revision: 9 }),
+    }))
+    expect(document.querySelector('.enterprise-level-facts')?.textContent).toContain('尚无生效的自治授权')
+    expect(trigger.text()).not.toContain('L6')
+    expect(document.querySelector('.enterprise-level-panel button')?.textContent).not.toContain('撤销')
+  })
+
+  it('reads back a failed same-level grant without treating the old selection as authorization', async () => {
+    mockSlider()
+    const old = { owner_id: 'tenant:42', editable: true, level: 5, revision: 2,
+      authorized_autonomy_level: null, effective_autonomy_level: null }
+    apiFetch.mockResolvedValueOnce(Response.json(old))
+      .mockResolvedValueOnce(Response.json({ ...old, revision: 3 }))
+      .mockResolvedValueOnce(Response.json({ ...old, revision: 3 }))
+    const trigger = await openPicker()
+    document.querySelector<HTMLButtonElement>('.enterprise-level-panel button')!.click()
+    await flushPromises()
+    expect(apiFetch).toHaveBeenCalledTimes(3)
+    expect(trigger.text()).toContain('待授权')
+    expect(document.querySelector('.enterprise-level-status')?.textContent).toContain('档位未确认')
   })
 
   it('uses the personal account receipt and refuses a level above its entitlement', async () => {

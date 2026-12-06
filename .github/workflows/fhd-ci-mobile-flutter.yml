@@ -54,6 +54,8 @@ jobs:
       - name: Flutter pub get
         id: dependencies
         run: flutter pub get --enforce-lockfile
+      - name: Verify enterprise workspace grant readback, refresh and tenant isolation
+        run: flutter test --no-pub test/employee_workspace_screen_test.dart
       - name: Flutter analyze
         run: flutter analyze
       - name: Build Android release-mode candidate with the runner debug key

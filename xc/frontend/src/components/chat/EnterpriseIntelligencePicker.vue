@@ -14,7 +14,17 @@ import { useAccountProfileStore } from '@/stores/accountProfile'
 import { apiFetch, DEFAULT_MOD_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
-type Snapshot = { owner_id: string; editable: boolean; level: number | null; revision: number; entitled_autonomy_level?: number; identity_id?: string }
+type Snapshot = {
+  owner_id: string
+  editable: boolean
+  level: number | null
+  revision: number
+  entitled_autonomy_level?: number
+  authorized_autonomy_level?: number | null
+  effective_autonomy_level?: number | null
+  verified_autonomy_level?: number | null
+  identity_id?: string
+}
 type PlatformState = Pick<Snapshot, 'level' | 'revision' | 'identity_id'>
 const props = defineProps<{ platform?: boolean }>()
 const levels = ['辅助智能', '执行智能', '工作智能', '自治智能', '进化智能', '经营智能']
@@ -45,7 +55,12 @@ function matchesScope(received: string, expected: string): boolean {
 const maxLevel = computed(() => snapshot.value?.entitled_autonomy_level ?? (personal.value ? 1 : levels.length))
 const level = computed(() => snapshot.value?.level ?? null)
 const selectionBlocked = computed(() => !props.platform && level.value !== null && level.value > maxLevel.value)
-defineExpose({ level: computed(() => selectionBlocked.value ? null : level.value) })
+const enterprise = computed(() => snapshot.value?.owner_id.startsWith('tenant:') === true)
+const effectiveLevel = computed(() => enterprise.value ? snapshot.value?.effective_autonomy_level ?? null
+  : selectionBlocked.value ? null : level.value)
+const needsGrant = computed(() => enterprise.value && level.value !== null &&
+  snapshot.value?.authorized_autonomy_level === null && !selectionBlocked.value)
+defineExpose({ level: effectiveLevel })
 const saving = ref(false)
 const error = ref('')
 const open = ref(false)
@@ -53,7 +68,12 @@ const track = ref<HTMLElement | null>(null)
 const slider = shallowRef<API | null>(null)
 const preview = ref(1)
 const editable = computed(() => snapshot.value?.editable === true && !saving.value)
-const label = computed(() => level.value ? `L${level.value} · ${levels[level.value - 1]}${selectionBlocked.value ? '（当前不可用）' : ''}` : '智能等级')
+const label = computed(() => {
+  if (!level.value) return '智能等级'
+  const suffix = selectionBlocked.value ? '（当前不可用）'
+    : needsGrant.value && effectiveLevel.value !== level.value ? '（待授权）' : ''
+  return `L${level.value} · ${levels[level.value - 1]}${suffix}`
+})
 const endpoint = '/api/workspace/intelligence'
 const platformEndpoint = '/api/xcmax/market-proxy/agent/butler/life'
 const asPlatformSnapshot = (state: PlatformState, scope: string): Snapshot => ({
@@ -65,7 +85,7 @@ async function readSnapshot(scope: string): Promise<Snapshot> {
   if (!response.ok) throw new Error(String(response.status))
   return response.json() as Promise<Snapshot>
 }
-async function saveSnapshot(level: number, current: Snapshot): Promise<Snapshot> {
+async function saveSnapshot(level: number | null, current: Snapshot): Promise<Snapshot> {
   const payload = { level, expected_revision: current.revision }
   if (props.platform) return asPlatformSnapshot(await api.put<PlatformState>(platformEndpoint, payload), current.owner_id)
   const response = await apiFetch(endpoint, {
@@ -92,11 +112,12 @@ async function reload() {
   }
 }
 
-async function selectLevel(level: number) {
+async function selectLevel(level: number | null) {
   const current = snapshot.value
   const scope = owner.value
-  if (!current?.editable || saving.value || current.level === level || !matchesScope(current.owner_id, scope)) return
-  if (level > maxLevel.value) {
+  if (!current?.editable || saving.value || (current.level === level && !needsGrant.value) || !matchesScope(current.owner_id, scope)) return
+  if (level === null && !enterprise.value) return
+  if (level !== null && level > maxLevel.value) {
     error.value = `当前授权最高可选 L${maxLevel.value}`
     slider.value?.set(current.level ?? 1)
     return
@@ -106,7 +127,7 @@ async function selectLevel(level: number) {
   saving.value = true
   error.value = ''
   try {
-    if (props.platform) {
+    if (props.platform && level !== null) {
       const confirmed = await ElMessageBox.confirm(`将小 X 切换至 L${level} · ${levels[level - 1]}？`, '切换智能等级', {
         confirmButtonText: '确认切换', cancelButtonText: '取消',
       }).then(() => true, () => false)
@@ -114,7 +135,8 @@ async function selectLevel(level: number) {
     }
     const saved = await saveSnapshot(level, current)
     if (saved.owner_id !== current.owner_id || saved.identity_id !== current.identity_id ||
-        saved.level !== level || saved.revision !== current.revision + 1) {
+        saved.level !== level || saved.revision !== current.revision + 1 ||
+        (current.owner_id.startsWith('tenant:') && saved.authorized_autonomy_level !== level)) {
       throw new Error('receipt_mismatch')
     }
     if (stillCurrent()) {
@@ -123,7 +145,10 @@ async function selectLevel(level: number) {
   } catch {
     if (!stillCurrent()) return
     await reload()
-    if (stillCurrent() && snapshot.value?.level !== level) error.value ||= '档位未确认，请按当前显示重新选择'
+    if (stillCurrent() && (snapshot.value?.level !== level ||
+        (current.owner_id.startsWith('tenant:') && snapshot.value?.authorized_autonomy_level !== level))) {
+      error.value ||= '档位未确认，请按当前显示重新选择'
+    }
   } finally {
     if (stillCurrent()) saving.value = false
   }
@@ -207,15 +232,23 @@ watch([slider, level, editable], () => {
               :data-level="preview"
               :data-pulsing="preview >= 3 || undefined"
             ></div>
+            <p v-if="enterprise" class="enterprise-level-facts">
+              {{ effectiveLevel == null ? '尚无生效的自治授权' : `当前生效 L${effectiveLevel}` }}
+              <span v-if="snapshot?.verified_autonomy_level"> · 独立评估 L{{ snapshot.verified_autonomy_level }}</span>
+            </p>
             <p class="enterprise-level-status" role="status">
               <template v-if="error">{{ error }}</template>
               <template v-else-if="saving">正在保存…</template>
               <template v-else-if="!snapshot?.editable">仅企业主账号可修改</template>
               <template v-else-if="selectionBlocked">原选 L{{ level }} 已超出当前权益，可重新选择 L1 至 L{{ maxLevel }}。</template>
               <template v-else-if="!platform && preview > maxLevel">当前授权最高可选 L{{ maxLevel }}</template>
-              <template v-else-if="!platform && preview > 3">本环境未启用高阶自治运行</template>
+              <template v-else-if="needsGrant">可按原选等级授权，或选择其他等级。</template>
+              <template v-else-if="enterprise && editable">选择等级即更新本企业授权。</template>
+              <template v-else-if="personal && preview > 3">本环境未启用高阶自治运行</template>
             </p>
-            <button v-if="level === null && editable" type="button" class="btn btn-sm btn-secondary" @click="selectLevel(preview)">应用 L{{ preview }}</button>
+            <button v-if="needsGrant && editable" type="button" class="btn btn-sm btn-secondary" @click="selectLevel(level)">授权 L{{ level }}</button>
+            <button v-else-if="level === null && editable" type="button" class="btn btn-sm btn-secondary" @click="selectLevel(preview)">{{ enterprise ? '授权' : '应用' }} L{{ preview }}</button>
+            <button v-if="enterprise && editable && (snapshot?.authorized_autonomy_level != null || effectiveLevel != null)" type="button" class="btn btn-sm btn-secondary" @click="selectLevel(null)">撤销授权</button>
           </div>
         </PopoverContent>
       </PopoverPortal>
@@ -276,6 +309,7 @@ watch([slider, level, editable], () => {
 .enterprise-level-preview > div { grid-area: 1 / 1; align-self: start; }
 .enterprise-level-preview strong { display: block; color: var(--xc-color-text); font-size: 17px; font-weight: 650; }
 .enterprise-level-preview p,
+.enterprise-level-facts,
 .enterprise-level-status { margin: 0; color: var(--xc-color-text-secondary); font-size: 12px; }
 .enterprise-level-status { min-height: 22px; padding: 3px 3px 0; font-size: 11px; }
 .level-preview-enter-active,

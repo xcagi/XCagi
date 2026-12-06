@@ -10,6 +10,57 @@ permissions:
   contents: read
 
 jobs:
+  enterprise-autonomy-grants:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_autonomy_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_autonomy_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify enterprise grants, revocation and runtime admission
+        env:
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_autonomy_test
+        # The external store's activation evidence has its own pinned contract in mod-ecosystem.
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_independent_autonomy_certification.py
+          tests/test_routes/test_workspace_prefs_routes.py
+          tests/test_routes/test_enterprise_autonomy_concurrency.py
+          tests/test_routes/test_enterprise_autonomy_grants.py
+          tests/application/test_employee_runtime_triggers_unit.py
+          tests/test_db/test_inventory_source_observations.py
+          tests/test_db/test_inventory_review_recovery.py
+          tests/test_application/test_enterprise_cognition_api.py
+          tests/test_application/test_write_approval_flow.py
+          tests/test_application/test_approval_transaction.py
+          tests/application/test_employee_runtime.py
+          tests/domain/test_autonomy_guard.py
+          --deselect=tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence
+          --junitxml="${{ runner.temp }}/enterprise-autonomy-grants.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: enterprise-autonomy-grants-${{ github.sha }}
+          path: ${{ runner.temp }}/enterprise-autonomy-grants.xml
+          if-no-files-found: warn
   source-of-truth:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -676,6 +727,9 @@ jobs:
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - name: Verify enterprise level selection and chat permissions
+        run: npm test -- src/components/chat/EnterpriseIntelligencePicker.test.ts src/views/ChatTaskNavigation.mod.test.ts
         working-directory: xc/frontend
       - name: Verify public site and independent console entries
         run: npm run test:product-entries

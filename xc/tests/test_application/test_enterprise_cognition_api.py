@@ -14,6 +14,7 @@ from app.db.models import SalesOrder, SalesOrderItem
 from app.db.models.permission import Role
 from app.fastapi_routes.domains.agent.task_routes import router
 from app.infrastructure.tenant_scope import tenant_scope
+from tests.fixtures.backend_ci_isolation import set_enterprise_autonomy_level
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -664,7 +665,7 @@ def test_invoice_signal_binds_strategy_and_rechecks_before_original_task(
     assert call("plan", **{**request, "ai_cost_budget_units": 8}).status_code == 409
 
 
-def test_committed_order_signal_requires_certified_owner_and_reads_authority(
+def test_committed_order_signal_requires_live_owner_grant_and_reads_authority(
     enterprise_http, tmp_path, monkeypatch
 ):
     import time
@@ -682,16 +683,14 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
                 id=actor.tenant_id,
                 code="signal-tenant",
                 name="Signal tenant",
+                plan_id="saas-permanent-standard",
                 owner_user_id=actor.user_id,
             )
         )
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
         db.get(SalesOrder, int(order_id)).invoice_status = "invoiced"
     monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        "app.application.tenant_workspace_prefs.get_workspace_prefs",
-        lambda *a, **kw: {"enterprise_intelligence_level": 5},
-    )
+    set_enterprise_autonomy_level(actor, 4)
     events = []
     monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
     outbox = ProactiveService(tenant_id=str(actor.tenant_id))
@@ -718,14 +717,17 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
                 )
             )
 
-    assert changed("uncertified")
+    assert changed("insufficient-grant")
     assert outbox.recent(user_id=actor.user_id) == []
+    set_enterprise_autonomy_level(actor, 5)
+    enforce = workspace_prefs.enforce_autonomy_for_actor
     identity = workspace_prefs.workspace_life_identity(actor.user_id)
     expected_scope = (str(actor.tenant_id), identity["life_id"])
     gates = []
 
     def gate(owner, *, required_level, expected_scope):
         gates.append((owner, required_level, expected_scope))
+        enforce(owner, required_level=required_level, expected_scope=expected_scope)
 
     with monkeypatch.context() as isolated:
         isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
@@ -738,15 +740,16 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
         assert outbox.recent(user_id=actor.user_id) == []
 
     def revoked_during_read(owner, *, required_level, expected_scope):
+        if len(gates) == 1:
+            set_enterprise_autonomy_level(actor, 4)
         gate(owner, required_level=required_level, expected_scope=expected_scope)
-        if len(gates) == 2:
-            raise ValueError("independent_certification_missing")
 
     with monkeypatch.context() as isolated:
         isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", revoked_during_read)
         assert changed("revoked-during-read")
         assert gates == [(actor.user_id, 5, expected_scope)] * 2
         assert outbox.recent(user_id=actor.user_id) == []
+    set_enterprise_autonomy_level(actor, 5)
     gates.clear()
     monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
     publish = ProactiveService.publish
@@ -785,7 +788,7 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
 
 
 def test_committed_journal_review_reuses_owner_gate_and_original_event(
-    enterprise_http, tmp_path, monkeypatch
+    trusted_actor, tmp_path, monkeypatch
 ):
     import time
     from datetime import date
@@ -793,20 +796,18 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
     from app.application import tenant_workspace_prefs as workspace_prefs
     from app.application.enterprise_cognition.projection import consume_entity_event
     from app.application.proactive.service import ProactiveService
-    from app.db.models.accounting import JournalEntry
+    from app.db.models.accounting import JournalEntry, POSTED_BALANCED_CONSTRAINT
     from app.db.models.tenant import Tenant
     from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
 
-    actor, _, _, _, _ = enterprise_http
+    actor = trusted_actor(role="enterprise-reader", permissions=["tool.finance.ledger_query"])
+    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
     with actor.factory.begin() as db:
         db.add(Tenant(
             id=actor.tenant_id, code="journal-tenant", name="Journal tenant",
-            owner_user_id=actor.user_id,
+            owner_user_id=actor.user_id, plan_id="saas-permanent-standard",
         ))
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
-        db.query(Role).filter_by(name="enterprise-reader").one().permissions = [
-            "tool.finance.ledger_query"
-        ]
         entry = JournalEntry(
             tenant_id=actor.tenant_id, entry_no="REVIEW-J-1", journal_date=date(2026, 12, 6),
             status="posted", debit_total=Decimal("10.00"), credit_total=Decimal("10.00"),
@@ -815,8 +816,7 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
         db.flush()
         entity_id = str(entry.id)
     monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr(workspace_prefs, "get_workspace_prefs",
-                        lambda *a, **kw: {"enterprise_intelligence_level": 5})
+    set_enterprise_autonomy_level(actor, 4)
     events = []
     monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
     outbox = ProactiveService(tenant_id=str(actor.tenant_id))
@@ -834,8 +834,10 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
                 preserve_queue_identity=True,
             ))
 
-    assert changed("balanced-uncertified")
+    assert changed("balanced-insufficient-grant")
     assert not events
+    set_enterprise_autonomy_level(actor, 5)
+    enforce = workspace_prefs.enforce_autonomy_for_actor
     identity = workspace_prefs.workspace_life_identity(actor.user_id)
     scope = (str(actor.tenant_id), identity["life_id"])
     gates = []
@@ -843,21 +845,36 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
     def gate(owner, *, required_level, expected_scope):
         assert (owner, required_level, expected_scope) == (actor.user_id, 5, scope)
         gates.append(owner)
+        enforce(owner, required_level=required_level, expected_scope=expected_scope)
 
     monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
     assert changed("balanced")
     assert not events  # payload is not the journal authority
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
-        db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+        # Seed a legacy row in this fixture's private SQLite database. Current
+        # business writes enforce balanced posted journals at the database.
+        from sqlalchemy.exc import IntegrityError
+
+        with pytest.raises(IntegrityError, match=POSTED_BALANCED_CONSTRAINT), db.begin_nested():
+            db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+            db.flush()
+        connection = db.connection()
+        connection.exec_driver_sql("PRAGMA ignore_check_constraints = ON")
+        try:
+            db.get(JournalEntry, int(entity_id)).credit_total = Decimal("9.00")
+            db.flush()
+        finally:
+            connection.exec_driver_sql("PRAGMA ignore_check_constraints = OFF")
     gates.clear()
     with monkeypatch.context() as isolated:
         def revoked(owner, *, required_level, expected_scope):
+            if len(gates) == 1:
+                set_enterprise_autonomy_level(actor, 4)
             gate(owner, required_level=required_level, expected_scope=expected_scope)
-            if len(gates) == 2:
-                raise ValueError("independent_certification_missing")
         isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", revoked)
         assert changed("revoked")
         assert len(gates) == 2 and not events
+    set_enterprise_autonomy_level(actor, 5)
     assert changed("eligible")
     assert not changed("eligible")
     assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1

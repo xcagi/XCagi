@@ -29,6 +29,7 @@ from app.domain.task_lifecycle.hierarchy import hierarchy_snapshot, revise_hiera
 from app.domain.task_lifecycle.replanning import record_replanning_decision
 from app.infrastructure.xiaox.binding import XiaoxBindingStore, prepare_xiaox_resume
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -97,7 +98,9 @@ def _customer(state, monkeypatch):
     monkeypatch.setattr(
         "app.application.customer_app_service.get_customers_session", state.actor.factory
     )
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    state.review = lambda prompt: cite_review_sources(
+        fixture_goal_review(prompt, kind="read"), prompt["source_batch"]
+    )
     state.reply = f"已查询{name}，原客户编号为421。"
     return name
 

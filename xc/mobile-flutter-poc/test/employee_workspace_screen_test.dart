@@ -64,6 +64,22 @@ void main() {
     expect(find.text('暂无符合条件的员工'), findsOneWidget);
   });
 
+  testWidgets('shows the host grant, refreshes after revocation and hides a foreign receipt', (tester) async {
+    final api = Api();
+    await show(tester, api);
+    expect(find.text('当前生效 L4'), findsOneWidget);
+    api.grant = {'owner_id': 'tenant:42', 'level': null, 'effective_autonomy_level': null};
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(find.text('尚未授权'), findsOneWidget);
+    api.grant = {'owner_id': 'tenant:99', 'effective_autonomy_level': 6};
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂未同步'), findsOneWidget);
+    expect(find.text('当前生效 L6'), findsNothing);
+    expect(find.text('订单助理'), findsOneWidget);
+  });
+
   testWidgets('switch updates only after desktop preference service confirms',
       (tester) async {
     final api = Api()..pending = Completer<Map<String, Object?>>();
@@ -100,6 +116,7 @@ void main() {
     await api.clearActiveAuth();
     await tester.pump();
     expect(find.text('订单助理'), findsNothing);
+    expect(find.text('当前生效 L4'), findsNothing);
     expect(find.text('账号或连接已切换，请重新打开工作台'), findsOneWidget);
     api.enabled = true;
     api.pending!.complete(api.response());

@@ -213,8 +213,9 @@ def test_company_life_identity_and_level_facts_are_not_member_or_model_claims(tr
         assert saved["life_identity"] == first["life_identity"]
         assert saved["entitled_autonomy_level"] == saved["execution_autonomy_level"] == 6
         assert saved["verified_autonomy_level"] is None
-        assert saved["autonomy_activation"] == "blocked"
-        assert saved["autonomy_block_reason"] == "independent_certification_missing"
+        assert saved["autonomy_activation"] == "eligible"
+        assert saved["autonomy_block_reason"] is None
+        assert saved["authorized_autonomy_level"] == saved["effective_autonomy_level"] == 6
         denied = desktop.put(
             "/api/workspace/intelligence",
             headers=owner.headers,
@@ -629,8 +630,8 @@ def test_unbound_cron_blocks_before_executor_but_manual_contract_survives(
     assert denied["execution"] == {"outcome": "not_executed", "committed": False}
     assert denied["retryable"] is False
     execute.assert_not_called()
-    # A selected L6 and a forged payload still do not independently certify L4.
-    with pytest.raises(ValueError, match="independent_certification_missing"):
+    # A legacy selection and caller-supplied fields cannot issue an owner grant.
+    with pytest.raises(ValueError, match="enterprise_authorization_required"):
         enforce_autonomy_for_actor(owner.user_id)
     args["user_id"] = owner.user_id
     ok, admitted, _ = _execute_job_task(job, source="manual", runtime_context=owner.context, **args)

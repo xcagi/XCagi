@@ -3,11 +3,26 @@ name: Xiaox engineering macOS acceptance
 on:
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &management_paths
       - ".github/workflows/xiaox-engineering-macos.yml"
       - "xc/app/application/super_employee/engineering*.py"
       - "xc/app/application/workspaces.py"
       - "xc/tests/test_application/test_engineering_macos.py"
+      - "xc/tests/test_application/test_xiaox_admin_engineering.py"
+      - "xc/tests/test_application/test_employee_handoff_e25.py"
+      - "xc/tests/test_dev/test_mainline_closed_loop_e2e.py"
+      - "xc/admin-console/src/main.ts"
+      - "xc/admin-console/src/adminHostRoutes.ts"
+      - "xc/admin-console/src/constants/adminOperatorNav.ts"
+      - "xc/frontend/src/constants/adminOperatorNav.ts"
+      - "xc/frontend/src/components/Sidebar.*"
+      - "xc/admin-console/src/components/workflow/dutyRoster/DutyRunPanel.vue"
+      - "xc/config/duty_roster.json"
+      - "xc/frontend/src/domain/yuangonDutyRoster*.ts"
+      - "xc/frontend/src/components/Duty*.admin-console.test.ts"
+  push:
+    branches: [main]
+    paths: *management_paths
 
 permissions:
   contents: read
@@ -28,4 +43,26 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - run: uv run --no-sync pytest -q tests/test_application/test_engineering_macos.py
+      - name: Verify the native project sandbox
+        run: uv run --no-sync pytest -q tests/test_application/test_engineering_macos.py
+      - name: Exercise management approval, worker dispatch and employee handoff
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_xiaox_admin_engineering.py
+          tests/test_application/test_employee_handoff_e25.py
+      - name: Exercise original work-order routing, reopening and receipt replay
+        run: uv run --no-sync pytest -q tests/test_dev/test_mainline_closed_loop_e2e.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+      - name: Exercise the management sidebar and duty roster components
+        working-directory: xc/frontend
+        run: >-
+          npm test --
+          src/components/Sidebar.test.ts
+          src/domain/yuangonDutyRoster.test.ts
+          src/components/Duty*.admin-console.test.ts

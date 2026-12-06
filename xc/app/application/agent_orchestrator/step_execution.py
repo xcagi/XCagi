@@ -309,7 +309,11 @@ class StepExecution:
             run.tool_calls.append(tool_call)
             project_verification(run)
             self.usage.refresh_run_cost_metadata(run)
-        ctx = dict(runtime_context or {})
+        # Old queued tasks may carry caller-supplied approval fields. The host
+        # validates the action-bound receipt separately for this dispatch.
+        from app.application.agent_orchestrator.runtime_context import without_human_approval
+
+        ctx = without_human_approval(runtime_context or {})
         self._execute_call(run, step, tool_call, runtime_context, ctx, node_outputs, spec)
         from app.application.agent_orchestrator.tool_permission import absorb_tool_output
 

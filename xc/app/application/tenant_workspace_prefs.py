@@ -373,16 +373,24 @@ def enterprise_autonomy_facts(
     actor_id: int, prefs: dict[str, Any], expected_identity: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Company rights come from its owner; member memberships do not change them."""
-    from app.application.tenant_subscription_app_service import subscription_status_for_user
+    from app.application.enterprise_autonomy_grants import (
+        enterprise_entitlement_active,
+        latest_enterprise_grant,
+    )
+    from app.application.tenant_subscription_app_service import subscription_status_in_session
     from app.db.session import get_host_db
     from app.domain.identity import autonomy_facts
-    from app.infrastructure.billing.saas_plans import plan_by_id
 
     with get_host_db() as db:
         owner, tenant = _life_principal(db, actor_id)
-        if owner is None or tenant is None:
+        if (
+            owner is None or tenant is None or owner.tier != "enterprise"
+            or owner.account_tier == "personal" or owner.role in {"admin", "superadmin"}
+        ):
             raise ValueError("life_enterprise_owner_unavailable")
         owner_id, tenant_id = owner.id, tenant.id
+        active = enterprise_entitlement_active(subscription_status_in_session(db, owner_id))
+        grant = latest_enterprise_grant(db, tenant_id)
     identity = workspace_life_identity(actor_id)
     if (
         identity is None
@@ -391,21 +399,18 @@ def enterprise_autonomy_facts(
         or (expected_identity is not None and identity != expected_identity)
     ):
         raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
-    license_state = subscription_status_for_user(owner_id)
-    plan = plan_by_id(str(license_state.get("plan_id") or "")) or {}
-    active = license_state.get("active") is True and (
-        license_state.get("reason") == "trial"
-        or (
-            license_state.get("reason") == "paid_plan"
-            and plan.get("license_type") in {"permanent", "trial"}
-        )
-    )
+    if grant is not None and (
+        grant.actor_id != owner_id or str(grant.life_id) != identity["life_id"]
+    ):
+        raise WorkspacePrefsScopeConflict("enterprise_autonomy_grant_scope_changed")
     return autonomy_facts(
         # Session tier strings neither prove a locked contract nor its validity.
         membership=None,
         enterprise_active=active,
         execution_level=workspace_intelligence_level(prefs),
         verified_level=_host_verified_autonomy_level(identity),
+        authorized_level=grant.level if grant else None,
+        authorization_revoked=grant is not None and grant.level is None,
     )
 
 
@@ -440,7 +445,7 @@ def workspace_membership_binding(
                 not valid_scope
                 or identity.get("owner_user_id") != owner.id
                 or identity.get("tenant_id") != (tenant.id if tenant else None)
-                or snapshot.get("editable") != (owner.id == actor_id)
+                or (snapshot.get("editable") and owner.id != actor_id)
             ):
                 raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
         if owner is None or not owner.market_user_id:
@@ -492,11 +497,8 @@ def enforce_autonomy_for_actor(
         raise ValueError("autonomy_level_not_enabled")
     if facts["entitled_autonomy_level"] < required_level:
         raise ValueError("enterprise_license_inactive")
-    verified = facts["verified_autonomy_level"]
-    if type(verified) is not int:
-        raise ValueError("independent_certification_missing")
-    if verified < required_level:
-        raise ValueError("independent_certification_insufficient")
+    if (facts["effective_autonomy_level"] or 0) < required_level:
+        raise ValueError("enterprise_authorization_required")
 
 
 def workspace_intelligence_level(prefs: dict[str, Any], *, personal: bool = False) -> int | None:
@@ -620,7 +622,25 @@ def workspace_execution_level(
             return _personal_runtime_level(context, actor.id, tenant, personal_limit)
     if not tenant:
         return limit
-    selected = workspace_intelligence_level(get_workspace_prefs(f"tenant:{tenant}", strict=True))
+    from app.application.enterprise_autonomy_grants import latest_enterprise_grant
+    from app.db.session import get_host_db
+
+    prefs = get_workspace_prefs(f"tenant:{tenant}", strict=True)
+    selected = workspace_intelligence_level(prefs)
+    if tenant.isdecimal():
+        with get_host_db() as db:
+            grant = latest_enterprise_grant(db, int(tenant))
+        if grant is not None:
+            if actor is None or grant.level is None:
+                return 1
+            identity = workspace_life_identity(actor.id)
+            if (
+                identity is None or str(identity["tenant_id"]) != tenant
+                or identity["life_id"] != str(grant.life_id)
+            ):
+                raise WorkspacePrefsScopeConflict("workspace_life_identity_changed")
+            facts = enterprise_autonomy_facts(actor.id, prefs, identity)
+            selected = facts["effective_autonomy_level"] or 1
     if limit is None:
         return selected
     return limit if selected is None else min(selected, limit)
@@ -723,12 +743,19 @@ def patch_workspace_prefs(
     expected_revision: int | None = None,
     enterprise_actor_id: int | None = None,
     personal_actor_id: int | None = None,
+    expected_life_id: str | None = None,
+    grant_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Merge fields atomically; optional revision token fences stale clients."""
     if expected_revision is not None and (
         type(expected_revision) is not int or expected_revision < 0
     ):
         raise ValueError("Invalid expected workspace preferences revision")
+    if expected_life_id is not None and (
+        not enterprise_actor_id or not grant_session_id or personal_actor_id is not None
+        or expected_revision is None or ENTERPRISE_LEVEL_KEY not in partial
+    ):
+        raise WorkspacePrefsScopeConflict("enterprise_autonomy_grant_scope_required")
     owner = str(owner_id or "").strip()
     if not owner:
         return {}
@@ -771,6 +798,19 @@ def patch_workspace_prefs(
         tenant = db.scalar(select(Tenant).where(Tenant.id == actor.tenant_id).with_for_update())
         if tenant is None or not tenant.is_active or tenant.owner_user_id != actor.id:
             raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
+
+        if expected_life_id is not None:
+            from app.application.enterprise_autonomy_grants import record_enterprise_grant
+
+            record_enterprise_grant(
+                db,
+                actor_id=actor.id,
+                tenant_id=tenant.id,
+                life_id=expected_life_id,
+                level=partial[ENTERPRISE_LEVEL_KEY],
+                revision=expected_revision + 1,
+                session_id=grant_session_id,
+            )
 
     def merge(raw: str | None) -> str:
         current = json.loads(raw) if raw is not None else {}

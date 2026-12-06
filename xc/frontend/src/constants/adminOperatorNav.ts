@@ -7,6 +7,7 @@ import type { CoreMenuCatalogItem } from '@/constants/coreMenuCatalog'
 export const ADMIN_OPERATOR_MENU_ITEMS: CoreMenuCatalogItem[] = []
 export const ADMIN_OPERATOR_AUX_MENU_ITEMS: CoreMenuCatalogItem[] = []
 export const ADMIN_SIDEBAR_PINNED_TOP_KEYS: string[] = []
+export const ADMIN_SIDEBAR_SECTIONS: Array<{ id: string; label: string; iconClass: string; keys: string[] }> = []
 
 export const ADMIN_OPERATOR_VISIBLE_CORE_KEYS = new Set<string>()
 

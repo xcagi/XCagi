@@ -1,5 +1,86 @@
 {
   "schema_version": 3,
+  "management_professions": {
+    "产品与需求": [
+      "intake-dispatcher",
+      "intent-analyst",
+      "employee-planner",
+      "workbench-ux-stylist"
+    ],
+    "研发": [
+      "top-architect",
+      "fhd-core-maintainer",
+      "vibe-coding-maintainer",
+      "market-frontend-dev",
+      "modstore-backend-api",
+      "java-payment-bridge-officer",
+      "artifact-generator",
+      "miniapp-builder",
+      "script-binder",
+      "workflow-automator",
+      "self-checker"
+    ],
+    "独立测试与验收": [
+      "test-qa-runner",
+      "sandbox-tester",
+      "code-validator",
+      "quality-validator",
+      "hex-quality-assessor",
+      "change-request-auditor",
+      "github-pr-gatekeeper"
+    ],
+    "发布与交付": [
+      "pack-registrar",
+      "deploy-release-officer",
+      "mobile-android-release-officer",
+      "mobile-ios-release-officer",
+      "push-update-context-officer",
+      "delivery-receipt-officer"
+    ],
+    "客户服务": [
+      "user-customer-service-officer",
+      "enterprise-adoption-officer"
+    ],
+    "市场营销": [
+      "site-content-editor",
+      "seo-sitemap-curator",
+      "marketing-site-builder"
+    ],
+    "商务合作": [
+      "ecosystem-partner-onboard-officer",
+      "ecosystem-joint-catalog-officer",
+      "ecosystem-delivery-reporter",
+      "ecosystem-investor-portal-officer"
+    ],
+    "财务对账": [
+      "payment-billing-reconciler",
+      "ecosystem-revenue-share-reconciler"
+    ],
+    "运维与调度": [
+      "daily-orchestrator",
+      "task-router-officer",
+      "dbops-engineer",
+      "flask-entry-keeper",
+      "nginx-config-engineer",
+      "llm-ops-engineer",
+      "log-monitor-incident",
+      "host-checker"
+    ],
+    "信息安全": [
+      "security-secrets-guard"
+    ],
+    "知识与档案": [
+      "doc-knowledge-curator",
+      "legacy-archive-curator",
+      "retention-officer",
+      "mods-and-eskill-curator"
+    ],
+    "人力与员工管理": [
+      "employee-interview-assistant",
+      "employee-pack-quality-interviewer",
+      "employee-pack-curator"
+    ]
+  },
   "departments": {
     "ops_acquisition": {
       "label": "市场营销部",

@@ -235,78 +235,83 @@ def sync_tenant_display_name(*, user_id: int, company_brand: str, db: Any = None
 
 
 def subscription_status_for_user(user_id: int) -> dict[str, Any]:
-    now = utc_now_naive()
     with get_db() as db:
-        user = db.query(User).filter(User.id == int(user_id)).first()
-        if not user:
-            return {"active": False, "reason": "user_not_found"}
-        if (user.role or "").lower() in {"admin", "superadmin"}:
-            return {"active": True, "reason": "admin_bypass", "plan_id": None}
+        return subscription_status_in_session(db, user_id)
 
-        try:
-            from app.application.surface_audit_demo_account import demo_username
 
-            if (user.username or "").strip() == demo_username():
-                return {
-                    "active": True,
-                    "reason": "surface_audit_demo",
-                    "plan_id": "saas-enterprise",
-                }
-        except RECOVERABLE_ERRORS:
-            logger.debug("surface audit demo subscription bypass skipped", exc_info=True)
+def subscription_status_in_session(db, user_id: int) -> dict[str, Any]:
+    """Evaluate the same account entitlement inside an existing host transaction."""
+    now = utc_now_naive()
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if not user:
+        return {"active": False, "reason": "user_not_found"}
+    if (user.role or "").lower() in {"admin", "superadmin"}:
+        return {"active": True, "reason": "admin_bypass", "plan_id": None}
 
-        if user.account_tier == "personal":
-            return {"active": True, "reason": "personal_plan", "plan_id": PERSONAL_PLAN_ID}
+    try:
+        from app.application.surface_audit_demo_account import demo_username
 
-        tenant: Tenant | None = None
-        if user.tenant_id:
-            tenant = db.query(Tenant).filter(Tenant.id == int(user.tenant_id)).first()
-
-        account_plan = isinstance(user.account_license_plan_id, str)
-        plan_id = (
-            user.account_license_plan_id if account_plan else tenant.plan_id if tenant else None
-        )
-        expires = (
-            user.account_license_expires_at
-            if account_plan
-            else tenant.trial_expires_at
-            if tenant
-            else None
-        )
-        plan = (
-            plan_by_id(str(plan_id or "")) if account_plan else _legacy_account_plan(user, tenant)
-        )
-        if plan:
-            plan_id = str(plan["id"])
-        paid_plan_active = bool(plan)
-        if plan and str(plan.get("license_type") or "") == "trial":
-            paid_plan_active = bool(expires and expires >= now)
-        if tenant and plan_id and paid_plan_active:
+        if (user.username or "").strip() == demo_username():
             return {
                 "active": True,
-                "reason": "paid_plan",
-                "plan_id": plan_id,
-                "tenant_id": tenant.id,
-                "trial_expires_at": expires.isoformat() if expires else None,
+                "reason": "surface_audit_demo",
+                "plan_id": "saas-enterprise",
             }
+    except RECOVERABLE_ERRORS:
+        logger.debug("surface audit demo subscription bypass skipped", exc_info=True)
 
-        if not account_plan and tenant and expires and expires >= now:
-            return {
-                "active": True,
-                "reason": "trial",
-                "plan_id": None,
-                "tenant_id": tenant.id,
-                "trial_expires_at": expires.isoformat(),
-                "trial_days_remaining": max(0, (expires.date() - now.date()).days),
-            }
+    if user.account_tier == "personal":
+        return {"active": True, "reason": "personal_plan", "plan_id": PERSONAL_PLAN_ID}
 
+    tenant: Tenant | None = None
+    if user.tenant_id:
+        tenant = db.query(Tenant).filter(Tenant.id == int(user.tenant_id)).first()
+
+    account_plan = isinstance(user.account_license_plan_id, str)
+    plan_id = (
+        user.account_license_plan_id if account_plan else tenant.plan_id if tenant else None
+    )
+    expires = (
+        user.account_license_expires_at
+        if account_plan
+        else tenant.trial_expires_at
+        if tenant
+        else None
+    )
+    plan = (
+        plan_by_id(str(plan_id or "")) if account_plan else _legacy_account_plan(user, tenant)
+    )
+    if plan:
+        plan_id = str(plan["id"])
+    paid_plan_active = bool(plan)
+    if plan and str(plan.get("license_type") or "") == "trial":
+        paid_plan_active = bool(expires and expires >= now)
+    if tenant and plan_id and paid_plan_active:
         return {
-            "active": False,
-            "reason": "trial_expired",
+            "active": True,
+            "reason": "paid_plan",
             "plan_id": plan_id,
-            "tenant_id": tenant.id if tenant else None,
+            "tenant_id": tenant.id,
             "trial_expires_at": expires.isoformat() if expires else None,
         }
+
+    if not account_plan and tenant and expires and expires >= now:
+        return {
+            "active": True,
+            "reason": "trial",
+            "plan_id": None,
+            "tenant_id": tenant.id,
+            "trial_expires_at": expires.isoformat(),
+            "trial_days_remaining": max(0, (expires.date() - now.date()).days),
+        }
+
+    return {
+        "active": False,
+        "reason": "trial_expired",
+        "plan_id": plan_id,
+        "tenant_id": tenant.id if tenant else None,
+        "trial_expires_at": expires.isoformat() if expires else None,
+    }
 
 
 def apply_paid_plan_to_tenant(*, tenant_id: int, plan_id: str) -> bool:
