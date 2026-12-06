@@ -85,9 +85,19 @@ class TestEventDedupKey:
 
 
 class TestVerifySignature:
-    def test_returns_true_when_no_secret(self):
+    def test_fails_closed_when_no_secret(self):
         with patch("app.domain.shared_services.order_event_bridge.bridge_secret", return_value=""):
-            assert verify_signature(b"{}", "sha256=abc") is True
+            assert verify_signature(b"{}", "sha256=abc") is False
+
+    @pytest.mark.parametrize("signature", [None, "", "签名"])
+    def test_transport_rejects_unsigned_or_invalid_input_before_parsing(
+        self, monkeypatch, signature
+    ):
+        monkeypatch.setenv("MODSTORE_ORDER_WEBHOOK_SECRET", "temporary-test-key")
+        with patch("app.domain.shared_services.order_event_bridge.parse_paid_envelope") as parse:
+            result = ingest_paid_event({}, raw=b"{}", hmac_signature=signature)
+        assert result == {"accepted": False, "reason": "invalid_signature"}
+        parse.assert_not_called()
 
     def test_valid_signature(self):
         secret = "s3cret"

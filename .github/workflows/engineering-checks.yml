@@ -163,6 +163,8 @@ jobs:
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
+      - name: Verify signed order intake and reconciliation
+        run: uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_routes/test_order_event_webhook.py
       - name: Verify desktop model manifest and download recovery
         run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
       - name: Verify desktop support bundles against the intake size limit
