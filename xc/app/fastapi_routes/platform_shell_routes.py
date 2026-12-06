@@ -313,12 +313,15 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
 
         excel_path = resolve_existing_workspace_file(body.file_path)
         db_path = Path(get_app_data_dir()) / "data" / "mod_dbs" / "taiyangniao-pro.db"
-        result = import_attendance_workbook(
-            excel_path,
-            db_path,
-            source_file_key=body.source_name or body.file_path,
-            sync_ui_tables=True,
-        )
+        try:
+            result = import_attendance_workbook(
+                excel_path,
+                db_path,
+                source_file_key=body.source_name or body.file_path,
+                sync_ui_tables=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"success": True, "data": result}
     if intent == "erp_products":
         return {
