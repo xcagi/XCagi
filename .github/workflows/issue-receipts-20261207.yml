@@ -25,12 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: delegated-scope-175-main
-            source: 362e0624463479201126e1f64466209bfdf1e808
-            targets: tests/test_application/test_xiaox_binding.py tests/test_application/test_aiopen_components.py tests/test_aiopen.py
-          - suite: office-drafts-673-main-and-native-calc
-            source: 10f5d33941c928a7b9481ebf92eb99182a7b429a
-            targets: tests/test_application/test_xiaox_office_drafts.py tests/test_application/test_xiaox_artifact_version_feedback.py tests/test_application/test_xiaox_employee_workbook_tools.py tests/test_application/test_xiaox_workbook_receipt_recovery.py tests/test_application/test_xiaox_workbook_write.py tests/test_application/test_xiaox_plan_revision_workbook.py
+          - suite: attendance-175-collection-candidate
+            source: 1072b9581e3ac905d1c2b9e612b5574a8ee46253
+            targets: tests/test_routes/test_attendance_industry_management.py tests/test_attendance
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,15 +38,24 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-      - name: Provide native LibreOffice Calc for the original workbook acceptance
-        if: matrix.suite == 'office-drafts-673-main-and-native-calc'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y libreoffice-calc
-          soffice --version
       - name: Install repository-locked test dependencies
         working-directory: xc
         run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Repeat the original standalone test collection from a clean process
+        working-directory: xc
+        run: |
+          if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
+            tail -n 50 "$RUNNER_TEMP/test-collection.log"
+            exit 1
+          fi
+          tail -n 3 "$RUNNER_TEMP/test-collection.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: collection-${{ matrix.suite }}-${{ matrix.source }}
+          path: ${{ runner.temp }}/test-collection.log
+          if-no-files-found: error
+          retention-days: 7
       - name: Run original tests from the selected commit
         working-directory: xc
         shell: bash
