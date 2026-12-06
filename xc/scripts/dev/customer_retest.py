@@ -191,7 +191,7 @@ def _comment_on_issue(issue_number: int, receipt: dict[str, Any]) -> bool:
         return False
 
 
-def _record_knowledge(key12: str) -> None:
+def _record_knowledge(key12: str, *, full_key: str | None = None, attempt: UUID | None = None) -> None:
     """连接件5 生产侧：重测通过后把三件套沉淀为知识案例（fail-open）。"""
     path = Path(__file__).with_name("work_order_knowledge.py")
     if not path.is_file():
@@ -203,7 +203,10 @@ def _record_knowledge(key12: str) -> None:
     sys.modules.setdefault("work_order_knowledge", module)
     spec.loader.exec_module(module)
     try:
-        module.main(["--record", _spec_dedup_key(key12)])
+        command = ["--record", full_key if full_key is not None else _spec_dedup_key(key12)]
+        if attempt is not None:
+            command += ["--attempt-id", str(attempt)]
+        module.main(command)
     except BOUNDARY_ERRORS:  # 插件隔离边界：动态执行知识回流，失败不阻塞重测回执
         logger.debug("knowledge record skipped", exc_info=True)
 
@@ -238,7 +241,7 @@ def run(args: argparse.Namespace) -> int:
     out.write_text(encoded, encoding="utf-8")
     logger.info("retest receipt: %s verdict=%s", out, receipt["verdict"])
     if receipt["verdict"] == "pass":
-        _record_knowledge(key12)
+        _record_knowledge(key12, full_key=str(spec.get("dedup_key") or ""), attempt=attempt)
     if args.issue_comment:
         ok = _comment_on_issue(int(args.issue_comment), receipt)
         logger.info("issue comment: %s", "posted" if ok else "failed (non-blocking)")
