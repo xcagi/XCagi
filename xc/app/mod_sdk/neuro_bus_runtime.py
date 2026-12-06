@@ -78,15 +78,28 @@ async def run_lifespan_teardown() -> None:
 def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: str) -> bool:
     """The single host/bridge publishing implementation; never resolve a Mod here."""
     from app.neuro_bus.bus import get_neuro_bus
-    from app.neuro_bus.events.events_base import EventPriority, NeuroEvent
+    from app.neuro_bus.events.events_base import EventMetadata, EventPriority, NeuroEvent
 
     bus = get_neuro_bus()
     if not bus.is_running:
         return False
+    # Only the chat observation contract supplies a scoped original-turn digest.
+    # Other events retain their existing root identity; no payload field grants authority.
+    request_id = payload.get("request_id")
+    correlation_id = (
+        request_id
+        if event_type in {"application.chat.received", "application.chat.completed"}
+        and domain == "ai_service"
+        and isinstance(request_id, str)
+        and len(request_id) == 64
+        and all(char in "0123456789abcdef" for char in request_id)
+        else None
+    )
     ev = NeuroEvent(
         event_type=event_type,
         payload=payload,
         priority=EventPriority.NORMAL,
+        metadata=EventMetadata(correlation_id=correlation_id) if correlation_id else None,
     )
     ev.with_domain(domain)
     return bool(bus.publish(ev))
