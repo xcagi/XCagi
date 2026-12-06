@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -54,12 +55,15 @@ def apply_contract_snapshot_to_doc(doc: dict[str, Any], values: dict[str, Any]) 
     fields = dict(doc.get("contract_fields") or {})
     fields.update({k: str(v) for k, v in values.items() if v is not None})
     doc["contract_fields"] = fields
-    amount = str(values.get("total_amount_number") or "").strip()
-    if amount:
+    raw_amount = values.get("total_amount_number")
+    if raw_amount is not None and str(raw_amount).strip():
         payment = dict(doc.get("payment") or {})
         try:
-            payment["contract_amount_cents"] = int(float(amount.replace(",", "")) * 100)
-        except ValueError:
+            amount = Decimal(str(raw_amount).strip().replace(",", ""))
+            if amount.is_finite():
+                integral_cents = amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN).scaleb(2)
+                payment["contract_amount_cents"] = int(integral_cents)
+        except InvalidOperation:
             pass
         doc["payment"] = payment
     return doc

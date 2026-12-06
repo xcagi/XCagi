@@ -32,36 +32,34 @@ class DeliveryHandlers:
         }
 
     def user_cs_delivery_save_plan(self, body: DeliveryPlanBody) -> Payload:
-        ensure_delivery_on_doc = self.services.ensure_delivery_on_doc
-        load_pipeline = self.records.load_pipeline
-        save_pipeline = self.records.save_pipeline
-        set_pipeline_stage = self.services.set_pipeline_stage
-        update_delivery_plan = self.services.update_delivery_plan
         uid = int(body.market_user_id)
-        doc = ensure_delivery_on_doc(load_pipeline(uid, username=body.username))
-        doc = update_delivery_plan(
-            doc,
-            expected_delivery_at=body.expected_delivery_at,
-            milestones=body.milestones or None,
-            start_delivery=body.start_delivery,
-        )
-        target_stage = (body.stage or "").strip()
-        if body.start_delivery and (not target_stage):
-            target_stage = "delivering"
-        if target_stage:
-            delivery = doc["delivery"]
-            try:
-                doc = set_pipeline_stage(
-                    uid,
-                    target_stage,
-                    username=body.username,
-                    source="delivery_plan",
-                    note="delivery_plan_saved",
+
+        def apply_plan(current: Payload) -> bool:
+            current.update(
+                self.services.update_delivery_plan(
+                    current,
+                    expected_delivery_at=body.expected_delivery_at,
+                    milestones=body.milestones or None,
+                    start_delivery=body.start_delivery,
                 )
-            except ValueError:
-                return {"success": False, "error": "请求参数无效"}
-            doc["delivery"] = delivery
-        doc = save_pipeline(doc)
+            )
+            stage = (body.stage or "").strip()
+            if (
+                not stage
+                and body.start_delivery
+                and current.get("stage") not in ("delivered", "reconciled")
+            ):
+                stage = "delivering"
+            if stage:
+                self.services.apply_pipeline_stage(
+                    current, stage, "delivery_plan", "delivery_plan_saved"
+                )
+            return True
+
+        try:
+            doc, _ = self.records.mutate_pipeline(uid, apply_plan, username=body.username)
+        except ValueError:
+            return {"success": False, "error": "请求参数无效"}
         return {"success": True, "data": {"pipeline": doc}}
 
     def user_cs_delivery_signoff_request(self, body: PipelineBody) -> Payload:

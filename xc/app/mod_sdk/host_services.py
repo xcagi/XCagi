@@ -61,6 +61,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.domain.shared_services.user_cs_pipeline",
         "analyze_customer_pipeline",
     ),
+    "apply_pipeline_stage": ("app.domain.shared_services.user_cs_pipeline", "apply_pipeline_stage"),
     "apply_contract_snapshot_to_doc": (
         "app.domain.shared_services.user_cs_delivery",
         "apply_contract_snapshot_to_doc",
