@@ -78,7 +78,7 @@
                 </ul>
               </section>
               <button
-                v-if="phase.waiting_approval && getPermissionBadge(phase.tool_id)"
+                v-if="canConfirmTool(phase)"
                 type="button"
                 class="art-auto-approve"
                 @click.stop="onAutoApprove(phase.tool_id)"
@@ -109,7 +109,7 @@ import type {
   TraceRunPhase,
   TraceToolPhase,
 } from '@/utils/agentRunTraceModel'
-import { executionObservationDetails } from '@/utils/agentRunTraceModel'
+import { executionObservationDetails, pendingTraceApproval } from '@/utils/agentRunTraceModel'
 import { getToolPermission, setToolPermission, type ToolPermissionScope } from '@/utils/toolPermissionCache'
 
 const props = defineProps<{
@@ -275,7 +275,7 @@ function hasPhaseDetails(phase: TracePhase): boolean {
         phase.error ||
         phase.observations.length ||
         phase.repair_history.length ||
-        (phase.waiting_approval && getPermissionBadge(phase.tool_id)),
+        canConfirmTool(phase),
     )
   }
   if (isPlanner(phase)) return Boolean(phase.detail)
@@ -288,6 +288,11 @@ function shouldOpenPhase(phase: TracePhase): boolean {
 
 function getPermissionBadge(toolId: string): ToolPermissionScope | null {
   return toolId ? getToolPermission(toolId) : null
+}
+
+function canConfirmTool(phase: TraceToolPhase): boolean {
+  return phase.waiting_approval && Boolean(phase.step_id) && pendingTraceApproval(props.trace)?.stepId === phase.step_id
+    && Boolean(getPermissionBadge(phase.tool_id))
 }
 
 function onAutoApprove(toolId: string) {

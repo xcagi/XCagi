@@ -1,8 +1,10 @@
-import type { AgentArtifact, AgentRun, AgentRunEvent, AgentRunStep, AgentTaskSummary, AgentToolCall } from '@/api/agentRuns'
+import type { AgentArtifact, AgentRun, AgentRunEvent, AgentRunStep, AgentTaskCapabilities, AgentTaskSummary, AgentToolCall } from '@/api/agentRuns'
 import type { TaskItem, TaskStatus } from '@/composables/useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { runHasUncertainReceipt, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskStateDimensions } from '@/utils/taskWorkspacePresentation'
+
+export type TaskWorkspaceRun = AgentRun & { capabilities?: AgentTaskCapabilities }
 
 export interface AgentTaskContext {
   task_id: string
@@ -79,7 +81,7 @@ function stageOf(raw: string): string {
   return labels[raw] || '状态待同步'
 }
 
-function latestRun(runs: AgentRun[]): AgentRun {
+function latestRun(runs: TaskWorkspaceRun[]): TaskWorkspaceRun {
   const sorted = [...runs].sort((left, right) => {
     const updated = timestamp(right.updated_at) - timestamp(left.updated_at)
     if (updated !== 0) return updated
@@ -117,11 +119,13 @@ function evidenceOf(runs: AgentRun[]) {
   }
 }
 
-function capabilitiesOf(run: AgentRun) {
+function capabilitiesOf(run: TaskWorkspaceRun) {
   const status = asString(run.status)
   if (runHasUncertainReceipt(run)) return { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true }
+  if (run.capabilities) return run.capabilities
   return {
-    approve: status === 'waiting_user' && taskStateDimensions(run).approval_status === 'pending',
+    // Historical run lists lack controls and can include approvals owned by the workspace.
+    approve: false,
     pause: ['queued', 'planning', 'running', 'retrying', 'waiting_user'].includes(status),
     resume: status === 'paused',
     cancel: ['queued', 'planning', 'running', 'retrying', 'waiting_user', 'paused', 'blocked'].includes(status),
@@ -130,9 +134,9 @@ function capabilitiesOf(run: AgentRun) {
   }
 }
 
-export function groupAgentRunsIntoTasks(runs: AgentRun[]): TaskItem[] {
-  const groups = new Map<string, AgentRun[]>()
-  asArray<AgentRun>(runs).forEach((run) => {
+export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[]): TaskItem[] {
+  const groups = new Map<string, TaskWorkspaceRun[]>()
+  asArray<TaskWorkspaceRun>(runs).forEach((run) => {
     if (!asString(run.run_id).trim()) return
     const context = taskContextOf(run)
     const key = context.task_id || run.run_id

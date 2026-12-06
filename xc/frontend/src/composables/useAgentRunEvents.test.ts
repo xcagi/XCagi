@@ -66,6 +66,22 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).toHaveBeenCalledOnce()
   })
 
+  it.each(['initial', 'cursor recovery'])('publishes the direct approval capability from the %s run detail', async (read) => {
+    const run = { run_id: 'original', status: 'waiting_user', approval_status: 'pending', events: [] }
+    const capabilities = { approve: true, pause: true, resume: false, cancel: true, retry: false, evidence: true }
+    if (read === 'cursor recovery') {
+      agentRunsApiMock.getRun.mockResolvedValueOnce({ data: run })
+      agentRunsApiMock.listEvents.mockRejectedValueOnce({ status: 409, data: { error_code: 'observation_cursor_expired' } })
+    }
+    agentRunsApiMock.getRun.mockResolvedValue({ data: run, capabilities })
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })
+    const upsertTask = vi.fn()
+    await useAgentRunEventSync({ upsertTask }).syncAgentRunEvents('original')
+    expect(upsertTask).toHaveBeenLastCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ capabilities }),
+    }))
+  })
+
   it('does not overwrite a newer cancellation with a late running snapshot', async () => {
     let resolveOld!: (value: unknown) => void
     agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })

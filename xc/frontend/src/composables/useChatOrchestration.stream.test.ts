@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { nextTick, ref } from 'vue'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { effectScope, nextTick, ref } from 'vue'
 import { setActivePinia, createPinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { AgentRunTraceData } from '@/utils/agentRunTraceModel'
 import ChatMessageList from '@/components/chat/ChatMessageList.vue'
+import { parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { lastChatModelRoute } from '@/utils/chatModelRoute'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { readDroppedRoundOutcome } from '@/utils/droppedRoundPresentation'
@@ -267,6 +269,183 @@ describe('useChatOrchestration stream', () => {
     readPlannerSseResponse.mockReset().mockImplementation(async (_res, onEvent) => {
       onEvent({ type: 'token', text: '你' })
       onEvent({ type: 'done', result: { success: true, response: '你好' } })
+    })
+  })
+
+  function approvalSession(selectedMode: 'full' | 'auto' = 'full') {
+    const mode = useApprovalMode()
+    const original = { ...mode.state }
+    const scope = effectScope()
+    onTestFinished(() => {
+      scope.stop()
+      Object.assign(mode.state, original)
+    })
+    Object.assign(mode.state, { enabled: true, mode: selectedMode })
+    const sessionId = ref('original-chat')
+    const api = scope.run(() => useChatOrchestration({ sessionId }))!
+    continueRun.mockReset().mockResolvedValue({ success: true, data: { run_id: 'child', status: 'queued' } })
+    return { api, sessionId, mode }
+  }
+
+  describe('ordinary automatic workflow approval', () => {
+    it.each([false, true])('confirms the named plan without fetching a step credential when there is an outer run ID: %s', async includeRun => {
+      const { api } = approvalSession('auto')
+      const envelope = { action: 'workflow_confirmation_required', data: {
+        approval_card: { plan_id: 'plan-A', approval_required: false },
+      } }
+      api.messages.value = [{ role: 'ai', content: '确认此计划', time: '', approvalCard: parseApprovalCardFromPayload({
+        ...(includeRun ? { run_id: 'envelope-run' } : {}), data: envelope,
+      })! }]
+      requestChatByModeWithTimeout.mockResolvedValue({ success: true, data: { action: 'workflow_done', data: { plan_id: 'plan-A' } } })
+      await flushPromises()
+      expect(requestChatByModeWithTimeout).toHaveBeenCalledExactlyOnceWith('确认', 90_000, { expectedWorkflowPlanId: 'plan-A' },
+        expect.objectContaining({ sessionId: 'original-chat' }))
+      expect(api.messages.value[0].approvalCard?.status).toBe('confirmed')
+      expect(getRun).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+    })
+
+    it('keeps the explicit guarded child run pending in ordinary automatic mode', async () => {
+      const { api } = approvalSession('auto')
+      api.messages.value = [{ role: 'ai', content: '等待审批', time: '', approvalCard: parseApprovalCardFromPayload({
+        run_id: 'parent', data: { action: 'approval_pending', data: { approval_card: {
+          run_id: 'child', plan_id: 'plan-A', approval_required: true, approval_nodes: [{ step_id: 'prepare' }],
+        } } },
+      })! }]
+      await flushPromises()
+      expect(api.messages.value[0].approvalCard?.status).toBe('pending')
+      expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+      expect(getRun).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('full-mode step approval', () => {
+    function waiting(stepId?: string): AgentRunTraceData {
+      return { run_id: 'child', intent: '处理订单', status: 'waiting', phases: [], terminal: false,
+        ...(stepId ? { pending_approval: { stepId, eventId: `wait-${stepId}` } } : {}) }
+    }
+
+    function snapshot(stepId: string) {
+      return { success: true, data: { run_id: 'child', status: 'waiting_user',
+        events: [{ run_id: 'child', event_id: `wait-${stepId}`, event_type: 'step.waiting_user', data: { step_id: stepId } }] },
+        capabilities: { approve: true }, approval: { run_id: 'child', step_id: stepId, grant: `grant-${stepId}` } }
+    }
+
+    it('confirms the child card and consumes its bound step just once across both views', async () => {
+      const { api } = approvalSession()
+      getRun.mockResolvedValue(snapshot('prepare'))
+      api.messages.value = [
+        { role: 'ai', content: '审批待确认', time: '', agentRunTrace: waiting('prepare'),
+          runtimeContinuation: { runId: 'parent', status: 'waiting_approval', sessionId: 'original-chat' },
+          approvalCard: { id: 'card', kind: 'approval_pending', run_id: 'child', status: 'pending' } },
+        { role: 'ai', content: '任务进度', time: '', agentRunTrace: waiting('prepare') },
+      ]
+      await flushPromises()
+      expect(getRun.mock.calls).toEqual([['child']])
+      expect(continueRun).toHaveBeenCalledExactlyOnceWith('child', expect.objectContaining({ approval_grant: 'grant-prepare' }))
+      expect(api.messages.value[0].approvalCard?.status).toBe('confirmed')
+      expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    })
+
+    it.each(['child', 'other'])('requires a bound child receipt when the visible trace belongs to its parent: %s', async receiptId => {
+      const { api } = approvalSession()
+      getRun.mockResolvedValue(snapshot('prepare'))
+      continueRun.mockResolvedValue({ success: true, data: { run_id: receiptId, status: 'queued' } })
+      api.messages.value = [{ role: 'ai', content: '等待子任务审批', time: '',
+        runtimeContinuation: { runId: 'parent', status: 'waiting_approval', sessionId: 'original-chat' },
+        agentRunTrace: { ...waiting(), run_id: 'parent' },
+        approvalCard: parseApprovalCardFromPayload({ runtime: 'xiaox', run_id: 'parent',
+          data: { action: 'approval_pending', data: { approval_card: { run_id: 'child', approval_required: true,
+            approval_nodes: [{ step_id: 'prepare', tool_id: 'export_workbook' }] } } },
+        })!,
+      }]
+      await flushPromises()
+      expect(getRun.mock.calls).toEqual([['child']])
+      expect(continueRun).toHaveBeenCalledExactlyOnceWith('child', expect.objectContaining({ approval_grant: 'grant-prepare' }))
+      expect(api.messages.value[0].approvalCard?.status).toBe(receiptId === 'child' ? 'confirmed' : 'pending')
+      expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    })
+
+    it('does not request another credential when the child trace arrives after its card receipt', async () => {
+      const { api } = approvalSession()
+      getRun.mockResolvedValueOnce(snapshot('prepare')).mockResolvedValue({ success: true,
+        data: { run_id: 'child', status: 'queued' }, capabilities: { approve: false } })
+      api.messages.value = [{ role: 'ai', content: '审批申请', time: '',
+        approvalCard: { id: 'card', run_id: 'child', status: 'pending', approval_nodes: [{ step_id: 'prepare' }] } }]
+      await flushPromises()
+      expect(api.messages.value[0].approvalCard?.status).toBe('confirmed')
+      api.messages.value.push({ role: 'ai', content: '同一次审批的进度', time: '', agentRunTrace: waiting('prepare') })
+      await flushPromises()
+      expect(getRun).toHaveBeenCalledOnce()
+      expect(continueRun).toHaveBeenCalledOnce()
+    })
+
+    it('continues two different steps in one run with fresh credentials for each', async () => {
+      const { api } = approvalSession()
+      getRun.mockResolvedValueOnce(snapshot('prepare')).mockResolvedValueOnce(snapshot('export'))
+      api.messages.value = [{ role: 'ai', content: '', time: '', agentRunTrace: waiting('prepare') }]
+      await flushPromises()
+      expect(api.messages.value[0].agentRunTrace?.pending_approval).toBeUndefined()
+      api.messages.value[0].content = '第一步已提交'
+      await flushPromises()
+      api.messages.value[0].agentRunTrace = waiting('export')
+      await flushPromises()
+      expect(continueRun.mock.calls.map(([id, body]) => [id, body.approval_grant])).toEqual([
+        ['child', 'grant-prepare'], ['child', 'grant-export'],
+      ])
+      expect(getRun).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses the child continuation receipt to find its next step while the card is attached to the parent trace', async () => {
+      const { api } = approvalSession()
+      const prepare = snapshot('prepare')
+      const exportStep = snapshot('export')
+      getRun.mockResolvedValueOnce(prepare).mockResolvedValueOnce(exportStep)
+      continueRun.mockResolvedValueOnce({ success: true, data: { run_id: 'child', status: 'waiting_user', events: [
+        ...prepare.data.events, { event_id: 'approved-prepare', run_id: 'child', event_type: 'step.approved', data: { step_id: 'prepare' } },
+        ...exportStep.data.events,
+      ] } })
+      addAndSaveMessage.mockImplementationOnce(async (content, role, extras) => {
+        api.messages.value.push({ content, role, time: '', ...extras })
+      })
+      api.messages.value = [{ role: 'ai', content: '子任务待审批', time: '',
+        runtimeContinuation: { runId: 'parent', status: 'waiting_approval', sessionId: 'original-chat' },
+        agentRunTrace: { ...waiting(), run_id: 'parent' },
+        approvalCard: parseApprovalCardFromPayload({ runtime: 'xiaox', run_id: 'parent', data: {
+          action: 'approval_pending', data: { approval_card: { run_id: 'child', approval_nodes: [{ step_id: 'prepare' }] } },
+        } })!,
+      }]
+      await flushPromises()
+      expect(getRun.mock.calls).toEqual([['child'], ['child']])
+      expect(continueRun.mock.calls.map(([id, body]) => [id, body.approval_grant])).toEqual([
+        ['child', 'grant-prepare'], ['child', 'grant-export'],
+      ])
+      expect(api.messages.value[0].approvalCard?.status).toBe('confirmed')
+      expect(api.messages.value[0].agentRunTrace?.run_id).toBe('parent')
+    })
+
+    it('does not fetch a credential for a generic waiting trace without an approval step', async () => {
+      const { api } = approvalSession()
+      getRun.mockResolvedValue(snapshot('other-step'))
+      api.messages.value = [{ role: 'ai', content: '请补充客户名称', time: '', agentRunTrace: waiting() }]
+      await flushPromises()
+      expect(getRun).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+    })
+
+    it.each(['step', 'session', 'mode'])('discards a credential after the %s changes during lookup', async change => {
+      const { api, sessionId, mode } = approvalSession()
+      let resolve!: (value: unknown) => void
+      getRun.mockReturnValue(new Promise(done => { resolve = done }))
+      api.messages.value = [{ role: 'ai', content: '', time: '', agentRunTrace: waiting('prepare') }]
+      await nextTick()
+      expect(getRun).toHaveBeenCalledOnce()
+      if (change === 'session') sessionId.value = 'other-chat'
+      if (change === 'mode') mode.state.mode = 'manual'
+      resolve(snapshot(change === 'step' ? 'different-step' : 'prepare'))
+      await flushPromises()
+      expect(continueRun).not.toHaveBeenCalled()
     })
   })
 

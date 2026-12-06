@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from app.application.founder_autonomy_status import (
@@ -545,6 +546,30 @@ def test_public_projection_is_sanitized_and_written_to_all_site_targets(
     assert (company / "download-founder-autonomy.json").is_file()
     assert (market / "download-founder-autonomy.json").is_file()
     assert (live / "download-founder-autonomy.json").is_file()
+
+
+def test_runtime_publishes_only_to_live_roots_when_a_legacy_checkout_is_configured(
+    tmp_path, monkeypatch
+) -> None:
+    checkout = tmp_path / "previous-checkout"
+    old_company = checkout / "成都修茈科技有限公司"
+    old_market = old_company / "MODstore_deploy" / "market" / "public"
+    old_market.mkdir(parents=True)
+    artifact = "download-founder-autonomy.json"
+    (old_company / artifact).write_bytes(b"archived company snapshot")
+    (old_market / artifact).write_bytes(b"archived market snapshot")
+    live = tmp_path / "live-site"
+    live.mkdir()
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(checkout))
+    monkeypatch.setenv("XCMAX_PUBLIC_SITE_LIVE_ROOTS", str(live))
+
+    receipt = write_public_founder_autonomy_projection({})
+
+    assert receipt["ok"] is True
+    assert receipt["written"] == [str(live / artifact)]
+    assert json.loads((live / artifact).read_text(encoding="utf-8")) == receipt["payload"]
+    assert (old_company / artifact).read_bytes() == b"archived company snapshot"
+    assert (old_market / artifact).read_bytes() == b"archived market snapshot"
 
 
 def test_generic_finance_and_action_items_cannot_impersonate_customer_value() -> None:

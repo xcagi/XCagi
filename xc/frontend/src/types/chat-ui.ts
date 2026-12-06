@@ -18,13 +18,14 @@ export interface ChatApprovalCard {
   id?: string
   version?: number
   kind?: string
+  approval_target?: 'plan'
   plan_id?: string
   run_id?: string
   agent_run_id?: string
   intent?: string
   blocking_nodes?: string[]
   approval_required?: boolean
-  approval_nodes?: Array<{ node_id?: string; tool_id?: string; action?: string }>
+  approval_nodes?: Array<{ step_id?: string; node_id?: string; tool_id?: string; action?: string }>
   approval_request_ids?: string[]
   approval_path?: string
   todo?: string[]

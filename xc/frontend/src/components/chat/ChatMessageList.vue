@@ -308,7 +308,7 @@ import MessageCollapseLink from '@/components/chat/MessageCollapseLink.vue'
 import { buildApprovalCardTrace } from '@/utils/chatOrchestrationTrace'
 import { approvalCardId } from '@/utils/chatApprovalCard'
 import { formatBusinessResultSummary } from '@/utils/businessResultSummary'
-import type { AgentRunTraceData } from '@/utils/agentRunTraceModel'
+import { pendingTraceApproval, type AgentRunTraceData } from '@/utils/agentRunTraceModel'
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
@@ -529,8 +529,7 @@ function suggestionsFor(message: ChatMessage): readonly ProactiveReplySuggestion
 /** 运行停在待确认步骤且没有待处理的计划卡片时，保留对话内的「确认执行」入口（#2289）。 */
 function waitingRunId(message: ChatMessage): string {
   const trace = message.role === 'ai' ? message.agentRunTrace : undefined
-  if (!trace || trace.terminal || trace.status !== 'waiting' || message.approvalCard?.status === 'pending') return ''
-  return String(trace.run_id || '')
+  return trace && pendingTraceApproval(trace) && message.approvalCard?.status !== 'pending' ? trace.run_id : ''
 }
 
 function approveMessage(message: ChatMessage) {

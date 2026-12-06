@@ -615,44 +615,26 @@
         "tags": [
           "gdpr"
         ],
-        "summary": "导出当前用户的个人数据（GDPR Art. 15/20）",
-        "description": "创建个人数据导出任务，并返回可用于查询进度的任务标识。",
+        "summary": "请求导出当前用户的个人数据（GDPR Art. 15/20）",
+        "description": "记录本次申请。当导出执行器尚未提供时，返回未受理状态和审计编号。",
         "operationId": "gdpr_export_api_gdpr_export_post",
-        "parameters": [
-          {
-            "name": "X-User-ID",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-User-Id"
-            }
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GdprExportRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
-          "202": {
-            "description": "Successful Response",
+          "503": {
+            "description": "请求未受理",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GdprExportResponse"
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
                 }
               }
             }
@@ -675,44 +657,26 @@
         "tags": [
           "gdpr"
         ],
-        "summary": "擦除当前用户的个人数据（GDPR Art. 17）",
-        "description": "校验不可逆操作确认语后，创建个人数据匿名化或删除任务。",
+        "summary": "请求擦除当前用户的个人数据（GDPR Art. 17）",
+        "description": "校验确认语并记录申请。当执行器尚未提供时，返回未受理状态和审计编号。",
         "operationId": "gdpr_erase_api_gdpr_erase_post",
-        "parameters": [
-          {
-            "name": "X-User-ID",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-User-Id"
-            }
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GdprEraseRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
-          "202": {
-            "description": "Successful Response",
+          "503": {
+            "description": "请求未受理",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GdprEraseResponse"
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
                 }
               }
             }
@@ -796,7 +760,7 @@
           "gdpr"
         ],
         "summary": "查询 GDPR 异步任务状态",
-        "description": "查询当前用户发起的 GDPR 导出或擦除任务的处理进度。",
+        "description": "当前版本没有历史任务状态存储，无法核实旧版发出的有效格式编号。",
         "operationId": "gdpr_status_api_gdpr_status__task_id__get",
         "parameters": [
           {
@@ -807,31 +771,25 @@
               "type": "string",
               "title": "Task Id"
             }
-          },
-          {
-            "name": "X-User-ID",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-User-Id"
-            }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "503": {
+            "description": "历史状态无法核验",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GdprTaskStatusResponse"
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "无此任务编号",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GdprTaskReceipt"
                 }
               }
             }
@@ -28604,45 +28562,6 @@
         "title": "GdprEraseRequest",
         "description": "数据擦除请求（被遗忘权）"
       },
-      "GdprEraseResponse": {
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "title": "Task Id"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status",
-            "default": "queued"
-          },
-          "user_id": {
-            "type": "integer",
-            "title": "User Id"
-          },
-          "requested_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Requested At"
-          },
-          "confirmation_token": {
-            "type": "string",
-            "title": "Confirmation Token"
-          },
-          "irreversible": {
-            "type": "boolean",
-            "title": "Irreversible",
-            "default": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "task_id",
-          "user_id",
-          "requested_at",
-          "confirmation_token"
-        ],
-        "title": "GdprEraseResponse"
-      },
       "GdprExportRequest": {
         "properties": {
           "include_audit": {
@@ -28668,68 +28587,6 @@
         "type": "object",
         "title": "GdprExportRequest",
         "description": "数据导出请求"
-      },
-      "GdprExportResponse": {
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "title": "Task Id"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status",
-            "default": "queued"
-          },
-          "user_id": {
-            "type": "integer",
-            "title": "User Id"
-          },
-          "requested_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Requested At"
-          },
-          "estimated_completion": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Completion"
-          },
-          "download_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Download Url"
-          },
-          "format": {
-            "type": "string",
-            "title": "Format",
-            "default": "json"
-          },
-          "record_count": {
-            "type": "integer",
-            "title": "Record Count",
-            "default": 0
-          }
-        },
-        "type": "object",
-        "required": [
-          "task_id",
-          "user_id",
-          "requested_at"
-        ],
-        "title": "GdprExportResponse"
       },
       "GdprRectifyRequest": {
         "properties": {
@@ -28787,33 +28644,39 @@
         ],
         "title": "GdprRectifyResponse"
       },
-      "GdprTaskStatusResponse": {
+      "GdprTaskReceipt": {
         "properties": {
-          "task_id": {
-            "type": "string",
-            "title": "Task Id"
+          "success": {
+            "type": "boolean",
+            "const": false,
+            "title": "Success",
+            "default": false
           },
           "status": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "not_accepted",
+                  "unverified",
+                  "not_found"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Status"
           },
-          "progress": {
-            "type": "number",
-            "title": "Progress",
-            "default": 0.0
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
           },
           "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "title": "Message"
           },
-          "download_url": {
+          "audit_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -28822,15 +28685,15 @@
                 "type": "null"
               }
             ],
-            "title": "Download Url"
+            "title": "Audit Id"
           }
         },
         "type": "object",
         "required": [
-          "task_id",
-          "status"
+          "error_code",
+          "message"
         ],
-        "title": "GdprTaskStatusResponse"
+        "title": "GdprTaskReceipt"
       },
       "HTTPValidationError": {
         "properties": {
