@@ -86,7 +86,7 @@ class Membership:
     async def plans(self) -> Any:
         """会员套餐列表（代理市场公开接口 ``GET /api/payment/plans``）。
 
-        供 ModelPaymentView 读取，替代前端硬编码；市场不可达时返回空列表，前端用本地 FALLBACK。
+        供 ModelPaymentView 读取；市场不可达时返回空列表，客户端可重试。
         """
         data = await self.proxy("GET", "/api/payment/plans", return_error_payload=True)
         if isinstance(data, dict) and (not data.get("__proxy_error__")):

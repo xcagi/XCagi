@@ -270,12 +270,12 @@ def test_transition_success(client: TestClient, monkeypatch: pytest.MonkeyPatch)
     )
     r = client.post(
         "/api/contract-lifecycle/transition",
-        json={"market_user_id": 1, "status": "signed", "username": "张三", "note": "签署完成"},
+        json={"market_user_id": 1, "status": "signing", "username": "张三", "note": "已交签署"},
     )
     assert r.status_code == 200
     body = r.json()
     assert body["success"] is True
-    assert body["data"]["pipeline"]["contract_lifecycle"]["status"] == "signed"
+    assert body["data"]["pipeline"]["contract_lifecycle"]["status"] == "signing"
 
 
 def test_transition_missing_status_returns_422(client: TestClient) -> None:
@@ -284,7 +284,7 @@ def test_transition_missing_status_returns_422(client: TestClient) -> None:
 
 
 def test_transition_missing_market_user_id_returns_422(client: TestClient) -> None:
-    r = client.post("/api/contract-lifecycle/transition", json={"status": "signed"})
+    r = client.post("/api/contract-lifecycle/transition", json={"status": "signing"})
     assert r.status_code == 422
 
 
@@ -314,7 +314,7 @@ def test_transition_with_note(client: TestClient, monkeypatch: pytest.MonkeyPatc
     )
     r = client.post(
         "/api/contract-lifecycle/transition",
-        json={"market_user_id": 1, "status": "signed", "note": "审批通过"},
+        json={"market_user_id": 1, "status": "signing", "note": "审批通过"},
     )
     assert r.status_code == 200
     assert r.json()["data"]["pipeline"]["contract_lifecycle"]["note"] == "审批通过"
@@ -535,7 +535,7 @@ def test_esign_sign_complete_success(client: TestClient, monkeypatch: pytest.Mon
     sys.modules[_SES].complete_task = lambda task_id, signer_name="": None
     monkeypatch.setattr(
         "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": True},
+        lambda payload, **_confirmation: {"success": True},
     )
     r = client.post(
         "/api/contract-lifecycle/esign/sign/task1/complete",
@@ -614,8 +614,16 @@ def test_esign_sign_complete_already_signed_returns_200(
 ) -> None:
     sys.modules[_EA].esign_provider_name = lambda: "stub"
     sys.modules[_SES].verify_sign_token = lambda task_id, token: True
-    sys.modules[_SES].get_task = lambda task_id: {"task_id": task_id, "status": "signed"}
+    sys.modules[_SES].get_task = lambda task_id: {
+        "task_id": task_id,
+        "status": "signed",
+        "market_user_id": 1,
+    }
     sys.modules[_SES].task_ttl_exceeded = lambda task: False
+    monkeypatch.setattr(
+        "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
+        lambda payload, **_confirmation: {"success": True},
+    )
     r = client.post(
         "/api/contract-lifecycle/esign/sign/task1/complete", json={"token": "tok", "agree": True}
     )
@@ -640,7 +648,7 @@ def test_esign_sign_complete_no_signer_name_uses_party_b(
     sys.modules[_SES].complete_task = lambda task_id, signer_name="": None
     monkeypatch.setattr(
         "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": True},
+        lambda payload, **_confirmation: {"success": True},
     )
     r = client.post(
         "/api/contract-lifecycle/esign/sign/task1/complete", json={"token": "tok", "agree": True}
@@ -682,7 +690,7 @@ def test_esign_sign_complete_webhook_failure_returns_400(
     sys.modules[_SES].complete_task = lambda task_id, signer_name="": None
     monkeypatch.setattr(
         "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": False, "error": "保存失败"},
+        lambda payload, **_confirmation: {"success": False, "error": "保存失败"},
     )
     r = client.post(
         "/api/contract-lifecycle/esign/sign/task1/complete",
@@ -705,40 +713,63 @@ def test_esign_sign_complete_missing_token_returns_422(
 # ---------------------------------------------------------------------------
 
 
-def test_esign_webhook_json_body_success(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("notification", [{}, {"signed": False}, {"status": "pending"}])
+def test_unverified_notification_does_not_dispatch(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, notification
 ) -> None:
+    handler = MagicMock()
     monkeypatch.setattr(
-        "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": True, "data": {"market_user_id": 1}},
+        "app.domain.shared_services.contract_lifecycle.handle_esign_webhook", handler
     )
-    r = client.post(
-        "/api/contract-lifecycle/esign/webhook",
-        json={"signed": True, "market_user_id": 1, "task_id": "t1"},
-    )
-    assert r.status_code == 200
-    assert r.json()["success"] is True
+    result = client.post("/api/contract-lifecycle/esign/webhook", json=notification)
+    assert result.status_code == 403
+    handler.assert_not_called()
 
 
-def test_esign_webhook_json_body_unsigned(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": False, "error": "unsigned"},
-    )
-    r = client.post("/api/contract-lifecycle/esign/webhook", json={"signed": False})
-    assert r.status_code == 200
-    assert r.json()["success"] is False
+def test_manual_correction_requires_separate_signing_confirmation() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas.contract_lifecycle_schemas import ContractTransitionBody
+
+    with pytest.raises(ValidationError):
+        ContractTransitionBody(market_user_id=1, status="signed")
 
 
-def test_esign_webhook_empty_json(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": False, "error": "missing market_user_id"},
-    )
-    r = client.post("/api/contract-lifecycle/esign/webhook", json={})
-    assert r.status_code == 200
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("task_id", "other"), ("provider", "other"), ("status", "cancelled"), ("market_user_id", 2)],
+)
+def test_original_task_matching_is_read_only(field, value) -> None:
+    from app.domain.shared_services.contract_lifecycle import _registered_signing_task
+
+    task = {"task_id": "registered", "provider": "stub", "status": "pending", "market_user_id": 1}
+    document = {"market_user_id": 1, "contract_lifecycle": {"esign_task": task}}
+    assert _registered_signing_task(document, uid=1, task_id="registered", provider="stub") == task
+    other = {**task, field: value}
+    document["contract_lifecycle"] = {"esign_task": other}
+    with pytest.raises(ValueError):
+        _registered_signing_task(document, uid=1, task_id="registered", provider="stub")
+    assert document["contract_lifecycle"] == {"esign_task": other}
+
+
+def test_original_task_rejects_a_different_document_owner() -> None:
+    from app.domain.shared_services.contract_lifecycle import _registered_signing_task
+
+    task = {"task_id": "registered", "provider": "stub", "status": "pending"}
+    document = {"market_user_id": 1, "contract_lifecycle": {"esign_task": task}}
+    with pytest.raises(ValueError):
+        _registered_signing_task(document, uid=2, task_id="registered", provider="stub")
+    assert task["status"] == "pending"
+
+
+def test_replacement_signing_task_starts_unconfirmed() -> None:
+    from app.domain.shared_services.contract_lifecycle import start_esign_flow
+
+    original = {"contract_lifecycle": {"status": "signed"}}
+    pending = start_esign_flow(original, party_a="A", party_b="B", amount_cents=None)
+    assert original["contract_lifecycle"]["status"] == "signed"
+    assert pending["contract_lifecycle"]["status"] == "esign_pending"
+    assert pending["contract_lifecycle"]["esign_task"]["status"] == "pending"
 
 
 def test_esign_webhook_fadada_header_routes_to_fadada_handler(
@@ -750,7 +781,7 @@ def test_esign_webhook_fadada_header_routes_to_fadada_handler(
         content=b"bizContent=test",
         headers={"Content-Type": "application/x-www-form-urlencoded", "X-FASC-App-Id": "app123"},
     )
-    assert r.status_code == 200
+    assert r.status_code == 403
 
 
 def test_esign_webhook_form_urlencoded_routes_to_fadada(
@@ -762,7 +793,7 @@ def test_esign_webhook_form_urlencoded_routes_to_fadada(
         data={"bizContent": "test"},
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
-    assert r.status_code == 200
+    assert r.status_code == 403
 
 
 def test_esign_webhook_fadada_valid_signature(
@@ -775,7 +806,7 @@ def test_esign_webhook_fadada_valid_signature(
     sys.modules[_EA].get_esign_adapter = lambda: fake_adapter
     monkeypatch.setattr(
         "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": True},
+        lambda payload, **_confirmation: {"success": True},
     )
     r = client.post(
         "/api/contract-lifecycle/esign/webhook",
@@ -800,7 +831,7 @@ def test_esign_webhook_fadada_handle_failure_returns_400(
     sys.modules[_EA].get_esign_adapter = lambda: fake_adapter
     monkeypatch.setattr(
         "app.domain.shared_services.contract_lifecycle.handle_esign_webhook",
-        lambda payload: {"success": False, "error": "处理失败"},
+        lambda payload, **_confirmation: {"success": False, "error": "处理失败"},
     )
     r = client.post(
         "/api/contract-lifecycle/esign/webhook",

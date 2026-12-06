@@ -16,6 +16,7 @@ from app.application.group_chat.protocols import (
 )
 from app.application.group_chat.storage import GroupChatRepository
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
+from app.mod_sdk.assistant_ssot import xiaoc_display_name
 
 
 class WorkReports:
@@ -25,11 +26,13 @@ class WorkReports:
         messages: MessageStore,
         progress: ProgressSources,
         make_row: MessageFactory,
+        assistant_name: str = "",
     ) -> None:
         self.groups = groups
         self.messages = messages
         self.progress = progress
         self.make_row = make_row
+        self.assistant_name = assistant_name or xiaoc_display_name()
 
     def append_relay_work_report(self, *, task: dict[str, Any]) -> dict[str, Any] | None:
         payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
@@ -163,7 +166,7 @@ class WorkReports:
             group_id=group_id,
             role="ai",
             sender_id=_XIAOC_ASSISTANT_ID,
-            sender_name="小C助理",
+            sender_name=self.assistant_name,
             sender_avatar="",
             body=ChatFormatting.format_work_acceptance_message(
                 work_order=work_order,
@@ -210,7 +213,7 @@ class WorkReports:
                 group_id=group_id,
                 role="ai",
                 sender_id=_XIAOC_ASSISTANT_ID,
-                sender_name="小C助理",
+                sender_name=self.assistant_name,
                 sender_avatar="",
                 body="【小C回访】还没有可回访的派工单。\n先输入任务后点“任务派工”，我会在群里派负责人并收口验收。",
                 kind="work_followup",
@@ -255,7 +258,7 @@ class WorkReports:
             group_id=group_id,
             role="ai",
             sender_id=_XIAOC_ASSISTANT_ID,
-            sender_name="小C助理",
+            sender_name=self.assistant_name,
             sender_avatar="",
             body=body,
             kind="work_followup",

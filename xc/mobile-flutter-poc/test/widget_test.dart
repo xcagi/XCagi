@@ -1227,10 +1227,10 @@ void main() {
     expect(scaffold.backgroundColor, colors.page);
     expect(find.text('超级开发部'), findsOneWidget);
     expect(find.text('P-W 网站部'), findsNothing);
-    expect(find.text('小C助理'), findsWidgets);
+    expect(find.text('小X'), findsWidgets);
     expect(find.text('超级员工-Codex'), findsWidgets);
     expect(
-      tester.getTopLeft(find.text('小C助理').first).dy,
+      tester.getTopLeft(find.text('小X').first).dy,
       lessThan(tester.getTopLeft(find.text('超级开发部')).dy),
     );
   });
@@ -1256,7 +1256,7 @@ void main() {
       'adminMode': false,
       'enterpriseMode': false,
     });
-    expect(find.text('小C助理'), findsWidgets);
+    expect(find.text('小C'), findsWidgets);
     expect(find.text('超级员工-Codex'), findsNothing);
     expect(find.text('专属客服'), findsNothing);
     expect(find.text('客户客服'), findsNothing);
@@ -1317,7 +1317,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('小C助理').first);
+    await tester.tap(find.text('小C').first);
     await tester.pumpAndSettle();
 
     expect(find.text('发消息'), findsOneWidget);
@@ -4213,6 +4213,31 @@ void main() {
     });
   });
 
+  testWidgets('group catalog uses the current account without reloading the session', (
+    WidgetTester tester,
+  ) async {
+    final api = _GroupCatalogSessionApi();
+    addTearDown(api.dispose);
+    final repository = _FakeRealtimeRepository(client: api);
+    addTearDown(repository.dispose);
+    await api.loadSession();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: AiGroupCreateScreen(repository: repository),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('小X'), findsWidgets);
+    expect(api.sessionReads, 1);
+    api.beginLoginAttempt();
+    expect(api.authenticatedAccountKind, isEmpty);
+    await api.clearActiveAuth();
+    expect(api.authenticatedAccountKind, isEmpty);
+  });
+
   testWidgets('AI group create keeps Flutter required Xiaoc member', (
     WidgetTester tester,
   ) async {
@@ -4226,7 +4251,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('发起群聊'), findsOneWidget);
-    expect(find.text('小C助理'), findsWidgets);
+    expect(find.text('小C'), findsWidgets);
     expect(find.text('超级员工-Codex'), findsOneWidget);
     expect(find.text('超级员工-Cursor'), findsOneWidget);
     expect(find.text('超级员工-Claude'), findsOneWidget);
@@ -5618,6 +5643,23 @@ const _fakeUnreadConversation = ConversationItem(
   isFollowed: true,
   isHidden: false,
 );
+
+class _GroupCatalogSessionApi extends MobileApiClient {
+  _GroupCatalogSessionApi()
+      : super(
+          sessionStore: MemoryMobileSessionStore(
+            const MobileSessionData(accountKind: 'admin_portal', accessToken: 'test-access'),
+          ),
+        );
+
+  int sessionReads = 0;
+
+  @override
+  Future<MobileSessionData> loadSession({bool forceReload = false}) {
+    sessionReads++;
+    return super.loadSession(forceReload: forceReload);
+  }
+}
 
 class _FakeRealtimeRepository extends MobileRepository {
   _FakeRealtimeRepository({super.client});
