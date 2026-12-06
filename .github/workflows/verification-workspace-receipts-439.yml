@@ -1,0 +1,88 @@
+name: Final workspace receipt and archive verification
+on:
+  push:
+    branches: ['verify/v4-projection-439-fc0154f6']
+    paths: ['.github/workflows/verification-workspace-receipts-439.yml']
+permissions:
+  contents: read
+jobs:
+  projection:
+    name: Workspace receipts ${{ matrix.role }} ${{ matrix.rev }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: candidate
+            rev: 'fc0154f684be23622df70920cf7099d98b7e8755'
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PRODUCT_SHA: ${{ matrix.rev }}
+      PRODUCT_ROLE: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.rev }}
+          persist-credentials: false
+      - name: Verify source, lock and workflow provenance
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/workspace-receipts"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/product-sha"
+          test "$(cat "$out/product-sha")" = "$PRODUCT_SHA"
+          echo "$GITHUB_SHA" > "$out/workflow-sha"
+          git rev-parse HEAD:xc/uv.lock > "$out/uv-lock-blob"
+          echo "$GITHUB_RUN_ID" > "$out/run-id"
+          echo "$GITHUB_RUN_ATTEMPT" > "$out/run-attempt"
+          echo "$PRODUCT_ROLE" > "$out/role"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run original projection and authority modules in separate processes
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/workspace-receipts"
+          failed=0
+          for module in \
+            tests/test_application/test_core_execution_reliability.py \
+            tests/test_application/test_agent_run_state_machine.py \
+            tests/test_mobile_tasks_routes.py \
+            tests/test_routes/test_mobile_native_task_workspace.py \
+            tests/test_application/test_cross_module_execution_contracts.py \
+            tests/test_application/test_cross_module_execution_transactions.py
+          do
+            label="$(basename "$module" .py)"
+            echo "$module" >> "$out/modules.txt"
+            git rev-parse "HEAD:xc/$module" > "$out/$label.blob"
+            code=0
+            uv run --no-sync pytest -q "$module" --junitxml="$out/$label.xml" > "$out/$label.log" 2>&1 || code=$?
+            echo "$code" > "$out/$label.exit"
+            tail -n 5 "$out/$label.log"
+            if [ "$code" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
+      - name: Verify the two added candidate receipts ran
+        if: matrix.role == 'candidate'
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "workspace-receipts" / "test_core_execution_reliability.xml"
+          cases = ET.parse(path).findall(".//testcase")
+          prefix = "test_completed_import_projects_the_original_workspace_receipt"
+          required = {f"{prefix}[False]", f"{prefix}[True]"}
+          assert {c.get("name") for c in cases if c.get("name") in required and len(c) == 0} == required
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-receipts-${{ matrix.role }}-${{ matrix.rev }}
+          path: ${{ runner.temp }}/workspace-receipts/
+          if-no-files-found: error
