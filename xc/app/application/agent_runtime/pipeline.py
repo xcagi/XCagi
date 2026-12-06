@@ -1,7 +1,7 @@
 """统一 Agent Runtime 主链路四接缝实现。
 
 接缝与调用方：
-- ``recall_knowledge_context``：Xiaox 原目标准备阶段的授权知识库召回
+- ``recall_knowledge_context``：保留给已有调用方的受权数据集召回接口
 - ``meter_llm_call`` / ``completion_usage``：保留的单次认知调用、
   其它此前绕过计费的 LLM 调用点（计费不受开关限制，始终生效）
 - ``record_run_outcome``：原会话回执与受治理的 MemoryV2 终态候选分别记录
@@ -50,10 +50,12 @@ def recall_knowledge_context(
     query: str,
     dataset_id: str = "",
     top_k: int = 5,
+    runtime_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """知识库 RAG 召回（dataset 向量索引），返回 RetrievalCall 兼容 dict。
 
     ``dataset_id`` 为空时跳过（当前无全局知识索引，dataset 由 runtime_context 指定）。
+    指定数据集时，使用原运行上下文绑定的登录会话及当前数据集权限。
     返回字段与 ``AgentRun.retrieval_calls`` 条目对齐：
     ``{query, retriever, source, top_k, chunks, citations, status, error}``。
     """
@@ -72,13 +74,17 @@ def recall_knowledge_context(
         return base
     try:
         from app.application.dataset_rag_app_service import (
+            get_agent_dataset_access_context,
             get_dataset_rag_app_service,
         )
 
+        access = get_agent_dataset_access_context(runtime_context or {})
         res = get_dataset_rag_app_service().query(
             dataset_id=str(dataset_id).strip(),
             query=str(query or "").strip(),
-            top_k=max(1, int(top_k)),
+            top_k=base["top_k"],
+            tenant_id=access.tenant_id,
+            access_context=access,
         )
     except RECOVERABLE_ERRORS:
         logger.debug("knowledge recall skipped (dataset=%s)", dataset_id, exc_info=True)
@@ -93,7 +99,7 @@ def recall_knowledge_context(
     raw_citations = res.get("citations")
     chunks = raw_chunks if isinstance(raw_chunks, list) else []
     citations = raw_citations if isinstance(raw_citations, list) else []
-    if res.get("success") is False:
+    if res.get("success") is not True:
         base["status"] = "failed"
         base["error"] = str(res.get("message") or "knowledge recall failed")[:500]
         return base
