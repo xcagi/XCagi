@@ -706,45 +706,37 @@ def test_execute_planner_workflow_tool_native_hit() -> None:
 def test_execute_planner_workflow_tool_employee_pack_hit() -> None:
     emp_raw = '{"success": true, "source": "employee_pack"}'
     with (
+        patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
         patch(
-            "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-            return_value=(None, None),
-        ),
-        patch(
-            "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+            "app.mod_sdk.employee_tool_registry.execute_employee_tool",
             return_value=emp_raw,
-        ),
-        patch(
-            "app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled",
-            return_value=False,
-        ),
+        ) as employee,
+        patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
+        patch("app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled", return_value=False),
     ):
         out = execute_planner_workflow_tool("emp_tool", {})
     assert out == emp_raw
+    employee.assert_called_once()
+    native.assert_not_called()
 
 
-def test_execute_planner_workflow_tool_employee_pack_raises_skips_to_host() -> None:
-    host_raw = '{"success": true, "source": "host"}'
+def test_execute_planner_workflow_tool_employee_pack_raises_stops_dispatch() -> None:
     with (
+        patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
         patch(
-            "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-            return_value=(None, None),
-        ),
-        patch(
-            "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+            "app.mod_sdk.employee_tool_registry.execute_employee_tool",
             side_effect=RuntimeError("emp runner down"),
-        ),
-        patch(
-            "app.application.tools.workflow.execute_workflow_tool",
-            return_value=host_raw,
-        ),
-        patch(
-            "app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled",
-            return_value=False,
-        ),
+        ) as employee,
+        patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
+        patch("app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled", return_value=False),
     ):
-        out = execute_planner_workflow_tool("host_tool", {})
-    assert out == host_raw
+        data = json.loads(execute_planner_workflow_tool("emp_tool", {}))
+    assert data["error_code"] == "tool_execution_interrupted"
+    assert data["outcome"] == "unknown"
+    assert data["retryable"] is False
+    assert data["reconciliation_required"] is True
+    employee.assert_called_once()
+    native.assert_not_called()
 
 
 def test_execute_planner_workflow_tool_falls_to_host_workflow() -> None:
@@ -753,10 +745,6 @@ def test_execute_planner_workflow_tool_falls_to_host_workflow() -> None:
         patch(
             "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
             return_value=(None, None),
-        ),
-        patch(
-            "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
-            return_value=None,
         ),
         patch(
             "app.application.tools.workflow.execute_workflow_tool",

@@ -44,20 +44,6 @@ def native(call: ToolCall) -> str | None:
     return result
 
 
-def legacy_employee(call: ToolCall) -> str | None:
-    from app.domain.app_pure.employee_pack_runner import (
-        try_execute_employee_planner_tool,
-    )
-
-    return try_execute_employee_planner_tool(
-        call.name,
-        call.args,
-        call.workspace_root,
-        db_write_token=call.db_write_token,
-        runtime_context=call.runtime_context,
-    )
-
-
 def template(call: ToolCall) -> str:
     from app.application.tools.registered_capabilities import (
         execute_registered_capability,

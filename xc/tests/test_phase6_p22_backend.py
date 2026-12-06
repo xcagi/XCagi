@@ -835,48 +835,43 @@ class TestPlannerToolsBranches:
     def test_execute_planner_workflow_tool_employee_pack_hit_returns_emp(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """native 为 None，employee pack 返回非 None → 返回 emp。"""
+        """正式员工入口命中后不继续 native 分发。"""
         monkeypatch.delenv("XCAGI_DISABLE_PLANNER_MOD_TOOLS", raising=False)
         monkeypatch.delenv("XCAGI_PLANNER_TOOLS_VIA_MOD", raising=False)
-
         with (
+            patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
             patch(
-                "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-                return_value=(None, None),
-            ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+                "app.mod_sdk.employee_tool_registry.execute_employee_tool",
                 return_value="emp-result",
-            ) as mock_emp,
+            ) as employee,
+            patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
         ):
             result = execute_planner_workflow_tool("tool1", {"arg": 1}, "/ws")
         assert result == "emp-result"
-        mock_emp.assert_called_once()
+        employee.assert_called_once()
+        native.assert_not_called()
 
-    def test_execute_planner_workflow_tool_employee_pack_raises_falls_to_host(
+    def test_execute_planner_workflow_tool_employee_pack_raises_stops_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """employee pack 抛出 RECOVERABLE_ERRORS → 回退到 host workflow。"""
+        """执行回执丢失必须停止，不得由旧执行入口重新派工。"""
         monkeypatch.delenv("XCAGI_DISABLE_PLANNER_MOD_TOOLS", raising=False)
         monkeypatch.delenv("XCAGI_PLANNER_TOOLS_VIA_MOD", raising=False)
-
         with (
+            patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
             patch(
-                "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-                return_value=(None, None),
-            ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+                "app.mod_sdk.employee_tool_registry.execute_employee_tool",
                 side_effect=RuntimeError("emp boom"),
-            ),
-            patch(
-                "app.application.tools.workflow.execute_workflow_tool",
-                return_value="host-result",
-            ) as mock_host,
+            ) as employee,
+            patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
         ):
-            result = execute_planner_workflow_tool("tool1", {"arg": 1}, "/ws")
-        assert result == "host-result"
-        mock_host.assert_called_once()
+            data = json.loads(execute_planner_workflow_tool("tool1", {"arg": 1}, "/ws"))
+        assert data["error_code"] == "tool_execution_interrupted"
+        assert data["outcome"] == "unknown"
+        assert data["retryable"] is False
+        assert data["reconciliation_required"] is True
+        employee.assert_called_once()
+        native.assert_not_called()
 
     def test_execute_planner_workflow_tool_falls_to_host_workflow(
         self, monkeypatch: pytest.MonkeyPatch
@@ -889,10 +884,6 @@ class TestPlannerToolsBranches:
             patch(
                 "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
                 return_value=(None, None),
-            ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
-                return_value=None,
             ),
             patch(
                 "app.application.tools.workflow.execute_workflow_tool",

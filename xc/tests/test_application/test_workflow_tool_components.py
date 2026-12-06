@@ -16,21 +16,18 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 @pytest.fixture
 def dispatch_ports(monkeypatch):
     from app.application.tools.workflow_tools import dispatch
-    from app.domain.app_pure import employee_pack_runner
     from app.mod_sdk import employee_tool_registry, planner_native_tools
 
     ports = {
         "employee_match": Mock(return_value=False),
         "employee": Mock(return_value="employee"),
         "native": Mock(return_value=(None, None)),
-        "legacy": Mock(return_value=None),
         "registered": Mock(return_value={"source": "registered"}),
         "analysis": Mock(return_value={"source": "analysis"}),
     }
     monkeypatch.setattr(employee_tool_registry, "is_employee_tool", ports["employee_match"])
     monkeypatch.setattr(employee_tool_registry, "execute_employee_tool", ports["employee"])
     monkeypatch.setattr(planner_native_tools, "try_execute_native_planner_tool", ports["native"])
-    monkeypatch.setattr(employee_pack_runner, "try_execute_employee_planner_tool", ports["legacy"])
     monkeypatch.setattr(dispatch, "execute_registered_workflow_tool", ports["registered"])
     monkeypatch.setattr(workflow, "handle_excel_analysis", ports["analysis"])
     return ports
@@ -58,15 +55,13 @@ def test_registered_capability_preserves_runtime_authorization_identity(
         port.assert_not_called()
 
 
-@pytest.mark.parametrize("owner", ["employee", "native", "legacy"])
+@pytest.mark.parametrize("owner", ["employee", "native"])
 def test_empty_extension_result_is_handled_without_fallback(owner, dispatch_ports):
     if owner == "employee":
         dispatch_ports["employee_match"].return_value = True
         dispatch_ports["employee"].return_value = ""
-    elif owner == "native":
-        dispatch_ports["native"].return_value = ("", "native-mod")
     else:
-        dispatch_ports["legacy"].return_value = ""
+        dispatch_ports["native"].return_value = ("", "native-mod")
 
     result = workflow.execute_workflow_tool("excel_analysis", {}, "/workspace/a")
 
@@ -74,11 +69,9 @@ def test_empty_extension_result_is_handled_without_fallback(owner, dispatch_port
     dispatch_ports["analysis"].assert_not_called()
     if owner == "employee":
         dispatch_ports["native"].assert_not_called()
-    if owner in {"employee", "native"}:
-        dispatch_ports["legacy"].assert_not_called()
 
 
-def test_native_mod_failure_does_not_execute_legacy_or_builtin(dispatch_ports):
+def test_native_mod_failure_does_not_execute_employee_or_builtin(dispatch_ports):
     failure = {
         "success": False,
         "error": "mod_execution_failed",
@@ -90,11 +83,11 @@ def test_native_mod_failure_does_not_execute_legacy_or_builtin(dispatch_ports):
 
     assert json.loads(result) == failure
     assert dispatch_ports["native"].call_args.kwargs["db_write_token"] == "write-token"
-    dispatch_ports["legacy"].assert_not_called()
+    dispatch_ports["employee"].assert_not_called()
     dispatch_ports["analysis"].assert_not_called()
 
 
-@pytest.mark.parametrize("owner", ["employee_match", "employee", "native", "legacy"])
+@pytest.mark.parametrize("owner", ["employee_match", "employee", "native"])
 def test_extension_missing_receipt_cannot_fall_through_to_another_executor(owner, dispatch_ports):
     calls = []
 
@@ -119,6 +112,34 @@ def test_extension_missing_receipt_cannot_fall_through_to_another_executor(owner
     assert result["retryable"] is False
     assert calls == [owner]
     dispatch_ports["analysis"].assert_not_called()
+
+
+def test_employee_discovery_miss_is_not_retried_after_native_miss(dispatch_ports):
+    # A changing registry must not turn the same dispatch into a second
+    # employee routing decision after another adapter has been consulted.
+    dispatch_ports["employee_match"].side_effect = [False, True]
+    result = json.loads(workflow.execute_workflow_tool("retired_test_tool", {}))
+    assert result["error_code"] == "unknown_tool"
+    assert result["execution_status"] == "not_started"
+    assert result["retryable"] is False
+    dispatch_ports["employee_match"].assert_called_once_with("retired_test_tool")
+    dispatch_ports["native"].assert_called_once()
+    dispatch_ports["employee"].assert_not_called()
+
+
+def test_employee_receipt_preserves_context_and_stops_dispatch(dispatch_ports):
+    context = {"tenant_id": "tenant-a", "_mod_authorization": object()}
+    args = {"task": "read"}
+    dispatch_ports["employee_match"].return_value = True
+    result = workflow.execute_workflow_tool(
+        "employee-test", args, "/workspace/a", runtime_context=context
+    )
+    assert result == "employee"
+    dispatch_ports["employee_match"].assert_called_once_with("employee-test")
+    dispatch_ports["employee"].assert_called_once_with(
+        "employee-test", args, "/workspace/a", runtime_context=context
+    )
+    dispatch_ports["native"].assert_not_called()
 
 
 def test_capability_lost_receipt_stops_before_dispatch_fallback(monkeypatch, dispatch_ports):
@@ -177,7 +198,7 @@ def test_native_handler_signature_is_selected_before_one_invocation(monkeypatch,
             assert result["retryable"] is False
 
 
-def test_template_registration_precedes_legacy_employee(monkeypatch, dispatch_ports):
+def test_template_registration_uses_registered_capability(monkeypatch, dispatch_ports):
     args = {"action": "create", "file_path": "quote.xlsx"}
     registered = Mock(return_value=json.dumps({"source": "registered"}))
     monkeypatch.setattr(
@@ -194,7 +215,7 @@ def test_template_registration_precedes_legacy_employee(monkeypatch, dispatch_po
         runtime_context=None,
     )
     dispatch_ports["registered"].assert_not_called()
-    dispatch_ports["legacy"].assert_not_called()
+    dispatch_ports["employee"].assert_not_called()
 
 
 @pytest.fixture
