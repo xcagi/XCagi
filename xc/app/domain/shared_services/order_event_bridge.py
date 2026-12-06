@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import os
+from contextlib import closing
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -26,7 +28,6 @@ logger = logging.getLogger(__name__)
 
 PAID_EVENT_TYPE = "payment.paid"
 REQUIRED_PAID_FIELDS = ("out_trade_no", "user_id", "subject", "total_amount")
-_SEEN_DEDUP_KEYS: set[str] = set()
 
 
 def bridge_secret() -> str:
@@ -69,11 +70,6 @@ def verify_signature(
 def event_dedup_key(envelope: dict[str, Any]) -> str:
     """幂等键：优先 envelope.id，回退 aggregate_id。"""
     return str(envelope.get("id") or envelope.get("aggregate_id") or "").strip()
-
-
-def _seen_dedup() -> set[str]:
-    """进程内幂等缓存（生产可外化为 event_store/dedup）。"""
-    return _SEEN_DEDUP_KEYS
 
 
 def parse_paid_envelope(envelope: dict[str, Any]) -> dict[str, Any] | None:
@@ -139,13 +135,13 @@ def emit_paid_event(data: dict[str, Any]) -> bool:
         return False
 
 
-def _record_reconciliation_if_user(data: dict[str, Any]) -> None:
+def _record_reconciliation_if_user(data: dict[str, Any]) -> bool:
     """履约样板：payment.paid → 自动挂回款核销，把订单串进客户流水线。"""
     try:
         uid = int(data.get("user_id") or 0)
         if uid <= 0:
             logger.info("payment.paid 无 user_id，跳过核销: %s", data["out_trade_no"])
-            return
+            return True
         from app.domain.shared_services.user_cs_pipeline import record_reconciliation
 
         record_reconciliation(
@@ -160,8 +156,10 @@ def _record_reconciliation_if_user(data: dict[str, Any]) -> None:
             data.get("out_trade_no"),
             data.get("total_amount"),
         )
+        return True
     except RECOVERABLE_ERRORS:
         logger.exception("record_reconciliation failed out_trade_no=%s", data["out_trade_no"])
+        return False
 
 
 def ingest_paid_event(
@@ -185,34 +183,67 @@ def ingest_paid_event(
         logger.warning("ingest_paid_event 拒绝：envelope 无效 (event_id=%s)", event_id)
         return {"accepted": False, "reason": "invalid_envelope"}
 
-    dkey = event_dedup_key(envelope)
-    if dkey and dkey in _seen_dedup():
-        logger.info(
-            "ingest_paid_event 幂等去重命中，跳过 (dkey=%s out_trade_no=%s)",
-            dkey,
-            data["out_trade_no"],
-        )
-        return {
-            "accepted": True,
-            "deduped": True,
-            "out_trade_no": data["out_trade_no"],
-        }
-    if dkey:
-        _seen_dedup().add(dkey)
+    from app.desktop_runtime.desktop_runtime_paths import get_desktop_data_dir
+    from app.neuro_bus.bus import get_neuro_bus
+    from app.neuro_bus.event_store import EventStore, EventStoreMode, InvalidEventError
+    from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
 
-    emitted = emit_paid_event(data)
-    _record_reconciliation_if_user(data)
-    logger.info(
-        "ingest_paid_event 处理完成 out_trade_no=%s emitted=%s",
-        data["out_trade_no"],
-        emitted,
-    )
-    return {
-        "accepted": True,
-        "deduped": False,
-        "emitted": emitted,
-        "out_trade_no": data["out_trade_no"],
-    }
+    key = event_dedup_key(envelope) or str(data.get("out_trade_no") or "").strip()
+    if not key:
+        return {"accepted": False, "reason": "invalid_envelope"}
+    identity = "modstore.payment.paid:" + hashlib.sha256(key.encode()).hexdigest()
+    fingerprint = hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    receipt_data = {"fingerprint": fingerprint}
+    complete_id = identity + ":complete"
+    unknown = {"accepted": False, "reason": "delivery_unknown", "reconciliation_required": True}
+    result = {"accepted": True, "out_trade_no": data["out_trade_no"], "emitted": True}
+    directory = get_desktop_data_dir() / "data"
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(
+        EventStore(EventStoreMode.SQLITE, str(directory / "order_event_receipts.sqlite"))
+    ) as store:
+        previous = store.get_admitted_event(identity)
+        if previous is not None:
+            if previous.payload != receipt_data:
+                return {"accepted": False, "reason": "event_identity_conflict"}
+            if store.get_admitted_event(complete_id) is not None:
+                return {**result, "deduped": True}
+            return unknown
+        # A stopped bus has received nothing. Leave both the order and its
+        # claim untouched so the sender can redeliver after service recovery.
+        if not get_neuro_bus().is_running:
+            return {"accepted": False, "reason": "bus_unavailable", "retryable": True}
+
+        def marker(marker_id: str, kind: str) -> NeuroEvent:
+            return NeuroEvent(
+                kind,
+                receipt_data,
+                metadata=EventMetadata(event_id=marker_id, source="modstore", domain="order"),
+                preserve_queue_identity=True,
+            )
+
+        try:
+            claim = store.admit(marker(identity, "order.delivery.started"))
+        except InvalidEventError:
+            # A concurrent owner may have admitted the same ID since our read.
+            winner = store.get_admitted_event(identity)
+            if winner is None:
+                raise
+            if winner.payload != receipt_data:
+                return {"accepted": False, "reason": "event_identity_conflict"}
+            return unknown
+        if not claim.newly_admitted:
+            return unknown
+        emitted = emit_paid_event(data)
+        reconciled = _record_reconciliation_if_user(data)
+        # An unconfirmed transport result or an interruption after the claim
+        # might already have caused effects. Never blindly dispatch it again.
+        if not emitted or not reconciled:
+            return {**unknown, "emitted": emitted}
+        store.admit(marker(complete_id, "order.delivery.completed"))
+        return {**result, "deduped": False}
 
 
 __all__ = [
