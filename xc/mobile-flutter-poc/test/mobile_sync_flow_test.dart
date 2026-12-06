@@ -344,7 +344,8 @@ void main() {
       home: Scaffold(body: ProfileScreen(api: api)),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('资料、头像和工作台状态已同步'), findsOneWidget);
+    expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+    expect(find.text('点「同步」核对数据'), findsOneWidget);
     await tester.tap(find.text('同步'));
     await tester.pumpAndSettle();
     api.emitCurrentSession();
@@ -355,7 +356,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('已同步：推送'), findsNothing);
     expect(find.text('同步冲突 1 条'), findsNothing);
-    expect(find.text('在前台点「同步」核对数据'), findsNothing);
+    expect(find.text('资料、头像和工作台状态已同步'), findsNothing);
+    expect(find.text('点「同步」核对数据'), findsOneWidget);
   });
 
   for (final confirmed in [6, 7]) {
