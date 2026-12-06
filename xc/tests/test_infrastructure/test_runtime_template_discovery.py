@@ -61,7 +61,7 @@ def test_bundled_delivery_template_is_empty_resolvable_order_form():
         ["产品型号", "产品名称", "数量/件", "规格/KG", "数量/KG", "单价/元", "金额/元"]
     )
     assert all(cell.value is None for row in ws.iter_rows(min_row=4) for cell in row)
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
 

@@ -1,26 +1,39 @@
-"""
-对话应用服务
-
-此模块已迁移到 app/application/
-"""
+"""Compatibility views over the host's conversation and transcript services."""
 
 import logging
-from typing import cast
 
-from app.db.models import AIConversation, AIConversationSession
-from app.db.session import get_db
-from app.domain.conversation.message_visibility import EMPLOYEE_MEMORY_PREFIX, public_messages
+from app.application.task_conversation_store import durable_user_id, task_conversation_store
+from app.domain.shared_services.conversation_service import get_conversation_service
+from app.http.request_context import get_current_http_request
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
 
+def _owner(user_id: str | None = None) -> int | None:
+    """Bind HTTP callers to the authenticated account; never derive an actor from a session."""
+    request = get_current_http_request()
+    explicit = user_id not in (None, "default")
+    supplied = durable_user_id(user_id)
+    if request is None:
+        return supplied
+    from app.infrastructure.auth.conversation_scope import verified_conversation_identity
+    from app.infrastructure.auth.dependencies import get_logged_in_user
+
+    actor, _scope = verified_conversation_identity(request, get_logged_in_user(request))
+    if explicit and supplied != int(actor):
+        raise PermissionError("Conversation owner differs from the authenticated account")
+    return int(actor)
+
+
+def _write_owner(user_id: str) -> str:
+    owner = _owner(user_id)
+    if owner is None:
+        raise PermissionError("A durable conversation owner is required")
+    return str(owner)
+
+
 class ConversationApplicationService:
-    """对话应用服务"""
-
-    def __init__(self):
-        pass
-
     def save_message(
         self,
         session_id: str,
@@ -30,125 +43,62 @@ class ConversationApplicationService:
         intent: str = "",
         metadata: str = "",
     ) -> int:
-        with get_db() as db:
-            message = AIConversation(
-                session_id=session_id,
-                user_id=user_id,
-                role=role,
-                content=content,
-                intent=intent,
-                metadata=metadata,
+        owner = _write_owner(user_id)
+        message_id = get_conversation_service().save_message(
+            session_id, owner, role, content, intent, metadata
+        )
+        try:
+            from app.neuro_bus.application_neuro_bridge import (
+                neuro_notify_conversation_message_saved,
             )
-            db.add(message)
-            db.commit()
-            db.refresh(message)
-            try:
-                from app.neuro_bus.application_neuro_bridge import (
-                    neuro_notify_conversation_message_saved,
-                )
 
-                neuro_notify_conversation_message_saved(
-                    session_id, user_id, role, intent, message_id=message.id
-                )
-            except RECOVERABLE_ERRORS:
-                logger.debug("neuro_notify_conversation_message_saved skipped", exc_info=True)
-            return message.id
+            neuro_notify_conversation_message_saved(
+                session_id, owner, role, intent, message_id=message_id
+            )
+        except RECOVERABLE_ERRORS:
+            logger.debug("neuro_notify_conversation_message_saved skipped", exc_info=True)
+        return message_id
 
     def get_session_messages(self, session_id: str, limit: int = 50) -> list[tuple]:
-        with get_db() as db:
-            messages = (
-                db.query(AIConversation)
-                .filter(AIConversation.session_id == session_id, public_messages(db))
-                .order_by(AIConversation.created_at.desc())
-                .limit(limit)
-                .all()
-            )
-
-            result = []
-            for msg in messages:
-                result.append(
-                    (
-                        msg.id,
-                        msg.role,
-                        msg.content,
-                        msg.intent,
-                        msg.metadata,
-                        msg.created_at.isoformat() if msg.created_at else None,
-                    )
-                )
-
-            return list(reversed(result))
+        owner = _owner()
+        if owner is None:
+            return []
+        rows = get_conversation_service().get_session_messages(
+            session_id, limit, user_id=str(owner)
+        )
+        return [
+            (row_id, role, content, intent, metadata, created.isoformat() if created else None)
+            for row_id, _, _, role, content, intent, metadata, created in rows
+        ]
 
     def create_session(self, user_id: str = "default") -> str:
-        with get_db() as db:
-            session = AIConversationSession(user_id=user_id, context={})
-            db.add(session)
-            db.commit()
-            db.refresh(session)
-            return session.session_id
+        return get_conversation_service().create_session(_write_owner(user_id))
 
     def get_or_create_session(self, user_id: str = "default") -> str:
-        with get_db() as db:
-            session = (
-                db.query(AIConversationSession)
-                .filter(
-                    AIConversationSession.user_id == user_id,
-                    ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
-                )
-                .order_by(AIConversationSession.created_at.desc())
-                .first()
-            )
-
-            if session:
-                return cast("str", session.session_id)
-
-            new_session = AIConversationSession(user_id=user_id, context={})
-            db.add(new_session)
-            db.commit()
-            db.refresh(new_session)
-            return new_session.session_id
+        return get_conversation_service().create_session(_write_owner(user_id), reuse_latest=True)
 
     def get_sessions(self, user_id: str = "default", limit: int = 10) -> list[dict]:
-        with get_db() as db:
-            sessions = (
-                db.query(AIConversationSession)
-                .filter(
-                    AIConversationSession.user_id == user_id,
-                    ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
-                )
-                .order_by(AIConversationSession.created_at.desc())
-                .limit(limit)
-                .all()
-            )
-
-            return [
-                {
-                    "session_id": s.session_id,
-                    "user_id": s.user_id,
-                    "created_at": s.created_at.isoformat() if s.created_at else None,
-                    "updated_at": s.updated_at.isoformat() if s.updated_at else None,
-                }
-                for s in sessions
-            ]
+        owner = _owner(user_id)
+        if owner is None:
+            return []
+        sessions = task_conversation_store.list_sessions(
+            user_id=owner, limit=limit, newest_created=True
+        )
+        return [
+            {
+                "session_id": row["session_id"],
+                "user_id": owner,
+                "created_at": row["created_at"],
+                "updated_at": row["last_message_at"],
+            }
+            for row in sessions
+        ]
 
     def delete_session(self, session_id: str) -> bool:
-        if session_id.startswith(EMPLOYEE_MEMORY_PREFIX):
+        owner = _owner()
+        if owner is None:
             return False
-        with get_db() as db:
-            session = (
-                db.query(AIConversationSession)
-                .filter(AIConversationSession.session_id == session_id)
-                .first()
-            )
-
-            if not session:
-                return False
-
-            db.query(AIConversation).filter(AIConversation.session_id == session_id).delete()
-
-            db.delete(session)
-            db.commit()
-            return True
+        return get_conversation_service().delete_session(session_id, user_id=str(owner))
 
 
 _conversation_app_service: ConversationApplicationService | None = None

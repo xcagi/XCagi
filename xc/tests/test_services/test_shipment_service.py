@@ -131,11 +131,11 @@ class TestLegacyShipmentDocumentGenerator:
 
     @patch.object(LegacyShipmentDocumentGenerator, "_load_products_from_main_db", return_value=[])
     @patch(
-        "app.infrastructure.documents.shipment_document_generator_impl.load_legacy_shipment_document_generator"
+        "app.infrastructure.documents.shipment_workbook.ShipmentDocumentGenerator"
     )
     @patch("app.infrastructure.documents.shipment_document_generator_impl.resolve_purchase_unit")
     def test_generate_success_with_valid_products(
-        self, mock_resolve_unit, mock_loader, _mock_products_db
+        self, mock_resolve_unit, workbook_generator, _mock_products_db
     ):
         # 配置单位解析
         resolved = MagicMock()
@@ -155,13 +155,7 @@ class TestLegacyShipmentDocumentGenerator:
             "total_amount": 100.0,
             "total_quantity": 60.0,
         }
-        ShipmentDocumentGenerator = MagicMock()
-        ShipmentDocumentGenerator.return_value.generate_document.return_value = fake_doc
-        PurchaseUnitInfo = MagicMock()
-        loader_ns = MagicMock()
-        loader_ns.ShipmentDocumentGenerator = ShipmentDocumentGenerator
-        loader_ns.PurchaseUnitInfo = PurchaseUnitInfo
-        mock_loader.return_value = loader_ns
+        workbook_generator.return_value.generate_document.return_value = fake_doc
 
         gen = LegacyShipmentDocumentGenerator()
         products = [
@@ -178,7 +172,7 @@ class TestLegacyShipmentDocumentGenerator:
 
         assert result["success"] is True
         assert result["doc_name"] == "test.xlsx"
-        ShipmentDocumentGenerator.assert_called_once()
+        workbook_generator.assert_called_once()
 
     @patch("app.infrastructure.documents.shipment_document_generator_impl.resolve_purchase_unit")
     def test_generate_fail_when_unit_not_resolved(self, mock_resolve_unit):

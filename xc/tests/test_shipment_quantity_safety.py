@@ -137,7 +137,7 @@ def test_direct_store_and_legacy_generator_reject_before_write_or_number():
     from app.infrastructure.persistence.shipment_record_store_impl import (
         SQLAlchemyShipmentRecordStore,
     )
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
 
@@ -165,7 +165,7 @@ def test_direct_adapter_rejects_before_loading_generator_or_labels():
 
     generator = LegacyShipmentDocumentGenerator.__new__(LegacyShipmentDocumentGenerator)
     with patch(
-        "app.infrastructure.documents.shipment_document_generator_impl.load_legacy_shipment_document_generator"
+        "app.infrastructure.documents.shipment_workbook.ShipmentDocumentGenerator"
     ) as loader:
         result = generator.generate(
             unit_name="customer", products=[{"name": "p", "quantity_tins": 2}]
@@ -295,7 +295,7 @@ def test_real_kg_document_and_record_keep_null_spec(tmp_path, monkeypatch):
     from app.db.db_base import Base
     from app.db.models import ShipmentRecord
     from app.infrastructure.persistence import shipment_record_store_impl as module
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
     from tests.test_legacy.test_legacy_shipment_template_merge import (

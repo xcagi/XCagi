@@ -20,6 +20,8 @@ from app.utils.operational_errors import BOUNDARY_ERRORS
 
 MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 MAX_TEXT = 24_000
+MAX_PAGED_TEXT = 2_000_000
+MAX_PAGED_PDF_PAGES = 2_000
 _CONTEXT_FILE_BYTES = 256 * 1024
 _CONTEXT_PACKAGE_BYTES = 2 * 1024 * 1024
 _CONTEXT_TEXT_BYTES = 16 * 1024
@@ -147,10 +149,36 @@ def _decode(
     *,
     inline_context: bool = False,
     budget: _InlineReadBudget | None = None,
+    offset: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     coverage: dict[str, Any] = {"truncated": False, "max_text_chars": MAX_TEXT}
 
+    if offset is not None and (type(offset) is not int or offset < 0 or budget is not None or inline_context):
+        raise AttachmentInputError("附件续读位置无效")
+
     def finish(text: str) -> tuple[str, dict[str, Any]]:
+        if offset is not None:
+            if len(text) > MAX_PAGED_TEXT:
+                raise AttachmentInputError("附件解析文本超过安全读取预算")
+            if offset >= len(text):
+                raise AttachmentInputError("附件续读位置超出已解析文本范围")
+            end = min(offset + MAX_TEXT, len(text))
+            parser_partial = coverage["truncated"]
+            coverage.update(
+                parser_partial=parser_partial,
+                start=offset,
+                end=end,
+                parsed_chars=len(text),
+                parsed_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                next_offset=end if end < len(text) else None,
+                truncated=parser_partial or offset != 0 or end < len(text),
+            )
+            coverage["notice"] = (
+                "仅核验当前文本范围；继续读取 next_offset，解析缺口不得视为完整。"
+                if coverage["truncated"]
+                else "已读取此格式支持的文字内容。"
+            )
+            return text[offset:end], coverage
         coverage["truncated"] = coverage["truncated"] or len(text) > MAX_TEXT
         coverage["notice"] = (
             "仅提取了部分附件内容，不得据此声称已读完整文件或作全量统计。"
@@ -203,6 +231,34 @@ def _decode(
             return finish("\n".join(lines))
         finally:
             workbook.close()
+    if offset is not None and suffix in {".pdf", ".docx"}:
+        from app.infrastructure.document_parsing.router import parse_document_bytes_with_docling
+
+        parsed = parse_document_bytes_with_docling(raw, suffix)
+        if parsed is not None:
+            facts = parsed.metadata.get("document_facts") or {}
+            coverage.update(method=parsed.parser, truncated=facts.get("status") != "complete")
+            return finish(parsed.text)
+        if suffix == ".pdf":
+            import pdfplumber
+
+            with pdfplumber.open(io.BytesIO(raw)) as pdf:
+                if len(pdf.pages) > MAX_PAGED_PDF_PAGES:
+                    raise AttachmentInputError("PDF 页数超过安全读取预算")
+                pages, size = [], 0
+                for number, page in enumerate(pdf.pages, start=1):
+                    content = page.extract_text() or ""
+                    coverage["truncated"] |= not content.strip()
+                    text = f"[页 {number}]\n{content}"
+                    size += len(text) + bool(pages)
+                    if size > MAX_PAGED_TEXT:
+                        raise AttachmentInputError("附件解析文本超过安全读取预算")
+                    pages.append(text)
+                coverage.update(method="pdfplumber", page_count=len(pdf.pages))
+                return finish("\n".join(pages))
+        # The original DOCX fallback is intentionally bounded. Its coverage
+        # remains partial when it cannot represent the complete document.
+
     if suffix == ".pdf":
         try:
             from app.infrastructure.document_parsing.router import parse_pdf_bytes_with_docling
@@ -244,7 +300,8 @@ def _decode(
 
 
 def resolve_attachment_inputs(
-    context: dict[str, Any], *, inline_context: bool = False, limit_prompt_preview: bool = True
+    context: dict[str, Any], *, inline_context: bool = False, limit_prompt_preview: bool = True,
+    offset: int | None = None,
 ) -> list[dict[str, Any]]:
     ids = context.get("attachment_upload_ids")
     if ids is None:
@@ -259,6 +316,8 @@ def resolve_attachment_inputs(
     if validate_actor_context(context) is not None:
         raise AttachmentInputError("附件需要有效登录授权，请重新登录")
     owner, tenant = int(context["user_id"]), int(context["tenant_id"])
+    if offset is not None and (len(ids) != 1 or limit_prompt_preview or inline_context):
+        raise AttachmentInputError("附件续读必须绑定单个原始上传")
     budget = _InlineReadBudget() if inline_context else None
     artifacts = []
     with tenant_scope(tenant), get_db() as db:
@@ -294,7 +353,7 @@ def resolve_attachment_inputs(
             ):
                 raise AttachmentInputError("附件内容校验失败，请重新上传")
             try:
-                text, coverage = _decode(raw, row.suffix, budget=budget)
+                text, coverage = _decode(raw, row.suffix, budget=budget, offset=offset)
             except (OSError, ValueError, RuntimeError, ImportError) as exc:
                 raise AttachmentInputError("附件解析失败，请重新上传可读取的文件") from exc
             if not text.strip():
@@ -355,7 +414,9 @@ def resolve_attachment_context(context: dict[str, Any]):
     }, artifacts
 
 
-def read_bound_chat_attachment(upload_id: str, context: dict[str, Any]) -> dict[str, Any]:
+def read_bound_chat_attachment(
+    upload_id: str, context: dict[str, Any], *, offset: int | None = None
+) -> dict[str, Any]:
     """Reopen a current or same-conversation upload bound by the parent goal."""
     from app.application.agent_runtime.conversation_attachments import resolve_conversation_upload
     from app.infrastructure.xiaox.receipts import action_parent
@@ -387,7 +448,7 @@ def read_bound_chat_attachment(upload_id: str, context: dict[str, Any]) -> dict[
     if not expected:
         raise AttachmentInputError("附件未绑定到当前对话任务")
     [artifact] = resolve_attachment_inputs(
-        {**context, "attachment_upload_ids": [selected]}, limit_prompt_preview=False
+        {**context, "attachment_upload_ids": [selected]}, limit_prompt_preview=False, offset=offset
     )
     if artifact["metadata"]["sha256"] != expected:
         raise AttachmentInputError("附件内容与原任务凭证不一致")

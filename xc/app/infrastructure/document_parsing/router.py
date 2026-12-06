@@ -165,24 +165,30 @@ def _legacy_result(path: Path, legacy_parser: Callable) -> tuple[str, str, dict[
     return text, parser, metadata
 
 
-def parse_pdf_bytes_with_docling(raw: bytes) -> str | None:
-    """聊天附件用：字节流写临时文件后交给 Docling，失败返回 None 由调用方回退。"""
-    if parser_mode() == "legacy" or not docling_available():
+def parse_document_bytes_with_docling(raw: bytes, suffix: str) -> ParsedDocument | None:
+    """Reuse the structured Docling result for an already authorized byte stream."""
+    if suffix not in _DOCLING_SUFFIXES or parser_mode() == "legacy" or not docling_available():
         return None
     import tempfile
 
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
             handle.write(raw)
             tmp_path = Path(handle.name)
-        return parse_with_docling(tmp_path).text
+        return parse_with_docling(tmp_path)
     except BOUNDARY_ERRORS as exc:
-        logger.warning("docling pdf bytes parse failed: %s", exc)
+        logger.warning("docling bytes parse failed: %s", type(exc).__name__)
         return None
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+
+
+def parse_pdf_bytes_with_docling(raw: bytes) -> str | None:
+    """Compatibility text projection of the same structured parser."""
+    parsed = parse_document_bytes_with_docling(raw, ".pdf")
+    return parsed.text if parsed is not None else None
 
 
 def parse_document(
@@ -239,6 +245,7 @@ __all__ = [
     "ParsedDocument",
     "docling_available",
     "parse_document",
+    "parse_document_bytes_with_docling",
     "parse_pdf_bytes_with_docling",
     "parse_with_docling",
     "parser_mode",
