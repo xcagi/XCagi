@@ -6,10 +6,19 @@ from app.application.agent_orchestrator.run_models import AgentRun
 from app.domain.workbook_write_contract import WORKBOOK_WRITE_REVIEW
 
 
+# These are issued by the employee runtime, never by a model or HTTP caller.
+EMPLOYEE_AUTHORITY_FIELDS = (
+    "employee_id",
+    "employee_tool_allowlist",
+    "_employee_gate_contract",
+)
+
+
 def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
     """Discard caller identity fields before resolving any server principal."""
     context = dict(raw)
     for key in (
+        *EMPLOYEE_AUTHORITY_FIELDS,
         "workspace_root",
         "node_outputs",
         "active_skills",
@@ -68,6 +77,9 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
     context = dict(run.metadata.get("runtime_context") or {})
     updates = dict(updates or {})
     validate_conversation_context(context, updates)
+    for key in EMPLOYEE_AUTHORITY_FIELDS:
+        if key in updates and context.get(key) != updates.pop(key):
+            raise RuntimeContextOwnershipError("不能更改任务绑定的员工身份或工具授权")
     for key in (
         *CONVERSATION_CONTEXT_FIELDS,
         "_mod_authorization",

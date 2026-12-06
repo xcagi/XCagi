@@ -53,6 +53,7 @@ from app.application.enterprise_cognition.service import (
     get_cognition_service,
 )
 from app.domain.enterprise_cognition.contracts import CognitionRequest
+from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
     internal_error_response,
@@ -156,19 +157,34 @@ def _cached_task_snapshot(key: _TaskCacheKey, build: Callable[[], str]) -> str:
 def _backfill_task_records(repository: AgentRunRepository, principal: AgentPrincipal) -> None:
     def backfill() -> None:
         known = repository.task_keys(user_id=principal.user_id)
-        for run_id, task_id, tenant_id in repository.recent_task_refs(
+        for _run_id, task_id, tenant_id in repository.recent_task_refs(
             user_id=principal.user_id, tenant_id=principal.tenant_id, limit=200
         ):
             if not task_id or tenant_id != principal.tenant_id or (tenant_id, task_id) in known:
                 continue
-            run = repository.get(run_id)
-            if (
-                run is not None
-                and run.user_id == principal.user_id
-                and tenant_id_of_run(run) == principal.tenant_id
-            ):
-                repository.save_task(task_from_run(run))
-                known.add((tenant_id, task_id))
+            known.add((tenant_id, task_id))
+            # Recency discovers missing tasks; only the complete scoped attempt
+            # history can identify their authority. A late older receipt must not
+            # become the current task merely because it was updated most recently.
+            runs = [
+                run
+                for run in repository.list_task_runs(user_id=principal.user_id, task_id=task_id)
+                if run.user_id == principal.user_id and tenant_id_of_run(run) == tenant_id
+            ]
+            if not runs:
+                continue
+            try:
+                attempts = [max(1, int(task_context_of(run).get("attempt") or 1)) for run in runs]
+            except (TypeError, ValueError):
+                continue
+            highest = max(attempts)
+            latest = [
+                run for run, attempt in zip(runs, attempts, strict=True) if attempt == highest
+            ]
+            # An absent projection cannot settle two conflicting highest attempts.
+            # Keep the records for reconciliation rather than guessing a winner.
+            if len(latest) == 1:
+                repository.save_task(task_from_run(latest[0]))
 
     try:
         _BACKFILL_DONE.get(_task_view_key(repository, principal), backfill)
@@ -918,6 +934,6 @@ def cognition(
         raise HTTPException(422, "企业认知请求参数无效") from exc
     except ValueError as exc:
         raise HTTPException(409, "实体、目标、指标或原任务请求不一致") from exc
-    except RECOVERABLE_ERRORS as exc:
+    except (GoalDispatchReceiptError, *RECOVERABLE_ERRORS) as exc:
         logger.exception("enterprise cognition request unavailable")
         raise HTTPException(503, "企业状态或原任务回执暂不可用，请保留原请求编号核对") from exc

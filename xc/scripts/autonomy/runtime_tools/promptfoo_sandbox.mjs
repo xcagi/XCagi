@@ -108,6 +108,10 @@ export function replayPolicy(spec) {
       allowUnixSockets: [], allowAllUnixSockets: false, allowLocalBinding: false } };
 }
 
+// Keep the worker's import search identical to the isolated controller lookup.
+// Neither the replay work directory nor inherited PYTHONPATH may select its code.
+export const replayWorkerArguments = () => ['-I', '-B', '-m', 'modstore_server.workflow_training_replay', '--worker'];
+
 async function runReplaySandbox(options) {
   // This offline boundary requires a private network namespace. Do not claim
   // that other platforms' system DNS/service mediation is an offline replay.
@@ -330,7 +334,7 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
       if (process.platform === 'linux') assertLinuxWorkloadIsolation(readFileSync('/proc/self/status', 'utf8'));
       process.env.TMPDIR = process.env.MODSTORE_REPLAY_WORKDIR;
       const child = spawn(process.env.MODSTORE_REPLAY_PYTHON,
-        ['-B', '-m', 'modstore_server.workflow_training_replay', '--worker'], { stdio: 'inherit' });
+        replayWorkerArguments(), { stdio: 'inherit' });
       child.once('error', () => { process.exitCode = 1; });
       child.once('close', code => { process.exitCode = code ?? 1; });
     } else if (process.argv[2] === '--sandbox-worker') {

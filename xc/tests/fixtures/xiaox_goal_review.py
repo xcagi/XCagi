@@ -119,6 +119,18 @@ def review(*goals, violations=None, feedback="", feedback_disposition="none"):
     }
 
 
+def cite_review_sources(report, source_batch):
+    """Bind each synthetic judgement to its unique original excerpt in the verifier request."""
+    for item in report["goals"]:
+        matches = [
+            span for span in source_batch
+            if span["source_id"] == item["source_id"] and item["source"] in span["text"]
+        ]
+        assert len(matches) == 1, f"Expected a unique source excerpt for {item['goal_id']}"
+        item["source_span_ids"] = [matches[0]["span_id"]]
+    return report
+
+
 def response(payload, *, status="completed", output=None, text=None):
     return {
         "id": "resp-fixture",

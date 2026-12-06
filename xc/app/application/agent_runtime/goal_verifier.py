@@ -122,8 +122,9 @@ def _verify_runtime_goal_batch(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     replay_response: dict[str, Any] | None = None,
     source_batch: list[dict[str, Any]] | None = None,
+    cache_only: bool = False,
 ) -> dict[str, Any]:
-    """Tool-free review; one extra format request requires the original task's budget."""
+    """Tool-free review; a cache probe must never dispatch a model request."""
     from openai import APIError, APITimeoutError
     from openai.types.responses import ResponseInputParam
 
@@ -332,6 +333,9 @@ def _verify_runtime_goal_batch(
                 )
                 return _finish_report(invalid)
             return copy.deepcopy(previous)
+    if cache_only:
+        report["error_code"] = "goal_verification_cache_miss"
+        return _finish_report(report)
     route = binding.metadata.get("runtime_config") or {}
     mimo_reasoning = str(
         route.get("upstream_vendor") or ""

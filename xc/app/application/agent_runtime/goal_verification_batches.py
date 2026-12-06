@@ -19,7 +19,6 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
     goal_answers,
     goal_evidence_snapshot,
-    goal_report_coverage,
     valid_compensation_review,
     validate_goal_review,
     validate_runtime_goal,
@@ -103,17 +102,6 @@ def verify_runtime_goal(
     snapshot = goal_evidence_snapshot(contract, rows, output, answers)
     hierarchy = hierarchy_review_state(binding.run.metadata, rows)
     previous = binding.run.metadata.get("runtime_goal_verification")
-    if (
-        not reviews_at_delivery(contract)
-        and isinstance(previous, dict)
-        and previous.get("verifier_version") == VERIFIER_VERSION
-        and previous.get("hierarchy_digest")
-        == (hierarchy["hierarchy_digest"] if hierarchy is not None else None)
-        and goal_report_coverage(contract, rows, output, answers, previous)["completed"]
-    ):
-        return _verify_runtime_goal_batch(
-            binding, config, **common, on_progress=on_progress, replay_response=replay_response
-        )
     identity = review_input_identity(
         {
             "goal_digest": contract["digest"],
@@ -124,6 +112,32 @@ def verify_runtime_goal(
             ),
         }
     )
+    # A persisted whole-goal verdict can be reused without spending another
+    # batch's calls. Never displace an in-flight checkpoint or replay, and
+    # never fall back to an unbatched model request on a cache miss.
+    manifest_digest = canonical_digest(spans)
+    required_spans = [span["span_id"] for span in spans]
+    job = binding.run.metadata.get(JOB_KEY) or {}
+    if (
+        replay_response is None
+        and job.get("batch_checkpoint") is None
+        and isinstance(previous, dict)
+        and previous.get("protocol") == GOAL_PROTOCOL
+        and previous.get("verifier_version") == VERIFIER_VERSION
+        and previous.get("status") in {"verified", "needs_work"}
+        and previous.get("accepted") is (previous["status"] == "verified")
+        and review_input_identity(previous) == identity
+        and previous.get("report_digest")
+        == canonical_digest({key: value for key, value in previous.items() if key != "report_digest"})
+        and isinstance(proof := previous.get("source_coverage"), dict)
+        and proof.get("version") == 1
+        and proof.get("manifest_digest") == manifest_digest
+        and proof.get("required_span_ids") == required_spans
+        and proof.get("covered_span_ids") == required_spans
+    ):
+        cached = _verify_runtime_goal_batch(binding, config, **common, cache_only=True)
+        if cached.get("error_code") != "goal_verification_cache_miss":
+            return cached
     report: dict[str, Any] = {
         "protocol": GOAL_PROTOCOL,
         "verifier_version": VERIFIER_VERSION,
@@ -154,8 +168,7 @@ def verify_runtime_goal(
         spans[index : index + GOAL_REVIEW_BATCH_SIZE]
         for index in range(0, len(spans), GOAL_REVIEW_BATCH_SIZE)
     ]
-    manifest_digest = canonical_digest(spans)
-    checkpoint = copy.deepcopy((binding.run.metadata.get(JOB_KEY) or {}).get("batch_checkpoint"))
+    checkpoint = copy.deepcopy(job.get("batch_checkpoint"))
     if checkpoint is None:
         checkpoint = {
             "version": 1,
@@ -322,7 +335,7 @@ def verify_runtime_goal(
         source_coverage={
             "version": 1,
             "manifest_digest": manifest_digest,
-            "required_span_ids": [span["span_id"] for span in spans],
+            "required_span_ids": required_spans,
             "covered_span_ids": [span["span_id"] for span in spans if span["span_id"] in covered],
             "batch_count": len(batches),
             "semantic_obligations_reviewed_by": "independent_model",

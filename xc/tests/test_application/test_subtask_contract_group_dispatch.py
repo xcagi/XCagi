@@ -13,6 +13,7 @@ from app.application.ai_group_chat_service import AiGroupChatService
 from app.application.group_chat.employee_registry import group_runtime_turn
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -221,7 +222,9 @@ def native_group(dynamic_chat_runtime, local_tools, monkeypatch, tmp_path):
         }
     ]
     state.reply = "群聊原客户的客户编号为813，已核对原记录。"
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    state.review = lambda prompt: cite_review_sources(
+        fixture_goal_review(prompt, kind="read"), prompt["source_batch"]
+    )
     context = {**state.actor.context, "workspace_root": str(tmp_path)}
     state.service = _service(tmp_path, context)
     state.group = state.service.create_group(user_id=state.actor.user_id, name="原业务合同群")

@@ -159,7 +159,7 @@ def test_terminal_before_start_and_late_item_preserve_monotone_turn(lifecycle):
 
 
 @pytest.mark.parametrize(
-    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed")]
+    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed"), ("item/completed", "completed")]
 )
 def test_two_independent_writers_commit_one_native_observation(lifecycle, method, status):
     notice = _notice(method, status)
@@ -197,7 +197,7 @@ def test_cas_retry_keeps_other_committed_facts_and_no_phantom_event(lifecycle, m
 
 
 @pytest.mark.parametrize(
-    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed")]
+    "method,status", [("turn/started", "inProgress"), ("turn/completed", "completed"), ("item/completed", "completed")]
 )
 def test_real_transaction_failure_rolls_back_state_and_history(lifecycle, monkeypatch, method, status):
     repository = lifecycle.store.repository
@@ -542,3 +542,13 @@ def test_cas_rejects_state_change_paired_with_unrelated_or_inconsistent_event(
     with pytest.raises(XiaoxBindingError):
         repo.save_if_unchanged(candidate, previous)
     assert _reopen(lifecycle).get(lifecycle.run.run_id).run.to_dict() == previous.to_dict()
+
+
+def test_repeated_agent_message_start_does_not_conflict_with_draft_evolution(lifecycle):
+    assert _record(lifecycle, _notice("item/started", text=""))
+    before = lifecycle.store.get(lifecycle.run.run_id).run.to_dict()
+    assert not _record(lifecycle, _notice("item/started", text="draft"), store=_reopen(lifecycle))
+    assert lifecycle.store.get(lifecycle.run.run_id).run.to_dict() == before
+    assert _record(lifecycle, _notice("item/completed", text="final"))
+    with pytest.raises(XiaoxBindingError):
+        _record(lifecycle, _notice("item/completed", text="different final"))

@@ -28,7 +28,7 @@ from app.application.market_llm.authentication import validate_demo_destination
 from app.application.market_llm.protocols import Connection, PreparedChatRoute
 from app.application.market_llm.routing import resolve_account_route
 from app.application.tenant_workspace_prefs import enterprise_model_for_actor
-from app.infrastructure.llm.model_router import RoutingRequest
+from app.infrastructure.llm.model_router import RoutingRequest, get_model_router
 from app.infrastructure.modstore_transport import MarketModelError, httpx_sync_client
 from app.infrastructure.xiaox.policy import (
     CODEX_VERSION,
@@ -672,6 +672,15 @@ def get_account_runtime_settings(
         settings = selected
     root, destination, route = settings.runtime_root, settings.qualification_file, settings.route
     assert root is not None and destination is not None and route is not None
+    if (
+        previous is None
+        and task_routing
+        and routing_request is not None
+        and not get_model_router().fits_task_budget(routing_request, route)
+    ):
+        raise RuntimeSetupError(
+            "verification_budget_insufficient", "任务费用不足以同时执行和独立核验。"
+        )
     _private_directory(root.parent)
     _validate_storage(settings, create=True)
     if not qualify:

@@ -46,11 +46,11 @@ def resolve_mode() -> Literal["production", "test"]:
 def set_mode(mode: str) -> None:
     if mode not in ("production", "test"):
         raise ValueError("mode must be production or test")
-    global _mode, _engine, _bound_engine_url
+    global _mode
     with _lock:
-        _mode = cast('Literal["production", "test"]', mode)
-        _engine = None
-        _bound_engine_url = None
+        if _mode != mode:
+            dispose_sync_engine()
+            _mode = cast('Literal["production", "test"]', mode)
 
 
 def _sqlite_path_for_mode(mode: Literal["production", "test"]) -> Path:
@@ -104,9 +104,7 @@ def _urls_equivalent(a: str | None, b: str) -> bool:
     try:
         from sqlalchemy.engine import make_url
 
-        return make_url(a).render_as_string(hide_password=True) == make_url(b).render_as_string(
-            hide_password=True
-        )
+        return make_url(a) == make_url(b)
     except RECOVERABLE_ERRORS:
         return (a or "").strip() == (b or "").strip()
 
@@ -124,34 +122,26 @@ def get_sync_engine() -> Engine:
                 )
                 _bound_engine_url = str(_engine.url)
             return _engine
-        want = get_database_url()
-        if _engine is None or not _urls_equivalent(_bound_engine_url, want):
-            if _engine is not None:
-                _engine.dispose()
-            _engine = create_engine(want, future=True)
-            _bound_engine_url = want
-        return _engine
+        # Production engines belong to app.db's URL-keyed cache. Do not
+        # dispose shared engines from this compatibility adapter.
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(get_database_url())
 
 
 def get_read_sync_engine() -> Engine:
     global _read_engine, _bound_read_engine_url
     with _lock:
         want = get_read_database_url()
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from app.db import _get_engine_for_url
+
+            # If no replica is configured, both paths borrow the same pool.
+            return _get_engine_for_url(want)
         if _read_engine is None or not _urls_equivalent(_bound_read_engine_url, want):
             if _read_engine is not None:
                 _read_engine.dispose()
-            from app.infrastructure.db.pool_sizing import pool_config_from_env
-
-            cfg = pool_config_from_env()
-            if want.startswith("sqlite:"):
-                _read_engine = create_engine(want, future=True)
-            else:
-                _read_engine = create_engine(
-                    want,
-                    future=True,
-                    pool_size=cfg["pool_size"],
-                    max_overflow=cfg["max_overflow"],
-                )
+            _read_engine = create_engine(want, future=True)
             _bound_read_engine_url = want
         return _read_engine
 

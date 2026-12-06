@@ -405,6 +405,45 @@ def test_backfill_filters_tenant_before_recent_limit(legacy_store):
     assert repository.list_tasks(user_id="u1", tenant_id="another-tenant") == []
 
 
+def test_backfill_uses_highest_attempt_not_latest_updated_receipt(legacy_store):
+    repository, clear_tasks = legacy_store
+    first = _persist_run(repository, "retry-task")
+    newer = repository.save(
+        AgentRun(
+            user_id="u1",
+            message="retry-task",
+            status="running",
+            metadata={
+                "task_context": {"task_id": "retry-task", "attempt": 2},
+                "runtime_context": {"tenant_id": "t1"},
+            },
+        )
+    )
+    first.status = "failed"
+    repository.save(first)
+    assert repository.recent_task_refs(user_id="u1", tenant_id="t1")[0][0] == first.run_id
+    clear_tasks()
+
+    task_routes._backfill_task_records(repository, _cache_principal())
+
+    task = repository.get_task(user_id="u1", tenant_id="t1", task_id="retry-task")
+    assert (task.active_run_id, task.attempt, task.status) == (newer.run_id, 2, newer.status)
+    assert len(repository.list_tasks(user_id="u1", tenant_id="t1")) == 1
+
+
+def test_backfill_refuses_to_guess_between_conflicting_highest_attempts(legacy_store):
+    repository, clear_tasks = legacy_store
+    first = _persist_run(repository, "ambiguous-task")
+    second = _persist_run(repository, "ambiguous-task")
+    clear_tasks()
+
+    task_routes._backfill_task_records(repository, _cache_principal())
+
+    assert repository.get_task(user_id="u1", tenant_id="t1", task_id="ambiguous-task") is None
+    assert repository.get(first.run_id) is not None
+    assert repository.get(second.run_id) is not None
+
+
 def test_backfill_marks_success_only_and_retries_failed_scans(legacy_store, monkeypatch):
     repository, clear_tasks = legacy_store
     _persist_run(repository, "legacy-task")

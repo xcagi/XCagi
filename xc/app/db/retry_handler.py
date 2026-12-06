@@ -63,17 +63,15 @@ def with_sqlite_retry(
 
     Usage:
         @with_sqlite_retry(max_attempts=3, base_delay=0.5)
-        def create_shipment_record(db, data):
-            # This will retry up to 3 times if database is locked
-            record = ShipmentRecord(**data)
-            db.add(record)
-            db.commit()
-            return record
+        def create_shipment_record(session_factory, data):
+            with session_factory.begin() as db:
+                record = ShipmentRecord(**data)
+                db.add(record)
+                db.flush()
+                return record.id
 
-        @with_sqlite_retry()
-        def bulk_import_products(products_data):
-            for data in products_data:
-                create_product(data)
+    Each attempt must own and release its transaction. Only use this decorator
+    for replay-safe database operations, not external effects or an open session.
     """
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
@@ -173,12 +171,8 @@ def execute_with_retry(
     Raises:
         RuntimeError: If all retry attempts fail
 
-    Usage:
-        result = execute_with_retry(
-            db_session.commit,
-            max_attempts=3,
-            base_delay=0.5
-        )
+    Only replay operations that own and clean up their transaction on every attempt.
+    Never pass an existing SQLAlchemy Session.commit or an external side effect.
     """
     # Match with_sqlite_retry: a non-positive limit disables retry, not execution.
     if max_attempts < 1:
@@ -212,23 +206,15 @@ def execute_with_retry(
     raise RuntimeError("Unexpected retry loop exit")
 
 
-# Session commit wrapper with retry
+# Compatibility entry for callers that own the transaction boundary.
 
 
 def safe_commit(session, max_attempts: int = DEFAULT_RETRY_ATTEMPTS) -> None:
-    """
-    Commit a SQLAlchemy session with automatic retry on database lock.
+    """Commit once; the transaction owner must roll back on failure.
 
-    Args:
-        session: SQLAlchemy session to commit
-        max_attempts: Maximum retry attempts
-
-    Raises:
-        RuntimeError: If commit fails after all retries
+    A failed SQLAlchemy flush can leave the session inactive. Retrying commit
+    on that same session cannot replay the transaction and may obscure the
+    original database error. A post-commit failure can also be ambiguous.
+    The legacy max_attempts argument is retained for API compatibility only.
     """
-    execute_with_retry(
-        session.commit,
-        max_attempts=max_attempts,
-        base_delay=DEFAULT_RETRY_DELAY,
-        backoff=DEFAULT_RETRY_BACKOFF,
-    )
+    session.commit()

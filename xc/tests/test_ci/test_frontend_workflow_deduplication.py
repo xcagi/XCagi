@@ -158,7 +158,8 @@ def test_shared_hygiene_still_rejects_tracked_private_or_generated_files(tmp_pat
     path.write_text("test fixture")
     subprocess.run(["git", "add", "--", filename], cwd=tmp_path, check=True)
     result = subprocess.run(["bash", str(HYGIENE)], cwd=tmp_path, capture_output=True, text=True)
-    assert result.returncode != 0 and filename in result.stdout
+    assert result.returncode == 1
+    assert f"Tracked path that must stay out of Git: {filename}" in result.stderr.splitlines()
 
 
 def test_shared_hygiene_accepts_example_config_but_not_unknown_git_state(tmp_path):

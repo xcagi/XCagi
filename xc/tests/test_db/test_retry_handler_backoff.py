@@ -205,7 +205,7 @@ class TestExecuteWithRetry:
 
 
 class TestSafeCommit:
-    """``safe_commit`` wraps session.commit with retry."""
+    """Commit once without replaying a potentially invalid transaction."""
 
     def test_commit_success(self) -> None:
         session = MagicMock()
@@ -214,21 +214,17 @@ class TestSafeCommit:
             safe_commit(session, max_attempts=3)
         session.commit.assert_called_once_with()
 
-    def test_commit_locked_retries(self) -> None:
+    def test_commit_lock_preserves_original_without_replaying(self) -> None:
         session = MagicMock()
-        session.commit.side_effect = [
-            sqlite3.OperationalError("database is locked"),
-            None,
-        ]
-        with patch("app.db.retry_handler.time.sleep"):
+        original = sqlite3.OperationalError("database is locked")
+        session.commit.side_effect = [original, None]
+        with patch("app.db.retry_handler.time.sleep") as sleep, pytest.raises(
+            sqlite3.OperationalError
+        ) as caught:
             safe_commit(session, max_attempts=3)
-        assert session.commit.call_count == 2
-
-    def test_commit_exhausted_raises(self) -> None:
-        session = MagicMock()
-        session.commit.side_effect = sqlite3.OperationalError("database is locked")
-        with patch("app.db.retry_handler.time.sleep"), pytest.raises(RuntimeError):
-            safe_commit(session, max_attempts=2)
+        assert caught.value is original
+        session.commit.assert_called_once_with()
+        sleep.assert_not_called()
 
 
 @pytest.mark.parametrize("wrapper", [with_sqlite_retry, execute_with_retry])
@@ -294,3 +290,57 @@ def test_disabled_retry_safe_commit_still_commits(max_attempts):
         safe_commit(session, max_attempts=max_attempts)
     session.commit.assert_called_once_with()
     sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["40P01", "40001", "55P03", "08006", "23505", "57014"])
+@pytest.mark.parametrize("attribute", ["sqlstate", "pgcode"])
+def test_transaction_conflict_uses_driver_sqlstate(state, attribute):
+    from sqlalchemy.exc import OperationalError
+
+    from app.utils.operational_errors import is_database_transaction_conflict
+
+    original = Exception("opaque driver error")
+    setattr(original, attribute, state)
+    wrapped = OperationalError(None, None, original)
+    assert is_database_transaction_conflict(wrapped) == (state in {"40P01", "40001", "55P03"})
+    invalidated = OperationalError(None, None, original, connection_invalidated=True)
+    assert not is_database_transaction_conflict(invalidated)
+    assert not is_database_transaction_conflict(RuntimeError(state))
+
+
+def test_safe_commit_real_failed_flush_requires_new_transaction(tmp_path):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+    from app.utils.operational_errors import is_database_transaction_conflict
+
+    class Base(DeclarativeBase):
+        pass
+
+    class Item(Base):
+        __tablename__ = "items"
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'locked.sqlite'}", connect_args={"timeout": 0})
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as owner, Session(engine) as contender:
+            owner.add(Item(id=1))
+            owner.flush()
+            contender.add(Item(id=2))
+            with patch.object(contender, "commit", wraps=contender.commit) as commit, pytest.raises(
+                OperationalError
+            ) as caught:
+                safe_commit(contender, max_attempts=3)
+            assert commit.call_count == 1
+            assert is_database_transaction_conflict(caught.value)
+            assert not contender.is_active
+            contender.rollback()
+            owner.commit()
+            contender.add(Item(id=2))
+            safe_commit(contender)
+        with Session(engine) as check:
+            assert check.scalars(select(Item.id).order_by(Item.id)).all() == [1, 2]
+    finally:
+        engine.dispose()
