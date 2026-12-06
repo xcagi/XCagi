@@ -368,6 +368,7 @@ def process_approval_timeouts() -> dict[str, Any]:
     供定时任务或 /api/approval/process-timeouts 端点调用。
     """
     results: list[dict] = []
+    event_identities: list[dict[str, Any]] = []
     try:
         from datetime import UTC
         from datetime import datetime as _dt
@@ -376,6 +377,7 @@ def process_approval_timeouts() -> dict[str, Any]:
 
         from app.db.models.approval import ApprovalFlow, ApprovalRequest, ApprovalStatus
         from app.db.session import get_db
+        from app.neuro_bus.application_neuro_bridge import approval_event_identity
 
         now = _dt.now(UTC).replace(tzinfo=None)
         with get_db() as db:
@@ -408,6 +410,7 @@ def process_approval_timeouts() -> dict[str, Any]:
                     note = "超时自动拒绝"
 
                 results.append({"request_id": req.id, "action": timeout_action, "note": note})
+                event_identities.append(approval_event_identity(req))
                 logger.info("审批超时处理: request_id=%s, action=%s", req.id, timeout_action)
 
             if results:
@@ -418,12 +421,13 @@ def process_approval_timeouts() -> dict[str, Any]:
                         neuro_notify_approval_changed,
                     )
 
-                    for r in results:
+                    for r, event_identity in zip(results, event_identities, strict=True):
                         action = "approved" if r.get("action") == "auto_approve" else "rejected"
                         neuro_notify_approval_changed(
                             action,
                             approval_id=r.get("request_id", ""),
                             decision=r.get("note", ""),
+                            persisted_identity=event_identity,
                         )
                 except RECOVERABLE_ERRORS:
                     logger.debug("neuro_notify_approval_changed skipped")
