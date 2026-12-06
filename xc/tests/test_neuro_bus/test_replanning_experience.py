@@ -235,6 +235,28 @@ def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
     assert third["extra"]["replanning_experience"]["local_outcome"]["independent"] is True
 
 
+def test_self_profile_account_history_revalidates_scoped_learning_evidence(
+    local_replanning_sources,
+):
+    from app.application.workspace_self_profile import _account_history
+
+    original = local_replanning_sources.build()
+    scope = original["extra"]
+    args = (scope["user_id"], scope["tenant_id"], scope["mod_id"], ["products.query"])
+    history = _account_history(*args)
+    assert history["status"] == "observed"
+    assert original["event_id"] in {
+        event for row in history["observations"] for event in row["supporting_source_ids"]
+    }
+    assert _account_history("different-owner", *args[1:])["status"] == "unknown"
+    assert _account_history(args[0], "different-tenant", *args[2:])["status"] == "unknown"
+    assert _account_history(*args[:3], [])["status"] == "unknown"
+    assert service.revoke_learning_evidence(
+        identity=scope, event_id=original["event_id"], reason="withdraw account history"
+    )["ok"]
+    assert _account_history(*args)["status"] == "unknown"
+
+
 def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_credit(
     local_replanning_sources,
 ):

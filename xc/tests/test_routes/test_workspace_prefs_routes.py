@@ -1114,3 +1114,66 @@ def test_workspace_expected_owner_rejects_account_switch_before_any_write(monkey
     assert result.status_code == 409
     assert result.json()["detail"]["error_code"] == "workspace_prefs_owner_changed"
     write.assert_not_called()
+
+
+def test_primary_life_self_profile_reads_live_owner_authorities(
+    trusted_actor, tmp_path, monkeypatch
+):
+    from app.db.models.tenant import Tenant
+    from app.infrastructure.billing.model_usage import set_model_wallet_balance
+
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "models.json"))
+    owner = trusted_actor(tenant_id=83, permissions=["customer.view"])
+    member = trusted_actor(tenant_id=83)
+    other = trusted_actor(tenant_id=84)
+    with owner.factory.begin() as db:
+        db.add_all(
+            [
+                Tenant(id=83, code="owner-a", owner_user_id=owner.user_id),
+                Tenant(id=84, code="owner-b", owner_user_id=other.user_id),
+            ]
+        )
+    admin = trusted_actor(tenant_id=83, role="admin")
+    set_model_wallet_balance(str(owner.user_id), 41)
+    app = FastAPI()
+    app.include_router(router)
+    url = "/api/workspace/prefs?include_self_profile=true"
+    with TestClient(app) as client:
+        assert client.get(url).status_code == 401
+        legacy = client.get("/api/workspace/prefs", headers=owner.headers).json()
+        assert "self_profile" not in legacy
+        reply = client.get(url, headers=owner.headers)
+        assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
+        profile = reply.json()["self_profile"]
+        assert profile["identity"]["life_id"] == legacy["life_identity"]["life_id"]
+        assert profile["identity"]["owner_user_id"] == owner.user_id
+        assert "customers.query" in profile["capabilities"]["capability_ids"]
+        assert "customers.create" not in profile["capabilities"]["capability_ids"]
+        assert profile["growth"]["life_growth_history"]["status"] == "unknown"
+        assert profile["resources"]["account_model_wallet"]["balance_units"] == 41
+        assert profile["resources"]["task_budget"]["status"] == "unknown"
+        assert profile["resources"]["compute_capacity"]["status"] == "unknown"
+        observed_member = client.get(url, headers=member.headers).json()["self_profile"]
+        assert observed_member["identity"] == profile["identity"]
+        assert observed_member["resources"]["status"] == "unknown"
+        assert observed_member["capabilities"]["status"] == "unknown"
+        other_profile = client.get(
+            url + f"&owner_user_id={owner.user_id}", headers=other.headers
+        ).json()["self_profile"]
+        assert other_profile["identity"]["life_id"] != profile["identity"]["life_id"]
+        assert other_profile["resources"]["account_model_wallet"]["status"] == "unknown"
+        admin_profile = client.get(url, headers=admin.headers).json()["self_profile"]
+        assert admin_profile["identity"]["status"] == admin_profile["resources"]["status"] == "unknown"
+        set_model_wallet_balance(str(owner.user_id), 13)
+        assert (
+            client.get(url, headers=owner.headers).json()["self_profile"]["resources"][
+                "account_model_wallet"
+            ]["balance_units"]
+            == 13
+        )
+        monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+        wallet = client.get(url, headers=owner.headers).json()["self_profile"]["resources"][
+            "account_model_wallet"
+        ]
+        assert wallet["status"] == "unknown" and "balance_units" not in wallet
