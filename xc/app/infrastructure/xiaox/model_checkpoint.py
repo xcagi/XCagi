@@ -16,6 +16,52 @@ from app.domain.task_lifecycle.goal_review_models import reviews_at_delivery
 from app.infrastructure.xiaox.lifecycle import native_attempt_unsettled, native_terminal_observed
 
 
+def missing_reconciled_inventory_response(call: dict[str, Any]) -> bool:
+    """Older readbacks settled the model request without publishing its inventory checkpoint."""
+    return (
+        call.get("state") == "completed"
+        and call.get("purpose") == "execution"
+        and bool(call.get("inventory_job_id"))
+        and isinstance(call.get("reconciled_response"), dict)
+        and "inventory_response" not in call
+        and "inventory_response_digest" not in call
+    )
+
+
+def original_model_response(
+    call: dict[str, Any], terminal: Any, response_model: str
+) -> dict[str, Any] | None:
+    """Require the platform's terminal response to match every known original response witness."""
+    if (
+        not isinstance(terminal, dict)
+        or terminal.get("model") != response_model
+        or call.get("observed_model") not in (None, "", response_model)
+        or terminal.get("status") not in ("completed", "failed", "incomplete")
+        or terminal.get("fallback_used")
+        or terminal.get("_fallback_used")
+        or (
+            call.get("provider_response_id")
+            and terminal.get("id") != call["provider_response_id"]
+        )
+    ):
+        return None
+    digest = canonical_digest(terminal)
+    if (
+        ("provider_response_digest" in call and call["provider_response_digest"] != digest)
+        or (
+            "reconciled_response" in call
+            and canonical_digest(call["reconciled_response"]) != digest
+        )
+        or any(
+            (field in call and canonical_digest(call[field]) != digest)
+            or (field + "_digest" in call and call[field + "_digest"] != digest)
+            for field in ("verification_response", "inventory_response")
+        )
+    ):
+        return None
+    return terminal
+
+
 def _checkpoint_kind(run: Any, call: dict, rows: list[dict]) -> str:
     runtime = run.metadata["xiaox_runtime"]
     if native_attempt_unsettled(runtime) or not all(

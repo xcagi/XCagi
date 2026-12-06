@@ -70,6 +70,10 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         MODEL_QUOTA_EXHAUSTED,
         MODEL_SCHEMA_REJECTED,
     )
+    from app.infrastructure.xiaox.model_checkpoint import (
+        missing_reconciled_inventory_response,
+        original_model_response,
+    )
     from app.infrastructure.xiaox.model_gateway import (
         _ZERO_USAGE,
         _finish,
@@ -96,15 +100,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         lease = observed.get("reconciliation_after", 0)
         if type(lease) not in (int, float) or not math.isfinite(lease):
             continue
-        # Old readbacks settled the call but did not publish its inventory checkpoint.
-        repair_inventory = (
-            observed.get("state") == "completed"
-            and observed.get("purpose") == "execution"
-            and bool(observed.get("inventory_job_id"))
-            and isinstance(observed.get("reconciled_response"), dict)
-            and "inventory_response" not in observed
-            and "inventory_response_digest" not in observed
-        )
+        repair_inventory = missing_reconciled_inventory_response(observed)
         if (
             (observed.get("state") not in ("unknown", "reserved") and not repair_inventory)
             or observed.get("gateway_kind") != "market"
@@ -230,33 +226,8 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                         expected_request=copy.deepcopy(call),
                     )
                 continue
-            terminal = payload.get("response")
-            if (
-                not isinstance(terminal, dict)
-                or terminal.get("model") != expected.response_model
-                or call.get("observed_model") not in (None, "", expected.response_model)
-                or terminal.get("status") not in ("completed", "failed", "incomplete")
-                or terminal.get("fallback_used")
-                or terminal.get("_fallback_used")
-                or (
-                    call.get("provider_response_id")
-                    and terminal.get("id") != call["provider_response_id"]
-                )
-            ):
-                continue
-            digest = canonical_digest(terminal)
-            if (
-                ("provider_response_digest" in call and call["provider_response_digest"] != digest)
-                or (
-                    "reconciled_response" in call
-                    and canonical_digest(call["reconciled_response"]) != digest
-                )
-                or any(
-                    (field in call and canonical_digest(call[field]) != digest)
-                    or (field + "_digest" in call and call[field + "_digest"] != digest)
-                    for field in ("verification_response", "inventory_response")
-                )
-            ):
+            terminal = original_model_response(call, payload.get("response"), expected.response_model)
+            if terminal is None:
                 continue
             raw_headers = payload.get("headers")
             if not isinstance(raw_headers, dict) or any(
