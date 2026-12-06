@@ -57,6 +57,26 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: xc/frontend/package-lock.json
+      - name: Materialize the four pinned employee backend packages
+        working-directory: sibling-xcmax
+        run: >-
+          git sparse-checkout add --
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-label-print
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-real-phone
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-receipt-confirm
+          成都修茈科技有限公司/FHD/mods/xcagi-workflow-employee-shipment-mgmt
+      - name: Verify the four split employee blueprint contracts
+        env:
+          XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/FHD/mods
+        run: >-
+          uv run --no-sync pytest -q tests/test_workflow_employee_blueprint_log_redaction.py
+          --junitxml="${{ runner.temp }}/workflow-employee-blueprints.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workflow-employee-blueprints-junit
+          path: ${{ runner.temp }}/workflow-employee-blueprints.xml
+          if-no-files-found: warn
       - name: Install the locked employee frontend compiler
         run: npm ci --no-audit --no-fund
         working-directory: xc/frontend
