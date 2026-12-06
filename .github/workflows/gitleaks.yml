@@ -1,0 +1,119 @@
+name: gitleaks
+
+# 补齐分支保护 required 检查 gitleaks 在 PR 上的生产者。
+# 既有 fhd-security-metrics-collect.yml 只在 daily cron + 手动触发，无 pull_request，
+# 导致 required 上下文 "gitleaks" 在每个 PR 上永远缺席=结构性死锁。
+# 本 workflow 只扫 PR 提交范围（base..head）的新增密钥，不扫历史，
+# 以正确的 PR 门禁语义工作（拦新增、不被既有历史误伤）。job id = gitleaks → check 名 "gitleaks"。
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan new secrets (PR range / push increment)
+        run: |
+          set -euo pipefail
+          VERSION=8.18.4
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          chmod +x /tmp/gitleaks
+          if [ '${{ github.event_name }}' = 'workflow_dispatch' ]; then
+            /tmp/gitleaks detect --source . --no-git --config .github/gitleaks-config.toml --redact --no-banner --exit-code 1
+            exit 0
+          fi
+          if [ '${{ github.event_name }}' = 'pull_request' ]; then
+            BASE='${{ github.event.pull_request.base.sha }}'
+            HEAD='${{ github.event.pull_request.head.sha }}'
+          else
+            # push main：merge commit 必须携带 required 上下文 "gitleaks"（orchestrator preflight 按 HEAD 查）。
+            BASE='${{ github.event.before }}'
+            HEAD='${{ github.sha }}'
+            case "$BASE" in
+              ''|0000000000000000000000000000000000000000) BASE="${HEAD}~1" ;;
+            esac
+          fi
+          echo "Scanning commit range ${BASE}..${HEAD}"
+          /tmp/gitleaks detect --source . --config .github/gitleaks-config.toml --log-opts "${BASE}..${HEAD}" --redact --no-banner --exit-code 1
+
+  # 凭据统一托管门禁：gitleaks 管高熵令牌形态；这里补短口令、默认值、命令行明文密码与 Markdown，
+  # 只看本次新增行、只输出 文件:行号:规则（不打印值）。另跑凭据层（Mac 执行端）单测。
+  credential-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Block new plaintext credentials (PR range / push increment)
+        run: |
+          set -euo pipefail
+          if [ '${{ github.event_name }}' = 'workflow_dispatch' ]; then
+            git grep -Ilz -e '' -- | xargs -0 -r -n 50 python3 xc/scripts/security/check_plaintext_credentials.py --files
+            exit 0
+          fi
+          if [ '${{ github.event_name }}' = 'pull_request' ]; then
+            BASE='${{ github.event.pull_request.base.sha }}'
+            HEAD='${{ github.event.pull_request.head.sha }}'
+          else
+            BASE='${{ github.event.before }}'
+            HEAD='${{ github.sha }}'
+            case "$BASE" in
+              ''|0000000000000000000000000000000000000000) BASE="${HEAD}~1" ;;
+            esac
+          fi
+          python3 xc/scripts/security/check_plaintext_credentials.py --base "$BASE" --head "$HEAD"
+
+      - name: Credential vault unit tests (Mac executor)
+        run: node --test xc/scripts/autonomy/runtime_tools/credential_vault.test.mjs
+
+  private-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test inherited data admission rules
+        run: |
+          python3 xc/scripts/ci/test_guard_customer_data.py
+          python3 xc/scripts/ci/test_private_data.py
+      - name: Reject tracked private runtime data and embedded copies
+        run: |
+          set -euo pipefail
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          failed=0
+          if ! python3 xc/scripts/ci/guard_customer_data.py > "$report" 2>&1; then
+            echo 'Customer runtime path or known blob guard failed; run locally for restricted diagnostics.'
+            failed=1
+          fi
+          if ! python3 xc/scripts/ci/check_private_data.py > "$report" 2>&1; then
+            echo 'Private data or archive inspection failed; run locally for restricted diagnostics.'
+            grep -E '^private-data gate: [0-9]+ violation\(s\)$' "$report" || true
+            failed=1
+          fi
+          exit "$failed"

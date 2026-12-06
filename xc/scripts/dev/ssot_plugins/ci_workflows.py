@@ -14,6 +14,7 @@ WORKFLOWS = Path(__file__).resolve().parents[4] / ".github" / "workflows"
 def check_drift() -> int:
     for name in (
         "engineering-checks.yml",
+        "gitleaks.yml",
         "task-holdout-real-model.yml",
         "fhd-ai-self-heal.yml",
         "fhd-closure-evidence-report.yml",

@@ -15,3 +15,9 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 Web 全量回归中的全景运维仪表盘由独立发布目录提供。测试沿用宿主的 `XCMAX_MONOREPO_ROOT`，目录须包含原始 `XCAGI-Full-Pipeline.html` 与 `docs/xcagi-dashboard/app.js`。验收需记录该工件的版本和两项 DOM 场景的运行回执。缺少工件时这两项测试报错；产品仓员工编制断言独立运行。
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
+
+## 仓库公开准入与脱敏
+
+沿用原仓 Gitleaks、明文凭据检查、客户运行数据准入、已排除文件指纹和嵌套压缩包检查。根工作流 `.github/workflows/gitleaks.yml` 在 PR 和 main push 上检查新增凭据，并检查 Git 索引中的现有私有路径和文件；手动运行额外扫描当前工作树凭据。公开仓取消原私有仓对整类 Markdown、测试目录、工作流和环境变量样例的全局 Gitleaks 放行。输出不包含命中凭据值，公开 CI 不输出私有压缩包成员名单。旧客户原件不迁入，只保留文件级摘要拒绝规则。
+
+本地安装：`pre-commit install`（仓库根目录）。独立复验：`python3 xc/scripts/ci/test_guard_customer_data.py`、`python3 xc/scripts/ci/test_private_data.py`；受控本地执行 `python3 xc/scripts/ci/guard_customer_data.py`、`python3 xc/scripts/ci/check_private_data.py` 以定位存量问题。扫描通过仅代表对应范围通过；不表示历史提交已脱敏。曾经公开的凭据须轮换或撤销，历史清理另按安全事件处置，不能依赖删除现有文件。

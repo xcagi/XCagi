@@ -1,0 +1,30 @@
+# Inherited XCMAX rules. Public repository: no whole-directory exclusions for docs, tests, CI or environment templates.
+title = "XCagi gitleaks config"
+
+[extend]
+useDefault = true
+
+# 项目特定的密钥模式（XCMAX 自定义）
+[[rules]]
+id = "xcmag-cursor-admin-token"
+description = "XCMAG cursor admin token"
+regex = '''cursor_admin_token['"]?\s*[:=]\s*['"]([a-zA-Z0-9_-]{32,})['"]'''
+secretGroup = 1
+keywords = ["cursor_admin_token"]
+tags = ["xcmag", "token"]
+
+[[rules]]
+id = "xcmag-modstore-api-key"
+description = "MODstore API key"
+regex = '''MODSTORE_API_KEY['"]?\s*[:=]\s*['"]([a-zA-Z0-9_-]{32,})['"]'''
+secretGroup = 1
+keywords = ["modstore_api_key"]
+tags = ["xcmag", "api-key"]
+
+[[rules]]
+id = "xcmag-lan-gateway-secret"
+description = "LAN gateway secret"
+regex = '''LAN_GATEWAY_SECRET['"]?\s*[:=]\s*['"]([a-zA-Z0-9_-]{32,})['"]'''
+secretGroup = 1
+keywords = ["lan_gateway_secret"]
+tags = ["xcmag", "lan"]
