@@ -274,6 +274,7 @@ def persist_attendance_rows(
     upload_path: Path,
     run_id: str,
     fault: str | None = None,
+    require_new_rows: bool = False,
 ) -> dict[str, Any]:
     """Write cleaned rows once, then the workbook. Missing output is a failure."""
     from app.application.attendance_import_app_service import _ensure_schema
@@ -313,6 +314,12 @@ def persist_attendance_rows(
                 )
                 continue
             if _business_exists(conn, business_id):
+                if require_new_rows:
+                    raise EltError(
+                        "ELT_ATTENDANCE_REPLAY_UNVERIFIED",
+                        "考勤记录在预演后已变化，请重新预演",
+                        status_code=409,
+                    )
                 skipped += 1
                 continue
             if row.get("work_date"):

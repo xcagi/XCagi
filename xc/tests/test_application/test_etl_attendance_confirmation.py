@@ -204,3 +204,98 @@ def test_attendance_batch_all_skipped_still_returns_verified_workbook(attendance
         workbook.close()
     assert store.workbook.read_bytes() == source
     assert attendance_contents(store) == before
+
+
+def test_attendance_replay_requires_the_originating_accounts_unchanged_receipt(
+    preview_store, tmp_path, monkeypatch
+):
+    from app.application.elt.targets import batch
+
+    store = preview_store
+    monkeypatch.setenv("FHD_ELT_LLM", "off")
+    monkeypatch.setattr(batch, "get_app_data_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(tmp_path))
+    path = tmp_path / "attendance.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "每日统计"
+    sheet.append(["姓名", "工号", "日期", "上班时间"])
+    sheet.append(["张一", "AT001", "2025-02-03", "09:00"])
+    workbook.save(path)
+    workbook.close()
+
+    def preview(owner):
+        with store.factory() as db, path.open("rb") as source:
+            upload = store.service.save_upload(
+                db, owner_user_id=owner, file_name=path.name, content_type=None, stream=source
+            )
+            db.commit()
+            run_id = store.service.create_preview(
+                db, owner_user_id=owner, upload_id=upload["upload_id"], target_type="attendance"
+            )["id"]
+        store.executor.futures[-1].result(timeout=10)
+        return snapshot(store, run_id, owner)
+
+    def confirm(owner, run):
+        with store.factory() as db:
+            store.service.execute(
+                db,
+                run_id=run["id"],
+                owner_user_id=owner,
+                confirmed=True,
+                valid_rows_only=False,
+                preview_revision=run["preview_revision"],
+            )
+        store.executor.futures[-1].result(timeout=10)
+        return snapshot(store, run["id"], owner)
+
+    first, competing = preview(7), preview(8)
+    assert first["summary"]["new"] == competing["summary"]["new"] == 1
+    assert confirm(7, first)["status"] == "completed"
+    db_path = AttendanceAdapter._db_path()
+    with sqlite3.connect(db_path) as conn:
+        original = tuple(conn.iterdump())
+    raced = confirm(8, competing)
+    assert raced["status"] != "completed" and raced["summary"]["executed"] == 0
+    with sqlite3.connect(db_path) as conn:
+        assert tuple(conn.iterdump()) == original
+
+    foreign = preview(8)
+    assert foreign["summary"]["error"] == 1 and foreign["summary"]["skip"] == 0
+    with pytest.raises(EltError):
+        confirm(8, foreign)
+    owned = preview(7)
+    assert owned["summary"]["skip"] == 1 and owned["summary"]["error"] == 0
+    replay = confirm(7, owned)
+    assert replay["status"] == "completed" and replay["summary"]["executed"] == 0
+
+    with sqlite3.connect(db_path) as conn:
+        existing = {
+            row[0] for row in conn.execute("SELECT business_id FROM attendance_daily_records")
+        }
+    # Model a preview issued before replay checks were scoped to the actor.
+    with monkeypatch.context() as old_preview:
+        old_preview.setattr(AttendanceAdapter, "_verified_ids", lambda *args: existing)
+        legacy = preview(8)
+        assert legacy["summary"]["skip"] == 1
+    with pytest.raises(EltError) as exc:
+        confirm(8, legacy)
+    assert exc.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
+
+    with store.factory() as db:
+        origin = db.get(EltRun, first["id"])
+        saved_receipt = origin.receipt_json
+        origin.receipt_json = "{}"
+        db.commit()
+    assert preview(7)["summary"]["error"] == 1
+    with store.factory() as db:
+        db.get(EltRun, first["id"]).receipt_json = saved_receipt
+        db.commit()
+
+    stale = preview(7)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE attendance_daily_records SET employee_name=?", ("复核",))
+    with pytest.raises(EltError) as exc:
+        confirm(7, stale)
+    assert exc.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
+    assert preview(7)["summary"]["error"] == 1

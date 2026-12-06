@@ -2476,8 +2476,9 @@ def test_attendance_execute_and_rollback(tmp_path, monkeypatch):
     result = a.execute_batch(rows, ctx2)
     assert result["executed"] == 3
     assert result["receipt"]["product_rows"] == 0
-    replay = a.execute_batch(rows, {**ctx2, "run_id": "run-attendance-2"})
-    assert replay["executed"] == 0 and replay["receipt"]["skipped"] == 3
+    with pytest.raises(EltError) as unverified:
+        a.execute_batch(rows, {**ctx2, "run_id": "run-attendance-2"})
+    assert unverified.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
 
     # rollback data missing
     with patch.object(AttendanceAdapter, "_db_path", return_value=tmp_path / "missing.db"):
