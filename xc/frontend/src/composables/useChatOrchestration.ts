@@ -48,7 +48,7 @@ import type { AgentRun, AgentRunEvent } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { buildAgentRunTraceFromEvents, pendingTraceApproval, withAgentRunReceipt } from '@/utils/agentRunTraceModel'
-import { runtimeRunChatEvents } from '@/utils/runtimeRunChatEvents'
+import { runtimeRunChatEvents, runtimeRunThinkingSteps } from '@/utils/runtimeRunChatEvents'
 import { approvalCardId, parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { pendingRuntimeRunId, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
@@ -393,8 +393,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             delete message.waitingHint
           }
           if (projected.type === 'thinking') {
-            const steps = String(message.thinkingSteps || '').split('\n').filter(Boolean)
-            message.thinkingSteps = [...steps.slice(-14), projected.delta].join('\n')
+            message.thinkingSteps = runtimeRunThinkingSteps(observation.events, turn.turnId)
             message.toolProgressLabel = projected.delta
             delete message.waitingHint
           }
@@ -424,6 +423,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             observation.seenEvents = new Set(baseline.map(event => event.event_id))
             observation.lastEventId = baseline.at(-1)?.event_id
             message.agentRunTrace = buildAgentRunTraceFromEvents(baseline, turn.runId)
+            // A snapshot is a replacement, not an append. Restore summaries even
+            // when the SSE cache/old cursor is gone, without marking them live.
+            message.thinkingSteps = runtimeRunThinkingSteps(baseline, turn.turnId)
             void agentTaskRuntime.refreshTasks().catch(() => undefined)
           } catch (error) {
             if (error instanceof ApiError && [401, 403].includes(error.status) && isCurrent()) stopTurnObservation()

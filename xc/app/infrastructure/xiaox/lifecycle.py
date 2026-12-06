@@ -338,6 +338,24 @@ def _advance_lifecycle(
     return target
 
 
+def _stage_summary(fact: dict[str, Any], target: dict[str, Any]) -> str:
+    """Summarize committed native observations, never private drafts or business success."""
+    if fact["method"] != "turn/completed":
+        return ""
+    tools = [item for item in target.get("items", {}).values() if item["type"] == "mcpToolCall"]
+    completed = sum(item.get("native_status") == "completed" for item in tools)
+    status = {
+        "completed": "已结束",
+        "failed": "执行失败",
+        "interrupted": "已中断",
+    }[fact["status"]]
+    return (
+        f"阶段性总结：本轮模型{status}。截至本轮回执，已观察到 "
+        f"{len(tools)} 项工具调用，其中 {completed} 项报告完成。"
+        "工具报告不代表业务成功，最终结果仍须依据原任务回执核对。"
+    )
+
+
 def reduce_runtime_event(
     run: Any, metadata: dict[str, Any], event: dict[str, Any], *, generation: int, host_attempt: int
 ) -> None:
@@ -372,6 +390,10 @@ def reduce_runtime_event(
                 target["call_id"] = call_id
                 fact["call_id"] = call_id
                 fact["child_run_id"] = call.get("child_run_id") or None
+    if summary := _stage_summary(fact, target):
+        # The summary and its source observation share one immutable SQL event.
+        # A duplicate SDK notice or failed CAS cannot publish a second summary.
+        fact["stage_summary"] = summary
     run.add_event("runtime.xiaox." + fact["method"].replace("/", "."), data=fact)
 
 
@@ -447,6 +469,12 @@ def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:
             for key in ("sequence", "previous_status", "next_status")
         ):
             _conflict("原生状态转换与原始事件不一致")
+        # Older records/writers may lack a summary; never invent one on read.
+        # New summaries must match the original lifecycle state in this transaction.
+        if "stage_summary" in fact and (
+            not _stage_summary(fact, target) or fact["stage_summary"] != _stage_summary(fact, target)
+        ):
+            _conflict("阶段性总结与原始运行事件不一致")
         if fact.get("call_id"):
             call = metadata.get("calls", {}).get(fact["call_id"]) or {}
             if (

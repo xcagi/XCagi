@@ -16,8 +16,10 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     return [{ type: 'thinking', delta: '正在独立核对任务目标与操作回执…' }]
   if (type === 'runtime.goal.verified')
     return [{ type: 'thinking', delta: data.status === 'verified' ? '目标核验已通过。' : '目标核验未通过，请查看原任务回执。' }]
-  if (type === 'runtime.xiaox.turn.completed')
-    return [{ type: 'thinking', delta: '执行轮次已结束，正在读取原任务回执…' }]
+  if (type === 'runtime.xiaox.turn.completed') {
+    const summary = data.protocol === 'xiaox.lifecycle.v1' ? asString(data.stage_summary).trim() : ''
+    return [{ type: 'thinking', delta: summary || '执行轮次已结束，正在读取原任务回执…' }]
+  }
   if (type !== 'runtime.xiaox.item.started' && type !== 'runtime.xiaox.item.completed') return []
   if (asString(data.item_type) !== 'mcpToolCall') return []
   const started = type.endsWith('.started')
@@ -26,4 +28,20 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     node_id: asString(data.item_id), tool_id: asString(data.tool_id), action: asString(data.action),
     label: started ? '正在调用授权工具…' : '工具调用结束，正在核对回执…',
   }]
+}
+
+/** Rebuild ordered notes from the original SQL ledger, not a transport buffer. */
+export function runtimeRunThinkingSteps(events: AgentRunEvent[], turnId: string): string {
+  const seen = new Set<string>()
+  const notes: string[] = []
+  for (const event of events) {
+    if (!event.event_id || seen.has(event.event_id)) continue
+    seen.add(event.event_id)
+    const binding = asRecord(asRecord(event.data).harness)
+    if (binding.turn_id && binding.turn_id !== turnId) continue
+    for (const projected of runtimeRunChatEvents(event)) {
+      if (projected.type === 'thinking') notes.push(projected.delta)
+    }
+  }
+  return notes.join('\n')
 }
