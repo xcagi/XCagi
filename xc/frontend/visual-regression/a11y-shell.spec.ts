@@ -30,6 +30,20 @@ for (const colorScheme of ['light', 'dark'] as const) {
         return style.outline + '|' + style.boxShadow
       })
       expect(focused, 'focused input must visibly differ from its idle state').not.toBe(unfocused)
+      const editorCue = await composer.evaluate(element => {
+        const style = getComputedStyle(element)
+        const wrapper = element.closest('.chat-rich-text')
+        return {
+          outline: style.outlineStyle,
+          shadow: style.boxShadow,
+          color: style.color,
+          wrapperOutline: wrapper ? getComputedStyle(wrapper).outlineStyle : 'none',
+        }
+      })
+      expect(editorCue.outline).toBe('none')
+      expect(editorCue.wrapperOutline).toBe('none')
+      expect(editorCue.shadow).toContain('inset')
+      expect(editorCue.shadow).toContain(editorCue.color)
       await capture(page, 'a11y-composer-focused-' + colorScheme + '-' + width, 'device')
       await page.keyboard.press('Tab')
       await expect(composer).not.toBeFocused()

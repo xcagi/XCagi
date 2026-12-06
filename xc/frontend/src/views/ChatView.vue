@@ -1217,11 +1217,13 @@ function emitSwitchView(view: string) {
   caret-color: var(--xc-color-primary);
 }
 
-/* Draw the original outline outside the editor's scrolling viewport as well. */
-.chat-composer :deep(#messageInput:focus-visible),
+/* Keep a visible, theme-aware keyboard cue without the blue rectangular frame. */
+.chat-composer :deep(#messageInput:focus-visible) {
+  outline: none;
+  box-shadow: inset 0 -2px 0 currentColor;
+}
 .chat-composer :deep(.chat-rich-text:has(#messageInput:focus-visible)) {
-  outline: var(--xc-token-focus-ring-width, 3px) solid var(--xc-color-primary);
-  outline-offset: 2px;
+  outline: none;
   box-shadow: none;
 }
 
