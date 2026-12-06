@@ -8,7 +8,9 @@ from app.application.private_mod_delivery_sync import apply_private_mod_delivery
 
 def _use_temp_state(monkeypatch, tmp_path):
     state_path = tmp_path / "private-mod-state.json"
-    monkeypatch.setattr(delivery, "_state_path", lambda: state_path)
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_state._state_path", lambda: state_path
+    )
     return state_path
 
 
