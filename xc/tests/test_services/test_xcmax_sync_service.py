@@ -513,7 +513,7 @@ class TestApplyInbox:
                 "INSERT INTO sync_inbox (remote_cursor, entity_type, entity_id, operation, payload_json, origin_node, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     1,
-                    "personnel",
+                    "test_supported_entity",
                     "99",
                     "insert",
                     json.dumps({"name": "test"}),
@@ -527,12 +527,47 @@ class TestApplyInbox:
             # Patch the applier to avoid real DB access
             mock_applier = MagicMock()
             with (
-                patch.dict(_ENTITY_APPLIERS, {"personnel": mock_applier}, clear=False),
+                patch.dict(_ENTITY_APPLIERS, {"test_supported_entity": mock_applier}, clear=False),
             ):
                 result = apply_inbox()
 
         assert result["applied"] == 1
         assert result["errors"] == 0
+
+    @pytest.mark.parametrize("entity", ["personnel", "department"])
+    @pytest.mark.parametrize("operation", ["insert", "update", "delete"])
+    def test_unverified_legacy_people_changes_preserved_as_conflicts(
+        self, tmp_path, entity, operation
+    ):
+        from app.db.xcmax_sync import _ensure_schema
+
+        db_path = tmp_path / "test_sync.db"
+        payload = json.dumps({"name": "test", "department": "test"})
+        with sqlite3.connect(str(db_path)) as conn:
+            _ensure_schema(conn)
+            conn.execute(
+                "INSERT INTO sync_inbox (remote_cursor, entity_type, entity_id, operation, "
+                "payload_json, origin_node, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (1, entity, "99", operation, payload, "remote", datetime.now().isoformat()),
+            )
+
+        # A stale legacy applier must not be called, even if registered.
+        stale_writer = MagicMock()
+        with (
+            patch("app.db.xcmax_sync._resolve_db_path", return_value=db_path),
+            patch("app.db.xcmax_sync._db_path", None),
+            patch.dict(_ENTITY_APPLIERS, {entity: stale_writer}, clear=False),
+            patch("app.mod_sdk.private_sqlite.resolve_mod_private_sqlite_path") as old_db,
+        ):
+            assert apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+            assert apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 0}
+        stale_writer.assert_not_called()
+        old_db.assert_not_called()
+        with sqlite3.connect(str(db_path)) as conn:
+            row = conn.execute(
+                "SELECT status, conflict_note, payload_json, applied_at FROM sync_inbox"
+            ).fetchone()
+        assert row == ("conflict", "Authoritative business receipt required", payload, None)
 
     def test_preserves_unknown_entity_as_conflict(self, tmp_path):
         db_path = tmp_path / "test_sync.db"
@@ -589,38 +624,9 @@ class TestApplyInbox:
 # ---------------------------------------------------------------------------
 
 
-class TestApplyPersonnel:
-    def test_skips_when_name_empty(self):
-        applier = _ENTITY_APPLIERS.get("personnel")
-        assert applier is not None
-        applier({"payload": {"name": ""}, "operation": "insert"})
-
-    def test_skips_when_name_missing(self):
-        applier = _ENTITY_APPLIERS.get("personnel")
-        applier({"payload": {}, "operation": "insert"})
-
-    def test_handles_db_error_gracefully(self):
-        applier = _ENTITY_APPLIERS.get("personnel")
-        with patch(
-            "app.mod_sdk.private_sqlite.resolve_mod_private_sqlite_path",
-            side_effect=OSError("no db"),
-        ):
-            applier({"payload": {"name": "张三"}, "operation": "insert"})
-
-
-class TestApplyDepartment:
-    def test_skips_when_dept_empty(self):
-        applier = _ENTITY_APPLIERS.get("department")
-        assert applier is not None
-        applier({"payload": {"department": ""}, "operation": "insert"})
-
-    def test_handles_db_error_gracefully(self):
-        applier = _ENTITY_APPLIERS.get("department")
-        with patch(
-            "app.mod_sdk.private_sqlite.resolve_mod_private_sqlite_path",
-            side_effect=OSError("no db"),
-        ):
-            applier({"payload": {"department": "研发部"}, "operation": "insert"})
+def test_legacy_people_writers_are_not_registered():
+    assert "personnel" not in _ENTITY_APPLIERS
+    assert "department" not in _ENTITY_APPLIERS
 
 
 class TestApplyEcosystem:

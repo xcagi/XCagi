@@ -293,12 +293,9 @@ def register_entity_applier(entity_type: str):
     return decorator
 
 
-_basic_appliers = importlib.import_module("app.domain.shared_services.xcmax_sync_basic_appliers")
 _extended_appliers = importlib.import_module(
     "app.domain.shared_services.xcmax_sync_extended_appliers"
 )
-_apply_personnel = _basic_appliers._apply_personnel
-_apply_department = _basic_appliers._apply_department
 _apply_ecosystem = _extended_appliers._apply_ecosystem
 _apply_workflow_employee = _extended_appliers._apply_workflow_employee
 _sync_payload_list = _extended_appliers._sync_payload_list
@@ -314,6 +311,8 @@ register_entity_applier("private_mod_delivery")(apply_private_mod_delivery)
 # Reconcile an already materialized receipt only. New writes go through the owning API.
 _RECEIPT_ONLY_ENTITIES = frozenset(
     {
+        "personnel",
+        "department",
         "attendance",
         "approval",
         "approval_flow",
