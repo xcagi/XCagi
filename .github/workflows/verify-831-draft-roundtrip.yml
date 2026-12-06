@@ -1,0 +1,61 @@
+name: Pinned Office draft publication receipts
+on:
+  push:
+    branches: [verify/831-draft-roundtrip]
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: candidate Office draft publication
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: a42a9fab44bf6e0c35fef099ede11aa4a0293d82
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a42a9fab44bf6e0c35fef099ede11aa4a0293d82
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked project dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify the selected commit and execute the original tests
+        working-directory: xc
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
+            --junitxml="$RUNNER_TEMP/831-results.xml" \
+            tests/test_application/test_xiaox_office_drafts.py \
+            tests/test_application/test_xiaox_artifact_version_feedback.py \
+            tests/test_application/test_verification_readback.py \
+            tests/test_routes/test_intermediate_artifact_delivery.py
+      - name: Confirm the recorded suite and its counts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          suite = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "831-results.xml").getroot().find("testsuite")
+          assert suite is not None and suite.attrib["name"] == os.environ["SOURCE_SHA"]
+          for attr in ("failures", "errors", "skipped"):
+              assert int(suite.attrib[attr]) == 0, suite.attrib
+          cases = suite.findall("testcase")
+          required = {"test_xiaox_office_drafts", "test_xiaox_artifact_version_feedback", "test_verification_readback", "test_intermediate_artifact_delivery"}
+          observed = {part for case in cases for part in case.attrib["classname"].split(".")}
+          assert required <= observed and len(cases) == int(suite.attrib["tests"]) == 83, (required - observed, suite.attrib)
+          print(os.environ["SOURCE_SHA"], len(cases), "passed; all four modules executed")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: 831-candidate-a42a9fab44bf6e0c35fef099ede11aa4a0293d82
+          path: ${{ runner.temp }}/831-results.xml
+          if-no-files-found: error
+          retention-days: 7
