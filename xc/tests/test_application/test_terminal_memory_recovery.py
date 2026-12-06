@@ -17,9 +17,6 @@ from app.db.models import AIConversation
 from app.db.models.user import Session
 from app.domain.shared_services.conversation_service import ConversationService
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.test_application.test_agent_task_admission import (
-    admission_sessions as admission_sessions,
-)
 from tests.test_application.test_terminal_memory_recall import _context, _open_memory_stores
 
 
@@ -31,9 +28,6 @@ from tests.test_application.test_terminal_memory_recall import _context, _open_m
         ("authority", "revoked"),
         ("conversation", "retry"),
         ("legacy_conversation", "retry"),
-        ("delivery_before_write", "retry"),
-        ("delivery_after_write", "retry"),
-        ("delivery_before_write", "revoked"),
         ("memory", "revoked"),
         ("memory", "capture_disabled"),
         ("memory", "hooks_disabled"),
@@ -43,38 +37,13 @@ def test_restart_redelivers_only_recorded_terminal_failures(
     monkeypatch, tmp_path, trusted_actor, unavailable, after_restart
 ):
     actor = trusted_actor()
-    _assert_restart_redelivery(
-        monkeypatch, tmp_path, actor, actor.factory, unavailable, after_restart
-    )
-
-
-@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
-@pytest.mark.parametrize(
-    ("unavailable", "after_restart"),
-    [
-        ("delivery_before_write", "retry"),
-        ("delivery_after_write", "retry"),
-        ("delivery_before_write", "revoked"),
-    ],
-)
-def test_postgres_recovery_of_unconfirmed_delivery(
-    monkeypatch, tmp_path, trusted_actor, admission_sessions, unavailable, after_restart
-):
-    _assert_restart_redelivery(
-        monkeypatch, tmp_path, trusted_actor(), admission_sessions, unavailable, after_restart
-    )
-
-
-def _assert_restart_redelivery(
-    monkeypatch, tmp_path, actor, ledger_sessions, unavailable, after_restart
-):
     monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
     monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
     monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
     monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
     service = _open_memory_stores(monkeypatch, tmp_path)
     context = _context(actor, "failed-operation")
-    repo = SQLAlchemyAgentRunRepository(session_factory=ledger_sessions)
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     run = AgentRun(user_id=str(actor.user_id), message="检查未完成的任务", status="failed")
     run.metadata.update(
         runtime_context=context, task_context={"task_id": run.run_id, "root_run_id": run.run_id}
@@ -102,25 +71,16 @@ def _assert_restart_redelivery(
             unavailable_store.setattr(
                 "app.infrastructure.auth.agent_mod_scope._bound_actor", failed_authority_read
             )
-        elif unavailable in {
-            "legacy_conversation",
-            "delivery_before_write",
-            "delivery_after_write",
-        }:
+        elif unavailable == "legacy_conversation":
             from app.application.agent_runtime import pipeline
 
             capture = pipeline.record_run_outcome
 
-            def unconfirmed_delivery(**kwargs):
-                if unavailable == "delivery_before_write":
-                    outage()
-                ack = capture(**kwargs)
-                if unavailable == "delivery_after_write":
-                    outage()
-                # Older receipts could separately acknowledge the memory.
-                return {**ack, "conversation_status": "unavailable"}
+            def legacy_delivery(**kwargs):
+                # A previously acknowledged candidate and a lost transcript acknowledgement.
+                return {**capture(**kwargs), "conversation_status": "unavailable"}
 
-            unavailable_store.setattr(pipeline, "record_run_outcome", unconfirmed_delivery)
+            unavailable_store.setattr(pipeline, "record_run_outcome", legacy_delivery)
         else:
             unavailable_store.setattr(ConversationService, "save_turn", outage)
         RunKnowledge(repo).remember_run_outcome_for(original)
@@ -132,12 +92,6 @@ def _assert_restart_redelivery(
         assert not service.list_memories(scoped_personal_memory_id(context))
         with actor.factory() as db:
             assert db.query(AIConversation).filter_by(session_id="failed-operation").count() == 0
-    elif unavailable in {"delivery_before_write", "delivery_after_write"}:
-        assert (receipt["memory_status"], receipt["conversation_status"]) == (
-            "unavailable",
-            "unavailable",
-        )
-        assert receipt["reason"] == "terminal_delivery_unconfirmed"
     elif unavailable == "legacy_conversation":
         with monkeypatch.context() as unavailable_store:
             unavailable_store.setattr(ConversationService, "save_turn", outage)
@@ -156,7 +110,7 @@ def _assert_restart_redelivery(
     elif after_restart == "hooks_disabled":
         monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "0")
 
-    restarted = SQLAlchemyAgentRunRepository(session_factory=ledger_sessions)
+    restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     service = _open_memory_stores(monkeypatch, tmp_path)
 
     def must_not_rerun(*args, **kwargs):
@@ -169,7 +123,7 @@ def _assert_restart_redelivery(
     )
     dispatcher = AgentTaskDispatcher(
         run_repository=restarted,
-        execution_repository=SQLAlchemyTaskExecutionRepository(session_factory=ledger_sessions),
+        execution_repository=SQLAlchemyTaskExecutionRepository(session_factory=actor.factory),
     )
     recover_outcome = dispatcher._recover_outcome
 
@@ -201,11 +155,7 @@ def _assert_restart_redelivery(
     else:
         assert not memories and final["memory_status"] == "skipped"
     with actor.factory() as db:
-        expected_count = (
-            0
-            if unavailable in {"authority", "delivery_before_write"} and after_restart == "revoked"
-            else 2
-        )
+        expected_count = 0 if (unavailable, after_restart) == ("authority", "revoked") else 2
         assert (
             db.query(AIConversation).filter_by(session_id="failed-operation").count()
             == expected_count

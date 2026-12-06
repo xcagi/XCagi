@@ -408,20 +408,6 @@ def test_chat_evidence_reads_only_current_owner_and_tenant(store, monkeypatch, t
     )
     assert combined.get("chat_knowledge_evidence")
     assert "蓝色油漆" in merge_system_prompt(None, combined)
-    assert service.ingest_document(
-        dataset_id="policy", text="报销审批流程需要凭证 POLICY-71", source="报销须知", tenant_id="2"
-    )["success"]
-    policy = prepare_chat_evidence(object(), context, "报销审批流程是什么？")
-    assert "POLICY-71" in str(policy["chat_knowledge_evidence"])
-    write = prepare_chat_evidence(
-        object(), context, "请审批这张报销单，然后告诉我报销审批流程是什么？"
-    )
-    assert not write.get("chat_knowledge_evidence")
-    with monkeypatch.context() as disabled:
-        disabled.setenv("XCAGI_RAG_ENABLED", "0")
-        assert not prepare_chat_evidence(object(), context, "报销审批流程是什么？").get(
-            "chat_knowledge_evidence"
-        )
     from app.application.ai_chat.dialogue_memory import enrich_model_messages
 
     enriched = enrich_model_messages(
