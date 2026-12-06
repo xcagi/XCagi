@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_events import RunEvent, events_after
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.task_context import task_context_of

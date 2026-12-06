@@ -731,7 +731,7 @@ def verify_native_employee_completion(
     """Read a delegated native employee from the host's original SQL step binding."""
     import json
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import latest_step_call
     from app.application.agent_orchestrator.run_audit_scope import project_child_results
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository

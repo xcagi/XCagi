@@ -180,7 +180,7 @@ def project_enterprise_outcome_to_conversation(
         return None
     try:
         from app.application.agent_orchestrator import AgentOrchestrator
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.run_audit_scope import _result_scope
         from app.services import get_conversation_service
 

@@ -326,7 +326,7 @@ def _execution_run_ids(params: dict[str, Any]) -> list[str]:
 
 def capture_agent_execution(run: Any, step: Any, context: dict[str, Any]) -> dict[str, Any]:
     """Freeze every original target before dispatch, retaining single-run contracts."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.elt_checkpoint_recovery import checkpoint_step
     from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
     from app.application.elt.chat_recall import _REQUIRED_IDENTITY
@@ -514,7 +514,7 @@ def verify_agent_execution(
     step: Any, call: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Read the original approved SQL import and its rows; never recover or execute a run."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
@@ -651,7 +651,7 @@ def _verify_execution_target(
     receipt_sha256: str,
 ) -> dict[str, Any]:
     """Reuse the original single-target SQL proof after binding the whole durable receipt."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
     from app.application.elt.auxiliary_verification import verify_auxiliary_receipts

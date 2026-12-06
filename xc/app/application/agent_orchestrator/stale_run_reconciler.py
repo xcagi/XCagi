@@ -602,7 +602,7 @@ def validate_checkpoint_recovery(
 
 
 def _handoff_retry_witness(record: Any, execution: Any) -> str:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     lease = (
         None

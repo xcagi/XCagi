@@ -297,7 +297,7 @@ def call_mcp_tool(
         }
     if config.browser and action not in BROWSER_OBSERVATIONS:
         try:
-            from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
             from app.application.agent_orchestrator.verification_surface import (
                 execution_surface_binding,
             )

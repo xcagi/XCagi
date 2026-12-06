@@ -19,7 +19,7 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 _ACTIONS = {
     ("fhd-core-maintainer", "write_file"),

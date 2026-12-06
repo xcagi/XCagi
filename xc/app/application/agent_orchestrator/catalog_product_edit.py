@@ -11,10 +11,8 @@ from contextvars import ContextVar
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from app.application.agent_orchestrator.business_action_ledger import (
-    _action_identity,
-    canonical_hash,
-)
+from app.application.agent_orchestrator.business_action_ledger import _action_identity
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.catalog_preclaim_authority import (
     PRECLAIM_RECEIPT,
     PRECLAIM_STATES,

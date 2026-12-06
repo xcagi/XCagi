@@ -256,7 +256,7 @@ def _count(value: Any) -> int | None:
 
 
 def _digest(value: Any) -> str | None:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     try:
         return canonical_hash(value)

@@ -139,7 +139,7 @@ async def _development_file(
 ) -> Payload:
     from filelock import FileLock
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.business_write_guard import recheck_worker_claim
     from app.application.agent_orchestrator.verification_development import (
         development_observation,

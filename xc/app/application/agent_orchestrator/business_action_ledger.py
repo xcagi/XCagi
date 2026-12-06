@@ -9,7 +9,6 @@ uncertain. Marking unknown before recording evidence rejects later nonempty rece
 API is not an end-to-end crash/revocation durability guarantee.
 """
 
-import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.db.models.agent_business_action import AgentBusinessActionRecord as Record
 from app.db.models.agent_business_action import validate_ledger_storage
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
 _RESERVED = frozenset(
@@ -50,10 +50,6 @@ class StorageClaim:
     action_key: str
     owner: str
     fingerprint: str
-
-
-def canonical_hash(value) -> str:
-    return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
 def _json(value) -> str:

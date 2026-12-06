@@ -610,7 +610,7 @@ def _office_reply(text: str, *, success: bool) -> dict[str, Any]:
 
 def office_submission_origin(context: dict[str, Any], message: str) -> dict[str, str]:
     """Bind the staged approval to host-supplied execution identity, without credentials."""
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     origin = {key: str(context.get(key) or "") for key in ("run_id", "step_id", "idempotency_key")}
     return {**origin, "request_sha256": canonical_hash(message)} if all(origin.values()) else {}

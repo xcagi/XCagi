@@ -230,7 +230,7 @@ def _planning_generation(run: AgentRun) -> str:
 
 
 def _valid_planning_replacement(run: AgentRun, previous: AgentRun) -> bool:
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.clarification import (
         find_waiting_step,
         is_planning_clarification,

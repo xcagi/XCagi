@@ -17,7 +17,7 @@ from functools import partial
 from typing import Any
 
 from app.application.agent_orchestrator.approval_grant import _params_hash
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.business_harness import ensure_terminal_business_result
 from app.application.agent_orchestrator.run_audit_scope import _result_scope
 from app.application.agent_orchestrator.run_models import AgentRun

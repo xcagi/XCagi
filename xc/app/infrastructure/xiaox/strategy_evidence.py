@@ -6,7 +6,7 @@ import copy
 import os
 from typing import Any
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.result_verification import (
     _accepted_report_valid,
     latest_step_call,

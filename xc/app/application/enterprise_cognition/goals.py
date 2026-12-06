@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_models import utc_now_iso
 from app.db.models.enterprise_goal import EnterpriseGoalBinding
 from app.domain.enterprise_cognition.goal_contract import GoalDefinition

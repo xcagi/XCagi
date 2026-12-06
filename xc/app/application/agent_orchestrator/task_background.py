@@ -31,7 +31,7 @@ def task_execution_context(run: AgentRun, step: Any) -> dict[str, Any]:
     tenant_part = f":{tenant}" if tenant else ""
     preview_part = ""
     if (step.tool_id, step.action) == ("elt_import", "preview"):
-        from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
         preview_part = f":preview:{canonical_hash(step.params)}"
     operation_step_id = (

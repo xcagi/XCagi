@@ -91,7 +91,7 @@ def verify_agent_created_shipment(
     """Read the original aggregate and every persisted item, without creating a shipment."""
     import json
 
-    from app.application.agent_orchestrator.business_action_ledger import canonical_hash
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import (
         _transaction_read_scope,

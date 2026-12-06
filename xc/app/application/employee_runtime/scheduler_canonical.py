@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator import AgentOrchestrator
-from app.application.agent_orchestrator.business_action_ledger import canonical_hash
 from app.application.agent_orchestrator.run_audit_scope import child_result_state
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -29,6 +28,7 @@ from app.application.agent_orchestrator.unified_task import (
 )
 from app.application.agent_orchestrator.worker_repository import assert_shared_task_storage
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import execution_result_outcome_unknown
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
