@@ -97,8 +97,12 @@ def _get_default_config() -> Dict[str, Any]:
                 "您好",
                 "嗨",
                 "嗨喽",
+                "哈喽",
+                "哈罗",
                 "hello",
+                "hello there",
                 "hi",
+                "hi there",
                 "早上好",
                 "下午好",
                 "晚上好",
@@ -123,6 +127,8 @@ def _get_default_config() -> Dict[str, Any]:
         },
         "help": {
             "patterns": [
+                "help",
+                "help me",
                 "你能做什么",
                 "你会什么",
                 "有什么功能",

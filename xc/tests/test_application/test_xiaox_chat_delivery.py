@@ -19,6 +19,41 @@ from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_xiaox_queued_runtime import create
 
 
+def test_staged_chat_keeps_business_context_when_a_short_request_contains_a_greeting(runtime_entry):
+    from app.application.agent_runtime.chat import run_runtime_chat
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    state = runtime_entry
+    history = [{"role": "user", "content": "上条记录"}]
+    for message, mode in [
+        ("你好", "reply"),
+        ("hello there", "reply"),
+        ("你好，查库存", "auto"),
+        ("你好，出库", "auto"),
+        ("this invoice", "auto"),
+    ]:
+        context = {
+            **state.actor.context,
+            "local_user_id": state.actor.user_id,
+            "turn_id": message,
+            "_chat_history_messages": history,
+        }
+        result = run_runtime_chat(
+            user_id=str(state.actor.user_id), message=message, context=context, file_context={}
+        )
+        assert result["execution_state"] == "queued"
+        run_id = result["runtime_context_update"]["agent_runtime_run_id"]
+        with state.actor.factory() as db:
+            row = db.get(AgentRunRecord, run_id)
+            assert row.message == message and row.status == "queued"
+            assert db.get(AgentTaskExecutionRecord, run_id).state == "queued"
+            metadata = json.loads(row.payload_json)["metadata"]
+            assert metadata["runtime_completion_mode"] == mode
+            assert metadata["_xiaox_history"] == (history if mode == "auto" else [])
+            assert metadata["xiaox_runtime"]["calls"] == {}
+    assert not state.servers and not state.calls
+
+
 def assert_only_delivery_changed(current, observed):
     snapshots = [copy.deepcopy(run.to_dict()) for run in (current, observed)]
     for snapshot in snapshots:
