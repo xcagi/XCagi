@@ -119,6 +119,37 @@ class TestApplyStateSchema:
         context = apply_state_schema(context, schema, writes={"meta": {"b": 2}})
         assert context["meta"] == {"a": 1, "b": 2}
 
+    def test_successful_merge_does_not_mutate_previous_state(self):
+        schema = (
+            StateSchema()
+            .declare("history", type=list, merge="append")
+            .declare("meta", type=dict, merge="merge_dict")
+        )
+        previous = {"history": ["first"], "meta": {"a": 1}}
+        merged = apply_state_schema(
+            previous, schema, writes={"history": "second", "meta": {"b": 2}}
+        )
+        assert merged == {"history": ["first", "second"], "meta": {"a": 1, "b": 2}}
+        assert previous == {"history": ["first"], "meta": {"a": 1}}
+
+    def test_failed_merge_leaves_previous_state_unchanged(self):
+        schema = (
+            StateSchema()
+            .declare("history", type=list, merge="append")
+            .declare("meta", type=dict, merge="merge_dict")
+            .declare("count", type=int)
+        )
+        previous = {"history": ["first"], "meta": {"a": 1}, "count": 1}
+        with pytest.raises(ValueError, match="count"):
+            apply_state_schema(
+                previous,
+                schema,
+                writes={"history": "second", "meta": {"b": 2}, "count": "invalid"},
+            )
+        assert previous == {"history": ["first"], "meta": {"a": 1}, "count": 1}
+        retried = apply_state_schema(previous, schema, writes={"history": "second"})
+        assert retried["history"] == ["first", "second"]
+
     def test_merge_dict_with_non_dict_value_raises(self):
         schema = StateSchema().declare("meta", type=dict, merge="merge_dict")
         with pytest.raises(ValueError) as exc_info:

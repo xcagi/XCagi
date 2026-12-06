@@ -406,8 +406,9 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
         and latest["result"].get("run_id") == run.run_id
         and latest["result"].get("ok") is True
         and latest["result"].get("execution_state") == "completed"
-        and latest["result"].get("output")
-        == (run.final_output.get("xiaox_result") or {}).get("output")
+        # Equal prose does not bind the repaired receipt's status, artifacts
+        # or business facts to the current durable result.
+        and _delivery_outcome_matches(run, latest["result"])
     )
     if repaired:
         result = latest["result"]

@@ -111,7 +111,8 @@ def _validate_and_merge(
         if existing is None:
             result[key] = [value]
         elif isinstance(existing, list):
-            existing.append(value)
+            # Copy on write: a later validation failure must not mutate the input.
+            result[key] = [*existing, value]
         else:
             raise ValueError(
                 f"StateSchema 字段 '{key}' 'append' 失败: 当前值不是 list "
@@ -129,7 +130,7 @@ def _validate_and_merge(
         if existing is None:
             result[key] = dict(value)
         elif isinstance(existing, dict):
-            existing.update(value)
+            result[key] = {**existing, **value}
         else:
             raise ValueError(
                 f"StateSchema 字段 '{key}' 'merge_dict' 失败: 当前值不是 dict "

@@ -568,7 +568,39 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
         case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")
     ):
         raise ValueError("native pytest did not pass every collected case")
-    properties = document.findall(".//testsuite/properties/property")
+    # Pytest emits a testsuites wrapper (or one testsuite). A report with
+    # passing testcase elements but contradictory suite counts cannot attest
+    # that every collected case passed.
+    suites = (
+        [document]
+        if document.tag == "testsuite"
+        else document.findall("./testsuite") if document.tag == "testsuites" else []
+    )
+    if (
+        not suites
+        or sum(len(suite.findall("./testcase")) for suite in suites) != len(cases)
+        or any(
+            suite.get("tests") != str(len(suite.findall("./testcase")))
+            or any(suite.get(key) != "0" for key in ("failures", "errors", "skipped"))
+            for suite in suites
+        )
+        or (
+            document.tag == "testsuites"
+            and any(
+                key in document.attrib and document.get(key) != expected
+                for key, expected in (
+                    ("tests", str(len(cases))),
+                    ("failures", "0"),
+                    ("errors", "0"),
+                    ("skipped", "0"),
+                )
+            )
+        )
+    ):
+        raise ValueError("native pytest suite totals contradict collected cases")
+    properties = [
+        item for suite in suites for item in suite.findall("./properties/property")
+    ]
     manifests = [
         item.get("value", "")
         for item in properties
@@ -778,7 +810,7 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
                     "call_id": call.call_id,
                 }
             )
-            if evidence.get("returncode") != 0:
+            if type(evidence.get("returncode")) is not int or evidence["returncode"] != 0:
                 raise ValueError("native pytest did not exit successfully")
             report = evidence.get("report") or {}
             if report.get("path") != development_report_path(
