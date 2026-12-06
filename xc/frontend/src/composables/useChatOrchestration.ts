@@ -432,12 +432,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
           || (event.event_type === 'runtime.xiaox.item.completed' && asRecord(event.data).item_type === 'mcpToolCall')
           || event.event_type === 'run.state_changed'
         if (milestone) observation.stageDue = true
-        if (milestone || ['runtime.xiaox.finished', 'runtime.model.failure'].includes(event.event_type))
+        if (milestone || ['runtime.xiaox.finished', 'runtime.model.failure', 'runtime.model.reconciled'].includes(event.event_type))
           void agentTaskRuntime.refreshTasks().catch(() => undefined)
       }
       for (const name of ['runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
         'runtime.xiaox.item.started', 'runtime.xiaox.item.completed', 'runtime.model.started',
         'runtime.model.completed', 'runtime.model.failed', 'runtime.model.failure',
+        'runtime.model.receipt_pending', 'runtime.model.reconciled',
         'runtime.model.admission_deferred', 'runtime.model.admission_denied',
         'runtime.goal.verification.started', 'runtime.goal.verified', 'runtime.xiaox.finished',
         'run.state_changed', 'artifact.attached']) stream.addEventListener(name, handle)

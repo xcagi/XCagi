@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import pytest
 
 from app.infrastructure.xiaox import XiaoxTransport, XiaoxTransportConfig, XiaoxTransportError
 from app.infrastructure.xiaox.launcher import launch_arguments, runtime_environment
+from tests.fixtures.xiaox_posix_runtime import fake_runtime as fake_runtime
 
 
 @pytest.fixture
@@ -142,96 +144,6 @@ def test_frozen_launcher_reenters_backend_without_starting_the_server(monkeypatc
     monkeypatch.setattr("app.utils.deployment.load_project_dotenv", forbidden)
     run_fastapi.main(list(arguments[1:]))
     assert launched == [str(plan)]
-
-
-@pytest.fixture
-def fake_runtime(tmp_path):
-    # The integration speaks the actual SDK protocol. It never talks to a model
-    # provider; this test does not substitute for packaged-runtime acceptance.
-    if os.name == "nt":
-        pytest.skip("The process contract fixture uses a POSIX executable script")
-    pytest.importorskip("openai_codex")
-    path = tmp_path / "fake-xiaox"
-    log = tmp_path / "protocol.jsonl"
-    source = """
-import json, os, sys
-from pathlib import Path
-log = Path(LOG_PATH)
-with log.open("a") as out:
-    out.write(json.dumps({"runtime_env":dict(os.environ), "cwd":os.getcwd()}) + "\\n")
-def send(value):
-    print(json.dumps(value), flush=True)
-def notify(method, params):
-    send({"method": method, "params": params})
-def turn(status="inProgress"):
-    return {"id": "turn-1", "items": [], "itemsView": "full", "status": status}
-def finish(status="completed"):
-    notify("turn/completed", {"threadId": "thread-1", "turn": turn(status)})
-def thread():
-    return {"id":"thread-1","sessionId":"thread-1","cliVersion":"0.171.0", "createdAt":1,
-      "updatedAt":1,"cwd":os.getcwd(),"ephemeral":False,"modelProvider":"xcmax_gateway",
-      "preview":"","source":"unknown","status":{"type":"idle"},"turns":[]}
-for line in sys.stdin:
-    msg = json.loads(line)
-    with log.open("a") as out:
-        out.write(json.dumps(msg) + "\\n")
-    method = msg.get("method")
-    if method == "initialize":
-        send({"id":msg["id"],"result":{"userAgent":"xiaox/0.171.0"}})
-    elif method in ("thread/start", "thread/resume"):
-        p = msg["params"]
-        send({"id":msg["id"],"result":{"thread":thread(),"model":p["model"],
-          "modelProvider":p["modelProvider"],"cwd":os.getcwd(),"approvalPolicy":"never",
-          "approvalsReviewer":"user","sandbox":{"type":"readOnly"},"instructionSources":[]}})
-    elif method == "thread/inject_items":
-        send({"id":msg["id"],"result":{}})
-    elif method == "turn/start":
-        inputs = msg["params"]["input"]
-        mode = inputs[0]["text"] if inputs else "tool-output"
-        if mode == "tool-output" and msg["params"].get("toolOutput", {}).get("output") == "__reject_tool_output__":
-            send({"id":msg["id"],"error":{"code":-32602,"message":"Unsupported toolOutput"}})
-            continue
-        send({"id":msg["id"],"result":{"turn":turn()}})
-        notify("turn/started", {"threadId":"thread-1", "turn":turn()})
-        if mode == "disconnect":
-            sys.exit(0)
-        if mode in ("late-message", "delta-only"):
-            if mode == "late-message":
-                notify("item/started", {"threadId":"thread-1","turnId":"turn-1",
-                  "item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"}})
-            else:
-                notify("item/agentMessage/delta", {"threadId":"thread-1","turnId":"turn-1",
-                  "itemId":"message-1","delta":"unverified draft"})
-            finish()
-            continue
-        if mode == "approval":
-            send({"id":"approval-1","method":"item/commandExecution/requestApproval",
-              "params":{"threadId":"thread-1","turnId":"turn-1","itemId":"shell-1"}})
-        elif mode != "wait":
-            notify("item/completed", {"threadId":"thread-1","turnId":"turn-1",
-              "item":{"type":"agentMessage","id":"message-1","text":"verified receipt","phase":"final_answer"}})
-            finish("failed" if mode == "failure" else "completed")
-    elif method == "thread/read":
-        saved = thread()
-        terminal = turn("completed")
-        terminal["items"] = [{"type":"agentMessage","id":"message-1","text":"readback reply","phase":"final_answer"}]
-        saved["turns"] = [terminal]
-        send({"id":msg["id"],"result":{"thread":saved}})
-    elif method == "turn/interrupt":
-        send({"id":msg["id"],"result":{}})
-        finish("interrupted")
-    elif method == "thread/compact/start":
-        send({"id":msg["id"],"result":{}})
-        notify("turn/started", {"threadId":"thread-1", "turn":turn()})
-        notify("item/completed", {"threadId":"thread-1","turnId":"turn-1",
-          "item":{"type":"contextCompaction","id":"compact-1"}})
-        finish()
-    elif msg.get("id") == "approval-1":
-        finish()
-""".replace("LOG_PATH", repr(str(log)))
-    path.write_text(f"#!{sys.executable}\n" + source, encoding="utf-8")
-    path.chmod(0o700)
-    return path, log
 
 
 def test_pinned_sdk_stream_resume_and_denied_approval(config, fake_runtime, monkeypatch):
@@ -437,6 +349,45 @@ def test_notification_eof_exits_without_replaying_turn(
     asyncio.run(scenario())
     messages = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([m for m in messages if m.get("method") == "turn/start"]) == 1
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_notification_loss_while_original_turn_receipt_is_pending(
+    config, fake_runtime, monkeypatch, settles
+):
+    binary, log = fake_runtime
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            mode = "late-terminal-receipt" if settles else "still-running-receipt"
+            stream = runtime.stream_turn(mode)
+            async with aclosing(stream):
+                assert (await anext(stream))["method"] == "turn/started"
+                assert (await anext(stream))["method"] == "item/agentMessage/delta"
+                monkeypatch.setattr(
+                    type(runtime._client), "next_turn_notification", lambda *_: None
+                )
+                if settles:
+                    terminal, message = [event async for event in stream]
+                    assert terminal["payload"]["turn"]["status"] == "completed"
+                    assert message["payload"]["item"]["text"] == "readback reply"
+                    assert (
+                        terminal["observation_source"]
+                        == message["observation_source"]
+                        == "native_snapshot"
+                    )
+                else:
+                    with pytest.raises(XiaoxTransportError) as caught:
+                        await anext(stream)
+                    assert caught.value.code == "xiaox_connection_lost"
+                    assert caught.value.outcome_unknown
+
+    asyncio.run(scenario())
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(row.get("method") == "turn/start" for row in calls) == 1
+    reads = [row["params"] for row in calls if row.get("method") == "thread/read"]
+    assert reads == [{"threadId": "thread-1", "includeTurns": True}] * (2 if settles else 3)
 
 
 def test_timeout_closes_runtime_without_starting_another_turn(config, fake_runtime):

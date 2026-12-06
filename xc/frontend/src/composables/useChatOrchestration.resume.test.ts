@@ -629,6 +629,34 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.content).not.toContain('执行进展')
   })
 
+  it('keeps interrupted model receipts on the original message across a reconnect', async () => {
+    const reply = originalReply()
+    const emit = (stream: number, type: string, data: Record<string, unknown>, id: string) =>
+      runStreams[stream].emit({ event_id: id, run_id: 'original-run', event_type: type, data }, type, id)
+    emit(0, 'runtime.model.failure', { failure_kind: 'model_stream_interrupted' }, 'broken')
+    emit(0, 'runtime.model.receipt_pending', { gateway_state: 'processing' }, 'pending')
+    await flushPromises()
+    expect(reply.content).toContain('上游模型连接中断')
+    expect(reply.content).toContain('上游仍在处理原模型请求')
+
+    runStreams[0].close()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1500)
+    await flushPromises()
+    expect(runStreams).toHaveLength(2)
+    const streams = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/agent/runs/original-run/events/stream'))
+    expect(String(streams.at(-1)?.[0])).toContain('after_event_id=pending')
+    emit(1, 'runtime.model.receipt_pending', { gateway_state: 'processing' }, 'pending')
+    emit(1, 'runtime.model.reconciled', { model_request_id: 'private-id' }, 'settled')
+    await flushPromises()
+    expect(reply.content).toContain('已收到 3 条')
+    expect(reply.content).toContain('已核对原模型请求的终态和用量')
+    expect(reply.content).not.toMatch(/private-id|业务任务已完成/)
+    expect(reply.workflowAction).toBe('running')
+    expect(api.messages.value.filter(message => message.role === 'ai')).toEqual([reply])
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('resubscribes after cursor resync using the original run snapshot without replaying tools', async () => {
     const originalFetch = fetchMock.getMockImplementation()!
     fetchMock.mockImplementation(async (input, init) => {
@@ -636,6 +664,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
       if (url.pathname === '/api/agent/runs/original-run') return Response.json({ success: true, data: {
         run_id: 'original-run', user_id: 'owner', message: 'Original', status: 'running', events: [
           { event_id: 'baseline', run_id: 'original-run', event_type: 'runtime.model.completed', data: { request_id: 'old' } },
+          { event_id: 'pending', run_id: 'original-run', event_type: 'runtime.model.receipt_pending', data: { gateway_state: 'settling' } },
           { event_id: 'stage-1', run_id: 'original-run', event_type: 'runtime.xiaox.turn.completed',
             data: { protocol: 'xiaox.lifecycle.v1', stage_summary: '阶段性总结：原轮次已结束。', harness: { turn_id: 'original-turn' } } },
         ],
@@ -651,6 +680,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
     const requests = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/agent/runs/original-run/events/stream'))
     expect(String(requests.at(-1)?.[0])).toContain('after_event_id=stage-1')
     expect(reply.thinkingSteps).toContain('阶段性总结：原轮次已结束。')
+    expect(reply.content).toContain('上游正在结算')
     runStreams[1].emit({ event_id: 'stage-1', run_id: 'original-run', event_type: 'runtime.xiaox.turn.completed',
       data: { protocol: 'xiaox.lifecycle.v1', stage_summary: '阶段性总结：原轮次已结束。', harness: { turn_id: 'original-turn' } } }, 'runtime.xiaox.turn.completed', 'stage-1')
     await flushPromises()
@@ -663,8 +693,8 @@ describe('persisted chat turn observation through the real SDK and task workspac
     runStreams[1].emit({ event_id: 'next', run_id: 'original-run', event_type: 'runtime.model.started', data: { request_id: 'new' } }, 'runtime.model.started', 'next')
     await flushPromises()
     expect(reply.waitingHint).toContain('模型正在分析')
-    expect(reply.content).toContain('已收到 2 条')
-    expect(reply.content).toContain('2. 小C正在分析任务')
+    expect(reply.content).toContain('已收到 4 条')
+    expect(reply.content).toContain('4. 小C正在分析任务')
   })
 
   it('aborts a cursor resync read on unmount and never restarts the old subscription', async () => {

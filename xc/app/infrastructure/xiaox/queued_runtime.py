@@ -218,6 +218,7 @@ def enqueue_resume(
     mutation: Callable[[AgentRun, dict[str, Any]], None],
     *,
     receipt_continuation: bool = False,
+    model_checkpoint: str | None = None,
 ) -> AgentRun:
     """Publish a continuation and its queue row in the same host transaction."""
     from app.application.agent_orchestrator.task_models import task_from_run
@@ -273,7 +274,16 @@ def enqueue_resume(
             if matched != 1:
                 raise XiaoxBindingError("binding_conflict", "任务执行权已变化")
         if current.status == "blocked":
-            if (current.final_output.get("xiaox_result") or {}).get("retryable") is not True:
+            from app.infrastructure.xiaox.model_checkpoint import settled_model_checkpoint
+
+            result = current.final_output.get("xiaox_result") or {}
+            if result.get("pending_model_checkpoint"):
+                rows = [{"call_id": key, **row} for key, row in metadata.get("calls", {}).items()]
+                if not model_checkpoint or not settled_model_checkpoint(
+                    current, rows, model_checkpoint
+                ):
+                    raise XiaoxBindingError("reconciliation_required", "原检查点尚无已核验响应")
+            elif result.get("retryable") is not True:
                 raise XiaoxBindingError("run_inactive", "原任务尚不满足安全续跑条件")
             # Explicit new request admission and the durable queue claim share
             # this CAS. Preserve all original goals, receipts and budget use;
@@ -439,7 +449,12 @@ def _execute_queued_runtime(
         request = parent.metadata.get("_xiaox_queued_request") or {}
         if request.get("request_key") != pending["request_key"]:
             raise XiaoxBindingError("binding_conflict", "队列请求已变化")
-        if model_unsettled(current) or any(
+        from app.infrastructure.xiaox.model_checkpoint import pending_model_checkpoint
+
+        checkpoint = result.get("pending_model_checkpoint")
+        rows = [{"call_id": key, **row} for key, row in current.get("calls", {}).items()]
+        waiting_model = bool(checkpoint and checkpoint == pending_model_checkpoint(parent, rows))
+        if (model_unsettled(current) and not waiting_model) or any(
             call.get("state") in {"claimed", "unknown"}
             for call in current.get("calls", {}).values()
         ):

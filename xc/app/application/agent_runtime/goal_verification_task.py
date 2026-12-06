@@ -680,22 +680,21 @@ def interrupted_verification(
     metadata: dict[str, Any],
     *,
     cancelled: bool,
+    awaiting_model_receipt: bool = False,
     fatal_error_code: str | None = None,
 ) -> None:
     """Retain the checkpoint separately from the original business receipt."""
     job = run.metadata.get(JOB_KEY) or {}
     if job.get("state") != "running" or job.get("generation") != metadata.get("generation"):
         return
+    if cancelled:
+        outcome = {"state": "cancelled", "terminal_code": ""}
+    elif awaiting_model_receipt and int(job.get("attempts") or 0) < 3:
+        outcome = {"state": "pending", "terminal_code": ""}
+    else:
+        outcome = _retry_state(job, metadata, recoverable=not fatal_error_code)
     job.update(
-        **(
-            {"state": "cancelled", "terminal_code": ""}
-            if cancelled
-            else _retry_state(
-                job,
-                metadata,
-                recoverable=not fatal_error_code,
-            )
-        ),
+        **outcome,
         error_code=fatal_error_code or "goal_verification_interrupted",
         next_attempt_at=time.time() + 10,
     )
@@ -814,6 +813,10 @@ def enqueue_pending_goal_verifications(
             if key in (binding.run.metadata.get("runtime_requests") or {}):
                 continue
 
+            checkpoint = (binding.run.final_output.get("xiaox_result") or {}).get(
+                "pending_model_checkpoint"
+            )
+
             def enqueue(parent: Any, metadata: dict[str, Any]) -> None:
                 if not eligible(parent, _current_rows(metadata)):
                     raise XiaoxBindingError("goal_verification_changed", "核验检查点已变化")
@@ -829,18 +832,26 @@ def enqueue_pending_goal_verifications(
                     if compensating
                     else "independent_goal_verification",
                 }
+                if checkpoint:
+                    parent.metadata["runtime_requests"][key]["model_checkpoint_request_id"] = (
+                        checkpoint
+                    )
                 stage_queued_request(
                     parent,
                     key,
                     {
                         "task": parent.message,
+                        **({"model_checkpoint_request_id": checkpoint} if checkpoint else {}),
                         "input_data": copy.deepcopy(parent.metadata.get("_xiaox_input_data")),
                         "history": copy.deepcopy(parent.metadata.get("_xiaox_history")),
                         "answer_to_waiting_input": False,
                     },
                 )
 
-            enqueue_resume(store, binding.run, enqueue)
+            if checkpoint:
+                enqueue_resume(store, binding.run, enqueue, model_checkpoint=checkpoint)
+            else:
+                enqueue_resume(store, binding.run, enqueue)
             queued += 1
         except XiaoxBindingError:
             continue  # Cancellation, ownership, metering and the original lease win.
