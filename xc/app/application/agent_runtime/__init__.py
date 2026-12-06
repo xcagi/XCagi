@@ -5,10 +5,10 @@
 
 1. 记忆召回注入（pre-plan）：知识库 RAG（dataset）+ 用户长期记忆
 2. 计量计费（every LLM call）：统一 ``record_model_usage``（不受 hooks 开关限制）
-3. 终态回写（post-run）：记录会话回执并向 MemoryV2 提交待审候选
+3. 记忆回写（post-run）：短期 SQL + 长期向量，与 planner 召回同一命名空间
 
-终态回写由 ``XCAGI_AGENT_RUNTIME_HOOKS`` 灰度门控（默认关，显式 on 开启）；
-原目标准入按当前身份与任务范围召回资料。计费计量始终生效。
+记忆/RAG hooks 由 ``XCAGI_AGENT_RUNTIME_HOOKS`` 灰度门控（默认关，显式 on 开启）；
+计费计量始终生效。全部 best-effort：任何后端不可用都降级为空结果，绝不阻断主链路。
 """
 
 from app.application.agent_runtime.pipeline import (

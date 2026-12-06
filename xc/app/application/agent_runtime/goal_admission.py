@@ -807,7 +807,7 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
                 "authority": "context_only",
             },
         }
-        if evidence.get("source") in {"dataset_rag", "dataset_catalog"}:
+        if evidence.get("source") == "dataset_rag":
             if any(call.call_id == reference for call in run.retrieval_calls):
                 continue
             run.retrieval_calls.append(
@@ -815,8 +815,8 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
                     {
                         **common,
                         "call_id": reference,
-                        "retriever": evidence["source"],
-                        "source": evidence.get("dataset_id", evidence["source"]),
+                        "retriever": "dataset_rag",
+                        "source": evidence["dataset_id"],
                         "top_k": 5,
                         "chunks": evidence.get("chunks") or [],
                         "citations": evidence.get("citations") or [],
@@ -846,7 +846,10 @@ def _context_evidence(
     """Recall from the current actor's authority, never from caller memory fields."""
     from app.application.agent_task_context import scoped_conversation_user_id
     from app.application.ai_chat.conversation_history import authorized_memory_context
-    from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+    from app.infrastructure.auth.agent_mod_scope import (
+        agent_dataset_access_context,
+        validate_actor_context,
+    )
 
     if validate_actor_context(context) is not None:
         return []
@@ -910,20 +913,36 @@ def _context_evidence(
             evidence.append(
                 {"source": "user_memory_rag", "owner_id": owner, "status": "unavailable"}
             )
-    from app.application.dataset_rag.automatic_recall import (
-        dataset_selection,
-        goal_dataset_evidence,
-        is_knowledge_question,
-    )
-    from app.infrastructure.rag import is_rag_enabled
+    dataset_id = str(context.get("knowledge_dataset_id") or context.get("dataset_id") or "").strip()
+    if dataset_id and (context_keys is None or "knowledge_context" in context_keys):
+        try:
+            from app.application.dataset_rag_app_service import get_dataset_rag_app_service
 
-    selected = dataset_selection(context)
-    if (
-        (context_keys is None or "knowledge_context" in context_keys)
-        and is_rag_enabled()
-        and (selected or is_knowledge_question(run.message, for_goal=True))
-    ):
-        evidence.extend(goal_dataset_evidence(context, query=run.message, selected=selected))
+            access = agent_dataset_access_context(context)
+            result = get_dataset_rag_app_service().query(
+                dataset_id=dataset_id,
+                query=run.message,
+                top_k=5,
+                tenant_id=str(access.tenant_id),
+                access_context=access,
+            )
+            evidence.append(
+                {
+                    "source": "dataset_rag",
+                    "dataset_id": dataset_id,
+                    "owner_id": str(access.actor_id),
+                    "tenant_id": str(access.tenant_id),
+                    "mod_id": access.mod_id,
+                    "status": "completed" if result.get("success") else "unavailable",
+                    "chunks": result.get("chunks") or [] if result.get("success") else [],
+                    "citations": result.get("citations") or [] if result.get("success") else [],
+                }
+            )
+        except RECOVERABLE_ERRORS:
+            logger.warning("Xiaox original goal knowledge recall unavailable", exc_info=True)
+            evidence.append(
+                {"source": "dataset_rag", "dataset_id": dataset_id, "status": "unavailable"}
+            )
     if validate_actor_context(context) is not None:
         raise AgentRuntimeContractError("runtime_revoked", "召回期间原登录权限已失效")
     if run.metadata.get("runtime_requested_deliverable") == "action_plan":

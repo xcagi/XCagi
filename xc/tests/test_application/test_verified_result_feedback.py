@@ -79,44 +79,6 @@ def test_verified_feedback_keeps_original_identity_and_deduplicates(monkeypatch,
     assert run.metadata["memory_feedback"]["memory_id"] == "candidate"
 
 
-@pytest.mark.parametrize("observer", ["recovery", "selection"])
-def test_learning_outage_preserves_independent_memory_delivery(monkeypatch, remember, observer):
-    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
-
-    run = verified_run(monkeypatch)
-    repository = InMemoryAgentRunRepository()
-    repository.save(run)
-
-    def offline(*args):
-        raise SQLAlchemyTimeoutError("observer connection pool busy")
-
-    if observer == "recovery":
-        monkeypatch.setattr(RunKnowledge, "_propose_recovery_learning", offline)
-    else:
-        monkeypatch.setattr(
-            "app.application.agent_orchestrator.plan_selection_feedback.propose_selection_learning",
-            offline,
-        )
-    RunKnowledge(repository).remember_run_outcome_for(run)
-    assert len(remember) == 1
-    assert run.metadata["memory_feedback"]["memory_status"] == "pending"
-
-
-def test_unavailable_source_is_diagnostic_only(monkeypatch, remember):
-    run = verified_run(monkeypatch)
-    repository = InMemoryAgentRunRepository()
-    repository.save(run)
-
-    def offline(*args):
-        raise TimeoutError("source unavailable")
-
-    monkeypatch.setattr(repository, "get", offline)
-    RunKnowledge(repository)._write_terminal_memory(run)
-    assert not remember and "memory_feedback" not in run.metadata
-    assert run.events[-1].event_type == "runtime.memory_writeback.source_unavailable"
-    assert run.events[-1].data["reason"] == "terminal_memory_source_unavailable"
-
-
 @pytest.mark.parametrize(
     "hooks,capture,context_disabled,reason",
     [

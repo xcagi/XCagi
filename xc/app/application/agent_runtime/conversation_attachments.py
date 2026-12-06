@@ -12,8 +12,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest, v
 
 REFERENCE_PREFIX = "conversation-upload:"
 EVIDENCE_SOURCE = "conversation_uploads"
-_MAX_REFERENCES = 16  # One full selection accepted by resolve_attachment_inputs.
-_MAX_SOURCE_RUNS = 16
+_MAX_REFERENCES = 8
 _MAX_GROUP = 4
 
 AttachmentViews = dict[str, Any] | list[dict[str, Any]]
@@ -63,9 +62,7 @@ def original_conversation_uploads(run: AgentRun) -> list[ConversationUpload]:
     except (KeyError, TypeError, ValueError):
         return []
     entries = []
-    if not isinstance(attachments, list) or len(attachments) > _MAX_REFERENCES:
-        return []
-    for item in attachments:
+    for item in attachments[:4] if isinstance(attachments, list) else ():
         if not isinstance(item, dict) or item.get("source") != "owned_elt_upload":
             continue
         metadata = item.get("metadata") or {}
@@ -129,7 +126,7 @@ def conversation_upload_directory(run: AgentRun, context: dict[str, Any]) -> lis
                 .get("attachments")
             )
         ),
-        limit=_MAX_SOURCE_RUNS,
+        limit=_MAX_REFERENCES * 2,
     )
     uploads: dict[str, ConversationUpload] = {}
     for earlier in sorted(originals, key=lambda item: (item.created_at, item.run_id), reverse=True):

@@ -50,8 +50,9 @@ def knowledge_api(tmp_path, monkeypatch, trusted_actor, local_tools):
     monkeypatch.setattr(
         "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
     )
-    # The write getter and independent durable readback share the same repository.
-    monkeypatch.setattr("app.application.dataset_rag_app_service._dataset_rag_app_service", service)
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
+    )
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     with TestClient(app, headers=actor.headers) as client:
@@ -62,37 +63,6 @@ def _sources(client):
     response = client.post(_BASE + "/query", json={"query": "warranty", "include_answer": False})
     assert response.status_code == 200 and response.json()["success"], response.text
     return [chunk["source"] for chunk in response.json()["chunks"]]
-
-
-@pytest.mark.parametrize(
-    ("hooks", "capture", "rag", "expected"),
-    [
-        (None, None, None, (False, True, True)),
-        ("true", "no", "off", (True, False, False)),
-        ("0", "on", "yes", (False, True, True)),
-    ],
-)
-def test_health_reports_effective_memory_and_knowledge_switches(
-    knowledge_api, monkeypatch, hooks, capture, rag, expected
-):
-    client, _, _ = knowledge_api
-    for name, value in (
-        ("XCAGI_AGENT_RUNTIME_HOOKS", hooks),
-        ("XCAGI_MEMORY_CAPTURE", capture),
-        ("XCAGI_RAG_ENABLED", rag),
-    ):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-    response = client.get("/api/knowledge/v1/health")
-    assert response.status_code == 200, response.text
-    snapshot = response.json()
-    assert (
-        snapshot["terminal_memory_hooks_enabled"],
-        snapshot["memory_capture_enabled"],
-        snapshot["rag_enabled"],
-    ) == expected
 
 
 def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeypatch):

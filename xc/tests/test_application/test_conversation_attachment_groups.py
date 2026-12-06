@@ -237,30 +237,6 @@ def test_older_group_and_multiple_origins_stay_as_directory_only(selection):
     assert not {"verified_read", "verified_reads"} & directory.keys()
 
 
-def test_maximum_selection_survives_followup_without_certifying_a_partial_group(selection):
-    actor, _, upload, current, freeze, record, next_turn = selection
-    names = [f"source-{index}.csv" for index in range(16)]
-    ids = [upload(name, f"marker\n{index}\n".encode()) for index, name in enumerate(names)]
-    original = current("original", attachment_upload_ids=ids)
-    admitted = goal_admission.prepare_runtime_goal(XiaoxBinding(original))
-    assert [item["metadata"]["upload_id"] for item in admitted.artifacts] == ids
-    assert all(item["metadata"]["skip_dataset_ingest"] for item in admitted.artifacts)
-    freeze(original, attachments=admitted.artifacts)
-    record(original)
-
-    def directory():
-        goal = goal_admission.prepare_runtime_goal(XiaoxBinding(next_turn())).contract
-        [catalogue] = goal["request"]["context_evidence"]
-        assert not {"verified_read", "verified_reads"} & catalogue.keys()
-        return [entry["name"] for entry in catalogue["entries"]]
-
-    assert directory() == names
-    with tenant_scope(actor.tenant_id), get_db() as db:
-        for upload_id in ids[4:]:
-            db.get(EltUpload, upload_id).expires_at = datetime(2000, 1, 1)
-    assert directory() == names[:4]
-
-
 @pytest.mark.parametrize("metric", ["file_bytes", "package_bytes", "text_bytes"])
 def test_total_inline_budget_applies_to_the_entire_selection(selection, monkeypatch, metric):
     _, context, upload, *_ = selection
