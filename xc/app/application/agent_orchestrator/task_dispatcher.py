@@ -276,7 +276,12 @@ class AgentTaskDispatcher:
         self._prune_and_heartbeat()
         self._recover_outcomes()
         self._diagnose_runs()
-        while not self._stop.is_set() and self._active_count() < self._max_workers:
+        # Fast tasks can finish while this loop is admitting new work. Bound
+        # each sweep even when slots refill immediately, so a sustained backlog
+        # cannot monopolize the coordinator and delay other workers' renewals.
+        for _ in range(self._max_workers):
+            if self._stop.is_set() or self._active_count() >= self._max_workers:
+                break
             assert_shared_task_storage(self._run_repo, self._execution_repo)
             owner_id = f"{self._instance_id}:{uuid.uuid4().hex}"
             execution = self._execution_repo.claim(
@@ -305,6 +310,10 @@ class AgentTaskDispatcher:
                     next_heartbeat_at=time.monotonic() + self._heartbeat_seconds,
                 )
             worker.start()
+        else:
+            if not self._stop.is_set() and self._active_count() < self._max_workers:
+                # Continue without the idle polling delay after a full sweep.
+                self._wake.set()
 
     def _diagnose_runs(self) -> None:
         """Observe independently; a slow support service cannot delay heartbeats or QC."""
