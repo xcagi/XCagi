@@ -20,7 +20,6 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Body, Request
 from fastapi.responses import JSONResponse as JSONResponse
 
-from app.domain.app_pure import market_account_live as _market_account_live
 from app.application import market_auth_payloads as _market_payloads
 from app.application.market_auth_payloads import (
     market_identity_from_payloads as _market_identity_from_payloads,
@@ -32,6 +31,8 @@ from app.application.market_auth_payloads import (
     market_user_id_from_auth_payload as _market_user_id_from_auth_payload,
 )
 from app.application.market_auth_payloads import truthy_identity_flag as _truthy_identity_flag
+from app.application.market_bridge.membership import Membership
+from app.domain.app_pure import market_account_live as _market_account_live
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
 from .market_bridge import bindings, http_transport
@@ -54,7 +55,6 @@ from .market_bridge.http_transport import _body_snippet as _body_snippet
 from .market_bridge.http_transport import _normalize_bearer_token as _normalize_bearer_token
 from .market_bridge.http_transport import _proxy_error_http_status as _proxy_error_http_status
 from .market_bridge.identity_routes import IdentityRoutes
-from .market_bridge.membership import Membership
 from .market_bridge.oidc import OIDCBridge
 from .market_bridge.oidc import _oidc_identity_from_profile as _oidc_identity_from_profile
 from .market_bridge.payments import Payments

@@ -40,6 +40,7 @@ from app.application.ai_chat.compat.protocols import (
     Context,
     Payload,
 )
+from app.application.ai_chat.compat.reply_payload import _xcagi_compat_reply_payload
 from app.application.ai_chat.compat.runtime import ChatTurnExecutor, execute_mainline
 from app.application.ai_chat.compat.runtime import await_with_timeout as _await_with_timeout
 from app.application.ai_chat.compat.runtime import (
@@ -62,7 +63,6 @@ from app.domain.shared_services.conversation.modstore_adapter import (
     create_modstore_openai_client_from_request,
     request_route_metadata,
 )
-from app.fastapi_routes.domains.conversation.reply_helpers import _xcagi_compat_reply_payload
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,

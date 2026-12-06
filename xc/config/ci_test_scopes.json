@@ -988,7 +988,7 @@
         "xc/app/domain/shared_services/user_preference_service.py",
         "xc/app/application/tenant_workspace_prefs.py",
         "xc/app/application/tenant_subscription_app_service.py",
-        "xc/app/fastapi_routes/market_bridge/membership.py",
+        "xc/app/application/market_bridge/membership.py",
         "xc/app/fastapi_routes/market_account.py",
         "xc/app/fastapi_routes/domains/static/static_routes.py",
         "xc/app/fastapi_routes/mobile_extensions/routes_workspace.py"
