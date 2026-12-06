@@ -59,6 +59,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.test_neuro_bus.test_learning_sql_recovery import ledger as ledger
 
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.desktop_runtime import queue as desktop_queue
@@ -840,7 +841,7 @@ class TestDecideProcessorWithPolicy:
     """
 
     @pytest.fixture(autouse=True)
-    def _reset_canary_cache(self):
+    def _reset_canary_cache(self, monkeypatch, tmp_path):
         from app.neuro_bus.routing import policy_router as _pr
 
         # 重置 sys.modules 中模块的缓存
@@ -849,6 +850,7 @@ class TestDecideProcessorWithPolicy:
         # 重置 decide_processor_with_policy 实际引用的模块字典中的缓存
         # （--import-mode=importlib 可能导致两者不一致）
         _g = decide_processor_with_policy.__globals__
+        monkeypatch.setitem(_g, "_CANARY_STATE_PATH", tmp_path / "canary_state.json")
         _g["_canary_cache"] = None
         _g["_canary_cache_ts"] = 0.0
         yield
@@ -988,7 +990,7 @@ class TestDecideProcessorWithPolicy:
         assert kwargs["extra"]["confidence"] == 0.85
 
     def test_canary_fallback_returns_none_but_logs(self):
-        """灰度回退：random > canary_ratio 时返回 None 但记录 fallback。"""
+        """未绑定根任务的灰度流量回退，并保留原决策日志。"""
         with (
             patch.dict(
                 os.environ,
@@ -1005,7 +1007,6 @@ class TestDecideProcessorWithPolicy:
                 "app.neuro_bus.routing.policy_router.predict_with_confidence",
                 return_value=(1, 0.7),
             ),
-            patch("app.neuro_bus.routing.policy_router.random.random", return_value=0.5),
             patch("app.neuro_bus.routing.policy_router.append_routing_decision") as log_mock,
         ):
             result = decide_processor_with_policy("hello", trace_id="canary-1")
@@ -1018,31 +1019,47 @@ class TestDecideProcessorWithPolicy:
         assert kwargs["extra"]["confidence"] == 0.7
         assert kwargs["extra"]["shadow"] is False
 
-    def test_canary_pass_through_returns_decision(self):
-        """灰度放行：random <= canary_ratio 时正常路由。"""
+    def test_canary_pass_through_returns_decision(self, ledger):
+        """已分入灰度组的 SQL 根任务获得原决策，重试沿用其归属。"""
+        from app.application.agent_orchestrator.run_models import AgentRun
+        from app.infrastructure.neuro_learning import scope_for
+        from tests.test_neuro_bus.test_learning_sql_recovery import rows, save_run
+
+        store, factory = ledger
+        run = AgentRun(user_id="policy-test-user", run_id="canary-root", message="hello")
+        run.metadata["task_context"] = {
+            "task_id": "test-task",
+            "root_run_id": run.run_id,
+            "turn_id": "test-turn",
+        }
+        save_run(factory, run)
+        identity = {"run_id": run.run_id, "user_id": run.user_id, "tenant_id": "", "mod_id": ""}
+        scope = scope_for(identity)
+        token, state = store.claim(scope)
+        state.update(mode="canary", canary_ratio=0.5, release_epoch="test-release")
+        store.checkpoint(scope, token, state, release=True)
+        policy = {"policy_version": "test-model", "weights_sha256": "a" * 64}
         with (
-            patch.dict(
-                os.environ,
-                {
-                    "XCAGI_ROUTING_POLICY_ENABLED": "1",
-                    "XCAGI_ROUTING_POLICY_CANARY_RATIO": "0.5",
-                },
+            patch(
+                "app.neuro_bus.routing.policy_router.get_policy",
+                return_value=SimpleNamespace(policy_identity=policy),
             ),
             patch(
-                "app.neuro_bus.routing.policy_router.build_routing_features",
-                return_value={},
+                "app.neuro_bus.routing.policy_router.predict_with_receipt",
+                side_effect=lambda *args, **kwargs: (2, 0.95, dict(policy)),
             ),
-            patch(
-                "app.neuro_bus.routing.policy_router.predict_with_confidence",
-                return_value=(2, 0.95),
-            ),
-            patch("app.neuro_bus.routing.policy_router.random.random", return_value=0.3),
             patch("app.neuro_bus.routing.policy_router.append_routing_decision"),
         ):
-            result = decide_processor_with_policy("hello")
-        assert result is not None
-        assert result.processor_type == _ACTION_ORDER[2]
-        assert result.confidence == 0.95
+            first = decide_processor_with_policy(run.message, extra=identity)
+            retry = decide_processor_with_policy(run.message, extra=identity)
+        assert first is not None and retry is not None
+        assert first.processor_type == retry.processor_type == _ACTION_ORDER[2]
+        assert first.confidence == retry.confidence == 0.95
+        assert first.metadata["event_id"] == retry.metadata["event_id"]
+        decisions = [row for row in rows(factory) if row["outcome"] == "routing_decision"]
+        assert len(decisions) == 1
+        assert decisions[0]["extra"]["root_run_id"] == run.run_id
+        assert decisions[0]["extra"]["assignment_probability"] == 0.5
 
     def test_confidence_passed_to_routing_decision(self):
         """confidence 来自 predict_with_confidence，不再硬编码 0.72。"""
@@ -1070,12 +1087,12 @@ class TestDecideProcessorWithPolicy:
                 "app.neuro_bus.routing.policy_router.predict_with_confidence",
                 return_value=(0, 0.9),
             ),
-            patch("app.neuro_bus.routing.policy_router.random.random", return_value=0.001),
-            patch("app.neuro_bus.routing.policy_router.append_routing_decision"),
+            patch("app.neuro_bus.routing.policy_router.append_routing_decision") as log_mock,
         ):
             result = decide_processor_with_policy("hello")
-        # canary_ratio=0.0 → random.random() > 0.0 → True → fallback
         assert result is None
+        assert log_mock.call_args.kwargs["outcome"] == "policy_canary_fallback"
+        assert log_mock.call_args.kwargs["extra"]["canary_ratio"] == 0.0
 
     def test_canary_ratio_clamped_to_one(self):
         """canary_ratio > 1.0 被 clamp 到 1.0（全部放行）。"""
