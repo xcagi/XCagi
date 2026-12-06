@@ -38,3 +38,8 @@
 ## Launchers
 
 - [`launchers/test_port.ps1`](launchers/test_port.ps1) — PowerShell TCP 探测（默认 `127.0.0.1:5000`）；可用 `-TargetHost localhost -Port 5000` 等参数。
+
+## 已清退的迁移与测试入口
+
+- 旧 V2 批量生成、迁移、替换路由和迁移完成度脚本及其生成映射只服务于历史 `e:/xc` 工作树，不用于现行宿主工程；原件见 [固定历史提交](https://github.com/xcagi/XCagi/tree/b65d8cb7cb37590a7e641ef9767d3e49e422ee41/xc/scripts)。现行结构核验继续使用 `python scripts/dev/ssot_cli.py gate --product` 和既有业务回归。
+- 原 `dev/test_fast.py` 隔离名单为空，已清退脚本与空名单。本地如需复现其环境，在 `xc/` 中执行 `XCAGI_SKIP_LEGACY_COMPAT_ROUTES=1 INTENT_BENCHMARK_RUN=1 python -m pytest tests/ -p no:cacheprovider -q`（可追加 pytest 选择器）；根 CI 的业务回归与证据要求保持不变。
