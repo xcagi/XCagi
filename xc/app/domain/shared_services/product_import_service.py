@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -195,9 +196,16 @@ class ProductImportService(NeuroEventPublisherMixin):
             inserted = []
             with get_db() as db:
                 if replace_attendance_detail_tagged:
+                    tenant_id = current_tenant_id()
+                    if db.get_bind().dialect.name == "postgresql":
+                        # Take a new READ COMMITTED snapshot only after the previous replacement commits.
+                        db.execute(
+                            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                            {"key": f"products:attendance:{tenant_id}"},
+                        )
                     # Bulk deletes do not receive the ORM's SELECT tenant filter.
                     tagged = db.query(Product).filter(
-                        Product.tenant_id == current_tenant_id(),
+                        Product.tenant_id == tenant_id,
                         Product.description == _ATTENDANCE_TAG,
                     )
                     tagged.delete(synchronize_session=False)

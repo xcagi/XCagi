@@ -2,12 +2,15 @@
 
 import json
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -15,6 +18,7 @@ from app.db import session
 from app.db.bootstrap.ingestion_tables import init_extract_logs_tables
 from app.db.models.product import Product, UomCategory, UomUnit
 from app.domain.context.current_request import tenant_scope
+from app.domain.shared_services.product_import_service import ProductImportService
 from app.fastapi_routes.domains.excel.excel_extract import import_products, router
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -175,3 +179,63 @@ def test_authorized_product_http_import_returns_original_failure_receipt(
             text("SELECT status, imported_rows, failed_rows FROM extract_logs WHERE id=:id"),
             {"id": receipt["log_id"]},
         ).one() == ("failed", 0, 1)
+
+
+def test_competing_replacements_leave_only_the_last_committed_roster(catalog):
+    first_deleted = threading.Event()
+    second_started = threading.Event()
+    release = threading.Event()
+    worker = threading.local()
+    second_pid = []
+    is_postgresql = catalog.dialect.name == "postgresql"
+
+    @event.listens_for(catalog, "after_cursor_execute")
+    def pause_first_writer(conn, cursor, statement, parameters, context, executemany):
+        if getattr(worker, "name", None) == "First" and statement.startswith(
+            "DELETE FROM products"
+        ):
+            first_deleted.set()
+            assert release.wait(15)
+
+    @event.listens_for(catalog, "before_cursor_execute")
+    def observe_second_writer(conn, cursor, statement, parameters, context, executemany):
+        if getattr(worker, "name", None) == "Second" and not second_started.is_set():
+            if is_postgresql:
+                second_pid.append(conn.connection.driver_connection.info.backend_pid)
+            second_started.set()
+
+    def replace(name):
+        worker.name = name
+        with tenant_scope(7):
+            return ProductImportService().import_data(
+                [{"product_name": name, "remark": TAG}], replace_attendance_detail_tagged=True
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(replace, "First")
+        try:
+            assert first_deleted.wait(10)
+            second = pool.submit(replace, "Second")
+            assert second_started.wait(10)
+            if is_postgresql:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    with catalog.connect() as db:
+                        waiting = db.scalar(
+                            text("SELECT wait_event_type FROM pg_stat_activity WHERE pid=:pid"),
+                            {"pid": second_pid[0]},
+                        )
+                    if waiting == "Lock":
+                        break
+                    time.sleep(0.02)
+                else:
+                    pytest.fail("second PostgreSQL writer did not contend for the snapshot")
+        finally:
+            release.set()
+        assert first.result()["imported"] == second.result()["imported"] == 1
+    with catalog.connect() as db:
+        assert db.execute(text("SELECT name FROM products ORDER BY name")).scalars().all() == [
+            "Catalog",
+            "Other",
+            "Second",
+        ]
