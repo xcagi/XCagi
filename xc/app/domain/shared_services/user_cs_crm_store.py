@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from app.domain.shared_services.user_cs_pipeline import _pipeline_roots, load_pipeline
 
@@ -64,28 +64,22 @@ def sync_crm_from_pipeline_doc(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
+def _external_crm_unavailable(market_user_id: int) -> NoReturn:
+    if int(market_user_id) <= 0:
+        raise ValueError("market_user_id 无效")
+    raise CrmSyncError("未配置外部 CRM 同步服务")
+
+
 async def push_external_crm_for_market_user(
     market_user_id: int, *, username: str = ""
 ) -> dict[str, Any]:
-    from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
-
-    doc = load_pipeline(int(market_user_id), username=username)
-    doc["external_crm_last_at"] = doc.get("updated_at")
-    doc["external_crm_last_error"] = ""
-    save_pipeline(doc)
-    return {"pipeline": doc, "pushed": True}
+    _external_crm_unavailable(market_user_id)
 
 
 async def pull_external_crm_for_market_user(
     market_user_id: int, *, username: str = ""
 ) -> dict[str, Any]:
-    from app.domain.shared_services.user_cs_pipeline import save_pipeline
-
-    doc = load_pipeline(int(market_user_id), username=username)
-    doc["external_crm_last_pull_at"] = doc.get("updated_at")
-    doc["external_crm_last_pull_error"] = ""
-    save_pipeline(doc)
-    return {"pipeline": doc, "pulled": True}
+    _external_crm_unavailable(market_user_id)
 
 
 def _crm_db_path() -> Path:

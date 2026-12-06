@@ -230,13 +230,20 @@ class SelfReflectionEngine:
         try:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
+                    if not line.endswith("\n"):
+                        logger.warning("reflection ledger contains an incomplete record; advancement blocked")
+                        return None
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         rec = json.loads(line)
                     except json.JSONDecodeError:
-                        continue
+                        logger.warning("reflection ledger contains an unreadable record; advancement blocked")
+                        return None
+                    if not isinstance(rec, dict) or not isinstance(rec.get("patch_id"), str) or not rec["patch_id"]:
+                        logger.warning("reflection ledger contains an invalid record; advancement blocked")
+                        return None
                     if rec.get("patch_id") != patch_id:
                         continue
                     latest = ReflectionPatch(

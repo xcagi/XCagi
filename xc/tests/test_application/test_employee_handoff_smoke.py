@@ -151,6 +151,33 @@ def test_summary_rejects_incomplete_or_mismatched_receipts(tmp_path, damage):
 
 
 @pytest.mark.parametrize(
+    "damage", ["duplicate_execution_count", "float_customer_id", "blank_task_id", "blank_step_id"]
+)
+def test_summary_rejects_ambiguous_or_untyped_receipts(tmp_path, damage):
+    sha = "a" * 40
+    row = _sample_receipt(0, 1, sha)
+    artifact = tmp_path / f"handoff-{sha}-91-1-0"
+    artifact.mkdir()
+    path = artifact / "batch.jsonl"
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert verify_receipts(tmp_path, sha, 91, 1, rounds=1) == 1
+    if damage == "float_customer_id":
+        row["customer_id"] = 42.0
+    elif damage == "blank_task_id":
+        row["task_id"] = "   "
+    elif damage == "blank_step_id":
+        row["step_id"] = "   "
+    payload = json.dumps(row)
+    if damage == "duplicate_execution_count":
+        payload = payload.replace('"execution_count": 1', '"execution_count": 2, "execution_count": 1')
+    path.write_text(payload + "\n", encoding="utf-8")
+    output = tmp_path / "verified.jsonl"
+    with pytest.raises(ValueError):
+        verify_receipts(tmp_path, sha, 91, 1, rounds=1, output=output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
     "damage",
     [
         None,

@@ -68,6 +68,9 @@ class ReplayDelivery:
                     replay_count,
                 )
                 return False, "already_replayed"
+            callbacks = tuple(self.callbacks)
+            if not callbacks:
+                return False, "replay_publisher_unavailable"
             self.runtime.log().info(
                 "[DeadLetterQueue] 重播事件: %s (entry_id=%s)",
                 entry.original_event.event_type,
@@ -80,7 +83,7 @@ class ReplayDelivery:
             # outcome, which must not be published again automatically.
             if not self.ledger.begin_delivery(entry_id, replay_count):
                 return False, "replay_outcome_unknown"
-            for index, callback in enumerate(self.callbacks):
+            for index, callback in enumerate(callbacks):
                 try:
                     accepted = callback(entry.original_event)
                 except BOUNDARY_ERRORS as error:

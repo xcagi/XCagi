@@ -68,11 +68,12 @@ class PipelineServices(Protocol):
     ) -> dict[str, Any]: ...
     def repair_all_pipelines(self) -> dict[str, Any]: ...
     def repair_pipeline_crm(self, market_user_id: int, *, username: str = "") -> dict[str, Any]: ...
-    def set_pipeline_stage(
+    def update_pipeline_progress(
         self,
         market_user_id: int,
-        stage: str,
         *,
+        stage: str | None = None,
+        intake_sent: bool = False,
         username: str = "",
         source: str = "manual",
         note: str = "",

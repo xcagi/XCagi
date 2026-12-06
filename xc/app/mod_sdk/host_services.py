@@ -419,6 +419,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "update_change_request_status",
     ),
     "update_delivery_plan": ("app.domain.shared_services.user_cs_delivery", "update_delivery_plan"),
+    "update_pipeline_progress": (
+        "app.domain.shared_services.user_cs_pipeline",
+        "update_pipeline_progress",
+    ),
     "update_settings_view": ("app.fastapi_routes.lan_settings_routes", "update_settings"),
     "update_settings": ("app.fastapi_routes.lan_settings_routes", "update_settings"),
     "verify_db_read_token_header": (
