@@ -37,6 +37,7 @@ def persist_workflow_approval(
         from app.db.models.approval import ApprovalRequest as ApprovalRequestModel
         from app.db.session import get_db
         from app.infrastructure.tenant_scope import current_tenant_id
+        from app.neuro_bus.application_neuro_bridge import approval_event_identity
 
         with (
             get_db() as db,
@@ -219,6 +220,7 @@ def persist_workflow_approval(
                         f"?request_no={persisted.request_no}"
                     ),
                 }
+            event_identity = approval_event_identity(existing if existing is not None else persisted)
             if publish is not None:
                 publish(metadata)
         try:
@@ -228,6 +230,7 @@ def persist_workflow_approval(
                 "created",
                 approval_id=request.request_id,
                 flow_id=str(metadata.get("flow_id") or ""),
+                persisted_identity=event_identity,
             )
         except facade.RECOVERABLE_ERRORS:
             facade.logger.debug("neuro_notify_approval_changed skipped")

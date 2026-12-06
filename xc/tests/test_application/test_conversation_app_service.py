@@ -73,7 +73,7 @@ class TestSaveMessage:
         ):
             result = self._svc().save_message("sess", "u1", "user", "hi")
         assert result == 1
-        mock_notify.assert_called_once()
+        mock_notify.assert_called_once_with("sess", "u1", "user", "", message_id=1)
 
     def test_save_message_notify_failure_swallowed(self):
         mock_db = MagicMock()
