@@ -9,12 +9,26 @@ async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
     data = dict(payload or {})
     action = str(data.get("action") or "review").strip().lower()
     if action in {"help", "status"}:
+        error = ""
+        summary = "Persy + Para + Retort 战略变更评审：使用 review 提交变更与证据"
+        if action == "status":
+            try:
+                from modstore_server.strategic_council import build_strategic_council_receipt
+                from retort_engine.pr_review import parse_unified_diff
+
+                if not callable(parse_unified_diff) or not callable(build_strategic_council_receipt):
+                    raise TypeError("strategic review dependency is not callable")
+            except (ImportError, RuntimeError, TypeError, ValueError, OSError) as exc:
+                error = f"strategic_review_dependency_unavailable:{type(exc).__name__}"
+                summary = "战略变更评审依赖不可用"
+            else:
+                summary = "战略变更评审依赖可导入，尚未验证实际评审及放行能力"
         return {
-            "ok": True,
-            "summary": "Persy + Para + Retort 战略变更评审门已就绪（含 Retort 澄清门）",
+            "ok": not error,
+            "summary": summary,
             "items": [],
-            "warnings": [],
-            "error": "",
+            "warnings": [error] if error else [],
+            "error": error,
             "meta": {"handler": "direct_python", "action": action},
         }
     if action not in {"review", "audit", "run"}:
