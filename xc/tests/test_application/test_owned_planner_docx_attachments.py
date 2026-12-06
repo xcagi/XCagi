@@ -533,15 +533,46 @@ def test_attachment_read_windows_cover_long_csv_without_claiming_partial_is_comp
     assert len(chunks) == 3
 
 
-def test_attachment_paged_docling_preserves_partial_status(monkeypatch):
+@pytest.mark.parametrize("offset", [None, 0])
+@pytest.mark.parametrize("status", ["partial", "complete", "unknown"])
+def test_attachment_docling_preserves_parser_coverage(monkeypatch, offset, status):
     from app.application.agent_orchestrator.attachment_inputs import _decode
     from app.infrastructure.document_parsing import router
 
     monkeypatch.setattr(
         router, "parse_document_bytes_with_docling",
-        lambda *_: router.ParsedDocument("visible text", "docling", {"document_facts": {"status": "partial"}}),
+        lambda *_: router.ParsedDocument(
+            "visible text", "docling", {"document_facts": {"status": status}}
+        ),
     )
-    text, coverage = _decode(b"fixture", ".pdf", offset=0)
+    text, coverage = _decode(b"fixture", ".pdf", offset=offset)
     assert text == "visible text"
-    assert coverage["parser_partial"] and coverage["truncated"]
-    assert coverage["next_offset"] is None
+    assert coverage["truncated"] is (status != "complete")
+    if offset is not None:
+        assert coverage["parser_partial"] is (status != "complete")
+        assert coverage["next_offset"] is None
+
+@pytest.mark.parametrize("offset", [None, 0])
+def test_attachment_pdf_fallback_never_certifies_unreadable_pages(monkeypatch, offset):
+    from contextlib import nullcontext
+
+    import pdfplumber
+
+    from app.application.agent_orchestrator.attachment_inputs import _decode
+    from app.infrastructure.document_parsing import router
+
+    monkeypatch.setattr(router, "parse_document_bytes_with_docling", lambda *_: None)
+    pages = [
+        SimpleNamespace(extract_text=lambda: "visible"),
+        SimpleNamespace(extract_text=lambda: ""),
+    ]
+    monkeypatch.setattr(
+        pdfplumber, "open", lambda *_: nullcontext(SimpleNamespace(pages=pages))
+    )
+    text, coverage = _decode(b"fixture", ".pdf", offset=offset)
+    assert "visible" in text
+    assert coverage["truncated"]
+    assert coverage["page_count"] == 2
+    if offset is not None:
+        assert coverage["parser_partial"]
+
