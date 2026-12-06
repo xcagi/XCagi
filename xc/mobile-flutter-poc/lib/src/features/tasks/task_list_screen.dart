@@ -30,6 +30,7 @@ class _TaskListScreenState extends State<TaskListScreen>
   Timer? _poll;
   bool _foreground = true;
   bool _refreshing = false;
+  bool _refreshAfterCurrent = false;
   int _failures = 0;
 
   @override
@@ -43,8 +44,7 @@ class _TaskListScreenState extends State<TaskListScreen>
     _session = NativeWorkspaceSession(_repository.client)
       ..addListener(_invalidate);
     _tasksFuture = _loadScoped(_repository.loadTasks);
-    _devicesFuture = _loadScoped(_repository.loadDesktopDevices)
-        .catchError((_) => const <MobileDesktopDevice>[]);
+    _devicesFuture = _loadScoped(_repository.loadDesktopDevices);
     unawaited(_observeRefresh());
   }
 
@@ -78,7 +78,12 @@ class _TaskListScreenState extends State<TaskListScreen>
       if (_failures < 5) _failures++;
     } finally {
       _refreshing = false;
-      _schedulePoll();
+      if (mounted && _foreground && _session.active &&
+          _refreshAfterCurrent && ModalRoute.of(context)?.isCurrent == true) {
+        await _refresh();
+      } else {
+        _schedulePoll();
+      }
     }
   }
 
@@ -101,8 +106,8 @@ class _TaskListScreenState extends State<TaskListScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     _poll?.cancel();
-    if (_foreground && ModalRoute.of(context)?.isCurrent == true) {
-      unawaited(_refresh());
+    if (_foreground) {
+      unawaited(_reconcileVisible());
     }
   }
 
@@ -277,13 +282,29 @@ class _TaskListScreenState extends State<TaskListScreen>
     );
   }
 
+  // A foreground return during an outstanding read needs another read, not
+  // a replay of a business action. If another route covers this one, keep
+  // the poll alive until it becomes visible again.
+  Future<void> _reconcileVisible() async {
+    if (!mounted || !_foreground || !_session.active) return;
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      _schedulePoll();
+      return;
+    }
+    if (_refreshing) {
+      _refreshAfterCurrent = true;
+      return;
+    }
+    await _refresh();
+  }
+
   Future<void> _refresh() async {
-    if (!mounted || !_session.active || _refreshing) return;
+    if (!mounted || !_foreground || !_session.active || _refreshing) return;
+    _refreshAfterCurrent = false;
     _poll?.cancel();
     setState(() {
       _tasksFuture = _loadScoped(_repository.loadTasks);
-      _devicesFuture = _loadScoped(_repository.loadDesktopDevices)
-          .catchError((_) => const <MobileDesktopDevice>[]);
+      _devicesFuture = _loadScoped(_repository.loadDesktopDevices);
     });
     await _observeRefresh();
   }
@@ -295,16 +316,17 @@ class _TaskListScreenState extends State<TaskListScreen>
             taskId: task.taskId,
             activeModId: task.activeModId,
             repository: _repository)));
-    if (mounted) await _refresh();
+    if (mounted) await _reconcileVisible();
   }
 
-  void _openApprovals() {
+  Future<void> _openApprovals() async {
     if (!_session.active || _refreshing) return;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ApprovalListScreen(repository: _repository),
       ),
     );
+    if (mounted) await _reconcileVisible();
   }
 }
 
@@ -395,16 +417,24 @@ class _DesktopStatusLine extends StatelessWidget {
       future: future,
       builder: (context, snapshot) {
         final devices = snapshot.data ?? const <MobileDesktopDevice>[];
-        if (devices.isEmpty) return const SizedBox.shrink();
         final online = devices.where((device) => device.online).length;
         final names = devices
             .where((device) => device.online)
             .map((device) => device.label.isEmpty ? '桌面端' : device.label)
             .join('、');
+        final status = snapshot.connectionState != ConnectionState.done
+            ? '桌面状态核对中'
+            : snapshot.hasError
+                ? '桌面连接状态未知，请刷新'
+                : devices.isEmpty
+                    ? '暂无桌面设备记录'
+                    : online > 0
+                        ? '桌面在线：$names'
+                        : '桌面端当前不在线';
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
-            online > 0 ? '桌面在线：$names' : '桌面端当前不在线',
+            status,
             style: TextStyle(
               color: colors.textTertiary,
               fontSize: 12,

@@ -6,6 +6,7 @@ import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_models.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_session_store.dart';
 import 'package:xcagi_flutter_poc/src/features/tasks/native_task_workspace_screen.dart';
+import 'package:xcagi_flutter_poc/src/features/approval/approval_screens.dart';
 import 'package:xcagi_flutter_poc/src/data/mobile_repository.dart';
 import 'package:xcagi_flutter_poc/src/features/tasks/task_list_screen.dart';
 import 'package:xcagi_flutter_poc/src/widgets/we_ui.dart';
@@ -69,6 +70,7 @@ class Tasks extends MobileRepository {
   final TaskApi api;
   Future<List<MobileTaskSummary>> Function() load = () async => [];
   int loads = 0;
+  Future<List<MobileDesktopDevice>> Function() loadDevices = () async => [];
   @override
   Future<List<MobileTaskSummary>> loadTasks({int limit = 50}) {
     loads++;
@@ -76,7 +78,10 @@ class Tasks extends MobileRepository {
   }
 
   @override
-  Future<List<MobileDesktopDevice>> loadDesktopDevices() async => [];
+  Future<List<MobileDesktopDevice>> loadDesktopDevices() => loadDevices();
+
+  @override
+  Future<List<ApprovalRequest>> loadApprovals() async => [];
 }
 
 void main() {
@@ -271,6 +276,123 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(repo.loads, 4);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('poll restarts when the app resumes over a covered task route',
+      (tester) async {
+    final api = TaskApi();
+    final repo = Tasks(api)..load = () async => [task()];
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pumpAndSettle();
+    final navigator = Navigator.of(tester.element(find.byType(TaskListScreen)));
+    unawaited(navigator.push<void>(
+      MaterialPageRoute(builder: (_) => const Scaffold(body: Text('其他页面'))),
+    ));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 60));
+    expect(repo.loads, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(repo.loads, 1);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(repo.loads, 2);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('returning from approvals immediately reads the original tasks',
+      (tester) async {
+    final api = TaskApi();
+    final repo = Tasks(api)..load = () async => [
+      MobileTaskSummary.fromJson({
+        'task_id': 'task/a',
+        'title': '整理考勤',
+        'status': 'waiting_user',
+        'approval_status': 'pending',
+      }),
+    ];
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 项任务需要你确认'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ApprovalListScreen), findsOneWidget);
+    repo.load = () async => [task()];
+    Navigator.of(tester.element(find.byType(ApprovalListScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(repo.loads, 2);
+    expect(find.text('1 项任务需要你确认'), findsNothing);
+    expect(find.text('有结果待查看'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('resume during an existing list read reconciles once more',
+      (tester) async {
+    final api = TaskApi();
+    final gate = Completer<List<MobileTaskSummary>>();
+    final repo = Tasks(api)..load = () => gate.future;
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pump();
+    expect(repo.loads, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    repo.load = () async => [];
+    gate.complete([task()]);
+    await tester.pumpAndSettle();
+    expect(repo.loads, 2);
+    expect(find.text('整理考勤'), findsNothing);
+    expect(find.text('暂无任务'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('device read failures are unknown, then recover by polling',
+      (tester) async {
+    final api = TaskApi();
+    final repo = Tasks(api)
+      ..load = () async => [task()]
+      ..loadDevices = () async => [
+        const MobileDesktopDevice(
+          deviceId: 'desktop-1',
+          label: 'Mac',
+          platform: 'macos',
+          online: true,
+          lastSeenAt: '',
+        ),
+      ];
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pumpAndSettle();
+    expect(find.text('桌面在线：Mac'), findsOneWidget);
+    repo.loadDevices = () async => throw TimeoutException('network timeout');
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(find.text('桌面在线：Mac'), findsNothing);
+    expect(find.text('桌面连接状态未知，请刷新'), findsOneWidget);
+    expect(find.text('整理考勤'), findsOneWidget);
+    repo.loadDevices = () async => [];
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无桌面设备记录'), findsOneWidget);
+    expect(repo.loads, 3);
     await tester.pumpWidget(const SizedBox());
   });
 
