@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: main-runtime-interruption-original-causes
+          - suite: draft-806-integration-with-fixed-main
             source: b9e0acd81ce66d059a79fc829ab5d680135fb5fd
             targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py tests/test_application/test_xiaox_lifecycle.py
     steps:
@@ -33,6 +33,25 @@ jobs:
         with:
           ref: ${{ matrix.source }}
           persist-credentials: false
+          fetch-depth: 0
+      - name: Join the exact draft source with main in the disposable checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = b9e0acd81ce66d059a79fc829ab5d680135fb5fd
+          git fetch --no-tags origin refs/pull/806/head
+          test "$(git rev-parse FETCH_HEAD)" = 972a22664943527234699cfa9e91b150a36cba1a
+          if ! git -c user.name=Verification -c user.email=verification@example.invalid merge --no-ff --no-commit FETCH_HEAD; then
+            test "$(git diff --name-only --diff-filter=U)" = xc/CHANGELOG.md
+            git show :1:xc/CHANGELOG.md > "$RUNNER_TEMP/base"
+            git show :2:xc/CHANGELOG.md > "$RUNNER_TEMP/ours"
+            git show :3:xc/CHANGELOG.md > "$RUNNER_TEMP/theirs"
+            git merge-file --union -p "$RUNNER_TEMP/ours" "$RUNNER_TEMP/base" "$RUNNER_TEMP/theirs" > xc/CHANGELOG.md
+            git add -- xc/CHANGELOG.md
+          fi
+          test -z "$(git ls-files -u)"
+          git diff --cached --name-only
+          git write-tree
+          echo "Read-only temporary integration of 972a22664943527234699cfa9e91b150a36cba1a and b9e0acd81ce66d059a79fc829ab5d680135fb5fd; no remote writes." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -50,7 +69,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           read -r -a tests <<< "$TEST_FILES"
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA+972a22664943527234699cfa9e91b150a36cba1a" \
             --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
       - name: Check SQLite and PostgreSQL both ran
         run: |
