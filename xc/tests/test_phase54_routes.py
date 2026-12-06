@@ -980,6 +980,16 @@ def test_operations_contract_scan_expiry_params(ops_client: TestClient) -> None:
     assert body["data"]["dry_run"] is False
 
 
+def test_operations_reconciliation_status_propagates_failure(ops_client, monkeypatch):
+    monkeypatch.setattr(
+        "app.domain.shared_services.reconciliation_scheduler.get_reconciliation_status",
+        lambda: {"success": False, "error": "reconciliation_state_unreadable", "last_run": None},
+    )
+    body = ops_client.get("/api/operations-line/reconciliation/status").json()
+    assert body["success"] is False
+    assert body["data"]["error"] == "reconciliation_state_unreadable"
+
+
 def test_operations_reconciliation_run_preview(
     ops_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
