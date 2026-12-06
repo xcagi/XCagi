@@ -275,3 +275,40 @@ def test_answer_cannot_bypass_an_original_unsettled_receipt(setup_runtime, pendi
     assert store.run.metadata["xiaox_runtime"]["waiting_input"] == question
     assert store.rows == original_rows
     assert not any(event.event_type == "runtime.continuation.queued" for event in store.run.events)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_same_text_repair_requires_current_complete_public_result(changed):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    run = AgentRun("owner", "original task", status="completed")
+    original_key = canonical_digest({"turn_id": "original", "owner": run.user_id})
+    repair_key = canonical_digest({"turn_id": "repair", "owner": run.user_id})
+    original = {"run_id": run.run_id, "ok": False, "execution_state": "blocked"}
+    repair = {
+        "run_id": run.run_id,
+        "ok": True,
+        "execution_state": "completed",
+        "output": "same text",
+        "business_completed": True,
+    }
+    run.final_output["xiaox_result"] = {**repair, "business_completed": not changed}
+    run.metadata.update(
+        _xiaox_input_data={},
+        runtime_current_request_key=repair_key,
+        _xiaox_queued_request={
+            "request_key": repair_key,
+            "task": run.message,
+            "input_data": {},
+            "answer_to_waiting_input": False,
+        },
+        runtime_requests={
+            original_key: {"turn_id": "original", "state": "returned", "result": original},
+            repair_key: {"turn_id": "repair", "state": "returned", "result": repair},
+        },
+    )
+    assert queued_delivery_result(run, "original") == (
+        (original, False) if changed else (repair, True)
+    )
