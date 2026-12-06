@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+// Synthetic parser fixtures only; never use these as browser/device evidence.
+const comparator = fileURLToPath(new URL('./compare-memory.mjs', import.meta.url))
+function fixture(side) {
+  const points = []
+  const add = (label, count) => points.push({
+    label, at_ms: points.length, loaded_records: count,
+    mounted_business_rows: count ? Math.min(count, 100) : 0,
+    total_nodes: 200, chromium_heap_used_bytes: 1234,
+    mount_ms: label.includes('loaded-') ? 3 : null,
+  })
+  add('empty', 0)
+  for (const count of [1000, 10000]) {
+    add('loaded-' + count, count)
+    add('cleared-' + count, 0)
+  }
+  for (let i = 1; i <= 30; i++) {
+    add('soak-loaded-' + i, 10000)
+    add('soak-cleared-' + i, 0)
+  }
+  return { evidence_type: 'measured', completed: true,
+    source_sha: (side === 'baseline' ? 'a' : 'b').repeat(40),
+    baseline_or_candidate: side, point_count: points.length, points, page_errors: [] }
+}
+function run(t, mutate, expected, mutateBaseline = () => {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-memory-test-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const baseline = fixture('baseline'), candidate = fixture('candidate')
+  mutateBaseline(baseline)
+  mutate(candidate)
+  for (const [side, data] of [['baseline', baseline], ['candidate', candidate]]) {
+    const dir = path.join(root, side, 'long-list')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'memory-curve.json'), JSON.stringify(data))
+  }
+  const result = spawnSync(process.execPath, [comparator, root], { encoding: 'utf8' })
+  assert.equal(result.status, expected, result.stderr)
+  const output = path.join(root, 'long-list-comparison.json')
+  assert.equal(fs.existsSync(output), expected === 0)
+  if (expected === 0) {
+    const report = JSON.parse(fs.readFileSync(output, 'utf8'))
+    assert.equal(report.labels.length, 65)
+    assert.equal(report.raw.candidate.length, 65)
+  }
+}
+test('accept complete 30-cycle measurements', t => run(t, () => {}, 0))
+const negatives = {
+  'legacy 1k loop with six sampled pairs': d => {
+    d.points = d.points.filter(p => !p.label.startsWith('soak-') || Number(p.label.split('-').at(-1)) % 5 === 0)
+    for (const p of d.points) if (p.label.startsWith('soak-loaded-')) p.loaded_records = 1000
+    d.point_count = d.points.length
+  },
+  'missing heap metric': d => delete d.points[1].chromium_heap_used_bytes,
+  'missing SHA': d => { d.source_sha = '' },
+  'duplicate label': d => { d.points.push(d.points[1]); d.point_count++ },
+  'negative heap metric': d => { d.points[1].chromium_heap_used_bytes = -1 },
+  'missing cycle sample': d => { d.points.splice(10, 1); d.point_count-- },
+  'wrong side': d => { d.baseline_or_candidate = 'baseline' },
+  'wrong point count': d => { d.point_count++ },
+  'page error': d => { d.page_errors.push('error') },
+  'wrong soak size': d => { d.points.find(p => p.label === 'soak-loaded-15').loaded_records = 1000 },
+  'unmounted loaded rows': d => { d.points.find(p => p.label === 'soak-loaded-15').mounted_business_rows = 0 },
+  'retained rows after clear': d => { d.points.find(p => p.label === 'soak-cleared-15').mounted_business_rows = 1 },
+  'out-of-order points': d => { [d.points[9], d.points[10]] = [d.points[10], d.points[9]] },
+  'too many candidate rows': d => { d.points[1].mounted_business_rows = 101 },
+  'unfinished run': d => { d.completed = false },
+}
+for (const [name, mutate] of Object.entries(negatives)) {
+  test('reject ' + name, t => run(t, mutate, 1))
+}
+test('reject baseline page error', t => run(t, () => {}, 1, d => d.page_errors.push('error')))

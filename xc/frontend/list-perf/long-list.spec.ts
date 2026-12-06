@@ -15,9 +15,11 @@ async function paint(page: Page) {
 }
 
 test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', async ({ page, context }, info) => {
+  test.setTimeout(300_000)
   const strict = process.env.LIST_PERF_ASSERT_BOUNDED === '1'
   const points: Record<string, unknown>[] = []
   const errors: string[] = []
+  let completed = false
   page.on('pageerror', error => { if (errors.length < 20) errors.push(error.message) })
   await page.goto('/list-perf/index.html', { waitUntil: 'domcontentloaded' })
   await expect(page.locator('#list-perf-fixture')).toBeVisible({ timeout: 30000 })
@@ -35,6 +37,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       total_nodes: document.querySelectorAll('*').length,
       mounted_business_rows: document.querySelectorAll('tbody tr[data-row-id]').length,
       loaded_label: document.querySelector('#record-count')?.textContent ?? '',
+      loaded_records: window.__xcmaxListBench.count(),
     }))
     points.push({
       label, at_ms: Date.now(), mount_ms: mountMs, ...dom,
@@ -65,22 +68,29 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
         }
       }
       await page.evaluate(() => window.__xcmaxListBench.clear())
-      await snapshot('cleared-' + count)
+      expect(await page.evaluate(() => window.__xcmaxListBench.count())).toBe(0)
+      expect(await snapshot('cleared-' + count)).toBe(0)
     }
     // Synthetic short soak, not an 8-hour device run.
     for (let i = 1; i <= 30; i++) {
-      const elapsed = await page.evaluate(() => window.__xcmaxListBench.load(1000))
-      if (i % 5 === 0) await snapshot('soak-loaded-' + i, elapsed)
+      const elapsed = await page.evaluate(() => window.__xcmaxListBench.load(10000))
+      expect(await page.evaluate(() => window.__xcmaxListBench.count())).toBe(10000)
+      const mounted = await snapshot('soak-loaded-' + i, elapsed)
+      expect(mounted).toBeGreaterThan(0)
+      if (strict) expect(mounted).toBeLessThanOrEqual(100)
       await page.evaluate(() => window.__xcmaxListBench.clear())
-      if (i % 5 === 0) await snapshot('soak-cleared-' + i)
+      expect(await page.evaluate(() => window.__xcmaxListBench.count())).toBe(0)
+      expect(await snapshot('soak-cleared-' + i)).toBe(0)
     }
     if (strict) {
       expect(await page.locator('tbody tr[data-row-id]').count()).toBe(0)
-      expect(errors, 'candidate page errors').toEqual([])
     }
+    expect(errors, 'page errors invalidate measurements').toEqual([])
+    completed = true
   } finally {
     writeFileSync(info.outputPath('memory-curve.json'), JSON.stringify({
       evidence_type: 'measured',
+      completed,
       source_sha: process.env.SOURCE_SHA || '',
       baseline_or_candidate: strict ? 'candidate' : 'baseline',
       scope: 'synthetic real Vue DataTable in Chromium on CI; not native Electron/Flutter or production ERP network',
