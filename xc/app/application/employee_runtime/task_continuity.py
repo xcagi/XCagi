@@ -631,6 +631,7 @@ class TaskContinuityRuntime:
 
 
 def _project_run(run: Any, employee_id: str) -> dict[str, Any]:
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
     from app.application.agent_orchestrator.result_verification import summarize_verification
     from app.application.agent_orchestrator.run_audit_scope import child_result_state
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
@@ -640,8 +641,11 @@ def _project_run(run: Any, employee_id: str) -> dict[str, Any]:
         return _failure("continuity_run_unavailable", "原任务已不可用")
     verified = summarize_verification(run)
     business = (run.final_output or {}).get("business_result") or {}
+    planned = effect_safe_completion_steps(run)
     completed = (
         run.status == "completed"
+        and bool(planned)
+        and all(step.status in {"completed", "skipped"} for step in planned)
         and verified.get("accepted") is True
         and verification_supports_business_completion(verified)
         and business.get("success") is True
@@ -662,7 +666,7 @@ def _project_run(run: Any, employee_id: str) -> dict[str, Any]:
         "result_payload": _clone(run.final_output),
         "validation_scope": "canonical_agent_run",
         "independent_verified": completed
-        and verified.get("independently_verified_steps") == len(run.steps),
+        and verified.get("independently_verified_steps") == len(planned),
         "verification": verified,
         "error_code": run.error,
         "steps": [
