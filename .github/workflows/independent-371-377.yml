@@ -1,0 +1,62 @@
+name: Independently verify test isolation changes
+on:
+  push:
+    branches: [verification/371-377-native-regressions]
+permissions:
+  contents: read
+jobs:
+  run-original-module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ticket: '371'
+            source: f8c914f2a7302347d10ef57b3cfdb39b1b225a01
+            module: tests/test_security/test_session_revocation_boundaries.py
+            count: 17
+          - ticket: '377'
+            source: ac775e1b0528b1bc84542db1b2e35bd88da397f9
+            module: tests/test_ci/test_ai_self_heal.py
+            count: 59
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install project lockfile
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run the complete original module on its fixed product tree
+        working-directory: xc
+        env:
+          SOURCE: ${{ matrix.source }}
+          MODULE: ${{ matrix.module }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          printf '%s\n' "$SOURCE" > "$RUNNER_TEMP/source.txt"
+          uv run --no-sync pytest -q -o addopts= "$MODULE" --junitxml="$RUNNER_TEMP/result.xml"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "result.xml")
+          cases = list(suites.iter("testcase"))
+          assert len(cases) == int(os.environ["COUNT"])
+          assert not any(case.find(tag) is not None for case in cases for tag in ("skipped", "error", "failure"))
+          PY
+      - name: Preserve original JUnit and checked revision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticket-${{ matrix.ticket }}-${{ matrix.source }}
+          path: |
+            ${{ runner.temp }}/source.txt
+            ${{ runner.temp }}/result.xml
+          if-no-files-found: error
