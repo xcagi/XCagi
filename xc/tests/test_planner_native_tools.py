@@ -65,7 +65,6 @@ def test_retired_builtin_cannot_execute_even_with_matching_legacy_token(
         lambda: [],
     )
     monkeypatch.setattr(adapters, "employee", lambda call: None)
-    monkeypatch.setattr(adapters, "legacy_employee", lambda call: None)
     execute = (
         workflow.execute_workflow_tool
         if entry == "host"

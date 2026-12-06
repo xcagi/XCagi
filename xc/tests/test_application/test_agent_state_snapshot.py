@@ -283,14 +283,35 @@ async def test_legacy_task_dimensions_preserve_approval_across_task_views(
             0,
             read_at,
         )
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator import run_repository, task_execution_repository
+    from app.fastapi_routes.mobile_extensions import backends
+    from app.fastapi_routes.mobile_extensions.routes_tasks import TaskRoutes
+
+    monkeypatch.setattr(run_repository, "_agent_run_repository", runs)
+    monkeypatch.setattr(task_execution_repository, "_task_execution_repository", queue)
+    mobile = TaskRoutes(backends.task_reader, lambda: None)
+    user = SimpleNamespace(id="owner", tenant_id="tenant")
+    mobile_listing = await mobile.mobile_task_list(limit=20, include_archived=False, user=user)
+    mobile_detail = await mobile.mobile_task_detail(task_id="legacy-approval", user=user)
+    mobile_task = next(
+        task for task in mobile_listing["data"]["items"] if task["task_id"] == "legacy-approval"
+    )
     # Reading the upgrade projection must not migrate rows, touch timestamps,
     # acknowledge results, or alter the original run / parked queue evidence.
     assert _stored_task_facts(factory) == original
-    approval_views = (listed["legacy-approval"], detail, streamed["legacy-approval"])
+    approval_views = (
+        listed["legacy-approval"],
+        detail,
+        streamed["legacy-approval"],
+        mobile_task,
+        mobile_detail["data"],
+    )
     assert [
         (view["approval_status"], view["approval_required"], view["attention_state"])
         for view in approval_views
-    ] == [("pending", True, "approval_required")] * 3
+    ] == [("pending", True, "approval_required")] * len(approval_views)
 
 
 @pytest.mark.asyncio

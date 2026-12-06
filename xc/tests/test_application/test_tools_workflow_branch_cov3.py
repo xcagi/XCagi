@@ -245,11 +245,6 @@ class TestExecuteWorkflowToolMisc:
                 return_value=(None, None),
                 create=True,
             ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
-                return_value=None,
-                create=True,
-            ),
         ):
             result = execute_workflow_tool("totally_unknown", {})
         data = json.loads(result)
@@ -280,11 +275,6 @@ class TestExecuteWorkflowToolMisc:
             patch(
                 "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
                 return_value=(None, None),
-                create=True,
-            ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
-                return_value=None,
                 create=True,
             ),
             patch(
@@ -320,24 +310,17 @@ class TestExecuteWorkflowToolMisc:
 
     def test_employee_planner_tool_returned(self) -> None:
         with (
+            patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
             patch(
-                "app.mod_sdk.employee_tool_registry.is_employee_tool",
-                return_value=False,
-                create=True,
-            ),
-            patch(
-                "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-                return_value=(None, None),
-                create=True,
-            ),
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+                "app.mod_sdk.employee_tool_registry.execute_employee_tool",
                 return_value='{"emp": true}',
-                create=True,
-            ),
+            ) as employee,
+            patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
         ):
             result = execute_workflow_tool("some_tool", {})
-        assert "emp" in result
+        assert json.loads(result) == {"emp": True}
+        employee.assert_called_once()
+        native.assert_not_called()
 
     def test_planner_native_tool_error_stays_unknown_without_fallback(self) -> None:
         fallback = MagicMock(return_value='{"suggestions": []}')
@@ -353,9 +336,8 @@ class TestExecuteWorkflowToolMisc:
                 create=True,
             ) as native,
             patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+                "app.mod_sdk.employee_tool_registry.execute_employee_tool",
                 return_value=None,
-                create=True,
             ) as employee,
         ):
             result = execute_workflow_tool("excel_chart_recommend", {})
@@ -369,22 +351,12 @@ class TestExecuteWorkflowToolMisc:
         fallback.assert_not_called()
 
     def test_employee_planner_tool_error_stays_unknown_without_fallback(self) -> None:
-        fallback = MagicMock(return_value='{"suggestions": []}')
         with (
+            patch("app.mod_sdk.employee_tool_registry.is_employee_tool", return_value=True),
+            patch("app.mod_sdk.planner_native_tools.try_execute_native_planner_tool") as native,
             patch(
-                "app.mod_sdk.employee_tool_registry.is_employee_tool",
-                return_value=False,
-                create=True,
-            ),
-            patch(
-                "app.mod_sdk.planner_native_tools.try_execute_native_planner_tool",
-                return_value=(None, None),
-                create=True,
-            ) as native,
-            patch(
-                "app.domain.app_pure.employee_pack_runner.try_execute_employee_planner_tool",
+                "app.mod_sdk.employee_tool_registry.execute_employee_tool",
                 side_effect=OSError("fail"),
-                create=True,
             ) as employee,
         ):
             result = execute_workflow_tool("excel_chart_recommend", {})
@@ -393,9 +365,8 @@ class TestExecuteWorkflowToolMisc:
         assert data["outcome"] == "unknown"
         assert data["error_code"] == "tool_execution_interrupted"
         assert data["reconciliation_required"] is True and "suggestions" not in data
-        native.assert_called_once()
+        native.assert_not_called()
         employee.assert_called_once()
-        fallback.assert_not_called()
 
 
 class TestReadExcelDataframe:

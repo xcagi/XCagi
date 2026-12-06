@@ -114,8 +114,12 @@ class MemoryRepository:
             memory.updated_at = self._now()
             snapshot = copy.deepcopy(memory)
             current = self._memory_cache.get(user_id)
-            if current is not None:
-                snapshot.memory_v2_records = copy.deepcopy(current.memory_v2_records)
-                snapshot.recall_facts = copy.deepcopy(current.recall_facts)
+            # A first-time legacy save is not a candidate admission path either.
+            snapshot.memory_v2_records = (
+                copy.deepcopy(current.memory_v2_records) if current is not None else []
+            )
+            snapshot.recall_facts = (
+                copy.deepcopy(current.recall_facts) if current is not None else []
+            )
             self._memory_cache[user_id] = snapshot
             persist()

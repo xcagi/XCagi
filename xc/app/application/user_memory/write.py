@@ -40,18 +40,11 @@ _TRAILING_PUNCT = " ,;:.!?~"
 
 
 class MemoryFactsStore(Protocol):
-    """与 MemoryRepository 兼容的最小读写接口，便于测试注入内存库。"""
+    """Legacy argument type; only the bound authority store is accepted."""
 
     def get_memory(self, user_id: str) -> Any | None: ...
 
     def save_memory(self, user_id: str, memory: Any) -> None: ...
-
-
-def default_memory_store() -> MemoryFactsStore:
-    """返回进程内共享的用户记忆存储（JSON 快照单例）。"""
-    from app.domain.shared_services.user_memory_service import UserMemoryStore
-
-    return UserMemoryStore()
 
 
 def normalize_memory_text(text: str) -> str:

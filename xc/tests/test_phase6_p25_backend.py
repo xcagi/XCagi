@@ -1428,15 +1428,9 @@ class TestXcmaxSyncServiceUncoveredBranches:
         assert result["pulled"] == 0
         assert "error" in result
 
-    def test_apply_personnel_missing_name(self):
-        item = {"payload": {}}
-        sync_svc._apply_personnel(item)
-        # no exception, early return
-
-    def test_apply_department_missing_name(self):
-        item = {"payload": {}}
-        sync_svc._apply_department(item)
-
+    def test_legacy_people_writers_are_retired(self):
+        assert "personnel" not in sync_svc._ENTITY_APPLIERS
+        assert "department" not in sync_svc._ENTITY_APPLIERS
 
     def test_apply_workflow_employee_delete(self):
         item = {"payload": {"employee_id": "e1"}, "operation": "delete", "entity_id": "e1"}

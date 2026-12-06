@@ -147,7 +147,6 @@ for module in [
     "app.fastapi_app",
     "app.fastapi_routes",
     "app.legacy.routes",
-    "app.legacy.lan",
     "app.db",
     "app.db.models",
     "app.middleware",
@@ -166,6 +165,7 @@ for module in [
 hiddenimports.extend(
     [
         "app.fastapi_routes.platform_shell_routes",
+        "app.application.lan_app_service",
         # 意图语义兜底：懒加载，PyInstaller 静态分析可能漏掉编码器与路由子包。
         "semantic_router",
         "semantic_router.encoders",

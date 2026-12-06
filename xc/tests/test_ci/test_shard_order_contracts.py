@@ -9,7 +9,7 @@ import pytest
 @pytest.mark.parametrize(
     "module",
     [
-        "app.legacy.lan.lan_compat",
+        "app.application.lan_app_service",
         "app.mod_sdk.approval_compat",
         "app.mod_sdk.customer_service_pages_compat",
         "app.mod_sdk.model_payment_compat",
@@ -21,7 +21,7 @@ def test_registered_facade_resolves_its_manifest(module, tmp_path, monkeypatch):
     manager = SimpleNamespace(get_mod=lambda _id: SimpleNamespace(mod_path=str(tmp_path)))
     monkeypatch.setattr("app.infrastructure.mods.mod_manager.get_mod_manager", lambda: manager)
     assert facade._resolve_mod_dir() == tmp_path
-    if module.endswith("lan_compat"):
+    if module == "app.application.lan_app_service":
         monkeypatch.delenv("XCAGI_DISABLE_LAN_MOD", raising=False)
         monkeypatch.delenv("XCAGI_LAN_VIA_MOD", raising=False)
         monkeypatch.setattr(facade, "is_lan_mod_installed", lambda: True)

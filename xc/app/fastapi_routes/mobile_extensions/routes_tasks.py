@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -110,8 +111,11 @@ def task_summary(task: Any) -> dict[str, Any]:
 
 
 class TaskRoutes:
-    def __init__(self, ports: TaskRoutesPorts, get_user: UserDependency) -> None:
-        self.ports = ports
+    def __init__(
+        self,
+        read_tasks: Callable[[], AbstractContextManager[TaskRoutesPorts]],
+        get_user: UserDependency,
+    ) -> None:
         self.router = router = APIRouter()
 
         # Reuse desktop handlers and their original principal / Mod checks.
@@ -137,39 +141,29 @@ class TaskRoutes:
                 f"/workspace/agent{path}", endpoint, methods=[method], response_model=None
             )
 
-        def scoped_summary(task: Any, user_id: str, tenant_id: str) -> dict[str, Any]:
-            summary = task_summary(task)
-            payload = _json_payload(task)
-            run_id = str(payload.get("active_run_id") or "")
-            get_run = getattr(ports, "get_run", None)
-            if not run_id or get_run is None:
-                return summary
-            run = get_run(run_id)
-            from app.application.agent_orchestrator.task_models import (
-                AgentTask,
-                task_from_run,
-                tenant_id_of_run,
-            )
+        def scoped_summary(
+            task: Any, ports: TaskRoutesPorts, user_id: str, tenant_id: str
+        ) -> dict[str, Any]:
+            from app.application.agent_orchestrator.task_models import AgentTask
             from app.request_active_mod_ctx import normalize_active_mod_id
 
-            # A task summary is not authorization. Only the owner/tenant's
-            # actual active run may supply the Mod for the subsequent guarded API.
+            if not isinstance(task, AgentTask):
+                return task_summary(task)
+            run = (
+                ports.get_run(task.active_run_id) if task.active_run_id and ports.get_run else None
+            )
             if (
-                run is None
-                or str(run.user_id) != user_id
-                or tenant_id_of_run(run) != tenant_id
-                or task_from_run(run).task_id != summary["task_id"]
+                task.user_id != user_id
+                or task.tenant_id != tenant_id
+                or not task_routes.matches_current_task_run(task, run, viewer=None)
             ):
+                run = None
+            projected = task_routes.project_task_dimensions(task, lambda _: run, viewer=None)
+            summary = task_summary(projected)
+            if run is None:
                 return summary
-            if (
-                isinstance(task, AgentTask)
-                and run.status == "completed"
-                and run.metadata.get("cross_module_dispatch") == "approved"
-            ):
-                projected = task_routes.project_task_dimensions(task, lambda _: run, viewer=None)
-                summary = task_summary(projected)
-            runtime = run.metadata.get("runtime_context") or {}
-            binding = runtime.get("_mod_authorization") or {}
+            runtime = run.metadata.get("runtime_context")
+            binding = runtime.get("_mod_authorization") if isinstance(runtime, dict) else None
             mod_id = binding.get("mod_id") if isinstance(binding, dict) else None
             if isinstance(mod_id, str) and normalize_active_mod_id(mod_id) == mod_id:
                 summary["active_mod_id"] = mod_id
@@ -194,13 +188,14 @@ class TaskRoutes:
                 return _unauthorized()
             user_id, tenant_id = _scope(user)
             try:
-                tasks = ports.list_tasks(
-                    user_id=user_id,
-                    tenant_id=tenant_id,
-                    limit=limit,
-                    include_archived=include_archived,
-                )
-                items = [scoped_summary(task, user_id, tenant_id) for task in tasks]
+                with read_tasks() as ports:
+                    tasks = ports.list_tasks(
+                        user_id=user_id,
+                        tenant_id=tenant_id,
+                        limit=limit,
+                        include_archived=include_archived,
+                    )
+                    items = [scoped_summary(task, ports, user_id, tenant_id) for task in tasks]
                 return format_mobile_response({"items": items, "count": len(items)})
             except RECOVERABLE_ERRORS:
                 return JSONResponse(
@@ -219,7 +214,12 @@ class TaskRoutes:
                 return _unauthorized()
             user_id, tenant_id = _scope(user)
             try:
-                task = ports.get_task(user_id=user_id, tenant_id=tenant_id, task_id=task_id)
+                with read_tasks() as ports:
+                    task = ports.get_task(user_id=user_id, tenant_id=tenant_id, task_id=task_id)
+                    if task is not None:
+                        return format_mobile_response(
+                            scoped_summary(task, ports, user_id, tenant_id)
+                        )
             except RECOVERABLE_ERRORS:
                 return JSONResponse(
                     format_mobile_response(
@@ -227,12 +227,10 @@ class TaskRoutes:
                     ),
                     status_code=500,
                 )
-            if task is None:
-                return JSONResponse(
-                    format_mobile_response(None, "任务不存在或无权查看", success=False, code=404),
-                    status_code=404,
-                )
-            return format_mobile_response(scoped_summary(task, user_id, tenant_id))
+            return JSONResponse(
+                format_mobile_response(None, "任务不存在或无权查看", success=False, code=404),
+                status_code=404,
+            )
 
         self.mobile_task_list = mobile_task_list
         self.mobile_task_detail = mobile_task_detail

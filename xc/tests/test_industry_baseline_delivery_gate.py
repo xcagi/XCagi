@@ -178,3 +178,55 @@ def test_malformed_stored_project_identifier_is_unknown(monkeypatch, mod_id):
     value["mod_id"] = mod_id
     with patch.object(state, "account_projects", return_value=[value]):
         assert call_statuses(monkeypatch) == {}
+
+def test_delivery_facade_exports_original_state_operations():
+    from app.application import private_mod_delivery_app as delivery
+    from app.application import private_mod_delivery_progress as progress
+
+    for name in (
+        "project_state",
+        "account_projects",
+        "export_account_state",
+        "apply_account_state",
+        "merge_orphan_local_delivery_into_market",
+    ):
+        assert getattr(delivery, name) is getattr(state, name)
+    assert delivery.set_node_status is progress.set_node_status
+    assert delivery.set_track_status is progress.set_track_status
+
+
+def test_delivery_progress_sync_and_industry_gate_read_one_file(monkeypatch, tmp_path):
+    from app.application import private_mod_delivery_app as delivery
+    from app.application.private_mod_delivery_sync import apply_private_mod_delivery
+
+    path = tmp_path / "authority" / "state.json"
+
+    def get_path():
+        return path
+
+    monkeypatch.setattr(state, "_state_path", get_path)
+    # Do not run a writer if the old facade can still override the path.
+    assert delivery.project_state is state.project_state
+    assert call_statuses(monkeypatch) == {"mine": "production"}
+    assert not path.exists()
+
+    scope = delivery.account_scope(7)
+    delivery.set_track_status(scope, "mine", "business", "testing", note="review")
+    assert state._state_path is get_path
+    assert path.is_file()
+    before_read = path.read_bytes()
+    assert call_statuses(monkeypatch) == {"mine": "testing"}
+    assert path.read_bytes() == before_read
+    project_row = state.account_projects(scope, {"mine"}, strict=True)[0]
+    assert project_row["tracks"]["modules"]["timeline"][-1]["note"] == "review"
+
+    delivery.set_track_status(delivery.account_scope(8), "mine", "modules", "testing")
+    snapshot = delivery.export_account_state(scope)
+    snapshot["projects"]["mine"]["tracks"]["modules"]["status"] = "acceptance"
+    assert apply_private_mod_delivery(
+        {"entity_id": "7", "payload": {"market_user_id": 7, **snapshot}}
+    ) is None
+    assert call_statuses(monkeypatch) == {"mine": "acceptance"}
+    other = state.account_projects("market:8", {"mine"}, strict=True)[0]
+    assert other["tracks"]["modules"]["status"] == "testing"
+    assert state.export_account_state(scope) == delivery.export_account_state(scope)

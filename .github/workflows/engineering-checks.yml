@@ -166,6 +166,14 @@ jobs:
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify signed order intake and reconciliation
         run: uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_routes/test_order_event_webhook.py
+      - name: Verify private delivery state authority and account readback
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_services/test_private_mod_delivery.py
+          tests/test_industry_baseline_delivery_gate.py
+          tests/test_application/test_customer_issue_intake_app.py::test_route_rejects_invalid_transition_before_intake_and_preserves_failed_state
+          tests/routes/test_mod_store_routes.py::TestPrivateDeliveryRequests::test_library_request_failure_preserves_project_state
+          tests/test_mod_sdk/test_customer_features.py::test_private_delivery_does_not_count_shared_install_as_custom_delivery
       - name: Verify desktop model manifest and download recovery
         run: uv run --no-sync pytest -q tests/test_model_downloader_resume.py
       - name: Verify desktop support bundles against the intake size limit
@@ -187,6 +195,15 @@ jobs:
           tests/test_routes/test_sales_contract_owned_preview.py
           tests/application/test_office_parse_elt.py
           tests/test_application/test_office_reader_fact_handoff.py
+      - name: Verify compatibility chat timeout contracts
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_routes/test_conversation_helpers.py::test_timeout_helpers_share_implementation
+          tests/test_routes/test_conversation_helpers.py::TestXcagiChatTimeoutSeconds
+          tests/test_routes/test_conversation_helpers.py::TestXcagiStreamFirstTokenTimeoutSeconds
+          tests/test_routes/test_conversation_helpers.py::TestXcagiStreamIdleNoticeSeconds
+          tests/test_routes/test_conversation_helpers.py::TestXcagiChatTimeoutErrorPayload
+          tests/test_routes/test_xcagi_compat_chat_helpers.py::test_chat_stream_timeout_configuration
       - name: Verify traditional file transfers preserve overlapping sources
         run: >-
           uv run --no-sync pytest -q tests/test_traditional_mode_fs_ext2.py

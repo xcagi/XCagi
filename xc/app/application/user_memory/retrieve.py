@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from app.application.user_memory.relation_retrieval import relation_paths, select_effective_records
-from app.application.user_memory.write import MemoryFactsStore, default_memory_store
+from app.application.user_memory.write import MemoryFactsStore
 from app.domain.user_memory.policy import (
     is_erp_bound_memory,
     is_scoped_memory_owner,
@@ -39,8 +39,12 @@ def search(
         ("personal-memory:v1:", "enterprise-memory:v1:", "global-preference:v1:")
     ):
         return []
-    memory = (store or default_memory_store()).get_memory(owner)
-    records = memory.memory_v2_records if memory is not None else []
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+
+    authority = get_user_memory_service()
+    if store is not None and store is not authority._store:
+        return []
+    records = authority.list_memories(owner, status="active")
     hits = []
     eligible, _, _ = select_effective_records(records)
     for record in eligible:

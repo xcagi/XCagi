@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -42,7 +44,7 @@ class _FakeUser:
 
 def _client(ports: TaskRoutesPorts) -> TestClient:
     app = FastAPI()
-    routes = TaskRoutes(ports, lambda: _FakeUser())
+    routes = TaskRoutes(lambda: nullcontext(ports), lambda: _FakeUser())
     app.include_router(routes.router, prefix="/api/mobile/v1")
     return TestClient(app)
 
@@ -149,8 +151,44 @@ def test_task_summary_uses_only_owned_run_mod_binding():
         client.get("/api/mobile/v1/tasks").json()["data"]["items"][0]["active_mod_id"]
         == "customer-erp"
     )
+    # A Mod binding belongs to the current attempt, even for the same user and task.
+    task.attempt += 1
+    assert "active_mod_id" not in client.get(url).json()["data"]
+    task.attempt -= 1
     run.metadata["runtime_context"]["tenant_id"] = "other"
     assert "active_mod_id" not in client.get(url).json()["data"]
     run.metadata["runtime_context"]["tenant_id"] = "tenant-a"
     run.user_id = "other"
     assert "active_mod_id" not in client.get(url).json()["data"]
+
+
+@pytest.mark.parametrize("original", ["unlinked", "missing", "previous_attempt"])
+def test_partial_legacy_task_summary_requires_the_original_run(original):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.task_models import task_from_run
+
+    run = AgentRun(
+        user_id="39", message="legacy", metadata={"runtime_context": {"tenant_id": "tenant-a"}}
+    )
+    task = task_from_run(run)
+    task.status = "waiting_user"
+    task.metadata["state_dimensions"] = {"approval_status": "pending"}
+    if original == "unlinked":
+        task.active_run_id = ""
+    elif original == "previous_attempt":
+        task.attempt += 1
+    client = _client(
+        TaskRoutesPorts(
+            list_tasks=lambda **_: [task],
+            get_task=lambda **_: task,
+            get_run=lambda _: None if original == "missing" else run,
+        )
+    )
+    before = task.to_dict()
+    listing = client.get("/api/mobile/v1/tasks").json()["data"]["items"][0]
+    detail = client.get(f"/api/mobile/v1/tasks/{task.task_id}").json()["data"]
+    assert task.to_dict() == before
+    for item in (listing, detail):
+        assert item["approval_status"] == "unknown"
+        assert item["approval_required"] is False
+        assert item["attention_state"] == ""
