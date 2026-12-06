@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-import os
 from functools import lru_cache
 from typing import Any
 
 from app.mod_sdk.erp_domain_compat import ERP_DOMAIN_BRIDGE_MOD_ID, _read_manifest, _resolve_mod_dir
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -24,14 +24,10 @@ REPOSITORY_SPECS: tuple[dict[str, str], ...] = (
 )
 
 
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def is_erp_repository_via_mod_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_ERP_REPOSITORY_MOD"):
+    if env_flag("XCAGI_DISABLE_ERP_REPOSITORY_MOD"):
         return False
-    if _truthy_env("XCAGI_ERP_REPOSITORY_VIA_MOD"):
+    if env_flag("XCAGI_ERP_REPOSITORY_VIA_MOD"):
         return True
     cfg = _read_manifest().get("config") or {}
     if isinstance(cfg, dict) and cfg.get("repository_via_mod") is True:

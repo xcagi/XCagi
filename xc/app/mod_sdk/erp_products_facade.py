@@ -3,25 +3,21 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, cast
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.mod_sdk.erp_domain_compat import ERP_DOMAIN_BRIDGE_MOD_ID, _read_manifest
+from app.utils.deployment import env_flag
 
 logger = logging.getLogger(__name__)
 
 
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def is_erp_products_via_service_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_ERP_PRODUCTS_VIA_SERVICE"):
+    if env_flag("XCAGI_DISABLE_ERP_PRODUCTS_VIA_SERVICE"):
         return False
-    if _truthy_env("XCAGI_ERP_PRODUCTS_VIA_SERVICE"):
+    if env_flag("XCAGI_ERP_PRODUCTS_VIA_SERVICE"):
         return True
     cfg = _read_manifest().get("config") or {}
     if isinstance(cfg, dict) and cfg.get("products_via_service") is True:
