@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.fastapi_routes.code_editor import router as code_editor_router
 from app.infrastructure.auth.dependencies import get_logged_in_user
+from tests.fixtures.backend_ci_isolation import isolated_login_host_db as isolated_login_host_db
 from tests.fixtures.code_editor_db import editor_database as editor_database
 
 
@@ -32,7 +34,7 @@ def test_code_editor_status(client: TestClient) -> None:
     assert "analyze_readonly" in (j.get("capabilities") or [])
     assert "apply_p2" in (j.get("capabilities") or [])
     assert "propose_new_file" in (j.get("capabilities") or [])
-    assert "draft_p2" in (j.get("capabilities") or [])
+    assert "draft_p2" not in j["capabilities"]
     assert j.get("version") == 4
 
 
@@ -214,46 +216,46 @@ def test_code_editor_draft_requires_p2(
     assert r.status_code == 403
 
 
-def test_code_editor_draft_mock_llm(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
+def test_unavailable_draft_requires_a_session_and_elevation_before_returning_503(
+    monkeypatch, tmp_path, isolated_login_host_db
+):
+    from app.db.models import User
+    from app.db.session import get_host_db
+    from app.infrastructure.session.session_manager import SessionManager
+
+    with get_host_db() as db:
+        user = User(username="draft-fixture", password="unused")
+        db.add(user)
+        db.flush()
+        session = SessionManager().create_session_with_db(db, user.id)["session_id"]
+
+    source = tmp_path / "module.py"
+    original = b"    return 1\n\n"
+    source.write_bytes(original)
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setenv("FHD_AI_ELEVATED_TOKEN", "tok")
-    (tmp_path / "a.py").write_text("x=1\n", encoding="utf-8")
+    monkeypatch.setenv("FHD_AI_ELEVATED_TOKEN", "test-claim")
+    original_open = Path.open
+    source_access = []
 
-    def _fake(messages: list, **kw: object) -> str:
-        return "x=1\ny=2\n"
+    def record_source_access(path, *args, **kwargs):
+        if path == source:
+            source_access.append(path)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("app.fastapi_routes.code_editor.chat_completion_no_tools", _fake)
-    r = client.post(
-        "/api/code-editor/draft",
-        json={"path": "a.py", "instruction": "append y"},
-        headers={"X-XCAGI-AI-Tier": "p2", "X-XCAGI-Elevated-Token": "tok"},
-    )
-    assert r.status_code == 200
-    j = r.json()
-    assert j.get("success") is True
-    assert j.get("proposed_new_content") == "x=1\ny=2\n"
-    assert j.get("is_new_file") is False
-
-
-def test_code_editor_draft_model_error_line(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setenv("FHD_AI_ELEVATED_TOKEN", "tok")
-    (tmp_path / "a.py").write_text("x=1\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        "app.fastapi_routes.code_editor.chat_completion_no_tools",
-        lambda messages, **kw: "ERROR: cannot comply",
-    )
-    r = client.post(
-        "/api/code-editor/draft",
-        json={"path": "a.py", "instruction": "do impossible"},
-        headers={"X-XCAGI-AI-Tier": "p2", "X-XCAGI-Elevated-Token": "tok"},
-    )
-    assert r.status_code == 200
-    j = r.json()
-    assert j.get("success") is False
-    assert "ERROR" in (j.get("message") or "")
+    app = FastAPI()
+    app.include_router(code_editor_router)
+    url = "/api/code-editor/draft"
+    body = {"path": source.name, "instruction": "update the file"}
+    with monkeypatch.context() as scoped, TestClient(app, raise_server_exceptions=False) as client:
+        scoped.setattr(Path, "open", record_source_access)
+        assert client.post(url, json=body).status_code == 401
+        client.headers["X-Session-ID"] = session
+        assert client.post(url, json=body).status_code == 403
+        client.headers["X-XCAGI-AI-Tier"] = "p2"
+        assert client.post(url, json=body).status_code == 403
+        client.headers["X-XCAGI-Elevated-Token"] = "test-claim"
+        response = client.post(url, json=body)
+        assert source_access == []
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "CODE_DRAFT_UNAVAILABLE"
+    assert source.read_bytes() == original
