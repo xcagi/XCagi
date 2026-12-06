@@ -1,0 +1,150 @@
+name: Pinned atomic-reconciliation regression
+on:
+  push:
+    branches: [verification/atomic-reconciliation-ab1d405a]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ab1d405a95fd5d28fc96915cbd97ac0b7849a492
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ab1d405a95fd5d28fc96915cbd97ac0b7849a492
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_services/test_user_cs_pipeline_transactions.py tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_pipeline.py tests/test_services/test_user_cs_intake_notice.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/receipt/physical.py" <<'PY'
+          """Interrupt and interleave customer pipeline operations on an isolated local record."""
+          import json
+          import multiprocessing
+          import os
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          
+          from app.domain.shared_services import user_cs_pipeline as service
+          
+          
+          def record(data, started=None, done=None):
+              os.environ["XCAGI_DATA_DIR"] = data
+              if started:
+                  started.set()
+              service.record_reconciliation(702, amount_yuan="3.25", order_ref="ISOLATED-R14")
+              if done:
+                  done.set()
+          
+          
+          def stop_at_partial_publish(data):
+              os.environ["XCAGI_DATA_DIR"] = data
+              original = service.save_pipeline
+          
+              def store(doc, **kwargs):
+                  result = original(doc, **kwargs)
+                  if result["stage"] == "reconciled" and not result.get("reconciliation"):
+                      os._exit(73)
+                  return result
+          
+              service.save_pipeline = store
+              record(data)
+          
+          
+          def repair(data, read, resume):
+              os.environ["XCAGI_DATA_DIR"] = data
+              clock = service._now_iso
+          
+              def clock_at_repair():
+                  if not read.is_set():
+                      read.set()
+                      if not resume.wait(20):
+                          raise RuntimeError("timed out waiting for the competing writer")
+                  return clock()
+          
+              service._now_iso = clock_at_repair
+              service.repair_pipeline_crm(702)
+          
+          
+          if __name__ == "__main__":
+              ctx = multiprocessing.get_context("spawn")
+              result = {"source": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()}
+              for mode in ("interrupt", "race", "stage-only"):
+                  with tempfile.TemporaryDirectory() as work:
+                      os.environ["XCAGI_DATA_DIR"] = work
+                      service.load_pipeline(702)
+                      if mode == "interrupt":
+                          proc = ctx.Process(target=stop_at_partial_publish, args=(work,))
+                          proc.start()
+                          proc.join(20)
+                          assert proc.exitcode in (0, 73)
+                          result["interrupted_exit"] = proc.exitcode
+                      elif mode == "race":
+                          read, resume, started, done = (ctx.Event() for _ in range(4))
+                          left = ctx.Process(target=repair, args=(work, read, resume))
+                          right = ctx.Process(target=record, args=(work, started, done))
+                          left.start()
+                          try:
+                              assert read.wait(12)
+                              right.start()
+                              assert started.wait(12)
+                              result["reconciled_while_repair_paused"] = done.wait(1.5)
+                          finally:
+                              resume.set()
+                              left.join(15)
+                              if right.pid:
+                                  right.join(15)
+                          assert left.exitcode == right.exitcode == 0
+                      else:
+                          service.set_pipeline_stage(702, "reconciled")
+                      doc = json.loads(service._pipeline_file(702).read_bytes())
+                      status = service.build_closed_loop_status(702)
+                      result[mode] = dict(stage=doc["stage"], closed=status["closed"], reconciled=status["reconciled"],
+                                          order_ref=(doc.get("reconciliation") or {}).get("order_ref"),
+                                          crm_update=bool(doc.get("crm_db_synced_at")))
+              with tempfile.TemporaryDirectory() as work:
+                  from app.domain.shared_services.order_event_bridge import _record_reconciliation_if_user
+                  os.environ["XCAGI_DATA_DIR"] = work
+                  _record_reconciliation_if_user({"user_id": 705, "total_amount": "0.00", "out_trade_no": "BRIDGE-R14"})
+                  status = service.build_closed_loop_status(705)
+                  raw = json.loads(service._pipeline_file(705).read_bytes())
+                  assert raw["reconciliation"] == status["reconciliation"] and status["closed"]
+                  assert raw["reconciliation"]["order_ref"] == "BRIDGE-R14"
+                  assert [entry["stage"] for entry in raw["timeline"]] == ["delivered", "reconciled"]
+                  result["order_bridge"] = dict(closed=status["closed"], amount=raw["reconciliation"]["amount_yuan"],
+                                                source=raw["reconciliation"]["source"])
+              print(json.dumps(result, sort_keys=True))
+          PY
+          PYTHONPATH="$PWD" uv run --no-sync python "$RUNNER_TEMP/receipt/physical.py" | tee "$RUNNER_TEMP/receipt/physical.json"
+          uv run --no-sync python - "$RUNNER_TEMP/receipt/physical.json" <<'PY'
+          import json, sys
+          d=json.load(open(sys.argv[1]))
+          assert d["source"]=="ab1d405a95fd5d28fc96915cbd97ac0b7849a492" and d["interrupted_exit"]==0
+          assert d["race"]["closed"] and d["race"]["crm_update"] and d["race"]["order_ref"]=="ISOLATED-R14"
+          assert d["interrupt"]["reconciled"] and not d["stage-only"]["closed"] and d["order_bridge"]["closed"]
+          PY
+          uv run --no-sync pytest -q tests/test_services/test_user_cs_pipeline_transactions.py --junitxml="$RUNNER_TEMP/receipt/repeat-transactions.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: atomic-reconciliation-ab1d405a-${{ runner.os }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
