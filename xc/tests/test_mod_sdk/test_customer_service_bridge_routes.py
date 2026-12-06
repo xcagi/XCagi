@@ -123,7 +123,7 @@ def test_check_payment_route_runs_without_retired_wechat_services(client):
     assert body["data"]["pipeline"]["market_user_id"] == 7
 
 
-def test_wechat_send_route_reports_not_sent_without_desktop_automation(client):
+def test_wechat_send_route_preserves_provider_acknowledgement(client):
     response = client.post(
         f"/api/mod/{MOD_ID}/user-cs/wechat/send",
         json={"market_user_id": 7, "contact_name": "某客户群", "message": "hello"},
@@ -132,3 +132,37 @@ def test_wechat_send_route_reports_not_sent_without_desktop_automation(client):
     body = response.json()
     assert body["success"] is True
     assert body["data"]["message_sent"] is True
+
+
+def test_wechat_send_route_reports_not_sent_without_desktop_automation(
+    bridge_app, monkeypatch, tmp_path
+):
+    from app.services import user_cs_pipeline as pipelines
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(pipelines, "_pipeline_roots", lambda: [tmp_path])
+
+    def reject_external_action(*args, **kwargs):
+        pytest.fail("the unavailable desktop backend must not make an external request")
+
+    monkeypatch.setattr("socket.socket.connect", reject_external_action)
+    monkeypatch.setattr("subprocess.Popen", reject_external_action)
+    uid = 7425
+    original = pipelines.load_pipeline(uid, username="local-fixture")
+    assert original["stage"] == "idle" and original["timeline"] == []
+    source = tmp_path / f"{uid}.json"
+    before = source.read_bytes()
+
+    with TestClient(bridge_app) as api:
+        response = api.post(
+            f"/api/mod/{MOD_ID}/user-cs/wechat/send",
+            json={"market_user_id": uid, "contact_name": "__local_fixture__", "message": "test"},
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["success"] is False
+    assert body["data"]["message_sent"] is False
+    assert body["data"]["success"] is False and body["data"]["error"]
+    assert source.read_bytes() == before
+    assert pipelines.load_pipeline(uid) == original
