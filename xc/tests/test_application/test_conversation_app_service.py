@@ -1,312 +1,150 @@
-"""Branch coverage for app.application.conversation_app_service.
+"""The published compatibility service presents the same durable conversation."""
 
-Covers save_message neuro-notify branch, get_or_create_session, delete_session (0/8 branches).
-"""
-
-from __future__ import annotations
-
-from datetime import datetime
-from unittest.mock import MagicMock, patch
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from app.application import ConversationApplicationService, get_conversation_app_service
+from app.application.task_conversation_store import task_conversation_store
+from app.db.models import AIConversation, AIConversationSession
+from app.domain.shared_services.conversation_service import ConversationRevisionError
+from app.http.request_context import reset_current_http_request, set_current_http_request
+from app.neuro_bus import application_neuro_bridge
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-def _mock_db_ctx(mock_db):
-    ctx = MagicMock()
-    ctx.__enter__ = MagicMock(return_value=mock_db)
-    ctx.__exit__ = MagicMock(return_value=False)
-    return ctx
+@contextmanager
+def _request(headers):
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/compat-test",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        }
+    )
+    token = set_current_http_request(request)
+    try:
+        yield request
+    finally:
+        reset_current_http_request(token)
 
 
-def _make_message(**overrides):
-    m = MagicMock()
-    defaults = {
-        "id": 1,
-        "role": "user",
-        "content": "hello",
-        "intent": "",
-        "metadata": "",
-        "created_at": datetime(2026, 1, 1),
-    }
-    defaults.update(overrides)
-    for k, v in defaults.items():
-        setattr(m, k, v)
-    return m
+def test_public_import_round_trip_and_revision_fence(trusted_actor, monkeypatch):
+    actor = trusted_actor()
+    owner = str(actor.user_id)
+    service = get_conversation_app_service()
+    notify = Mock()
+    monkeypatch.setattr(application_neuro_bridge, "neuro_notify_conversation_message_saved", notify)
+    with _request(actor.headers):
+        session = service.create_session()
+        assert service.get_or_create_session() == session
+        first = service.save_message(session, owner, "user", "one", "note", '{"label": "中文"}')
+        second = service.save_message(session, owner, "user", "two")
+        assert notify.call_count == 2
+        notify.assert_called_with(session, owner, "user", "", message_id=second)
+        messages = service.get_session_messages(session)
+        assert [row[0] for row in messages] == [first, second]
+        assert messages[0][1:4] == ("user", "one", "note")
+        assert json.loads(messages[0][4]) == {"label": "中文"}
+        assert messages[0][5] is not None
+        assert service.get_session_messages(session, 1) == [messages[1]]
+        assert [
+            row["id"]
+            for row in task_conversation_store.get_conversation(
+                session_id=session, user_id=actor.user_id
+            )["messages"]
+        ] == [first, second]
+        [summary] = service.get_sessions()
+        assert summary["session_id"] == session and summary["user_id"] == actor.user_id
+        assert set(summary) == {"session_id", "user_id", "created_at", "updated_at"}
+        assert service.delete_session(session) is True
+        assert service.delete_session(session) is False
+        assert service.get_session_messages(session) == []
+        assert service.get_sessions() == []
+        with pytest.raises(ConversationRevisionError):
+            service.save_message(session, owner, "user", "late")
+        assert notify.call_count == 2
+    with actor.factory() as db:
+        head = db.query(AIConversationSession).filter_by(session_id=session).one()
+        assert head.deleted_at is not None and head.revision == 1
+        assert db.query(AIConversation).filter_by(session_id=session).count() == 0
 
 
-def _make_session(**overrides):
-    s = MagicMock()
-    defaults = {
-        "session_id": "sess-1",
-        "user_id": "default",
-        "created_at": datetime(2026, 1, 1),
-        "updated_at": datetime(2026, 1, 2),
-    }
-    defaults.update(overrides)
-    for k, v in defaults.items():
-        setattr(s, k, v)
-    return s
+def test_scope_comes_from_current_request_and_never_from_session(trusted_actor):
+    actor = trusted_actor()
+    other = trusted_actor()
+    service = ConversationApplicationService()
+    session = service.create_session(str(actor.user_id))
+    with _request(other.headers):
+        assert service.get_session_messages(session) == []
+        assert service.delete_session(session) is False
+        with pytest.raises(PermissionError):
+            service.save_message(session, str(actor.user_id), "user", "wrong account")
+    with _request({}):
+        with pytest.raises(HTTPException) as error:
+            service.get_session_messages(session)
+        assert error.value.status_code == 401
+    assert service.get_session_messages(session) == []
+    assert service.delete_session(session) is False
+    assert service.get_sessions() == []
+    with pytest.raises(PermissionError):
+        service.create_session()
+    with actor.factory() as db:
+        assert (
+            db.query(AIConversationSession).filter_by(session_id=session).one().deleted_at is None
+        )
 
 
-class TestSaveMessage:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
+def test_permitted_metadata_and_failed_notifications(trusted_actor, monkeypatch):
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-        return ConversationApplicationService()
-
-    def test_save_message_success_with_notify(self):
-        mock_db = MagicMock()
-        mock_msg = MagicMock()
-        mock_msg.id = 1
-
-        with (
-            patch(
-                "app.application.conversation_app_service.get_db",
-                return_value=_mock_db_ctx(mock_db),
-            ),
-            patch("app.application.conversation_app_service.AIConversation", return_value=mock_msg),
-            patch(
-                "app.neuro_bus.application_neuro_bridge.neuro_notify_conversation_message_saved",
-                return_value=None,
-            ) as mock_notify,
-        ):
-            result = self._svc().save_message("sess", "u1", "user", "hi")
-        assert result == 1
-        mock_notify.assert_called_once_with("sess", "u1", "user", "", message_id=1)
-
-    def test_save_message_notify_failure_swallowed(self):
-        mock_db = MagicMock()
-        mock_msg = MagicMock()
-        mock_msg.id = 1
-
-        with (
-            patch(
-                "app.application.conversation_app_service.get_db",
-                return_value=_mock_db_ctx(mock_db),
-            ),
-            patch("app.application.conversation_app_service.AIConversation", return_value=mock_msg),
-            patch(
-                "app.neuro_bus.application_neuro_bridge.neuro_notify_conversation_message_saved",
-                side_effect=RedisConnectionError("bus down"),
-            ),
-        ):
-            # Should not raise — error is caught by RECOVERABLE_ERRORS
-            result = self._svc().save_message("sess", "u1", "user", "hi")
-        assert result == 1
+    actor = trusted_actor()
+    owner = str(actor.user_id)
+    service = ConversationApplicationService()
+    session = service.create_session(owner)
+    notify = Mock(side_effect=OSError("observation unavailable"))
+    assert issubclass(OSError, RECOVERABLE_ERRORS)
+    monkeypatch.setattr(application_neuro_bridge, "neuro_notify_conversation_message_saved", notify)
+    mid = service.save_message(
+        session,
+        owner,
+        "user",
+        "valid",
+        metadata='{"source":"client","business_harness":{"recall_bound":true,"label":"kept"}}',
+    )
+    with pytest.raises(ValueError):
+        service.save_message(session, owner, "user", "invalid", metadata="not valid json")
+    with actor.factory() as db:
+        [message] = db.query(AIConversation).filter_by(session_id=session).all()
+        assert message.id == mid and json.loads(message.conversation_metadata) == {
+            "source": "client",
+            "business_harness": {"label": "kept"},
+        }
+    assert notify.call_count == 1
 
 
-class TestGetSessionMessages:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
+def test_concurrent_get_or_create_then_list_newest_created(trusted_actor):
+    actor = trusted_actor()
+    owner = str(actor.user_id)
+    barrier = Barrier(4)
 
-        return ConversationApplicationService()
+    def open_first():
+        barrier.wait(timeout=10)
+        return ConversationApplicationService().get_or_create_session(owner)
 
-    def test_returns_messages_reversed(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.limit.return_value = mock_q
-        # Return in descending order; method reverses to ascending
-        msgs = [
-            _make_message(id=3, created_at=datetime(2026, 1, 3)),
-            _make_message(id=2, created_at=datetime(2026, 1, 2)),
-            _make_message(id=1, created_at=datetime(2026, 1, 1)),
-        ]
-        mock_q.all.return_value = msgs
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_session_messages("sess")
-        # Reversed → oldest first
-        assert result[0][0] == 1
-        assert result[-1][0] == 3
-
-    def test_message_with_none_created_at(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.limit.return_value = mock_q
-        mock_q.all.return_value = [_make_message(created_at=None)]
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_session_messages("sess")
-        assert result[0][5] is None  # created_at slot
-
-    def test_empty_messages(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.limit.return_value = mock_q
-        mock_q.all.return_value = []
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_session_messages("sess")
-        assert result == []
-
-
-class TestCreateSession:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
-
-        return ConversationApplicationService()
-
-    def test_create_session_returns_id(self):
-        mock_db = MagicMock()
-        mock_session = MagicMock()
-        mock_session.session_id = "new-sess"
-
-        with (
-            patch(
-                "app.application.conversation_app_service.get_db",
-                return_value=_mock_db_ctx(mock_db),
-            ),
-            patch(
-                "app.application.conversation_app_service.AIConversationSession",
-                return_value=mock_session,
-            ),
-        ):
-            result = self._svc().create_session("u1")
-        assert result == "new-sess"
-
-
-class TestGetOrCreateSession:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
-
-        return ConversationApplicationService()
-
-    def test_returns_existing_session(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.first.return_value = _make_session(session_id="existing")
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_or_create_session("u1")
-        assert result == "existing"
-        mock_db.add.assert_not_called()
-
-    def test_creates_new_when_none_exists(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.first.return_value = None
-        mock_session = MagicMock()
-        mock_session.session_id = "fresh"
-
-        with (
-            patch(
-                "app.application.conversation_app_service.get_db",
-                return_value=_mock_db_ctx(mock_db),
-            ),
-            patch(
-                "app.application.conversation_app_service.AIConversationSession",
-                return_value=mock_session,
-            ),
-        ):
-            result = self._svc().get_or_create_session("u1")
-        assert result == "fresh"
-        mock_db.add.assert_called_once()
-
-
-class TestGetSessions:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
-
-        return ConversationApplicationService()
-
-    def test_returns_session_list(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.limit.return_value = mock_q
-        mock_q.all.return_value = [_make_session()]
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_sessions("u1")
-        assert len(result) == 1
-        assert result[0]["session_id"] == "sess-1"
-
-    def test_session_with_none_dates(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.limit.return_value = mock_q
-        mock_q.all.return_value = [_make_session(created_at=None, updated_at=None)]
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().get_sessions("u1")
-        assert result[0]["created_at"] is None
-        assert result[0]["updated_at"] is None
-
-
-class TestDeleteSession:
-    def _svc(self):
-        from app.application.conversation_app_service import ConversationApplicationService
-
-        return ConversationApplicationService()
-
-    def test_delete_existing_session(self):
-        mock_db = MagicMock()
-        # First query: session lookup → returns existing session
-        session_q = MagicMock()
-        session_q.filter.return_value = session_q
-        session_q.order_by.return_value = session_q
-        session_q.first.return_value = _make_session()
-        # Second query: message deletion
-        msg_q = MagicMock()
-        msg_q.filter.return_value = msg_q
-        mock_db.query.side_effect = [session_q, msg_q]
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().delete_session("sess-1")
-        assert result is True
-        msg_q.filter.return_value.delete.assert_called_once()
-        mock_db.delete.assert_called_once()
-        mock_db.commit.assert_called_once()
-
-    def test_delete_nonexistent_session(self):
-        mock_db = MagicMock()
-        mock_q = MagicMock()
-        mock_db.query.return_value = mock_q
-        mock_q.filter.return_value = mock_q
-        mock_q.order_by.return_value = mock_q
-        mock_q.first.return_value = None
-        with patch(
-            "app.application.conversation_app_service.get_db", return_value=_mock_db_ctx(mock_db)
-        ):
-            result = self._svc().delete_session("ghost")
-        assert result is False
-
-
-class TestSingleton:
-    def test_get_conversation_app_service_singleton(self):
-        import app.application.conversation_app_service as mod
-
-        mod._conversation_app_service = None
-        from app.application.conversation_app_service import get_conversation_app_service
-
-        s1 = get_conversation_app_service()
-        s2 = get_conversation_app_service()
-        assert s1 is s2
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        ids = [job.result(timeout=20) for job in [workers.submit(open_first) for _ in range(4)]]
+    assert len(set(ids)) == 1
+    service = ConversationApplicationService()
+    newer = service.create_session(owner)
+    assert newer != ids[0]
+    assert service.get_or_create_session(owner) == newer
+    assert [s["session_id"] for s in service.get_sessions(owner, 2)] == [newer, ids[0]]
+    assert [s["session_id"] for s in service.get_sessions(owner, 1)] == [newer]

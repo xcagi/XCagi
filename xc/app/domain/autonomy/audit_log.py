@@ -143,38 +143,46 @@ def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
         "source": str(record.get("source") or "") or None,
         "metadata": record.get("metadata") if isinstance(record.get("metadata"), dict) else {},
     }
-    with _LOCK, _projection_lock():
-        with _connect() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO autonomy_audit_log
-                (action_id, action, risk_level, decision, approver, timestamp, outcome,
-                 event_type, policy, rollback_path, source, metadata_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    row["action_id"],
-                    row["action"],
-                    row["risk_level"],
-                    row["decision"],
-                    row["approver"],
-                    row["timestamp"],
-                    row["outcome"],
-                    row["event_type"],
-                    row["policy"],
-                    row["rollback_path"],
-                    row["source"],
-                    json.dumps(row["metadata"], ensure_ascii=False, default=str),
-                ),
-            )
-            row["id"] = int(cur.lastrowid or 0)
+    committed = False
+    try:
+        with _LOCK, _projection_lock():
+            with _connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO autonomy_audit_log
+                    (action_id, action, risk_level, decision, approver, timestamp, outcome,
+                     event_type, policy, rollback_path, source, metadata_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["action_id"],
+                        row["action"],
+                        row["risk_level"],
+                        row["decision"],
+                        row["approver"],
+                        row["timestamp"],
+                        row["outcome"],
+                        row["event_type"],
+                        row["policy"],
+                        row["rollback_path"],
+                        row["source"],
+                        json.dumps(row["metadata"], ensure_ascii=False, default=str),
+                    ),
+                )
+                row["id"] = int(cur.lastrowid or 0)
 
-        try:
-            _append_mirror_row(row)
-            row["mirror_persisted"] = True
-        except (OSError, sqlite3.DatabaseError, ValueError) as exc:
-            logger.warning("Autonomy audit mirror unconfirmed: %s", type(exc).__name__)
-            row["mirror_persisted"] = False
+            committed = True
+            try:
+                _append_mirror_row(row)
+                row["mirror_persisted"] = True
+            except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                logger.warning("Autonomy audit mirror unconfirmed: %s", type(exc).__name__)
+                row["mirror_persisted"] = False
+    except OSError as exc:
+        if not committed:
+            raise
+        logger.warning("Autonomy audit projection lock release unconfirmed: %s", type(exc).__name__)
+        row["mirror_persisted"] = False
     row["highlighted"] = row["decision"] in _VETO_DECISIONS
     return row
 

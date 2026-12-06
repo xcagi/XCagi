@@ -17,6 +17,7 @@ filelock==4.2.4
 -e ./packages/xcagi_langgraph_checkpoint_backends/checkpoint-postgres
 -e ./packages/xcagi_langgraph_prebuilt
 -e ./packages/xcagi_langgraph_sdk
+-e ./packages/retort_engine[evolution]
 
 fastapi>=0.136.1
 uvicorn[standard]>=0.27.0

@@ -81,6 +81,38 @@ def lock_conversation_session(
     return session
 
 
+def delete_owned_conversation(
+    db: Session, session_id: str, owner: int | None, *, tombstone_missing: bool
+) -> bool:
+    """Fence deletion once. Only the existing pending-turn path reserves an absent ID."""
+    if session_id.startswith(EMPLOYEE_MEMORY_PREFIX):
+        return False
+    begin_conversation_write(db)
+    previous = (
+        db.query(AIConversationSession)
+        .filter(AIConversationSession.session_id == session_id)
+        .with_for_update()
+        .first()
+    )
+    if previous is None and not tombstone_missing:
+        return False
+    try:
+        session = lock_conversation_session(
+            db, session_id=session_id, user_id=owner, create=tombstone_missing
+        )
+    except (ConversationRevisionError, PermissionError):
+        return False
+    db.query(AIConversation).filter(AIConversation.session_id == session_id).delete(
+        synchronize_session=False
+    )
+    session.revision = int(session.revision or 0) + 1
+    session.deleted_at = datetime.now()
+    session.message_count = 0
+    session.title = session.summary = None
+    db.commit()
+    return previous is not None
+
+
 class _MessageTitleParser(HTMLParser):
     """Extract title text from a bounded prefix without a backtracking tag regex."""
 
@@ -523,6 +555,7 @@ class ConversationService(NeuroEventPublisherMixin):
                         AIConversationSession.session_id == AIConversation.session_id,
                     ).filter(
                         AIConversationSession.user_id == owner,
+                        AIConversationSession.deleted_at.is_(None),
                         AIConversation.user_id == str(owner),
                     )
                 return self._recent_messages(query, limit)
@@ -609,26 +642,13 @@ class ConversationService(NeuroEventPublisherMixin):
 
     def delete_session(self, session_id: str, *, user_id: str | None = None) -> bool:
         with get_db() as db:
-            begin_conversation_write(db)
-            try:
-                session = lock_conversation_session(
-                    db,
-                    session_id=session_id,
-                    user_id=self._normalize_user_id(user_id),
-                )
-            except (ConversationRevisionError, PermissionError):
-                return False
-            db.query(AIConversation).filter(AIConversation.session_id == session_id).delete(
-                synchronize_session=False,
+            return delete_owned_conversation(
+                db, session_id, self._normalize_user_id(user_id), tombstone_missing=False
             )
-            session.revision = int(session.revision or 0) + 1
-            session.deleted_at = datetime.now()
-            session.title = session.summary = ""
-            session.message_count = 0
-            db.commit()
-            return True
 
-    def create_session(self, user_id: str = "default", title: str | None = None) -> str:
+    def create_session(
+        self, user_id: str = "default", title: str | None = None, *, reuse_latest: bool = False
+    ) -> str:
         """
         创建新会话
 
@@ -641,6 +661,27 @@ class ConversationService(NeuroEventPublisherMixin):
         """
         with get_db() as db:
             try:
+                if reuse_latest:
+                    from app.db.models import User
+
+                    owner = self._normalize_user_id(user_id)
+                    if owner is None or owner <= 0:
+                        raise PermissionError("A durable conversation owner is required")
+                    # The owner exists even before their first public session. Serialize
+                    # concurrent first openings, including across PostgreSQL workers.
+                    begin_conversation_write(db)
+                    db.query(User.id).filter(User.id == owner).with_for_update().one()
+                    latest = (
+                        ordered_public_sessions(db)
+                        .filter(AIConversationSession.user_id == owner)
+                        .order_by(None)
+                        .order_by(
+                            AIConversationSession.created_at.desc(), AIConversationSession.id.desc()
+                        )
+                        .first()
+                    )
+                    if latest is not None:
+                        return latest.session_id
                 session_id = str(uuid.uuid4())
                 session = AIConversationSession(
                     session_id=session_id,

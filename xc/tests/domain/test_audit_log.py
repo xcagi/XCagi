@@ -801,3 +801,68 @@ def test_mirror_repair_refuses_torn_history(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         reconcile_autonomy_audit_mirror()
     assert path.read_bytes() == b'{"id":'
+
+
+
+def test_multiprocess_append_and_repair_do_not_duplicate(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    with closing(sqlite3.connect(_db_path())) as conn:
+        baseline = conn.execute("SELECT COUNT(*) FROM autonomy_audit_log").fetchone()[0]
+    code = """
+import sys
+from app.domain.autonomy.audit_log import append_autonomy_audit, reconcile_autonomy_audit_mirror
+for i in range(4):
+    row = append_autonomy_audit({"action_id": f"process-{sys.argv[1]}-{i}"})
+    assert row["mirror_persisted"]
+    reconcile_autonomy_audit_mirror()
+"""
+    env = dict(os.environ)
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (root, env.get("PYTHONPATH", ""))))
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(index)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for index in range(4)
+    ]
+    try:
+        for child in children:
+            _, stderr = child.communicate(timeout=30)
+            assert child.returncode == 0, stderr.decode(errors="replace")
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+    assert reconcile_autonomy_audit_mirror() == 0
+    with closing(sqlite3.connect(_db_path())) as conn:
+        ids = {row[0] for row in conn.execute("SELECT id FROM autonomy_audit_log")}
+    mirror_ids = [json.loads(line)["id"] for line in _jsonl_path().read_text().splitlines()]
+    assert len(ids) == baseline + 16
+    assert len(mirror_ids) == len(set(mirror_ids)) == len(ids)
+    assert set(mirror_ids) == ids
+
+
+
+def test_projection_unlock_failure_cannot_revoke_committed_audit(monkeypatch):
+    from contextlib import contextmanager
+
+    from app.domain.autonomy import audit_log
+
+    @contextmanager
+    def failing_release():
+        yield
+        raise OSError("fixture unlock failure")
+
+    monkeypatch.setattr(audit_log, "_projection_lock", failing_release)
+    row = append_autonomy_audit({"action_id": "unlock-fault"})
+    assert row["mirror_persisted"] is False
+    assert list_autonomy_audit(action_id="unlock-fault")[0]["id"] == row["id"]

@@ -33,15 +33,20 @@ class InventoryAppService:
         }:
             return {"success": False, "error_code": "invalid_inventory_source_request"}
         try:
+            if "_inventory_review_duty" in runtime_context:
+                from app.application.employee_runtime.inventory_review import check_queued_duty
+
+                check_queued_duty(runtime_context, params["source_event_log_id"])
             actor = _bound_actor(runtime_context)
             if not actor.tenant_id or str(actor.tenant_id) != str(
                 runtime_context.get("tenant_id")
             ):
                 raise PermissionError("inventory_source_requires_owned_tenant")
             for read_action in ("query_transactions", "replenishment_suggest"):
-                denial = actor_tool_denial(
-                    "inventory", read_action, runtime_context, resolved_actor=actor
-                )
+                authorization = dict(runtime_context)
+                if read_action == "query_transactions":
+                    authorization.pop("_inventory_review_duty", None)
+                denial = actor_tool_denial("inventory", read_action, authorization, resolved_actor=actor)
                 if denial:
                     return denial
             mod_id = (runtime_context.get("_mod_authorization") or {}).get("mod_id", "")

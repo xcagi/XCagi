@@ -214,7 +214,7 @@ class CommandTrial:
         }
 
 
-REPLANNING_PROMPT_PATH = "FHD/app/application/agent_runtime/instructions.py"
+REPLANNING_PROMPT_PATH = "xc/app/application/agent_runtime/instructions.py"
 REPLANNING_PROMPT_SYMBOL = "REPLANNING_STRATEGY_PROMPT"
 
 

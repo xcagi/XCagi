@@ -154,6 +154,7 @@ class AgentTaskDispatcher:
         self._diagnostic_cursor: dict = {}
         self._diagnostic_continue = False
         self._goal_verification_cursor: dict[str, str] = {}
+        self._inventory_review_cursor: dict[str, str] = {}
         self._cancel_propagation_cursor: dict[str, str] = {}
         self._feedback_status: dict[str, object] = {}
         self._feedback_started_at = 0.0
@@ -438,6 +439,12 @@ class AgentTaskDispatcher:
                 "app.application.ai_chat.queued_chat_delivery",
                 "reconcile_pending_chat_replies",
                 self._chat_delivery_cursor,
+            ),
+            (
+                "inventory_review",
+                "app.application.employee_runtime.inventory_review",
+                "replay_inventory_reviews",
+                self._inventory_review_cursor,
             ),
             ("feedback", None, "_recover_feedback", None),
             (

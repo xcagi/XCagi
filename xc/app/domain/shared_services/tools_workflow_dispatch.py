@@ -80,7 +80,9 @@ def _registered_router_conversation_history(action, params, runtime_context, pro
         from app.application.agent_orchestrator.attachment_inputs import read_bound_chat_attachment
 
         try:
-            data = read_bound_chat_attachment(params.get("upload_id"), runtime_context)
+            data = read_bound_chat_attachment(
+                params.get("upload_id"), runtime_context, offset=params.get("offset")
+            )
         except (PermissionError, ValueError):
             return {
                 "success": False,
