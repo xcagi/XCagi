@@ -42,8 +42,15 @@ def verify(gradle_report: str, signer_report: str, release_certificate: Path | N
             raise ValueError("APK signer does not match the configured release key alias")
         subjects = [line for line in signer_report.splitlines()
                     if re.search(r"\bsigner\b.*\bcertificate DN:", line, re.I)]
-        if not subjects or any("android debug" in line.lower() for line in subjects):
-            raise ValueError("Missing release signer subject or unexpected Android debug key")
+        if not subjects:
+            raise ValueError("Missing release signer subject")
+        for line in subjects:
+            match = re.fullmatch(
+                r"(?:Signer #1|V[1-4](?:\.\d+)? Signer(?: #1)?:)"
+                r" certificate DN:[ \t]*(.+)", line, re.I,
+            )
+            if not match or not match.group(1).strip() or "android debug" in match.group(1).lower():
+                raise ValueError("Invalid release signer subject or unexpected Android debug key")
     return {"signing": f"{config}-signed", "signer_sha256": digest}
 
 
