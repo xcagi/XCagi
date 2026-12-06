@@ -318,49 +318,22 @@ def get_template(template_id: int):
 def update_template(template_id: int, data: dict[str, Any] = Body(default_factory=dict)):
     try:
         from app.db.session import get_db
-        from app.infrastructure.templates.tenant_scope import templates_tenant_where_sql
+        from app.infrastructure.templates.template_store_impl import (
+            append_template_update_log,
+            update_template_fields,
+        )
 
-        tenant_sql, tenant_bind = templates_tenant_where_sql()
+        fields: dict[str, Any] = {"updated_at": datetime.now()}
+        for key in ("template_name", "template_type"):
+            if key in data:
+                fields[key] = data[key]
+        for key in ("editable_config", "zone_config", "business_rules"):
+            if key in data:
+                fields[key] = json.dumps(data[key], ensure_ascii=False)
         with get_db() as db:
-            result = db.execute(
-                text(f"SELECT id FROM templates WHERE id = :id AND ({tenant_sql})"),
-                {"id": template_id, **tenant_bind},
-            )
-            if not result.fetchone():
+            if not update_template_fields(db, template_id, fields):
                 return JSONResponse({"success": False, "message": "模板不存在"}, status_code=404)
-            updates = []
-            params: dict[str, Any] = {"id": template_id, **tenant_bind}
-            if "template_name" in data:
-                updates.append("template_name = :template_name")
-                params["template_name"] = data["template_name"]
-            if "template_type" in data:
-                updates.append("template_type = :template_type")
-                params["template_type"] = data["template_type"]
-            if "editable_config" in data:
-                updates.append("editable_config = :editable_config")
-                params["editable_config"] = json.dumps(data["editable_config"], ensure_ascii=False)
-            if "zone_config" in data:
-                updates.append("zone_config = :zone_config")
-                params["zone_config"] = json.dumps(data["zone_config"], ensure_ascii=False)
-            if "business_rules" in data:
-                updates.append("business_rules = :business_rules")
-                params["business_rules"] = json.dumps(data["business_rules"], ensure_ascii=False)
-            updates.append("updated_at = :updated_at")
-            params["updated_at"] = datetime.now()
-            sql = (
-                "UPDATE templates SET " + ", ".join(updates) + f" WHERE id = :id AND ({tenant_sql})"
-            )
-            db.execute(text(sql), params)
-            db.commit()
-            db.execute(
-                text(
-                    """
-                    INSERT INTO template_usage_log (template_id, action, result)
-                    VALUES (:template_id, 'update', :result)
-                """
-                ),
-                {"template_id": template_id, "result": "更新模板配置"},
-            )
+            append_template_update_log(db, template_id)
             db.commit()
         return JSONResponse({"success": True, "message": "模板更新成功"})
     except RECOVERABLE_ERRORS:

@@ -289,9 +289,13 @@ def _update_template_with_payload_inner(payload: dict):
     try:
         from datetime import datetime
 
-        from sqlalchemy import DateTime, bindparam, text
+        from sqlalchemy import text
 
         from app.db.session import get_db
+        from app.infrastructure.templates.template_store_impl import (
+            append_template_update_log,
+            update_template_fields,
+        )
 
         _ensure_template_tables_ready()
         db_id = _normalize_db_template_id(payload.get("id"))
@@ -348,23 +352,19 @@ def _update_template_with_payload_inner(payload: dict):
                     },
                     400,
                 )
-            updates = []
-            params = {"id": db_id, "updated_at": datetime.now()}
+            params = {"updated_at": datetime.now()}
 
             new_name = str(payload.get("name") or payload.get("template_name") or "").strip()
             if new_name:
-                updates.append("template_name = :template_name")
                 params["template_name"] = new_name
 
             if incoming_template_type:
-                updates.append("template_type = :template_type")
                 params["template_type"] = incoming_template_type
 
             file_path = str(
                 payload.get("file_path") or payload.get("original_file_path") or ""
             ).strip()
             if file_path:
-                updates.append("original_file_path = :original_file_path")
                 params["original_file_path"] = file_path
 
             incoming_fields = payload.get("fields")
@@ -408,7 +408,6 @@ def _update_template_with_payload_inner(payload: dict):
                 new_analyzed_data["category"] = incoming_category
             if isinstance(incoming_fields, list):
                 new_analyzed_data["fields"] = incoming_fields
-                updates.append("editable_config = :editable_config")
                 params["editable_config"] = json.dumps(incoming_fields, ensure_ascii=False)
             if isinstance(incoming_preview_data, dict):
                 merged_preview = {
@@ -428,7 +427,6 @@ def _update_template_with_payload_inner(payload: dict):
                         key: value for key, value in preview.items() if key != "content_fingerprint"
                     }
 
-            updates.append("analyzed_data = :analyzed_data")
             params["analyzed_data"] = json.dumps(new_analyzed_data, ensure_ascii=False)
 
             new_business_rules = {
@@ -442,45 +440,16 @@ def _update_template_with_payload_inner(payload: dict):
                 ) or incoming_preview_data.get("sheet_name")
                 if selected_sheet_name:
                     new_business_rules["selected_sheet_name"] = selected_sheet_name
-            updates.append("business_rules = :business_rules")
             params["business_rules"] = json.dumps(new_business_rules, ensure_ascii=False)
 
-            updates.append("updated_at = :updated_at")
 
-            allowed_fields = {
-                "template_name",
-                "template_type",
-                "original_file_path",
-                "editable_config",
-                "analyzed_data",
-                "business_rules",
-                "updated_at",
-            }
-            for update_clause in updates:
-                field_name = update_clause.split("=")[0].strip()
-                if field_name not in allowed_fields:
-                    return _j({"success": False, "message": f"无效的更新字段: {field_name}"}, 400)
-            db.execute(
-                text(
-                    "UPDATE templates SET "
-                    + ", ".join(updates)
-                    + f" WHERE id = :id AND ({tenant_sql})"
-                ).bindparams(bindparam("updated_at", type_=DateTime())),
-                {**params, **tenant_bind},
-            )
+            if not update_template_fields(db, db_id, params):
+                return _j({"success": False, "message": "模板不存在"}, 404)
             record_template_mutation(db, db_id, "update")
             db.commit()
 
             try:
-                db.execute(
-                    text(
-                        """
-                        INSERT INTO template_usage_log (template_id, action, result)
-                        VALUES (:template_id, 'update', :result)
-                    """
-                    ),
-                    {"template_id": db_id, "result": "更新模板配置"},
-                )
+                append_template_update_log(db, db_id)
                 db.commit()
             except RECOVERABLE_ERRORS as e:
                 logger.warning("记录模板更新日志失败: %s", e)
