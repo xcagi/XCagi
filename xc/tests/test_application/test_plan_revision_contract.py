@@ -261,6 +261,52 @@ def test_root_cause_does_not_confuse_indirect_downstream_failure_with_root():
     assert classify_local_failure(run, run.steps[2]).root_node_ids == ["a"]
 
 
+def test_replanning_root_cause_excludes_superseded_failures_without_erasing_history():
+    historical = AgentStep("old", "products", "query", status="failed")
+    current = AgentStep(
+        "replacement",
+        "products",
+        "query",
+        status="failed",
+        output={"success": False, "error_code": "invalid_params"},
+    )
+    downstream = AgentStep(
+        "consumer", "products", "query", depends_on=["replacement"], status="failed"
+    )
+    run = AgentRun(
+        user_id="u",
+        message="g",
+        steps=[historical, current, downstream],
+        metadata={"plan_revision": {"superseded_step_ids": [historical.step_id]}},
+    )
+    before = copy.deepcopy(run.to_dict())
+    result = classify_local_failure(run, current)
+    assert result.root_node_ids == ["replacement"]
+    assert (result.kind, result.strategy, result.error_code) == (
+        "parameter", "repair", "invalid_params"
+    )
+    assert classify_local_failure(run, downstream).root_node_ids == ["replacement"]
+    assert run.to_dict() == before
+
+
+def test_replanning_error_code_matches_concrete_nested_recovery_cause():
+    step = AgentStep(
+        "bad",
+        "products",
+        "query",
+        status="failed",
+        output={
+            "success": False,
+            "error_code": "workflow_failed",
+            "result": {"success": False, "error_code": "permission_denied"},
+        },
+    )
+    result = classify_local_failure(AgentRun(user_id="u", message="g", steps=[step]), step)
+    assert (result.kind, result.strategy, result.error_code) == (
+        "permission", "wait", "permission_denied"
+    )
+
+
 @pytest.mark.parametrize(
     ("code", "kind", "strategy"),
     [
