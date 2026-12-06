@@ -613,7 +613,9 @@ def test_native_junit_requires_consistent_suite_totals(monkeypatch, tmp_path, co
     node = name + "::test_ok"
     document = Element("testsuites")
     suite = SubElement(
-        document, "testsuite", {"tests": "1", "failures": "0", "errors": "0", "skipped": "0", **counts}
+        document,
+        "testsuite",
+        {"tests": "1", "failures": "0", "errors": "0", "skipped": "0", **counts},
     )
     SubElement(
         SubElement(suite, "properties"),
@@ -692,3 +694,50 @@ def test_development_contract_cannot_enable_an_unsupported_employee_tool(develop
     assert result["ok"] is False
     assert result["execution"] == {"outcome": "not_executed", "committed": False}
     _assert_uneffected(state)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_development_test_target_can_also_be_a_verified_write(development_runtime, conflict):
+    from app.application.agent_orchestrator.verification_development import (
+        _development_file_commitments,
+        development_diff,
+        development_file,
+        development_observation,
+    )
+
+    root = development_runtime.root
+    target = development_file(root, _TEST)
+    source = development_file(root, _SOURCE)
+    overlap = copy.deepcopy(target)
+    if conflict:
+        overlap["sha256"] = "0" * 64
+    frozen = {
+        "tool": "run_pytest",
+        "files": [target],
+        "source_files": [source, overlap],
+        "test_files": [_TEST],
+    }
+    context = {"_development_contract": frozen}
+    if conflict:
+        with pytest.raises(ValueError, match="conflicting development file commitments"):
+            development_observation(context)
+        return
+
+    # Exercise the successful observation path with a minimal native JUnit
+    # manifest. The existing integration test runs actual pytest and readback.
+    report_path = "report.xml"
+    node = f"{_TEST}::test_total_identity"
+    (root / report_path).write_text(
+        "<testsuites><testsuite><properties>"
+        f"<property name='xcagi_development_cases' value='[\"{node}\"]'/>"
+        "</properties><testcase><properties>"
+        f"<property name='xcagi_development_nodeid' value='{node}'/>"
+        "</properties></testcase></testsuite></testsuites>"
+    )
+    observed = development_observation(context, report_path=report_path)
+    assert observed["files"] == list(_development_file_commitments(frozen).values())
+    assert observed["files"] == [target, source]
+    assert observed["junit"]["tests"] == 1
+    assert observed["git_diff_sha256"] == hashlib.sha256(
+        development_diff(root, [_TEST, _SOURCE]).encode()
+    ).hexdigest()

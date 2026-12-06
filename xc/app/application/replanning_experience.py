@@ -249,10 +249,17 @@ def _replanning_experience(
 
 
 def _record_replanning_outcomes(
-    store: LearningStore, db, run, extra: dict[str, Any], *, verified: bool, failed: bool
+    store: LearningStore,
+    db,
+    run,
+    extra: dict[str, Any],
+    *,
+    decisions: list[tuple[dict[str, Any], dict[str, Any]]],
+    verified: bool,
+    failed: bool,
 ) -> list[dict[str, Any]]:
     results = []
-    for decision, proposal in _replanning_decisions(run):
+    for decision, proposal in decisions:
         projection = _replanning_experience(
             run,
             decision,

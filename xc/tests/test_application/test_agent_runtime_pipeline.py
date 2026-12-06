@@ -167,7 +167,8 @@ class TestRecallKnowledgeContext:
         assert result["status"] == "skipped"
         assert result["chunks"] == []
 
-    def test_with_dataset_returns_chunks(self, monkeypatch):
+    def test_with_dataset_returns_chunks(self, monkeypatch, trusted_actor):
+        actor = trusted_actor(tenant_id=8, permissions=["dataset.read"])
         svc = MagicMock()
         svc.query.return_value = {
             "success": True,
@@ -178,14 +179,30 @@ class TestRecallKnowledgeContext:
             "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
             lambda: svc,
         )
-        result = recall_knowledge_context(query="退货政策", dataset_id="ds1", top_k=3)
+        result = recall_knowledge_context(
+            query="退货政策", dataset_id="ds1", top_k=3, runtime_context=actor.context
+        )
         assert result["status"] == "completed"
         assert result["retriever"] == "dataset_rag"
         assert result["source"] == "ds1"
         assert result["chunks"] and result["citations"]
         svc.query.assert_called_once()
+        args = svc.query.call_args.kwargs
+        assert args["access_context"].actor_id == str(actor.user_id)
+        assert args["tenant_id"] == str(actor.tenant_id) and args["top_k"] == 3
 
-    def test_backend_failure_degrades(self, monkeypatch):
+    def test_unbound_dataset_lookup_never_opens_the_store(self, monkeypatch):
+        service = MagicMock()
+        monkeypatch.setattr(
+            "app.application.dataset_rag_app_service.get_dataset_rag_app_service", service
+        )
+        result = recall_knowledge_context(query="退货政策", dataset_id="ds1")
+        assert result["status"] == "failed" and result["chunks"] == result["citations"] == []
+        service.assert_not_called()
+
+    def test_backend_failure_degrades(self, monkeypatch, trusted_actor):
+        actor = trusted_actor(permissions=["dataset.read"])
+
         def _boom():
             raise ConnectionError("dataset backend down")
 
@@ -193,7 +210,7 @@ class TestRecallKnowledgeContext:
             "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
             _boom,
         )
-        result = recall_knowledge_context(query="q", dataset_id="ds1")
+        result = recall_knowledge_context(query="q", dataset_id="ds1", runtime_context=actor.context)
         assert result["status"] == "failed"
         assert result["chunks"] == []
 

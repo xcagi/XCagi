@@ -111,7 +111,6 @@ def _validate_and_merge(
         if existing is None:
             result[key] = [value]
         elif isinstance(existing, list):
-            # Copy on write: a later validation failure must not mutate the input.
             result[key] = [*existing, value]
         else:
             raise ValueError(

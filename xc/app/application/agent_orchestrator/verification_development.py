@@ -335,6 +335,17 @@ def _development_sources(run: Any, root: Path) -> tuple[list[dict], list[dict]]:
     return files, receipts
 
 
+def _development_file_commitments(frozen: dict) -> dict[str, dict]:
+    """Use one immutable file fact for both test targets and verified writes."""
+    files = {}
+    for item in frozen["files"] + frozen.get("source_files", []):
+        name = item["path"]
+        if name in files and files[name] != item:
+            raise ValueError("conflicting development file commitments")
+        files[name] = item
+    return files
+
+
 def development_approval_scope(run: Any, step: Any) -> dict:
     """Freeze bytes/configuration, never import or collect project tests pre-approval."""
     _, tool = development_action(step.params)
@@ -368,6 +379,7 @@ def development_approval_scope(run: Any, step: Any) -> dict:
         ]
         scope["pytest_configuration"] = _pytest_configuration(root, files, scope["configuration"])
         scope["source_files"], scope["source_receipts"] = _development_sources(run, root)
+        _development_file_commitments(scope)
     return scope
 
 
@@ -571,11 +583,12 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
     # Pytest emits a testsuites wrapper (or one testsuite). A report with
     # passing testcase elements but contradictory suite counts cannot attest
     # that every collected case passed.
-    suites = (
-        [document]
-        if document.tag == "testsuite"
-        else document.findall("./testsuite") if document.tag == "testsuites" else []
-    )
+    if document.tag == "testsuite":
+        suites = [document]
+    elif document.tag == "testsuites":
+        suites = document.findall("./testsuite")
+    else:
+        suites = []
     if (
         not suites
         or sum(len(suite.findall("./testcase")) for suite in suites) != len(cases)
@@ -598,9 +611,7 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
         )
     ):
         raise ValueError("native pytest suite totals contradict collected cases")
-    properties = [
-        item for suite in suites for item in suite.findall("./properties/property")
-    ]
+    properties = [item for suite in suites for item in suite.findall("./properties/property")]
     manifests = [
         item.get("value", "")
         for item in properties
@@ -632,7 +643,7 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
 def development_observation(context: dict, *, report_path: str = "", returncode: int = 0) -> dict:
     frozen = context["_development_contract"]
     root = _root()
-    names = [item["path"] for item in frozen["files"] + frozen.get("source_files", [])]
+    names = list(_development_file_commitments(frozen))
     result = {
         "protocol": "xcagi.development.v1",
         "tool": frozen["tool"],
@@ -763,7 +774,7 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
             for key, value in identity.items()
         ):
             raise ValueError("development Git identity changed")
-        expected = {item["path"]: item for item in frozen["files"] + frozen.get("source_files", [])}
+        expected = _development_file_commitments(frozen)
         if tool == "write_file":
             [name] = expected
             expected[name] = {

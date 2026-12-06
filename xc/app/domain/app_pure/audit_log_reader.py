@@ -28,11 +28,14 @@ def _load_records() -> tuple[list[dict[str, Any]], str]:
             return [], "unavailable"
         with target.open("rb") as fh:
             for line in fh:
+                if not line.endswith(b"\n"):
+                    incomplete = True
+                    continue
                 if not line.strip():
                     continue
                 try:
                     obj = json.loads(line)
-                    if not isinstance(obj, dict) or not line.endswith(b"\n"):
+                    if not isinstance(obj, dict):
                         incomplete = True
                         continue
                     records.append(obj)

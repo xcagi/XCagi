@@ -761,71 +761,109 @@ def test_save_fixture_restores_providers_and_consumer_alias_on_failure(tmp_path,
     ) == original
 
 
-def test_legacy_attendance_confirmation_reuses_scoped_elt_approval(monkeypatch):
+def test_attendance_confirmation_checks_the_selected_workbook_before_approval(
+    tmp_path, monkeypatch
+):
     from types import SimpleNamespace
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.application import office_parse_app_service
-    from app.application import attendance_import_app_service
     from app.fastapi_routes.platform_shell_routes import router
 
     actor = None
-    parsed_target = "attendance"
-    saved = []
-    direct_writes = []
-
-    def parse(path):
-        return {"file_path": path, "target_type": parsed_target, "template_candidate": False}
-
-    def save(path, **kwargs):
-        saved.append((path, kwargs))
-        return {"status": "awaiting_approval", "batch_id": "b1", "approval_request_id": "a1"}
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user", lambda _: actor
+    )
 
     def legacy_write(*args, **kwargs):
-        direct_writes.append((args, kwargs))
-        raise AssertionError("legacy attendance write must not be called")
+        pytest.fail("legacy attendance write must not be called")
 
-    monkeypatch.setattr("app.infrastructure.auth.dependencies.resolve_session_user", lambda _: actor)
-    monkeypatch.setattr(office_parse_app_service, "parse_office_file_elt", parse)
-    monkeypatch.setattr(office_parse_app_service, "save_office_file_elt", save)
-    monkeypatch.setattr(attendance_import_app_service, "import_attendance_workbook", legacy_write)
+    monkeypatch.setattr(
+        "app.application.attendance_import_app_service.import_attendance_workbook", legacy_write
+    )
+    path = _workbook(tmp_path / "uploads/mixed.xlsx")
+    workbook = load_workbook(path)
+    sheet = workbook.worksheets[0]
+    sheet.title = "每日统计"
+    sheet.delete_rows(1, 2)
+    sheet.append(["姓名", "日期", "工号", "上班时间"])
+    sheet.append(["张三", "2025-02-03", "E1", "09:00"])
+    monthly = workbook.create_sheet("月历")
+    monthly.append(["2026年2月考勤表"])
+    monthly.append(["姓名", *range(1, 29)])
+    monthly.append(["张三", "√"])
+    workbook.save(path)
+    workbook.close()
+    captured = _patch_save(monkeypatch, tmp_path)
     app = FastAPI()
     app.include_router(router)
-    payload = {
-        "intent": "attendance",
-        "file_path": "uploads/attendance.xlsx",
-        "source_name": "untrusted-source",
-        "template_index": 1,
-        "expected_sheet": "考勤",
-    }
+    payload = {"intent": "attendance", "file_path": "uploads/mixed.xlsx", "source_name": "ignored"}
+    url = "/api/platform-shell/office/confirm"
     with TestClient(app) as client:
-        url = "/api/platform-shell/office/confirm"
         assert client.post(url, json=payload).status_code == 401
-        assert not saved and not direct_writes
+        assert "body" not in captured and "submit" not in captured
         actor = SimpleNamespace(id=4, tenant_id=3)
-        parsed_target = "products"
-        assert client.post(url, json=payload).status_code == 409
-        assert not saved and not direct_writes
-        parsed_target = "attendance"
-        response = client.post(url, json=payload)
-        assert response.status_code == 200
-        assert response.json()["data"]["status"] == "awaiting_approval"
-        assert saved == [
-            (
-                payload["file_path"],
-                {
-                    "tenant_id": 3,
-                    "owner_user_id": 4,
-                    "template_index": 1,
-                    "expected_sheet": "考勤",
-                    "parsed": {
-                        "file_path": payload["file_path"],
-                        "target_type": "attendance",
-                        "template_candidate": False,
-                    },
-                },
-            )
-        ]
-        assert not direct_writes
+        refused = client.post(url, json={**payload, "template_index": 1, "expected_sheet": "部门"})
+        assert refused.status_code == 409
+        assert client.post(url, json={**payload, "template_index": 99}).status_code == 409
+        assert "body" not in captured and "submit" not in captured
+        accepted = client.post(
+            url, json={**payload, "template_index": 0, "expected_sheet": "每日统计"}
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["data"]["status"] == "awaiting_approval"
+        assert captured["preview_target"] == "attendance"
+        assert captured["submit"]["template_id"] == "每日统计"
+        assert captured["submit"]["owner_user_id"] == 4
+        assert captured["submit"]["tenant_id"] == 3
+        assert captured["started"] == []
+        matrix = client.post(url, json={**payload, "template_index": 2, "expected_sheet": "月历"})
+        assert matrix.status_code == 200
+        assert matrix.json()["data"]["status"] == "awaiting_approval"
+        assert captured["submit"]["template_id"] == "月历"
+        assert captured["preview_target"] == "attendance"
+        whole_file = client.post(url, json=payload)
+        assert whole_file.status_code == 200
+        assert whole_file.json()["data"]["status"] == "awaiting_approval"
+        assert captured["submit"]["template_id"] == ""
+        assert captured["preview_target"] == "attendance"
+
+
+@pytest.mark.parametrize("kind", ["renamed_text", "truncated_archive", "other_archive", "csv"])
+def test_attendance_refuses_unreadable_or_unsupported_files_before_approval(
+    tmp_path, monkeypatch, kind
+):
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes.platform_shell_routes import router
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda _: SimpleNamespace(id=4, tenant_id=3),
+    )
+    captured = _patch_save(monkeypatch, tmp_path)
+    path = tmp_path / ("attendance.csv" if kind == "csv" else "attendance.xlsx")
+    if kind == "other_archive":
+        with ZipFile(path, "w") as archive:
+            archive.writestr("readme.txt", "ordinary archive")
+    elif kind == "truncated_archive":
+        path.write_bytes(b"PK\x03\x04truncated")
+    else:
+        path.write_text("姓名,日期,工号,上班时间\n张三,2025-02-03,E1,09:00", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/platform-shell/office/confirm",
+            json={"intent": "attendance", "file_path": path.name, "template_index": 0},
+        )
+    assert response.status_code == (409 if kind == "csv" else 400)
+    assert response.json()["detail"]
+    assert "body" not in captured and "submit" not in captured

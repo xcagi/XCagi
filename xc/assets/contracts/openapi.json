@@ -1136,12 +1136,20 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "JSON 列表默认 50、最多 200 条。CSV 默认 500、最多 2000 条。",
               "title": "Limit"
-            }
+            },
+            "description": "JSON 列表默认 50、最多 200 条。CSV 默认 500、最多 2000 条。"
           },
           {
             "name": "offset",
@@ -1162,6 +1170,87 @@
               "type": "string",
               "default": "json",
               "title": "Format"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/audit-logs/{audit_id}": {
+      "get": {
+        "tags": [
+          "admin-audit"
+        ],
+        "summary": "Admin Audit Receipt",
+        "operationId": "admin_audit_receipt_api_admin_audit_logs__audit_id__get",
+        "parameters": [
+          {
+            "name": "audit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Audit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/audit-logs/ai_action_audit/{record_id}": {
+      "get": {
+        "tags": [
+          "admin-audit"
+        ],
+        "summary": "Admin Ai Action Receipt",
+        "description": "Read the host AI-action source by its own primary key.",
+        "operationId": "admin_ai_action_receipt_api_admin_audit_logs_ai_action_audit__record_id__get",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
             }
           }
         ],
@@ -28501,6 +28590,17 @@
               }
             ],
             "title": "Audit Id"
+          },
+          "audit_persisted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Persisted"
           }
         },
         "type": "object",
