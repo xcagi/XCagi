@@ -558,12 +558,19 @@
       "name": "mobile-original-run-stream-and-identity",
       "reason": "MobileApiClient shares chat, admin and task SSE handling; cover original-run receipts, cancellation/ambiguity, session revocation, task approval and paired relay identity.",
       "paths": [
+        "xc/mobile-flutter-poc/lib/src/api/mobile_api.dart",
+        "xc/mobile-flutter-poc/lib/src/api/mobile_api_feedback.part.dart",
+        "xc/mobile-flutter-poc/lib/src/data/mobile_repository_chat.part.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen_bubble.part.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_task_feedback.part.dart",
         "xc/mobile-flutter-poc/lib/src/api/mobile_api_chat.part.dart",
         "xc/mobile-flutter-poc/lib/src/api/mobile_api_endpoints.part.dart",
         "xc/mobile-flutter-poc/lib/src/data/mobile_repository_git_relay.part.dart",
         "xc/mobile-flutter-poc/lib/src/data/offline/mobile_offline_store.dart"
       ],
       "mobile": [
+        "xc/mobile-flutter-poc/test/chat_task_feedback_test.dart",
         "xc/mobile-flutter-poc/test/mobile_super_employee_stream_test.dart",
         "xc/mobile-flutter-poc/test/mobile_turn_receipt_test.dart",
         "xc/mobile-flutter-poc/test/mobile_lan_ambiguous_dispatch_test.dart",
@@ -1434,6 +1441,21 @@
       ]
     },
     {
+      "name": "browser-navigation-and-recovery",
+      "reason": "Exercise navigation policy, browser actions and interrupted operations in the native and desktop executors.",
+      "paths": [
+        "xc/app/desktop_automation/computer_browser.py",
+        "xc/app/infrastructure/browser/navigation.py",
+        "xc/app/infrastructure/browser/runtime.py"
+      ],
+      "backend": [
+        "xc/tests/test_computer_use_browser.py",
+        "xc/tests/test_infrastructure/test_browser_policy.py",
+        "xc/tests/test_infrastructure/test_browser_runtime.py",
+        "xc/tests/test_application/test_browser_tool_process.py"
+      ]
+    },
+    {
       "name": "intent-benchmark-publication",
       "reason": "Intent benchmark publication retains the original rule and model measurement contract.",
       "paths": [
@@ -1441,6 +1463,7 @@
         ".github/workflows/fhd-intent-benchmark.yml",
         "xc/metrics/benchmark_run_mode.json",
         "xc/metrics/task_benchmark_report.json",
+        "xc/scripts/dev/benchmark_evidence.py",
         "xc/scripts/dev/task_benchmark_report.py"
       ],
       "backend": [
