@@ -305,7 +305,11 @@ class DatasetRetrieval:
         # FAQ vectors are not persisted; rank their joint corpus in memory.
         # Keyword recall always uses the complete scoped corpus, independently
         # of the dense backend's top-k, availability, or embedding model.
-        if mode != "keyword" and not qa_pairs:
+        if (
+            mode != "keyword"
+            and not qa_pairs
+            and index_snapshot.get("vector_backend_sync_status") == "synced"
+        ):
             vector_candidates = self._vector._query_vector_index_candidates(
                 dataset_id=dataset_key,
                 query=retrieval_query,
