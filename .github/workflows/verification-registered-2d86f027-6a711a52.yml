@@ -1,0 +1,57 @@
+name: Fixed main registered business receipts
+on:
+  push:
+    branches: ['verify/v4-registered-2d86f027-6a711a52']
+    paths: ['.github/workflows/verification-registered-2d86f027-6a711a52.yml']
+permissions:
+  contents: read
+jobs:
+  registered:
+    name: Registered business receipts ${{ matrix.rev }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rev:
+          - '2d86f027c9a14a0bee8f9c8e9d290873cbe00029'
+          - '6a711a525a0c815c55ec6ca523b7dc22d5f954aa'
+    defaults:
+      run:
+        working-directory: xc
+    env:
+      PRODUCT_SHA: ${{ matrix.rev }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.rev }}
+          persist-credentials: false
+      - name: Record the tested product and verification workflow
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/business-evidence" "$RUNNER_TEMP/business-metadata"
+          git rev-parse HEAD > "$RUNNER_TEMP/business-metadata/product-sha"
+          test "$(cat "$RUNNER_TEMP/business-metadata/product-sha")" = "$PRODUCT_SHA"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/business-metadata/workflow-sha"
+          git rev-parse HEAD:xc/uv.lock > "$RUNNER_TEMP/business-metadata/uv-lock-blob"
+          echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/business-metadata/run-id"
+          echo "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/business-metadata/run-attempt"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run business scenarios and verify receipts
+        run: |
+          uv run --no-sync python scripts/dev/check_business_contract_evidence.py test-nodes > "$RUNNER_TEMP/business-nodes"
+          uv run --no-sync pytest -q "@$RUNNER_TEMP/business-nodes" --junitxml="$RUNNER_TEMP/business-evidence/full.xml"
+          uv run --no-sync python scripts/dev/check_business_contract_evidence.py ci-gate --backend ran --source-sha "$PRODUCT_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --shards "$RUNNER_TEMP/business-evidence" --evidence-out "$RUNNER_TEMP/business-evidence/scenarios.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registered-business-${{ matrix.rev }}
+          path: |
+            ${{ runner.temp }}/business-evidence/
+            ${{ runner.temp }}/business-nodes
+            ${{ runner.temp }}/business-metadata/
+          if-no-files-found: error
