@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-import copy
 from typing import TYPE_CHECKING, Any, cast
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_models import AgentTask, TaskControlCommand
-from app.application.workflow.workflow_types import (
-    Branch,
-    PlanGraph,
-    WorkflowNode,
-    normalize_workflow_risk,
-    plan_to_dict,
-)
+from app.application.workflow.workflow_types import PlanGraph, plan_to_dict
 
 
 class UnifiedTaskPlanMixin:
@@ -174,42 +167,6 @@ class UnifiedTaskPlanMixin:
             },
         )
         return cast("AgentRun", self._repo.save(run)) if persist else run
-
-    @staticmethod
-    def plan_from_snapshot(snapshot: dict[str, Any]) -> PlanGraph:
-        nodes = []
-        for row in snapshot.get("nodes") or []:
-            if not isinstance(row, dict):
-                continue
-            nodes.append(
-                WorkflowNode(
-                    node_id=str(row.get("node_id") or ""),
-                    tool_id=str(row.get("tool_id") or ""),
-                    action=str(row.get("action") or ""),
-                    params=copy.deepcopy(row.get("params") or {}),
-                    risk=normalize_workflow_risk(str(row.get("risk") or "medium")),
-                    idempotent=bool(row.get("idempotent", False)),
-                    description=str(row.get("description") or ""),
-                    depends_on=[str(item) for item in (row.get("depends_on") or [])],
-                    next=str(row.get("next") or "") or None,
-                    branches=[
-                        Branch(
-                            target=str(branch.get("target") or ""),
-                            condition=copy.deepcopy(branch.get("condition") or {}),
-                        )
-                        for branch in (row.get("branches") or [])
-                        if isinstance(branch, dict)
-                    ],
-                )
-            )
-        return PlanGraph(
-            plan_id=str(snapshot.get("plan_id") or ""),
-            intent=str(snapshot.get("intent") or ""),
-            todo_steps=[str(item) for item in (snapshot.get("todo_steps") or [])],
-            nodes=nodes,
-            risk_level=normalize_workflow_risk(str(snapshot.get("risk_level") or "medium")),
-            metadata=copy.deepcopy(snapshot.get("metadata") or {}),
-        )
 
 
 __all__ = ["UnifiedTaskPlanMixin"]

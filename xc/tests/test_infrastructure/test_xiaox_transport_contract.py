@@ -824,10 +824,9 @@ def test_windowed_launcher_uses_only_sdk_win32_pipes_and_owned_job(
     assert not {"provider_token", "mcp_token", "job_name", "env"} & diagnostic.keys()
 
 
-@pytest.mark.parametrize("mode,first_item", [
-    ("late-message", "item/started"),
-    ("delta-only", "item/agentMessage/delta"),
-])
+@pytest.mark.parametrize(
+    "mode,first_item", [("late-message", "item/started"), ("delta-only", "item/agentMessage/delta")]
+)
 def test_native_terminal_readback_recovers_missing_message(config, fake_runtime, mode, first_item):
     binary, log = fake_runtime
 
@@ -836,10 +835,11 @@ def test_native_terminal_readback_recovers_missing_message(config, fake_runtime,
             await runtime.start_thread()
             events = [event async for event in runtime.stream_turn(mode)]
             assert [row["method"] for row in events] == [
-                "turn/started", first_item, "item/completed", "turn/completed",
+                "turn/started", first_item, "turn/completed", "item/completed",
             ]
-            assert events[2]["observation_source"] == "native_snapshot"
-            assert events[2]["payload"]["item"]["text"] == "readback reply"
+            assert events[2]["terminal_readback_pending"] is True
+            assert events[3]["observation_source"] == "native_snapshot"
+            assert events[3]["payload"]["item"]["text"] == "readback reply"
 
     asyncio.run(scenario())
     calls = [json.loads(line) for line in log.read_text().splitlines()]
@@ -881,3 +881,34 @@ def test_readback_recovers_original_items_in_snapshot_order_without_inventing_st
     assert all(row["observation_source"] == "native_snapshot" for row in recovered)
     assert set(open_items) == {"running", "missing-status", "wrong-kind", "duplicate", "absent"}
     assert list(runtime._readback_items(turn, open_items)) == []
+
+
+def test_native_terminal_is_yielded_before_failed_readback(config, fake_runtime, monkeypatch):
+    binary, _ = fake_runtime
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            reads = []
+
+            async def unavailable(turn_id):
+                reads.append(turn_id)
+                return None
+
+            monkeypatch.setattr(runtime, "_read_terminal_turn", unavailable)
+            stream = runtime.stream_turn("late-message")
+            try:
+                assert (await anext(stream))["method"] == "turn/started"
+                assert (await anext(stream))["method"] == "item/started"
+                terminal = await anext(stream)
+                assert terminal["method"] == "turn/completed"
+                assert terminal["payload"]["turn"]["status"] == "completed"
+                assert terminal["terminal_readback_pending"] is True
+                assert reads == []
+                with pytest.raises(StopAsyncIteration):
+                    await anext(stream)
+                assert reads == ["turn-1"]
+            finally:
+                await stream.aclose()
+
+    asyncio.run(scenario())

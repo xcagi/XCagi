@@ -5,32 +5,27 @@ from __future__ import annotations
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import wait
 from typing import Any
 
 from fastapi import Request
 from langchain_core.messages import convert_to_openai_messages, trim_messages
 
+from app.application.dataset_rag.automatic_recall import (
+    DATASET_QUERY_POOL,
+    dataset_selection,
+    is_knowledge_question,
+    visible_dataset_ids,
+)
+from app.infrastructure.rag import is_rag_enabled
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-_DATASET_QUERY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-knowledge")
 _PREPARED_EVIDENCE = object()
-_KNOWLEDGE_QUERY = re.compile(
-    r"(?:查(?:一下|下|询|看)?|搜索|找一下|告诉我|请问|有哪些|是什么|多少|谁是|介绍一下|说明一下|"
-    r"怎么(?:办|用|做|使用|操作)|如何(?:使用|操作)|使用指南|操作手册|为什么|是否|有没有|能不能|可以吗|产品|客户|订单|账单|库存|"
-    r"报价|合同|业务文档|知识库).{0,40}(?:[？?]|$|产品|客户|订单|账单|库存|报价|合同|文档|知识|"
-    r"有哪些|是什么|多少|怎么|如何)|(?:[？?]|有哪些|是什么|多少|谁是|有没有)"
-    r"|(?:知识库|知识网络|业务文档|操作手册|使用说明|使用指南|制度|政策|规范|流程).{0,40}(?:怎么|如何|什么|哪些|步骤|流程|使用|说明|查询|$)"
-)
-_WRITE_REQUEST = re.compile(
-    r"(?:删除|修改|新增|保存|导入|入库|出库|发货|下单|开单|审批|执行|创建|清理|清空|清除|重置)"
-)
 _KNOWLEDGE_CLEAR_REQUEST = re.compile(
     r"(?:清理|清空|删除|清除|重置).{0,20}(?:知识库|知识|资料库|文档库|空间|记忆)"
     r"|(?:知识库|知识|资料库|文档库|空间|记忆).{0,20}(?:清理|清空|删除|清除|重置)"
 )
-_CONVERSATION_FOLLOWUP = re.compile(r"(?:刚才|之前|上次|上面|你记得|记不记得)")
 _CUSTOMER_LOOKUP = re.compile(
     r"(?:查一下|查下|查询|查看|查)\s*([\u4e00-\u9fffA-Za-z0-9]{2,8}?)(?:那个|这个|的)(?:账单|订单|单据|产品)"
 )
@@ -248,6 +243,8 @@ def prepare_chat_evidence(
         "_planner_compression_context",
     ):
         result.pop(key, None)
+    result.pop("chat_knowledge_dataset_ids", None)
+    result.pop("chat_clearable_dataset_ids", None)
     result.pop("chat_knowledge_evidence", None)
     result.pop("chat_customer_evidence", None)
     result.pop("chat_memory_evidence", None)
@@ -376,11 +373,7 @@ def prepare_chat_evidence(
                     ]
             except RECOVERABLE_ERRORS:
                 logger.warning("authorized customer name evidence unavailable", exc_info=True)
-        knowledge_query = bool(
-            _KNOWLEDGE_QUERY.search(message)
-            and not _WRITE_REQUEST.search(message)
-            and not _CONVERSATION_FOLLOWUP.search(message)
-        )
+        knowledge_query = is_rag_enabled() and is_knowledge_question(message)
         recalled_memories: list[dict[str, Any]] = []
         try:
             from app.application.persy_memory_app_service import get_persy_memory_app_service
@@ -413,22 +406,15 @@ def prepare_chat_evidence(
             include_documents=False,
         )
         raw_datasets = catalog.get("datasets") if catalog.get("success") else {}
-        dataset_counts = {
-            str(dataset_id): int(info.get("document_count") or 0)
-            for dataset_id, info in (raw_datasets.items() if isinstance(raw_datasets, dict) else [])
-            if isinstance(info, dict)
-        }
-        # 数据集目录每轮都注入：写操作轮跳过检索，但仍需知道授权数据集，
-        # 否则模型会把「本轮未检索」误判为「没有任何知识库数据集」。
-        result["chat_knowledge_dataset_ids"] = [
-            dataset_id for dataset_id in sorted(dataset_counts) if dataset_counts[dataset_id] > 0
-        ][:16]
-        result["chat_clearable_dataset_ids"] = sorted({"persy-knowledge", *dataset_counts})
+        eligible = visible_dataset_ids(raw_datasets)
+        result["chat_knowledge_dataset_ids"] = eligible
+        result["chat_clearable_dataset_ids"] = sorted(
+            {"persy-knowledge", *(raw_datasets if isinstance(raw_datasets, dict) else {})}
+        )
         if not knowledge_query:
             return result
-        eligible = [
-            dataset_id for dataset_id in sorted(dataset_counts) if dataset_counts[dataset_id] > 0
-        ][:16]
+        if selected := dataset_selection(context):
+            eligible = [selected]
         evidence: list[dict[str, Any]] = []
         # 知识库页面展示的是 Persy 记忆图谱，对话检索同一份记忆；
         # dataset_rag 文档索引有内容时再补充，两者合并为知识证据。
@@ -459,9 +445,11 @@ def prepare_chat_evidence(
             )
             return dataset, response
 
-        futures = [_DATASET_QUERY_POOL.submit(query_dataset, dataset) for dataset in eligible]
+        futures = [DATASET_QUERY_POOL.submit(query_dataset, dataset) for dataset in eligible]
         responses: dict[str, dict[str, Any]] = {}
-        completed, _pending = wait(futures, timeout=4.0)
+        completed, pending = wait(futures, timeout=4.0)
+        for future in pending:
+            future.cancel()
         for future in completed:
             try:
                 dataset, response = future.result()

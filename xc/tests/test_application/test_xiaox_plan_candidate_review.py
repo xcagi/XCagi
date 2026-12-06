@@ -597,6 +597,28 @@ def test_stale_prepared_child_cannot_adopt_a_new_original_snapshot(candidate_rev
     assert state.requests == []
 
 
+def test_changed_generator_estimates_reuse_original_metered_semantic_review(candidate_review):
+    state = candidate_review
+    original = state.run()
+    assert original["status"] == "REVIEWED"
+    updated = state.candidates.model_dump(mode="json")
+    updated["candidates"][0]["predictions"]["quality"]["value"] = 0.5
+    updated["candidates"][0]["provenance"] = {"generator": "new-estimate"}
+    state.candidates = CandidateSet.model_validate(updated)
+    replay = state.run()
+    assert replay["status"] == "REVIEWED", replay
+    assert replay["candidate_set_digest"] != original["candidate_set_digest"]
+    assert replay["candidates"] == original["candidates"]
+    assert replay["inventory_digest"] == original["inventory_digest"]
+    assert len(state.requests) == 2
+    assert state.dispatched == ["unavailable"]
+    # A changed graph cannot exploit the estimate-only reuse path.
+    state.graphs["candidate-a"]["nodes"][0]["params"]["keyword"] = "changed-after-reuse"
+    result = state.run()
+    assert result["error_code"] == "plan_review_input_changed"
+    assert len(state.requests) == 2
+
+
 def test_cached_judgment_is_bound_to_complete_candidate_graph(candidate_review):
     state = candidate_review
     assert state.run()["status"] == "REVIEWED"

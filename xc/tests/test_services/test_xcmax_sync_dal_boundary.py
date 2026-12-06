@@ -163,3 +163,82 @@ def test_legacy_sync_envelopes_require_authoritative_business_receipts(db_path, 
     assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
     assert json.loads(db.get_conflict(1)["payload_json"]) == original
     assert service.apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 0}
+
+
+@pytest.mark.parametrize("entity", ["ecosystem", "workflow_employee"])
+def test_projection_inbox_uses_existing_metadata_writer_on_replay(db_path, entity):
+    db = xcmax_sync.SyncDb()
+    payload = {"enabled": True, "employee_id": "test"}
+    envelope = {"entity_type": entity, "entity_id": "test", "payload": payload}
+    key = f"{entity}:test"
+    with patch.object(
+        xcmax_sync.SyncDb, "write_meta", wraps=xcmax_sync.SyncDb.write_meta
+    ) as write:
+        for _ in range(2):
+            db.enqueue_inbox([envelope])
+            assert service.apply_inbox() == {"applied": 1, "conflicts": 0, "errors": 0}
+        assert write.call_count == 2
+        write.assert_called_with(key, payload)
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute("SELECT value FROM sync_meta WHERE key=?", (key,)).fetchall()
+    assert [json.loads(row[0]) for row in rows] == [payload]
+
+
+def test_workflow_projection_delete_uses_existing_dao_and_preserves_other_keys(db_path):
+    db = xcmax_sync.SyncDb()
+    key = "workflow_employee:test"
+    other = "workflow_employee:other"
+    db.write_meta(key, {"employee_id": "test"})
+    db.write_meta(other, {"employee_id": "other"})
+    envelope = {
+        "entity_type": "workflow_employee",
+        "entity_id": "test",
+        "operation": "delete",
+        "payload": {},
+    }
+    with patch.object(xcmax_sync.SyncDb, "delete_meta", wraps=db.delete_meta) as delete:
+        for _ in range(2):
+            db.enqueue_inbox([envelope])
+            assert service.apply_inbox() == {"applied": 1, "conflicts": 0, "errors": 0}
+        assert delete.call_count == 2
+        delete.assert_called_with(key)
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute("SELECT key, value FROM sync_meta").fetchall()
+    assert [(k, json.loads(v)) for k, v in rows] == [(other, {"employee_id": "other"})]
+
+
+@pytest.mark.parametrize(
+    ("entity", "operation", "method"),
+    [
+        ("ecosystem", "sync", "write_meta"),
+        ("workflow_employee", "sync", "write_meta"),
+        ("workflow_employee", "delete", "delete_meta"),
+    ],
+)
+def test_projection_writer_failure_keeps_original_inbox_and_previous_value(
+    db_path, entity, operation, method
+):
+    db = xcmax_sync.SyncDb()
+    key = f"{entity}:test"
+    previous = {"enabled": False}
+    payload = {"enabled": True}
+    db.write_meta(key, previous)
+    db.enqueue_inbox(
+        [{"entity_type": entity, "entity_id": "test", "operation": operation, "payload": payload}]
+    )
+    with patch.object(
+        xcmax_sync.SyncDb, method, side_effect=sqlite3.OperationalError("synthetic write failure")
+    ) as write:
+        assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+        write.assert_called_once()
+    assert json.loads(db.get_conflict(1)["payload_json"]) == payload
+    assert db.read_meta(key) == previous
+
+
+def test_delete_meta_preserves_corrupt_existing_database(db_path):
+    original = b"synthetic invalid sqlite file"
+    db_path.write_bytes(original)
+    with pytest.raises(sqlite3.DatabaseError):
+        xcmax_sync.SyncDb.delete_meta("key")
+    assert db_path.read_bytes() == original
+    assert list(db_path.parent.glob("*.incompatible-*")) == []

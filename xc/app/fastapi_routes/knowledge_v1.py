@@ -164,11 +164,21 @@ def _run_dataset_rag_agent(
 
 
 def _knowledge_runtime_snapshot(request: Request | None = None) -> dict[str, Any]:
-    return _views().snapshot(
+    from app.application.agent_runtime.pipeline import (
+        agent_runtime_hooks_enabled,
+        memory_capture_enabled,
+    )
+
+    snapshot = _views().snapshot(
         request,
         embedder_available=lambda: get_default_embedder() is not None,
         rag_enabled=is_rag_enabled,
     )
+    return {
+        **snapshot,
+        "terminal_memory_hooks_enabled": agent_runtime_hooks_enabled(),
+        "memory_capture_enabled": memory_capture_enabled({}),
+    }
 
 
 # Dependencies stay on this public router; owners preserve their declaration order.

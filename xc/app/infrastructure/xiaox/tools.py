@@ -337,23 +337,26 @@ class XiaoxToolBridge:
 
         allowed_actions = binding.metadata.get("allowed_actions")
         candidates = None
-        if allowed_actions is not None:
+        if allowed_actions is not None or words:
             from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
-            allowed = set(allowed_actions)
-            candidates = {
-                key: spec
-                for key, spec in build_tool_specs_v2().items()
-                if f"{key[0]}.{key[1]}" in allowed
-            }
+            # Search only static contract text before projecting live authority.
+            # The projection changes input schemas, not the searchable text.
+            # Never return a candidate without the original authorization checks.
+            allowed = set(allowed_actions) if allowed_actions is not None else None
+            candidates = {}
+            for key, spec in build_tool_specs_v2().items():
+                if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
+                    continue
+                if words:
+                    text = f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
+                    if not any(word in text for word in words):
+                        continue
+                candidates[key] = spec
             if not candidates:
                 return
         specs = authorized_tool_specs(binding.context, include_aiopen=True, specs=candidates)
         for _, spec in sorted(specs.items()):
-            if words:
-                text = f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
-                if not any(word in text for word in words):
-                    continue
             if cls._allowed(spec, binding, resolved_actor=resolved_actor):
                 yield spec
 

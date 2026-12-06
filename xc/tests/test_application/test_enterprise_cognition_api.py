@@ -669,6 +669,7 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
 ):
     import time
 
+    from app.application import tenant_workspace_prefs as workspace_prefs
     from app.application.enterprise_cognition.projection import consume_entity_event
     from app.application.proactive.service import ProactiveService
     from app.db.models.tenant import Tenant
@@ -695,7 +696,11 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
     monkeypatch.setattr("app.application.proactive.service.in_app_sender", events.append)
     outbox = ProactiveService(tenant_id=str(actor.tenant_id))
 
-    def changed(event_id):
+    event_times = {}
+
+    def changed(event_id, *, event_at=None):
+        if event_at is None:
+            event_at = event_times.setdefault(event_id, time.time())
         with tenant_scope(actor.tenant_id):
             return consume_entity_event(
                 NeuroEvent(
@@ -708,23 +713,68 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
                         "source_table": "sales_orders",
                         "state": {"paid_amount": 100},
                     },
-                    metadata=EventMetadata(event_id=event_id, timestamp=time.time()),
+                    metadata=EventMetadata(event_id=event_id, timestamp=event_at),
                     preserve_queue_identity=True,
                 )
             )
 
     assert changed("uncertified")
     assert outbox.recent(user_id=actor.user_id) == []
+    identity = workspace_prefs.workspace_life_identity(actor.user_id)
+    expected_scope = (str(actor.tenant_id), identity["life_id"])
     gates = []
-    monkeypatch.setattr(
-        "app.application.tenant_workspace_prefs.enforce_autonomy_for_actor",
-        lambda owner, *, required_level: gates.append((owner, required_level)),
-    )
-    assert changed("eligible") and not changed("eligible")
+
+    def gate(owner, *, required_level, expected_scope):
+        gates.append((owner, required_level, expected_scope))
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
+        isolated.setattr(
+            workspace_prefs, "workspace_life_identity",
+            lambda owner: {**identity, "tenant_id": actor.tenant_id + 1},
+        )
+        assert changed("wrong-tenant")
+        assert gates == []
+        assert outbox.recent(user_id=actor.user_id) == []
+
+    def revoked_during_read(owner, *, required_level, expected_scope):
+        gate(owner, required_level=required_level, expected_scope=expected_scope)
+        if len(gates) == 2:
+            raise ValueError("independent_certification_missing")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", revoked_during_read)
+        assert changed("revoked-during-read")
+        assert gates == [(actor.user_id, 5, expected_scope)] * 2
+        assert outbox.recent(user_id=actor.user_id) == []
+    gates.clear()
+    monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
+    publish = ProactiveService.publish
+    attempts = []
+
+    def temporarily_unavailable(service, event):
+        attempts.append(event.event_id)
+        if len(attempts) == 1:
+            raise OSError("outbox temporarily unavailable before persistence")
+        return publish(service, event)
+
+    monkeypatch.setattr(ProactiveService, "publish", temporarily_unavailable)
+    assert changed("eligible")
+    assert outbox.recent(user_id=actor.user_id) == []
+    # The cursor was committed, but the review was not. Only the exact current
+    # event may retry discovery without advancing its projection generation.
+    assert not changed("eligible", event_at=event_times["eligible"] + 1)
+    assert len(attempts) == 1
+    assert not changed("eligible")
+    assert not changed("eligible")
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
         db.get(SalesOrder, int(order_id)).remark = "核对订单收款的无关备注"
     assert changed("same-balance")
-    assert gates == [(actor.user_id, 5), (actor.user_id, 5)]
+    assert not changed("eligible")  # superseded event cannot rediscover work
+    assert gates == [(actor.user_id, 5, expected_scope)] * 8
+    assert len(attempts) == 4
     assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     assert events[0].kind == "enterprise.invoice_collection_review"
     assert outbox.recent(user_id=actor.user_id + 1) == []

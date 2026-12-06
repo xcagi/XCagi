@@ -712,8 +712,6 @@ class XiaoxTransport:
                         terminal = await self._read_terminal_turn(self.turn_id)
                         if terminal is None:
                             raise
-                        for recovered in self._readback_items(terminal, open_items):
-                            yield recovered
                         completed = True
                         yield {
                             "method": "turn/completed",
@@ -721,7 +719,12 @@ class XiaoxTransport:
                             "turn_id": self.turn_id,
                             "observation_source": "native_snapshot",
                             "payload": {"threadId": self.thread_id, "turn": terminal},
+                            "terminal_readback_pending": bool(
+                                terminal["status"] == "completed" and open_items
+                            ),
                         }
+                        for recovered in self._readback_items(terminal, open_items):
+                            yield recovered
                         break
                     payload = notice.payload
                     if hasattr(payload, "model_dump"):
@@ -762,7 +765,14 @@ class XiaoxTransport:
                                 "Runtime completion is invalid",
                                 outcome_unknown=True,
                             )
-                        if turn["status"] == "completed" and open_items:
+                        # Persist the authenticated terminal before any optional
+                        # readback can block, fail, or be cancelled by the host.
+                        completed = True
+                        event["terminal_readback_pending"] = bool(
+                            turn["status"] == "completed" and open_items
+                        )
+                        yield event
+                        if event["terminal_readback_pending"]:
                             for recovered in self._readback_items(turn, open_items):
                                 yield recovered
                             if open_items:
@@ -770,10 +780,8 @@ class XiaoxTransport:
                                 if terminal and terminal["status"] == turn["status"]:
                                     for recovered in self._readback_items(terminal, open_items):
                                         yield recovered
-                        completed = True
-                    yield event
-                    if completed:
                         break
+                    yield event
         except TimeoutError:
             raise XiaoxTransportError(
                 "xiaox_timeout", "Xiaox turn timed out", outcome_unknown=True

@@ -8,6 +8,10 @@ class GoalBindingError(ValueError):
     """A goal lacks a comparable source or conflicts with an immutable binding."""
 
 
+class GoalDispatchReceiptError(RuntimeError):
+    """Dispatch outcome cannot be verified against the original task ledger."""
+
+
 def metric_value(projection: dict[str, Any], metric: str, unit: str) -> Decimal:
     """Only compare a direct, finite authoritative value with an explicit unit."""
     if projection.get("freshness") != "fresh" or not projection.get("source_version"):
