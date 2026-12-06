@@ -1,4 +1,4 @@
-name: Verify merged macOS notarization toolchains
+name: Verify signed DMG gates on pinned source
 on:
   push:
     branches: [codex/verify-macos-notarization-1adbf2cc]
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1adbf2cc66ae924641f414f6c11d8df631c2e657
+          ref: 316d558d00d695c42f4460e2394c852dbbf0e7eb
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           EXPECTED_MACHINE: ${{ matrix.machine }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = 1adbf2cc66ae924641f414f6c11d8df631c2e657
+          test "$(git rev-parse HEAD)" = 316d558d00d695c42f4460e2394c852dbbf0e7eb
           test "$(uname -m)" = "$EXPECTED_MACHINE"
           sw_vers
           xcodebuild -version
@@ -72,5 +72,29 @@ jobs:
         run: |
           set -eu
           python -m venv "$RUNNER_TEMP/notary-tests"
-          "$RUNNER_TEMP/notary-tests/bin/python" -m pip install --disable-pip-version-check --quiet pytest==9.1.1 pytest-asyncio==1.4.0 PyYAML==6.0.3
-          "$RUNNER_TEMP/notary-tests/bin/python" -m pytest -q --noconftest -o addopts= tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_build_all_candidate_version.py
+          "$RUNNER_TEMP/notary-tests/bin/python" -m pip install --disable-pip-version-check --quiet pytest==9.1.1 pytest-asyncio==1.4.0 PyYAML==6.0.3 cryptography==50.0.0
+          "$RUNNER_TEMP/notary-tests/bin/python" -m pytest -q --noconftest -o addopts= tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_build_all_candidate_version.py tests/release_gate/test_mac_frozen_pair.py
+      - name: Build a real test DMG, reject the adhoc signature and read the block map
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "$RUNNER_TEMP/dmg-probe.XXXXXX")"
+          mkdir "$scratch/source"
+          printf 'Harmless native toolchain fixture' > "$scratch/source/readme.txt"
+          hdiutil create -volname GateFixture -srcfolder "$scratch/source" -ov -format UDZO "$scratch/fixture.dmg"
+          codesign --force --timestamp=none --sign - "$scratch/fixture.dmg"
+          codesign --verify --strict "$scratch/fixture.dmg"
+          hdiutil verify "$scratch/fixture.dmg"
+          if bash scripts/package/verify-macos-release-dmg.sh "$scratch/fixture.dmg" "1.0.0.9" "$(git rev-parse HEAD)" "Fixture Developer" > "$scratch/validation.log" 2>&1; then
+            echo 'Unsigned release identity unexpectedly accepted' >&2
+            exit 1
+          fi
+          grep -F 'DMG is still adhoc-signed' "$scratch/validation.log"
+          node scripts/package/refresh-macos-dmg-blockmap.cjs "$scratch/fixture.dmg"
+          node - "$scratch/fixture.dmg.blockmap" <<'NODE'
+          const fs = require('node:fs')
+          const zlib = require('node:zlib')
+          const blockmap = JSON.parse(zlib.gunzipSync(fs.readFileSync(process.argv[2])))
+          if (blockmap.version !== '2' || !blockmap.files[0].checksums.length) throw Error('empty blockmap')
+          console.log('Verified populated block map produced by the locked release tool')
+          NODE
