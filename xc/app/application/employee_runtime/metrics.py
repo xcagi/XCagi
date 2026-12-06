@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import threading
 from copy import deepcopy
-from datetime import UTC, datetime
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import utc_now_iso as _now_iso
 
 _lock = threading.Lock()
 _DEFAULT_METRICS: dict[str, Any] = {
@@ -24,10 +24,6 @@ _DEFAULT_METRICS: dict[str, Any] = {
 }
 _metrics: dict[str, Any] = dict(_DEFAULT_METRICS)
 _metrics["by_employee"] = {}
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _bump(key: str, employee_id: str | None = None, *, delta: int = 1) -> None:
