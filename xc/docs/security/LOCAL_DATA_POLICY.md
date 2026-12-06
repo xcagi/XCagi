@@ -27,7 +27,7 @@
 | 办公文件上传 | **已登录会话**（platform-shell office/chat upload） |
 | 模型下载/安装 | **已登录会话**（desktop models API） |
 | 冷启探测 | **无需登录**（`GET /api/desktop/status`） |
-| GDPR 导出/擦除 | 已登录 + 账户校验（现有 `/api/gdpr/*`） |
+| GDPR 导出/擦除 | 已登录并经账户校验。自动执行器待接入；人工申请按登录页《隐私政策》第七节提交 |
 
 桌面 Electron 导出诊断包时，主进程须携带浏览器会话 Cookie（见 `desktop/main.ts`）。
 
@@ -48,7 +48,7 @@
 | logs | RotatingFileHandler 10MB × 5 | 内置 |
 | backups/*.db | 建议保留 **30 天**（手动/运维） | 文档约定 |
 | 模型 cache | 按 manifest 版本；卸载时可删 `{userData}/models` | 用户操作 |
-| 微信/企业缓存 | Mod 卸载或 GDPR erase | Mod + `/api/gdpr/erase` |
+| 微信/企业缓存 | 按所属 Mod 和企业核对资料归属及保留范围 | Mod 卸载按各自实现处理；擦除申请由《隐私政策》公布的渠道受理 |
 
 Wave 0 **不**在 Electron 冷启时自动 purge，避免误删；运维/用户可手动执行 purge 脚本。
 

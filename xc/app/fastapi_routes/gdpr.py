@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/gdpr", tags=["gdpr"])
 
+_MANUAL_REQUEST_GUIDANCE = (
+    "如需人工处理，请打开产品登录页的《隐私政策》（/login/legal/privacy-policy），"
+    "按“七 您的权利”中的邮箱说明请求类型、相关账号及处理范围。"
+)
+
 
 # =============================================================================
 # Request / Response Schemas
@@ -120,7 +125,7 @@ def _require_gdpr_enabled() -> None:
             detail={
                 "code": ErrorCode.FEATURE_DISABLED.value,
                 "error_code": ErrorCode.FEATURE_DISABLED.value,
-                "message": "GDPR API 未启用。请联系管理员启用 Feature Flag: experimental.gdpr_api",
+                "message": f"GDPR API 未启用（experimental.gdpr_api）。{_MANUAL_REQUEST_GUIDANCE}",
             },
         )
 
@@ -162,7 +167,7 @@ def _record_unaccepted_request(
     return GdprTaskReceipt(
         status="not_accepted",
         error_code="gdpr_task_executor_unavailable",
-        message="当前服务尚未提供此操作的执行器，请求未加入处理队列。",
+        message=f"当前服务尚未提供此操作的执行器，请求未加入处理队列。{_MANUAL_REQUEST_GUIDANCE}",
         audit_id=str(audit_id) if audit_id is not None else None,
         audit_persisted=audit_id is not None,
     )
@@ -319,5 +324,5 @@ async def gdpr_status(
     return GdprTaskReceipt(
         status="unverified",
         error_code="gdpr_task_status_unavailable",
-        message="当前服务缺少可核验的历史任务记录。",
+        message=f"当前服务缺少可核验的历史任务记录。{_MANUAL_REQUEST_GUIDANCE}",
     )
