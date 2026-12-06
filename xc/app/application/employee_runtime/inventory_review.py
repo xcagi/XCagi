@@ -220,8 +220,8 @@ def check_queued_duty(context, receipt_id):
 
 
 def _enabled_host():
-    from app.fastapi_app.node_role import passive_node_enabled
     from app.mod_sdk.product_skus import resolve_product_sku
+    from app.node_role import passive_node_enabled
 
     return resolve_product_sku() == "enterprise" and not passive_node_enabled()
 

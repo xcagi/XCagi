@@ -17,9 +17,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     return getJson(XcagiMobileEndpoints.rootHealth);
   }
 
-  /// Keep the mobile failover contract when an enterprise LAN is unavailable:
-  /// when enterprise LAN host is blank/unreachable, flip session to cloud so
-  /// subsequent API calls stop hammering a dead `192.168.x.x`.
+  /// An authenticated LAN session keeps its original desktop during an outage.
+  /// Before login, callers can still discover the cloud sign-in endpoint.
   Future<bool> preferCloudIfLanUnreachable() async {
     final generation = _authGeneration;
     final isEnterprise = MobileProductSkuConfig.isEnterprise(
@@ -48,7 +47,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     if (generation != _authGeneration) return false;
     _lastLanProbeAt = now;
     _lastLanProbeOk = reachable;
-    if (reachable) return false;
+    if (reachable || session.hasAuth || session.relayDesktopId.trim().isNotEmpty ||
+        session.relaySessionToken.trim().isNotEmpty) return false;
     await _updateSession((current) => current.copyWith(serverMode: 'cloud'),
         authGeneration: generation);
     _lastLanProbeAt = null;
@@ -376,7 +376,6 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
       query: query,
       body: body,
       baseUrl: _config.modstoreBaseUrl,
-      authToken: _config.marketAccessToken,
       allowAuthRefresh: false,
     );
   }
@@ -390,7 +389,6 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
       path: path,
       query: query,
       baseUrl: _config.modstoreBaseUrl,
-      authToken: _config.marketAccessToken,
       allowAuthRefresh: false,
     );
   }
@@ -452,7 +450,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         );
       }
     }
-    final sessionId = _firstNonBlank([_config.sessionId, session.sessionId]);
+    final sessionId = session.sessionId.trim();
     if (sessionId.isNotEmpty) {
       request.headers.set('X-Session-ID', sessionId);
       request.headers.set(HttpHeaders.cookieHeader, 'session_id=$sessionId');
@@ -496,11 +494,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
   String _requestToken({required MobileSessionData session, required Uri url}) {
     return MobileAuthHeaderPolicy.selectBearer(
       url: url.toString(),
-      fhdToken: _firstNonBlank([_config.accessToken, session.accessToken]),
-      marketToken: _firstNonBlank([
-        _config.marketAccessToken,
-        session.marketAccessToken,
-      ]),
+      fhdToken: session.accessToken,
+      marketToken: session.marketAccessToken,
       modstoreBaseUrl: _config.modstoreBaseUrl,
       enterpriseFhdBaseUrl: XcagiMobileTopology.fhdApiBaseUrl,
     );

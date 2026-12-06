@@ -59,6 +59,7 @@ from app.fastapi_routes.domains.agent.route_support import (
     internal_error_response,
     project_execution_failure,
     public_run_dict,
+    require_host_for_task_write,
     run_owned_by,
     run_response,
     scoped_tasks,
@@ -72,7 +73,7 @@ from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-router = APIRouter(tags=["agent"])
+router = APIRouter(tags=["agent"], dependencies=[Depends(require_host_for_task_write)])
 
 # 运行写入时会同步建任务记录，这里只需要为历史运行补建一次。
 # 前端每秒轮询列表，若每次都扫描近期载荷会持续占用整核。

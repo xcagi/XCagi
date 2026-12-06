@@ -40,7 +40,10 @@ def _relay_mobile_auth_payload(
     username = str(user_public.get("username") or user_public.get("display_name") or "mobile")
     role = str(user_public.get("role") or "")
     account_kind = "admin" if role in {"admin", "super_admin", "owner"} else "enterprise"
-    session_id = f"mobile-relay-{uuid.uuid4().hex}"
+    # Local pairing and cloud binding use the same JWT issuer. Keep the audience
+    # of the original exchange across refreshes, including reverse-proxied LANs.
+    scope = "cloud" if desktop is not None else "local"
+    session_id = f"mobile-relay-{scope}-{uuid.uuid4().hex}"
     relay = desktop or {}
     return {
         "user": user_public,

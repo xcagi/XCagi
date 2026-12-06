@@ -124,6 +124,7 @@ class TaskRoutes:
         # Only this explicit task surface is exposed to the native client.
         from app.fastapi_routes.domains.agent import agent_routes, task_routes
         from app.fastapi_routes.domains.agent.artifact_routes import download_agent_artifact
+        from app.fastapi_routes.domains.agent.route_support import require_host_for_task_write
 
         native_routes = (
             ("GET", "/tasks/{task_id}", task_routes.get_agent_task),
@@ -140,7 +141,11 @@ class TaskRoutes:
         )
         for method, path, endpoint in native_routes:
             router.add_api_route(
-                f"/workspace/agent{path}", endpoint, methods=[method], response_model=None
+                f"/workspace/agent{path}",
+                endpoint,
+                methods=[method],
+                response_model=None,
+                dependencies=[Depends(require_host_for_task_write)],
             )
 
         def scoped_summary(

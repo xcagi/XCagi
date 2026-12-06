@@ -706,13 +706,16 @@ RUNTIME_PRIVATE_KEYS = frozenset(
 
 def trusted_runtime_context(raw: dict[str, Any]) -> tuple[dict[str, Any], str]:
     from app.application.tenant_workspace_prefs import workspace_execution_level
-    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor, company_control_session
     from app.infrastructure.xiaox.binding import XiaoxBindingError
+    from app.node_role import company_platform_host
 
     if not isinstance(raw, dict):
         raise XiaoxBindingError("runtime_identity_required", "运行需要可信登录身份")
     context = copy.deepcopy(raw)
     actor = _bound_actor(context)
+    if company_platform_host() and not company_control_session(context["_actor_authorization"]):
+        raise XiaoxBindingError("desktop_host_required", "客户任务须由主运行电脑执行")
     owner = str(actor.id)
     if context.get("local_user_id") not in (None, "", actor.id, owner):
         raise XiaoxBindingError("owner_changed", "会话持久用户与登录身份不一致")

@@ -598,6 +598,18 @@ void main() {
     },
   );
 
+  test('a local avatar does not identify an administrator while offline', () async {
+    final api = MobileApiClient(sessionStore: MemoryMobileSessionStore(
+        const MobileSessionData(localAvatarSource: 'file:///local/avatar')));
+    final repository = MobileRepository(client: api);
+    addTearDown(api.dispose);
+    addTearDown(repository.dispose);
+    final me = await repository.cachedMe();
+    expect(me.user, isNull);
+    expect(me.accountKind, isEmpty);
+    expect(me.permissions, isEmpty);
+  });
+
   test(
     'MobileRepository deletes one cached chat message like Flutter ts delete',
     () async {
@@ -775,9 +787,10 @@ void main() {
   );
 
   test(
-    'MobileRepository routes all super employees to real backend paths',
+    'MobileRepository routes LAN super employees to their desktop backend',
     () async {
-      final store = MemoryMobileSessionStore();
+      final store = MemoryMobileSessionStore(const MobileSessionData(
+          serverMode: 'lan', localBaseUrl: 'http://192.168.31.8:17500/'));
       final api = _SuperEmployeeDirectApi(store);
       final repository = MobileRepository(client: api);
 
@@ -817,22 +830,97 @@ void main() {
       final api = _ConfiguredRelayWithoutPairedDesktopApi(store);
       final repository = MobileRepository(client: api);
 
-      final reply = await repository.streamMessage(
-        conversation: const ConversationItem(
-          id: 'pinned:codex',
-          type: ConversationType.pinnedCodex,
-          title: '超级员工-Codex',
-          subtitle: '',
-          timestampText: '',
-        ),
-        body: '不要卡队列',
-      );
-
-      expect(reply, 'Codex 直连回复');
-      expect(api.postedTools, ['Codex']);
+      await expectLater(repository.streamMessage(
+        conversation: const ConversationItem(id: 'pinned:codex', type: ConversationType.pinnedCodex,
+            title: 'Codex', subtitle: '', timestampText: ''),
+        body: '执行一次',
+      ), throwsA(isA<MobileRepositoryException>()));
+      expect(api.postedTools, isEmpty);
       expect(api.createdRelayTasks, 0);
     },
   );
+
+  for (final failure in ['denied', 'unavailable', 'changed', 'ambiguous', 'future', 'updated-only']) {
+    test('new relay dispatch requires one confirmed desktop ($failure)', () async {
+      final api = _RelayDiscoveryApi(MemoryMobileSessionStore(MobileSessionData(
+          userId: 8, accessToken: 'owned', serverMode: 'cloud',
+          relayDesktopId: failure == 'ambiguous' ? '' : 'original-desktop')), failure);
+      final repository = MobileRepository(client: api);
+      addTearDown(api.dispose);
+      addTearDown(repository.dispose);
+      await expectLater(repository.streamMessage(
+          conversation: const ConversationItem(id: 'pinned:codex', type: ConversationType.pinnedCodex,
+              title: 'Codex', subtitle: '', timestampText: ''),
+          body: '执行一次'), throwsA(failure == 'unavailable'
+              ? isA<SocketException>() : isA<MobileRepositoryException>()));
+      expect(api.createdRelayTasks, 0);
+      expect(api.postedTools, isEmpty);
+    });
+  }
+
+  test('lost Git admission reads the same key across restart, without a second write', () async {
+    final api = _GitReceiptApi(MemoryMobileSessionStore(const MobileSessionData(
+        userId: 19, accessToken: 'owned', serverMode: 'cloud', relayDesktopId: 'fresh-relay')));
+    var repository = MobileRepository(client: api);
+    addTearDown(api.dispose);
+    await expectLater(repository.runGitOperation(branch: 'topic', op: 'git.merge'),
+        throwsA(isA<MobileApiException>().having((e) => e.errorCode, 'code', 'CHAT_RECEIPT_PENDING')));
+    await repository.dispose();
+    repository = MobileRepository(client: api);
+    addTearDown(repository.dispose);
+    api.ready = true;
+    expect(await repository.runGitOperation(branch: 'topic', op: 'git.merge'), '原合并结果');
+    expect(api.createdRelayTasks, 1);
+    expect(api.keys.length, 2);
+    expect(api.keys, everyElement(api.requestKey));
+    expect(api.requestKey, isNotEmpty);
+    await repository.runGitOperation(branch: 'topic', op: 'git.merge');
+    expect(api.createdRelayTasks, 2);
+    expect(api.keys.last, isNot(api.keys.first));
+  });
+
+  test('Git offline refusal releases only the rejected slot for a later explicit request', () async {
+    final api = _GitReceiptApi(MemoryMobileSessionStore(const MobileSessionData(
+        userId: 19, accessToken: 'owned', serverMode: 'cloud', relayDesktopId: 'fresh-relay')));
+    final repository = MobileRepository(client: api);
+    addTearDown(api.dispose);
+    addTearDown(repository.dispose);
+    api.offlineRefusal = true;
+    await expectLater(repository.runGitOperation(branch: 'topic', op: 'git.merge'),
+        throwsA(isA<MobileApiException>().having((e) => e.errorCode, 'code', 'relay_desktop_offline')));
+    final rejected = api.requestKey;
+    expect(api.keys, isEmpty);
+    expect(api.createdRelayTasks, 1);
+    api.offlineRefusal = false;
+    api.ready = true;
+    expect(await repository.runGitOperation(branch: 'topic', op: 'git.merge'), '原合并结果');
+    expect(api.createdRelayTasks, 2);
+    expect(api.keys, [api.requestKey]);
+    expect(api.requestKey, isNot(rejected));
+  });
+
+  test('read original task across disconnection and pairing change without redispatch', () async {
+    final api = _RelayDiscoveryApi(MemoryMobileSessionStore(const MobileSessionData(
+        userId: 8, accessToken: 'owned', serverMode: 'cloud', relayDesktopId: 'another-desktop')),
+        'unavailable');
+    final repository = MobileRepository(client: api);
+    addTearDown(api.dispose);
+    addTearDown(repository.dispose);
+    final store = (await repository.openOfflineStore())!;
+    await store.setInflightTaskId('pinned:codex', 'original-task');
+    for (final failure in ['offline', 'missing-id']) {
+      api.receipt = failure;
+      await expectLater(repository.resumeRelayTask(conversationId: 'pinned:codex'),
+          throwsA(isA<MobileApiException>().having((e) => e.errorCode, 'code', 'CHAT_RECEIPT_PENDING')));
+      expect(await store.inflightTaskId('pinned:codex'), 'original-task');
+    }
+    api.receipt = 'completed';
+    expect(await repository.resumeRelayTask(conversationId: 'pinned:codex'), '原电脑结果');
+    expect(await store.inflightTaskId('pinned:codex'), isEmpty);
+    expect(api.readIds, ['original-task', 'original-task', 'original-task']);
+    expect(api.discoveryCalls, 0);
+    expect(api.createdRelayTasks, 0);
+  });
 
   test('MobileRepository skips stale paired relay desktop', () async {
     final store = MemoryMobileSessionStore();
@@ -1081,7 +1169,7 @@ void main() {
         expect(api.polledIds, everyElement('run_original'));
       } else {
         expect(await resumed, '原加密任务完成');
-        expect(api.polledIds, ['run_original', 'run_original', 'relay_original']);
+        expect(api.polledIds, ['run_original', 'relay_original']);
         expect(await repository.hasInflightRelay(conversation.id), isFalse);
       }
       expect(api.createdRelayTasks, 1);
@@ -1187,7 +1275,7 @@ void main() {
   });
 
   test(
-    'MobileRepository clears stale inflight relay without paired desktop',
+    'Unscoped legacy session task IDs cannot be adopted by the active account',
     () async {
       final store = MemoryMobileSessionStore(
         const MobileSessionData(
@@ -1915,6 +2003,14 @@ class _SuperEmployeeDirectApi extends MobileApiClient {
   final postedTools = <String>[];
 
   @override
+  Future<String> streamSuperEmployeeMessage(String tool, String body,
+      {String baseUrl = '', String idempotencyKey = '', String conversationId = '',
+      void Function(String)? onToken, void Function(String)? onStatus,
+      bool Function()? isCancelled}) async {
+    throw const MobileApiException(statusCode: 404, message: 'route missing', body: {});
+  }
+
+  @override
   Future<MobileEnvelope<Map<String, Object?>>> postSuperEmployeeMessage(
     String tool,
     String body, {
@@ -2040,6 +2136,73 @@ class _ConfiguredRelayWithoutPairedDesktopApi extends MobileApiClient {
       data: {'reply': '$tool 直连回复'},
       raw: {'reply': '$tool 直连回复'},
     );
+  }
+}
+
+class _GitReceiptApi extends _FreshPairedRelayApi {
+  _GitReceiptApi(super.store);
+  var ready = false, offlineRefusal = false;
+  String requestKey = '';
+  final keys = <String>[];
+
+  @override
+  Future<MobileEnvelope<Map<String, Object?>>> relayCreateTask({
+      required String relayId, required String kind, required Map<String, Object?> payload,
+      String clientRequestId = '', String? baseUrl, String? expectedConnectionBase}) async {
+    requestKey = clientRequestId;
+    createdRelayTasks++;
+    if (offlineRefusal) throw const MobileApiException(statusCode: 409,
+        errorCode: 'relay_desktop_offline', message: '电脑离线', body: {});
+    throw const SocketException('host accepted; response lost');
+  }
+
+  @override
+  Future<MobileEnvelope<Map<String, Object?>>> relayTaskByRequest({
+      required String relayId, required String clientRequestId,
+      required String baseUrl, required String expectedConnectionBase}) async {
+    keys.add(clientRequestId);
+    if (!ready) throw const SocketException('offline');
+    return MobileEnvelope(success: true, message: '', raw: {}, data: {
+      'task': {'task_id': 'host-$clientRequestId', 'relay_id': relayId,
+        'client_request_id': clientRequestId, 'kind': 'git.merge', 'status': 'completed',
+        'result': {'reply': '原合并结果'}},
+    });
+  }
+}
+
+class _RelayDiscoveryApi extends _ConfiguredRelayWithoutPairedDesktopApi {
+  _RelayDiscoveryApi(super.store, this.discovery);
+  final String discovery;
+  int discoveryCalls = 0;
+  String receipt = 'completed';
+  final readIds = <String>[];
+
+  @override
+  Future<MobileEnvelope<Map<String, Object?>>> relayDesktops() async {
+    discoveryCalls++;
+    if (discovery == 'unavailable') throw const SocketException('offline');
+    return MobileEnvelope(success: discovery != 'denied', message: '', raw: {}, data: {
+      'items': [
+        for (final id in [
+          if (discovery == 'future' || discovery == 'updated-only') 'original-desktop' else 'other-desktop',
+          if (discovery == 'ambiguous') 'second-desktop'])
+          {'relay_id': id, 'status': 'paired',
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+            if (discovery != 'updated-only') 'last_seen_at': DateTime.now().toUtc()
+                .add(Duration(days: discovery == 'future' ? 1 : 0)).toIso8601String()},
+      ],
+    });
+  }
+
+  @override
+  Future<MobileEnvelope<Map<String, Object?>>> relayTaskStatus(String taskId,
+      {String? baseUrl, String? expectedConnectionBase}) async {
+    readIds.add(taskId);
+    if (receipt == 'offline') throw const SocketException('offline');
+    return MobileEnvelope(success: true, message: '', raw: {}, data: {
+      'task': {if (receipt != 'missing-id') 'task_id': taskId,
+        'relay_id': 'original-desktop', 'status': 'completed', 'result': {'reply': '原电脑结果'}},
+    });
   }
 }
 

@@ -17,6 +17,7 @@ from app.application.tenant_workspace_prefs import (
     ENTERPRISE_LEVEL_KEY,
     ENTERPRISE_MODEL_KEY,
     PERSONAL_LEVEL_KEY,
+    WorkspaceIdentityHostRequired,
     WorkspacePrefsScopeConflict,
     WorkspacePrefsVersionConflict,
     _host_verified_autonomy_level,
@@ -111,9 +112,12 @@ def _get_intelligence(request: Request):
     if scope is None:
         raise HTTPException(403, "缺少有效的个人或企业身份")
     owner, editable = scope
-    return actor.id, _intelligence_snapshot(
-        actor.id, owner, editable, get_workspace_prefs(owner, strict=True)
-    )
+    try:
+        return actor.id, _intelligence_snapshot(
+            actor.id, owner, editable, get_workspace_prefs(owner, strict=True)
+        )
+    except WorkspaceIdentityHostRequired as exc:
+        raise HTTPException(503, "请连接主运行电脑以核验生命身份") from exc
 
 
 async def _with_subscription(actor_id: int, snapshot: dict[str, Any]) -> dict[str, Any]:

@@ -25,6 +25,7 @@ test('admin development and preview follow the web API independently of the ente
   process.env = { ...originalEnv }
   t.after(() => { process.env = originalEnv })
   delete process.env.VITE_API_BASE
+  process.env.VITE_MODSTORE_BASE = 'https://market.example.test'
   delete process.env.ADMIN_API_PORT
 
   async function check(scenario, expected) {
@@ -35,6 +36,10 @@ test('admin development and preview follow the web API independently of the ente
     assert.equal(config.build.outDir, path.resolve(adminRoot, '../templates/admin-vue-dist'))
     for (const { proxy } of [config.server, config.preview]) {
       assert.equal(proxy['/api'].target, expected, scenario)
+      for (const pathname of ['/api/ops/autonomy/work-orders', '/api/ops/autonomy/work-orders/wo-1/owner-decision', '/api/admin/production-line/event-rail/status']) {
+        const matched = Object.entries(proxy).find(([prefix]) => pathname.startsWith(prefix))
+        assert.equal(matched?.[1].target, expected, pathname)
+      }
       assert.equal(proxy['/ws'].target, expected, scenario)
       assert.equal(proxy['/api'].ws, true)
     }

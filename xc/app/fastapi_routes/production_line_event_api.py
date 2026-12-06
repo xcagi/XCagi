@@ -4,13 +4,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from app.application.six_line_event_app_service import get_six_line_event_app_service
 
 admin_router = APIRouter(prefix="/api/admin/production-line", tags=["production-line-event"])
 xcmax_router = APIRouter(prefix="/api/xcmax/production-line", tags=["production-line-event"])
+
+
+@admin_router.get("/operations-health")
+async def production_line_operations_health(request: Request):
+    from app.fastapi_routes.xcmax_admin import _market_admin_proxy
+
+    return await _market_admin_proxy(request, "GET", "/api/admin/production-line/operations-health")
+
+
+@admin_router.post("/webhook-outbox/process")
+async def production_line_process_outbox(request: Request, limit: int | None = None):
+    from app.fastapi_routes.xcmax_admin import _market_admin_proxy
+
+    path = "/api/admin/production-line/webhook-outbox/process"
+    if limit is not None:
+        path += f"?limit={limit}"
+    return await _market_admin_proxy(request, "POST", path)
 
 
 def _post_event(body: dict[str, Any]) -> JSONResponse:

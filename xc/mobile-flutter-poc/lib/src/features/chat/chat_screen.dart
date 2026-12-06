@@ -100,6 +100,7 @@ class _ChatScreenState extends _ChatStateActions
     _chatForeground = foreground;
     _chatEpoch++;
     if (!foreground) {
+      _receiptTimer?.cancel();
       _persistChatDraftSnapshot();
       // Stop painting stale stream bytes without cancelling server execution.
       final assistantId = _activeAssistantId;
@@ -117,6 +118,7 @@ class _ChatScreenState extends _ChatStateActions
         _syncFlyerChat();
       }
     } else if (!_chatInvalidated) {
+      _resumeInflightStarted = false;
       unawaited(_loadRemoteMessages());
     }
   }
@@ -126,6 +128,7 @@ class _ChatScreenState extends _ChatStateActions
     WidgetsBinding.instance.removeObserver(this);
     _attachmentSessionSubscription?.cancel();
     _draftTimer?.cancel();
+    _receiptTimer?.cancel();
     _persistChatDraftSnapshot();
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();

@@ -27,6 +27,7 @@ from app.domain.task_lifecycle.results import (
     execution_result_pending_state,
     execution_result_states,
 )
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -215,6 +216,7 @@ class EmployeeChatRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401),
                     status_code=401,
                 )
+            require_execution_host(request)
             pid = str(employee_id or "").strip()
             if not pid:
                 return JSONResponse(

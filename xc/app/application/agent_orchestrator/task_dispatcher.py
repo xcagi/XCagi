@@ -854,8 +854,25 @@ class AgentTaskDispatcher:
         )
         try:
             from app.infrastructure.xiaox.binding import has_legacy_runtime_binding
+            from app.node_role import company_platform_host
 
             preview = self._run_repo.get(execution.run_id)
+            if company_platform_host():
+                from app.infrastructure.auth.agent_mod_scope import (
+                    AgentModAuthorizationError,
+                    _bound_actor,
+                    company_control_session,
+                )
+
+                context = (preview.metadata.get("runtime_context") if preview else None) or {}
+                try:
+                    _bound_actor(context)
+                except AgentModAuthorizationError:
+                    state, error_code = "blocked", "desktop_host_required"
+                    return
+                if not company_control_session(context["_actor_authorization"]):
+                    state, error_code = "blocked", "desktop_host_required"
+                    return
             if preview is not None and has_legacy_runtime_binding(preview):
                 # Never send an old runtime request to the generic step executor.
                 # Preserve its signed output and ledger for explicit reconciliation.
@@ -1007,6 +1024,10 @@ def reconcile_interrupted_runs(*, deferred_handoffs: dict[str, str] | None = Non
 
 
 def start_agent_task_dispatcher() -> AgentTaskDispatcher:
+    from app.node_role import passive_node_enabled
+
+    if passive_node_enabled():
+        raise RuntimeError("a passive node cannot recover or dispatch host tasks")
     dispatcher = get_agent_task_dispatcher()
     # Business state stays in SQL. Startup rediscovers these exact snapshots after restart.
     pending: dict[str, str] = {}

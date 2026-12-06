@@ -21,7 +21,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
   final _failedAttachments = <XFile>[];
   // An old upload receipt is not a reusable capability after restart.
   final _recoveredAttachmentNames = <String>[];
-  Timer? _draftTimer;
+  Timer? _draftTimer, _receiptTimer;
   bool _restoringDraft = false;
   bool _draftTouched = false;
   bool _chatInvalidated = false;

@@ -106,6 +106,24 @@ def verify_mobile_jwt(token: str) -> dict[str, Any] | None:
         return None
 
 
+def mobile_bearer_requires_desktop(authorization: str) -> bool:
+    """Scope a verified pairing credential at the local-execution HTTP boundary."""
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return False
+    claims = verify_mobile_jwt(token.strip()) or {}
+    sid = str(claims.get("session_id") or "")
+    if sid.startswith("mobile-relay-cloud-"):
+        return True
+    if not sid.startswith("mobile-relay-") or sid.startswith("mobile-relay-local-"):
+        return False
+    # Older local and cloud exchanges minted indistinguishable signed sessions.
+    # Only the desktop can accept such a session without trusting its origin.
+    from app.utils.deployment import is_desktop_mode
+
+    return not is_desktop_mode()
+
+
 def issue_mobile_tokens(
     *,
     user_id: int,

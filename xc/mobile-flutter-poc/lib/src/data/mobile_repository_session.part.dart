@@ -63,24 +63,24 @@ abstract class _RepoSessionBase extends _RepoRootBase {
 
   Future<MobileMeData> cachedMe() async {
     final session = await _client.loadSession();
-    if (!session.hasIdentity) {
-      return MobileMeData.adminFallback(avatarUrl: session.localAvatarSource);
+    if (session.userId <= 0 && session.username.trim().isEmpty) {
+      return MobileMeData.unknown;
     }
-    final username = session.username.ifEmpty('admin');
+    final username = session.username.trim();
     return MobileMeData(
       user: MobileUserData(
         id: session.userId,
         username: username,
         displayName: username,
         email: '',
-        role: session.accountKind.ifEmpty('admin'),
+        role: session.accountKind,
         isActive: true,
         avatarUrl: session.localAvatarSource.trim().isEmpty
             ? null
             : session.localAvatarSource.trim(),
       ),
       permissions: const [],
-      accountKind: session.accountKind.ifEmpty('admin'),
+      accountKind: session.accountKind,
       companyBrand: '',
       modIds: const [],
     );

@@ -8,6 +8,7 @@ part 'mobile_session_store_parsing.part.dart';
 class MobileSessionData {
   const MobileSessionData({
     this.accessToken = '',
+    this.allowCredentialBootstrap = true,
     this.refreshToken = '',
     this.sessionId = '',
     this.username = '',
@@ -47,6 +48,7 @@ class MobileSessionData {
   });
 
   final String accessToken;
+  final bool allowCredentialBootstrap;
   final String refreshToken;
   final String sessionId;
   final String username;
@@ -110,6 +112,9 @@ class MobileSessionData {
   factory MobileSessionData.fromJson(Map<String, Object?> json) {
     return MobileSessionData(
       accessToken: _readString(json, 'access_token'),
+      // Legacy persisted sessions already belong to this device. Never seed
+      // empty credentials in an existing file from a different build identity.
+      allowCredentialBootstrap: _readBool(json, 'allow_credential_bootstrap'),
       refreshToken: _readString(json, 'refresh_token'),
       sessionId: _readString(json, 'session_id'),
       username: _readString(json, 'username'),
@@ -152,6 +157,7 @@ class MobileSessionData {
 
   Map<String, Object?> toJson() => {
         'access_token': accessToken,
+        'allow_credential_bootstrap': allowCredentialBootstrap,
         'refresh_token': refreshToken,
         'session_id': sessionId,
         'username': username,
@@ -199,6 +205,7 @@ class MobileSessionData {
   MobileSessionData mergePreferNonBlank(MobileSessionData other) {
     return MobileSessionData(
       accessToken: _firstNonBlank(other.accessToken, accessToken),
+      allowCredentialBootstrap: allowCredentialBootstrap && other.allowCredentialBootstrap,
       refreshToken: _firstNonBlank(other.refreshToken, refreshToken),
       sessionId: _firstNonBlank(other.sessionId, sessionId),
       username: _firstNonBlank(other.username, username),
@@ -263,6 +270,7 @@ class MobileSessionData {
 
   MobileSessionData copyWith({
     Object? accessToken = _unset,
+    bool? allowCredentialBootstrap,
     Object? refreshToken = _unset,
     Object? sessionId = _unset,
     Object? username = _unset,
@@ -301,6 +309,7 @@ class MobileSessionData {
     Object? cachedModInfos = _unset,
   }) {
     return MobileSessionData(
+      allowCredentialBootstrap: allowCredentialBootstrap ?? this.allowCredentialBootstrap,
       accessToken: identical(accessToken, _unset)
           ? this.accessToken
           : accessToken as String,

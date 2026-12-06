@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 
 _MODULE_PATH = Path(__file__).resolve().parents[2] / "app" / "fastapi_app" / "deferred_startup.py"
-_NODE_ROLE_PATH = Path(__file__).resolve().parents[2] / "app" / "fastapi_app" / "node_role.py"
+_NODE_ROLE_PATH = Path(__file__).resolve().parents[2] / "app" / "node_role.py"
 
 
 def _load_deferred_startup():

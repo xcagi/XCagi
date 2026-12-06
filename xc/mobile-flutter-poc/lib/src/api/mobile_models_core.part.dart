@@ -393,6 +393,9 @@ class MobileMeData {
   final String companyBrand;
   final List<String> modIds;
 
+  static const unknown = MobileMeData(user: null, permissions: [],
+      accountKind: '', companyBrand: '', modIds: []);
+
   factory MobileMeData.adminFallback({String avatarUrl = ''}) => MobileMeData(
         user: MobileUserData(
           id: 0,

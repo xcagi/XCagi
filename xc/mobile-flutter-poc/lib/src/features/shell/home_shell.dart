@@ -118,9 +118,7 @@ class _HomeShellState extends State<HomeShell> {
                     buildSku: MobileBuildConfig.productSku,
                   ),
                 ),
-                account: MobileMeData.adminFallback(
-                  avatarUrl: _repository.client.localAvatarSource,
-                ),
+                account: MobileMeData.unknown,
               );
           return MessageListScreen(
             groups: home.groups,
@@ -198,9 +196,7 @@ class _HomeShellState extends State<HomeShell> {
   Future<_HomeData> _loadCachedHomeData() async {
     final runtime = await _conversationRuntime();
     final account = await _repository.cachedMe().catchError(
-          (_) => MobileMeData.adminFallback(
-            avatarUrl: _repository.client.localAvatarSource,
-          ),
+          (_) => MobileMeData.unknown,
         );
     return _HomeData(
       groups: const [],

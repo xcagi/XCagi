@@ -48,7 +48,7 @@ class _AiCircleScreenState extends State<AiCircleScreen> {
     final colors = AppTheme.colors(context);
     final data = _data ??
         _AiCircleData(
-          account: MobileMeData.adminFallback(),
+          account: MobileMeData.unknown,
           employees: const [],
           posts: const [],
         );
@@ -116,7 +116,7 @@ class _AiCircleScreenState extends State<AiCircleScreen> {
           ),
       _repository
           .loadMe()
-          .catchError((_) => _data?.account ?? MobileMeData.adminFallback()),
+          .catchError((_) => _data?.account ?? MobileMeData.unknown),
       _repository.loadAiCirclePosts(),
     ]);
     return _AiCircleData(
