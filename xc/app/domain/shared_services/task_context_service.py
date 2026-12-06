@@ -4,53 +4,23 @@
 
 from __future__ import annotations
 
-import time
-from typing import Any
-
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
+from app.utils.async_task.task_context import TaskContextService as _TaskContextService
 
 
-class TaskContextService(NeuroEventPublisherMixin):
-    def __init__(self) -> None:
-        self._store: dict[str, dict[str, Any]] = {}
-        self._last_customers: dict[str, dict[str, Any]] = {}
+class TaskContextService(_TaskContextService, NeuroEventPublisherMixin):
+    """Legacy domain facade retaining method-level NeuroBus tracing.
 
-    def get(self, user_id: str) -> dict[str, Any] | None:
-        return self._store.get(user_id)
+    Explicit aliases allow the existing instrumentation to wrap methods in this
+    class's namespace without changing the uninstrumented utility class.
+    """
 
-    def set(self, user_id: str, plan: dict[str, Any]) -> None:
-        payload = dict(plan or {})
-        payload["updated_at"] = time.time()
-        self._store[user_id] = payload
-
-    def clear(self, user_id: str) -> None:
-        self._store.pop(user_id, None)
-
-    def set_last_customer(self, user_id: str, customer_data: dict[str, Any]) -> None:
-        payload = dict(customer_data or {})
-        payload["updated_at"] = time.time()
-        self._last_customers[user_id] = payload
-
-    def get_last_customer(self, user_id: str) -> dict[str, Any] | None:
-        return self._last_customers.get(user_id)
-
-    def cleanup(self, max_age_seconds: int = 1800) -> int:
-        now = time.time()
-        expired = []
-        for uid, item in self._store.items():
-            if now - float(item.get("updated_at", 0)) > max_age_seconds:
-                expired.append(uid)
-        for uid in expired:
-            self._store.pop(uid, None)
-
-        expired_customers = []
-        for uid, item in self._last_customers.items():
-            if now - float(item.get("updated_at", 0)) > max_age_seconds:
-                expired_customers.append(uid)
-        for uid in expired_customers:
-            self._last_customers.pop(uid, None)
-
-        return len(expired) + len(expired_customers)
+    get = _TaskContextService.get
+    set = _TaskContextService.set
+    clear = _TaskContextService.clear
+    set_last_customer = _TaskContextService.set_last_customer
+    get_last_customer = _TaskContextService.get_last_customer
+    cleanup = _TaskContextService.cleanup
 
 
 _task_context_service: TaskContextService | None = None

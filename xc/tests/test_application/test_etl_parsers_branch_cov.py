@@ -1589,3 +1589,51 @@ def test_parse_file_xlsx_regional_raises_non_elt_falls_back(tmp_path):
         ):
             ds = parse_file(p, target_type="customer_products")
     assert ds.source_features["kind"] == "compat"
+
+
+def test_delivery_fingerprints_preserve_legacy_hashes_and_row_identity():
+    from app.application.elt.parser_regions import _attach_delivery_fingerprints
+
+    rows = [
+        ParsedRow(
+            sheet="S",
+            row_number=9,
+            values={
+                "model_number": "B2",
+                "product_name": "面漆",
+                "quantity_tins": "bad",
+                "quantity_kg": None,
+                "unit_price": "",
+            },
+            provenance={"region_id": "R", "order_date": "2026-01-02"},
+        ),
+        ParsedRow(
+            sheet="S",
+            row_number=4,
+            values={
+                "purchase_unit": "验收客户",
+                "external_order_no": "A-001",
+                "model_number": " a1 ",
+                "product_name": "底漆",
+                "quantity_tins": "2.5",
+                "quantity_kg": 3,
+                "unit_price": "6.50",
+            },
+            provenance={"region_id": "R", "order_date": "2026-01-02"},
+        ),
+        ParsedRow(sheet="S", row_number=10, values={"product_name": "不属于送货区域"}),
+    ]
+    _attach_delivery_fingerprints(rows)
+    assert rows[0].values["legacy_note_fingerprint"] == "209da865ef9d162101a3669cabb8"
+    assert rows[1].values["legacy_note_fingerprint"] == "209da865ef9d162101a3669cabb8"
+    assert rows[0].values["source_fingerprint"] == (
+        "9dc1909784e9d34fa19116e28c67c09cd4ac313e1df6c4d489efe8d73a3befb4"
+    )
+    assert rows[1].values["source_fingerprint"] == (
+        "2bc6e895e916189d6df91ef9de7e7ae6db96e5a940c2a7a0a0a86217c95ef6e2"
+    )
+    assert "legacy_note_fingerprint" not in rows[2].values
+    assert "source_fingerprint" not in rows[2].values
+    before = [dict(row.values) for row in rows]
+    _attach_delivery_fingerprints(list(reversed(rows)))
+    assert [row.values for row in rows] == before
