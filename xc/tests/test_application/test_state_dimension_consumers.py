@@ -156,6 +156,20 @@ def test_only_explicit_input_and_approval_evidence_require_attention(waiting, at
     assert task_capabilities(run)["approve"] is (waiting == "approval")
 
 
+@pytest.mark.parametrize("workspace_approval", [False, True])
+def test_direct_approval_capability_matches_grant_entrypoint(workspace_approval):
+    from app.application.agent_orchestrator.approval_grant import waiting_step
+
+    step = AgentStep("write", "elt_import", "execute", risk="high", status="waiting_user")
+    message = "Excel 导入产品库" if workspace_approval else "执行普通导入"
+    run = AgentRun("owner", message, status="waiting_user", steps=[step])
+    run.metadata["task_request"] = {"tool_id": "elt_import", "action": "execute"}
+    # Workspace approval is still pending, but is not a direct run grant.
+    assert task_from_run(run).to_dict()["approval_required"] is True
+    assert (waiting_step(run) is not None) is (not workspace_approval)
+    assert task_capabilities(run)["approve"] is (not workspace_approval)
+
+
 def test_legacy_task_attention_does_not_manufacture_approval_evidence():
     task = AgentTask(
         "task", "owner", "legacy wait", status="waiting_user", attention_state="approval_required"

@@ -21,3 +21,5 @@ Web 全量回归中的全景运维仪表盘由独立发布目录提供。测试�
 沿用原仓 Gitleaks、明文凭据检查、客户运行数据准入、已排除文件指纹和嵌套压缩包检查。根工作流 `.github/workflows/gitleaks.yml` 在 PR 和 main push 上检查新增凭据，并检查 Git 索引中的现有私有路径和文件；手动运行额外扫描当前工作树凭据。公开仓取消原私有仓对整类 Markdown、测试目录、工作流和环境变量样例的全局 Gitleaks 放行。输出不包含命中凭据值，公开 CI 不输出私有压缩包成员名单。旧客户原件不迁入，只保留文件级摘要拒绝规则。
 
 本地安装：`pre-commit install`（仓库根目录）。独立复验：`python3 xc/scripts/ci/test_guard_customer_data.py`、`python3 xc/scripts/ci/test_private_data.py`；受控本地执行 `python3 xc/scripts/ci/guard_customer_data.py`、`python3 xc/scripts/ci/check_private_data.py` 以定位存量问题。扫描通过仅代表对应范围通过；不表示历史提交已脱敏。曾经公开的凭据须轮换或撤销，历史清理另按安全事件处置，不能依赖删除现有文件。
+
+公开日报由根工作流 `.github/workflows/fhd-security-metrics-collect.yml` 每天 UTC 00:30 或手动触发。Gitleaks 扫描检出历史，Trivy 核查依赖与秘密。仅发布来源 SHA 与命中计数。扫描器出错或原件与退出状态不一致时作业失败，Trivy 存在中、高或严重项时先保存有效计数再失败。公开仓 Actions 制品最多保留 90 天。Gitleaks SARIF、Trivy 原始 JSON 与诊断日志只留在临时执行环境；受控 120 天原件归档由安全和基础设施负责人单独验收（#407）。
