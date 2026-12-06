@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRunEvent } from '@/api/agentRuns'
-import { buildAgentRunTraceFromEvents, isTrivialChatTrace, shouldShowAgentRunPlanGraph } from './agentRunTraceModel'
+import { buildAgentRunTraceFromEvents, isTrivialChatTrace, pendingTraceApproval, shouldShowAgentRunPlanGraph, withAgentRunReceipt } from './agentRunTraceModel'
 
 function ev(event_type: AgentRunEvent['event_type'], overrides: Partial<AgentRunEvent> = {}): AgentRunEvent {
   return {
@@ -261,7 +261,7 @@ describe('buildAgentRunTraceFromEvents', () => {
       ev('planner.started'),
       ev('planner.completed'),
       ev('tool.started', { data: { node_id: 'n1', tool_id: 'risky_op' } }),
-      ev('step.waiting_user', { message: '需要确认是否执行' }),
+      ev('step.waiting_user', { run_id: 'run_wait', data: { step_id: 'step-1', node_id: 'n1', tool_id: 'risky_op', action: 'write' } }),
     ]
 
     const trace = buildAgentRunTraceFromEvents(events, 'run_wait')
@@ -272,8 +272,29 @@ describe('buildAgentRunTraceFromEvents', () => {
     expect(tool.kind).toBe('tool')
     if (tool.kind === 'tool') {
       expect(tool.waiting_approval).toBe(true)
+      expect(tool.step_id).toBe('step-1')
       expect(tool.status).toBe('waiting')
     }
+  })
+
+  it.each([
+    { token_name: 'login' },
+    { step_id: 's', tool_id: 'clarify', action: 'ask' },
+    { step_id: 's', reason: 'needs_input' },
+    { step_id: 's', requires_token: true },
+  ])('keeps an input or credential wait out of the approval controls: %o', data => {
+    const trace = buildAgentRunTraceFromEvents([ev('step.waiting_user', { data })], 'run_test')
+    expect(trace.status).toBe('waiting')
+    expect(pendingTraceApproval(trace)).toBeUndefined()
+  })
+
+  it('clears an earlier step approval when a later receipt requests input or login', () => {
+    const wait = ev('step.waiting_user', { data: { step_id: 's', tool_id: 'business_db', action: 'write' } })
+    const trace = buildAgentRunTraceFromEvents([wait], 'run_test')
+    expect(pendingTraceApproval(trace)?.stepId).toBe('s')
+    expect(pendingTraceApproval(withAgentRunReceipt(trace, 'waiting_input'))).toBeUndefined()
+    const snapshot = ev('run.observed', { data: { status: 'waiting_auth' } })
+    expect(pendingTraceApproval(buildAgentRunTraceFromEvents([wait, snapshot], 'run_test'))).toBeUndefined()
   })
 
   it('clears waiting_approval when step.approved arrives', () => {

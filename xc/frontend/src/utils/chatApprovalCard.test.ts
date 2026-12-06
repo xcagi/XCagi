@@ -12,6 +12,10 @@ describe('parseApprovalCardFromPayload', () => {
   })
 
   it('parses nested approval_card from payload', () => {
+    const approvalNodes = [
+      { step_id: 'step-17', node_id: 'write', tool_id: 'business_db', action: 'write' },
+      { node_id: 'verify', tool_id: 'business_db', action: 'read' },
+    ]
     const card = parseApprovalCardFromPayload({
       success: true,
       data: {
@@ -21,6 +25,7 @@ describe('parseApprovalCardFromPayload', () => {
             version: 1,
             kind: 'workflow_confirmation_required',
             blocking_nodes: ['write'],
+            approval_nodes: approvalNodes,
             approval_required: false,
             approval_request_ids: ['req-1'],
             approval_path: '/approval?request_no=req-1',
@@ -30,6 +35,7 @@ describe('parseApprovalCardFromPayload', () => {
       },
     })
     expect(card?.blocking_nodes).toEqual(['write'])
+    expect(card?.approval_nodes).toEqual(approvalNodes)
     expect(card?.reason).toBe('test')
     expect(card?.approval_request_ids).toEqual(['req-1'])
     expect(card?.approval_path).toBe('/approval?request_no=req-1')

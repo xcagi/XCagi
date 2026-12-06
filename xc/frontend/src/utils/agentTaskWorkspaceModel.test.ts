@@ -132,7 +132,20 @@ describe('groupAgentRunsIntoTasks', () => {
     const [waiting] = groupAgentRunsIntoTasks([run({ status: 'waiting_user' })])
     expect(waiting.payload?.capabilities).toMatchObject({ approve: false })
     const [approval] = groupAgentRunsIntoTasks([run({ status: 'waiting_user', approval_status: 'pending' })])
-    expect(approval.payload?.capabilities).toMatchObject({ approve: true })
+    expect(approval.payload?.stateDimensions).toMatchObject({ approval_status: 'pending' })
+    expect(approval.payload?.capabilities).toMatchObject({ approve: false })
+  })
+
+  it.each([true, false])('uses the task summary’s explicit direct approval capability (%s)', (approve) => {
+    const active = run({ status: 'waiting_user', approval_status: 'pending' })
+    const [task] = taskSummariesToTaskItems([{
+      task_id: 'conversation-sales', user_id: '7', title: '销售核对', source: 'agent', task_type: 'agent',
+      status: 'waiting_user', approval_status: 'pending', attempt: 1, run_count: 1,
+      active_run_id: active.run_id, active_run: active,
+      capabilities: { approve, pause: true, resume: false, cancel: true, retry: false, evidence: true },
+    }])
+    expect(task.payload?.stateDimensions).toMatchObject({ approval_status: 'pending' })
+    expect(task.payload?.capabilities).toMatchObject({ approve })
   })
 
   it('maps every runtime lifecycle state to a stable task state and stage', () => {

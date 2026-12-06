@@ -27,6 +27,7 @@ vi.mock('@/api/agentRuns', () => ({ default: apiMock }))
 vi.mock('@/api/core', () => ({ buildFullApiUrl: (path: string) => path }))
 
 import { useAgentTaskCenterStore } from './agentTaskCenter'
+import { APPROVAL_GRANT_MISSING_MESSAGE } from '@/api/agentRunApproval'
 import type { AgentTaskProgress } from '@/api/agentRuns'
 
 const task = {
@@ -420,7 +421,7 @@ describe('agent task center store', () => {
     apiMock.getRun.mockResolvedValueOnce({ success: true, data: task.active_run })
     await store.control('approve')
     expect(apiMock.continueRun).not.toHaveBeenCalled()
-    expect(store.error).toBe('任务当前没有可用的审批凭证')
+    expect(store.error).toBe(APPROVAL_GRANT_MISSING_MESSAGE)
   })
 
   it('archives only terminal tasks and reports archive failures', async () => {

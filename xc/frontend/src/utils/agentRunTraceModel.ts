@@ -96,6 +96,13 @@ export interface AgentRunTraceData extends ExecutionObservation {
   terminal: boolean
 }
 
+/** A waiting trace may instead be asking for input, login or a child task receipt. */
+export function pendingTraceApproval(trace?: AgentRunTraceData) {
+  const approval = trace?.pending_approval
+  return trace?.status === 'waiting' && !trace.terminal && trace.run_id?.trim()
+    && approval?.stepId?.trim() && approval.eventId?.trim() ? approval : undefined
+}
+
 /** Apply a bound business receipt without inventing successful tool receipts. */
 export function withAgentRunReceipt(trace: AgentRunTraceData, action: string): AgentRunTraceData {
   const status: TracePhaseStatus = action === 'completed' ? 'success'
@@ -103,6 +110,7 @@ export function withAgentRunReceipt(trace: AgentRunTraceData, action: string): A
       : ['cancelled', 'interrupted'].includes(action) ? 'cancelled'
         : ['blocked', 'rejected'].includes(action) ? 'blocked' : action === 'paused' ? 'paused' : 'waiting'
   return { ...trace, status, terminal: ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].includes(action),
+    pending_approval: ['waiting_approval', 'waiting_user'].includes(action) ? trace.pending_approval : undefined,
     phases: trace.phases.map(phase => phase.status !== 'running' ? phase : {
       ...phase, status: phase.kind === 'tool' ? 'waiting' : status,
       title: phase.kind === 'tool' ? '工具执行已停止，待回执核对'
@@ -292,9 +300,11 @@ export function buildAgentRunTraceFromEvents(events: AgentRunEvent[], runId: str
       const statuses: Record<string, TracePhaseStatus> = {
         queued: 'running', planning: 'running', running: 'running', retrying: 'running',
         completed: 'success', failed: 'failed', blocked: 'blocked', waiting_user: 'waiting',
+        waiting_input: 'waiting', waiting_auth: 'waiting', waiting_approval: 'waiting',
         paused: 'paused', cancelled: 'cancelled', rejected: 'blocked',
       }
       if (statuses[observedStatus]) {
+        if (!['waiting_user', 'waiting_approval'].includes(observedStatus)) pendingApproval = undefined
         status = statuses[observedStatus]
         terminal = ['completed', 'failed', 'cancelled', 'rejected'].includes(observedStatus)
       }
@@ -490,10 +500,15 @@ export function buildAgentRunTraceFromEvents(events: AgentRunEvent[], runId: str
     }
     if (type === 'step.waiting_user') {
       const stepId = pickString(data, 'step_id')
-      pendingApproval = stepId && ev.event_id ? { stepId, eventId: ev.event_id } : undefined
+      const decision = !data.reason || data.reason === 'requires_user_decision'
+      const needsInput = (data.tool_id === 'clarify' && data.action === 'ask') || data.needs_user_input
+        || data.requires_token || data.token_name || data.token_description
+      pendingApproval = stepId && ev.event_id && (!ev.run_id || ev.run_id === runId) && decision && !needsInput
+        ? { stepId, eventId: ev.event_id } : undefined
       const target = findToolPhase(pickString(data, 'node_id', 'step_id'))
       if (target) {
-        target.waiting_approval = true
+        target.waiting_approval = Boolean(pendingApproval)
+        if (pendingApproval) target.step_id = stepId
         target.status = 'waiting'
       }
       status = 'waiting'
