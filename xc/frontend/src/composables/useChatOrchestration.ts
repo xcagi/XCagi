@@ -415,6 +415,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       for (const name of ['runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
         'runtime.xiaox.item.started', 'runtime.xiaox.item.completed', 'runtime.model.started',
         'runtime.model.completed', 'runtime.model.failed', 'runtime.model.failure',
+        'runtime.model.admission_deferred', 'runtime.model.admission_denied',
         'runtime.goal.verification.started', 'runtime.goal.verified', 'runtime.xiaox.finished',
         'run.state_changed']) stream.addEventListener(name, handle)
       stream.addEventListener('stream.resync_required', (raw: Event) => {
