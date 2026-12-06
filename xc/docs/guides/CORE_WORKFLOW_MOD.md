@@ -1,26 +1,9 @@
-# 核心工作流 Mod（房子 + 四名家具员工）
+# 核心工作流 Mod
 
-## Mod ≠ 员工
+现行工作流员工目录：[workflow_employee_catalog.json](../../config/workflow_employee_catalog.json)。实际可用成员取决于安装和授权，历史单体员工 ID 不等于已安装。
 
-| 层级 | id / 路径 | 说明 |
-|------|-----------|------|
-| **Mod（房子）** | `xcagi-core-workflow-employees` | 可安装包：`manifest.json` + `backend/blueprints.py` |
-| **员工（家具）** | `label_print`、`shipment_mgmt`、`receipt_confirm`、`wechat_msg` | 声明在 `manifest.workflow_employees[]`，实现在 `backend/employees/<id>.py` |
+兼容单体包：[源码说明](../../mods/employees/xcagi-core-workflow-employees/README.md)、[manifest](../../mods/employees/xcagi-core-workflow-employees/manifest.json)。现行 manifest 声明 `label_print`、`shipment_mgmt`、`receipt_confirm` 三名员工；微信与电话员工按目录中的拆分 Mod 声明及实际安装状态核对。
 
-源码主库：[成都修茈科技有限公司/mods/xcagi-core-workflow-employees](../../成都修茈科技有限公司/mods/employees/xcagi-core-workflow-employees/README.md)
-
-## 宿主安装位置
-
-- `mods/employees/xcagi-core-workflow-employees/`
-- `XCAGI/mods/xcagi-core-workflow-employees/`（运行时挂载）
-
-未安装时，副窗不再显示四名内置员工；请从 MODstore 同步或运行 `scripts/sync_core_workflow_mod_to_fhd.ps1`（平台侧）。
-
-## API
-
-- `GET /api/mod/xcagi-core-workflow-employees/status`
-- `POST /api/mod/xcagi-core-workflow-employees/employees/{employee_id}/run`
-
-## 验收
-
-见平台包内 [docs/ACCEPTANCE.md](../../成都修茈科技有限公司/mods/employees/xcagi-core-workflow-employees/docs/ACCEPTANCE.md)
+- 源码位于 `xc/mods/employees/xcagi-core-workflow-employees/`。客户通过统一商店及正式安装机制取得获授权制品。
+- `GET /api/mod/xcagi-core-workflow-employees/status` 与 `POST /api/mod/xcagi-core-workflow-employees/employees/{employee_id}/run` 按实际安装包和权限核验。
+- [包内验收](../../mods/employees/xcagi-core-workflow-employees/docs/ACCEPTANCE.md)；状态回执不替代真实业务结果。
