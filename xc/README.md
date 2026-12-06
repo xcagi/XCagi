@@ -4,7 +4,7 @@ XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。W
 
 本页只保留入口。功能、版本、架构和发布事实在既有 SSOT 中维护，避免重复说明漂移。
 
-候选计划求解、固定依赖、职责边界及生产验收见 [流程 SSOT §10](docs/architecture/PROCESS_FLOW_SSOT.md#10-wg06-候选计划评估与最优选择)。
+候选计划复用 [OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15)（`ortools==9.15.6755`，[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)）；简单有限候选直接比较，复杂约束由 CP-SAT 求解。权责、48 项落点及验收边界见 [流程 SSOT §15](docs/architecture/PROCESS_FLOW_SSOT.md#15-wg06-候选计划评估与最优选择)。
 
 ## 快速入口
 
