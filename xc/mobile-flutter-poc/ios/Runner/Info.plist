@@ -10,6 +10,17 @@
 	<string>XCAGI</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>xcagi</string></array>
+		</dict>
+	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -35,6 +46,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫码登录、绑定电脑工具和识别二维码内容。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>在您启用设备解锁后，使用面容 ID 验证您的身份。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于连接您授权的电脑。</string>
 	<key>NSMicrophoneUsageDescription</key>

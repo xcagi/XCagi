@@ -160,14 +160,14 @@ void main() {
         _nav('approval-hub', '审批中心', 'tasks'),
         _nav('business-docking', '数据对接中心', 'data'),
         _nav('ai-ecosystem', 'AI生态', 'business'),
-        _nav('settings', '设置', 'business'),
+        _nav('settings', '系统设置', 'business'),
         _nav('admin-entitlements', '授权管理', 'business'),
       ];
     await _show(tester, repository);
     expect(
         find.byKey(const ValueKey('workbench-approval-hub')), findsOneWidget);
     expect(find.text('数据对接中心'), findsOneWidget);
-    expect(find.text('设置'), findsNothing);
+    expect(find.text('系统设置'), findsOneWidget);
     expect(find.text('授权管理'), findsNothing);
     await tester.tap(find.text('AI生态'));
     await tester.pumpAndSettle();
@@ -181,6 +181,7 @@ void main() {
       'empty authorized menu never exposes desktop application fallbacks',
       (tester) async {
     await _show(tester, _Repository());
+    expect(find.byKey(const ValueKey('workbench-settings')), findsNothing);
     expect(
         find.byKey(const ValueKey('workbench-business-docking')), findsNothing);
     expect(find.byKey(const ValueKey('workbench-employee-workflow')),
@@ -188,6 +189,20 @@ void main() {
     expect(
         find.byKey(const ValueKey('workbench-approval-hub')), findsOneWidget);
   });
+  testWidgets('host settings use the authorized path and the current session',
+      (tester) async {
+    const settingsPath = '/settings?section=model-payment';
+    final repository = _Repository()
+      ..menu = [_nav('settings', '系统设置', 'business', path: settingsPath)];
+    await _show(tester, repository);
+    await tester.tap(find.byKey(const ValueKey('workbench-settings')));
+    await tester.pumpAndSettle();
+    final page = tester.widget<DesktopToolWebViewScreen>(
+        find.byType(DesktopToolWebViewScreen));
+    expect(page.path, settingsPath);
+    expect(page.api, same(repository.client));
+  });
+
   for (final key in ['business-docking', 'ai-ecosystem', 'approval-hub']) {
     testWidgets('authorized $key preserves its Mod scoped route',
         (tester) async {

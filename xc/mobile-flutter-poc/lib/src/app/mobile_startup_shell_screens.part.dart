@@ -90,7 +90,10 @@ class _StartupLoadingScreen extends StatelessWidget {
 }
 
 class _BiometricLockScreen extends StatelessWidget {
-  const _BiometricLockScreen();
+  const _BiometricLockScreen({required this.checking, required this.retry});
+
+  final bool checking;
+  final VoidCallback retry;
 
   @override
   Widget build(BuildContext context) {
@@ -113,7 +116,7 @@ class _BiometricLockScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                '正在验证身份',
+                checking ? '正在验证身份' : '请验证设备身份以解锁',
                 style: TextStyle(
                   color: colors.textPrimary,
                   fontSize: 17,
@@ -122,6 +125,7 @@ class _BiometricLockScreen extends StatelessWidget {
                   letterSpacing: 0,
                 ),
               ),
+              if (!checking) TextButton(onPressed: retry, child: const Text('重新验证')),
             ],
           ),
         ),
