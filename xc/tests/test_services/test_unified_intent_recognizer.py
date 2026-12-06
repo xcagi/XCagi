@@ -365,7 +365,35 @@ class TestPendingDenialPriority:
         assert result.slots == {}
         quick.assert_not_called()
 
-    def test_query_about_cancelled_orders_uses_current_read_without_pending_write(self):
+    @pytest.mark.parametrize(
+        "message", ["不要发微信", "停止", "CANCEL!", "不用生成发货单", "发货单客户2桶，不要开单"]
+    )
+    @pytest.mark.parametrize(
+        "context", [None, {"last_intent": "wechat_send", "last_slots": {"to": "old"}}]
+    )
+    def test_current_control_precedes_model_and_history_without_pending(self, message, context):
+        recognizer = object.__new__(UnifiedIntentRecognizer)
+        recognizer._distilled_recognizer = None
+        recognizer._deepseek_recognizer = None
+        recognizer._bert_recognizer = MagicMock()
+        recognizer._bert_recognizer.predict.return_value = {
+            "intent": "wechat_send",
+            "confidence": 0.99,
+        }
+        result = recognizer.recognize(message, context_data=context)
+        assert result.tool_key is None and result.is_negated and result.is_negation_intent
+        assert result.slots == {}
+        recognizer._bert_recognizer.predict.assert_not_called()
+
+    def test_order_format_cannot_reinstate_rule_denied_shipment(self):
+        from app.domain.shared_services.intent_service import recognize_intents
+
+        refused = recognize_intents("发货单客户2桶，不要开单")
+        assert refused["is_negated"] and refused["tool_key"] is None
+        assert recognize_intents("发货单客户2桶，请开单")["tool_key"] == "shipment_generate"
+
+    @pytest.mark.parametrize("pending", [True, False])
+    def test_query_about_cancelled_orders_uses_current_read_without_pending_write(self, pending):
         recognizer = object.__new__(UnifiedIntentRecognizer)
         recognizer._distilled_recognizer = None
         recognizer._bert_recognizer = None
@@ -378,6 +406,8 @@ class TestPendingDenialPriority:
             "last_intent": "shipment_generate",
             "last_slots": {"unit_name": "旧客户"},
         }
+        if not pending:
+            del context["pending_confirmation"]
         result = recognizer.recognize("查询取消的订单", context_data=context)
         assert result.tool_key == "shipments"
         assert not result.is_negated

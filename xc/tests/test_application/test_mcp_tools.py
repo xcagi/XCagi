@@ -96,8 +96,8 @@ def test_merge_registers_read_and_write_actions(tmp_path, monkeypatch) -> None:
     registered: dict = {}
 
     class Guard:
-        def register_actions(self, tool_id, *, description="", actions=None):
-            registered[tool_id] = {"description": description, "actions": actions}
+        def replace_mcp_tools(self, tools):
+            registered.update(tools)
 
     monkeypatch.setattr("app.domain.autonomy.autonomy_guard.get_autonomy_guard", lambda: Guard())
 
@@ -114,6 +114,35 @@ def test_merge_registers_read_and_write_actions(tmp_path, monkeypatch) -> None:
     assert actions["write_note"]["read_only"] is False
     assert actions["write_note"]["requires_write_approval"] is True
     assert registered[tool_id]["actions"]["write_note"]["risk"] == "high"
+
+
+@pytest.mark.parametrize("change", ["removed", "disabled", "invalid"])
+def test_mcp_provider_revocation_removes_policy_and_execution(monkeypatch, change):
+    from app.domain.autonomy.autonomy_guard import AutonomyGuard
+
+    guard = AutonomyGuard(audit_sink=lambda record: record)
+    monkeypatch.setattr("app.domain.autonomy.autonomy_guard.get_autonomy_guard", lambda: guard)
+    configs = [mcp_config.McpServerConfig(name="notes", command="sample")]
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: configs)
+    monkeypatch.setattr(mcp_registry, "list_tools", lambda _: [
+        McpToolInfo(name="read", description="lookup", input_schema={}, read_only=True),
+    ])
+    dispatched = []
+    monkeypatch.setattr(mcp_registry, "call_tool", lambda *a, **k: dispatched.append(a))
+    assert "mcp__notes" in mcp_registry.merge_mcp_tools({})
+    assert guard.get_action_spec("mcp__notes", "read") is not None
+    if change == "disabled":
+        monkeypatch.setenv("XCAGI_MCP_ENABLED", "0")
+    elif change == "invalid":
+        configs.append(configs[0])
+    else:
+        configs.clear()
+
+    assert not mcp_registry.call_mcp_tool("mcp__notes", "read")["success"]
+    assert guard.get_action_spec("mcp__notes", "read") is None
+    assert "mcp__notes" not in mcp_registry.merge_mcp_tools({})
+    assert guard.get_action_spec("customers", "query") is not None
+    assert dispatched == []
 
 
 def test_merge_without_config_keeps_registry(monkeypatch) -> None:
@@ -371,7 +400,7 @@ def test_only_negotiated_resource_actions_are_registered(monkeypatch, resource_a
     monkeypatch.setattr(mcp_registry, "list_tools", lambda config: tools)
     monkeypatch.setattr(
         "app.domain.autonomy.autonomy_guard.get_autonomy_guard",
-        lambda: type("G", (), {"register_actions": lambda *a, **k: None})(),
+        lambda: type("G", (), {"replace_mcp_tools": lambda self, snapshot: None})(),
     )
     merged = mcp_registry.merge_mcp_tools({})
     actions = merged["mcp__demo"]["actions"]

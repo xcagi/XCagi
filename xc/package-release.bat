@@ -345,7 +345,7 @@ echo.
     echo.
     echo - Frontend: http://localhost
     echo - Backend API: http://localhost:5000
-    echo - Health Check: http://localhost:5000/health
+    echo - Health Check: http://localhost:5000/api/health
     echo - Redis: localhost:6379
     echo.
     echo ## Notes

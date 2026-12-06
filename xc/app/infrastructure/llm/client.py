@@ -408,20 +408,36 @@ def get_openai_compatible_client() -> Any:
     return cli
 
 
-def create_document_completion(*, messages: list[dict[str, str]], timeout: float) -> Any:
-    """Keep document model admission at the provider boundary."""
-    from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot
+def create_owner_completion(
+    client: Any, *, model: str, profile: str, messages: list[dict[str, str]], **options: Any
+) -> dict[str, Any] | None:
+    from app.infrastructure.llm.invoke import chat_completion_openai_format
+    from app.utils.async_runtime import run_coroutine_sync
 
-    with model_call_slot(None, profile="document_generation"):
-        admit_model_call(None, profile="document_generation")
-        return get_openai_compatible_client().chat.completions.create(
-            model=resolve_chat_model(),
-            messages=messages,
-            temperature=0.35,
-            max_tokens=8192,
-            timeout=timeout,
-            response_format={"type": "json_object"},
+    # Registry resolution inside this scope must select this account even when
+    # another provider is configured as the process-wide default.
+    with llm_client_scope(client, model):
+        return run_coroutine_sync(
+            chat_completion_openai_format(messages, profile=profile, **options)
         )
+
+
+def create_document_completion(*, messages: list[dict[str, str]], timeout: float) -> Any:
+    from app.application.market_llm.responses import _to_openai_object
+
+    result = create_owner_completion(
+        get_openai_compatible_client(),
+        model=resolve_chat_model(),
+        profile="document_generation",
+        messages=messages,
+        temperature=0.35,
+        max_tokens=8192,
+        timeout=timeout,
+        response_format={"type": "json_object"},
+    )
+    if result is None:
+        raise RuntimeError("文档模型未返回有效结果")
+    return _to_openai_object(result)
 
 
 def resolve_chat_model() -> str:

@@ -145,27 +145,12 @@ def _action_spec(info: McpToolInfo, config: McpServerConfig) -> dict[str, Any]:
 
 
 def _register_with_guard(tools: dict[str, Any]) -> None:
-    if not tools:
-        return
-    try:
-        from app.domain.autonomy.autonomy_guard import get_autonomy_guard
+    from app.domain.autonomy.autonomy_guard import get_autonomy_guard
 
-        guard = get_autonomy_guard()
-        for tool_id, meta in tools.items():
-            guard.register_actions(
-                tool_id,
-                description=str(meta.get("description") or ""),
-                actions=dict(meta.get("actions") or {}),
-            )
-        try:
-            from app.application.agent_orchestrator.tool_spec import invalidate_tool_specs_cache
-
-            invalidate_tool_specs_cache()
-        except (ImportError, OSError):
-            pass
-    except BOUNDARY_ERRORS as exc:  # 风险策略注册失败时宁可停用外部工具
-        logger.warning("MCP 工具未接入风险策略，已跳过：%s", exc)
-        raise
+    guard = get_autonomy_guard()
+    if guard is not _CACHE.get("policy_guard") or tools is not _CACHE["tools"]:
+        guard.replace_mcp_tools(tools)
+        _CACHE["policy_guard"] = guard
 
 
 def _discover(
@@ -213,25 +198,30 @@ def _discover(
             "actions": actions,
         }
         servers[tool_id] = config
-    if tools:
-        _register_with_guard(tools)
     return tools, servers
 
 
 def _snapshot(now: float | None = None) -> tuple[dict[str, Any], dict[str, McpServerConfig]]:
     current = time.time() if now is None else now
     with _CACHE_LOCK:
-        configs = load_server_configs()
-        digest = hashlib.sha256(
-            json.dumps([asdict(config) for config in configs], sort_keys=True).encode()
-        ).hexdigest()
-        if (
-            _CACHE["at"]
-            and _CACHE["config_digest"] == digest
-            and current - float(_CACHE["at"]) < _CACHE_TTL_SECONDS
-        ):
-            return _CACHE["tools"], _CACHE["servers"]
-        tools, servers = _discover(configs)
+        try:
+            configs = load_server_configs() if mcp_enabled() else []
+            digest = hashlib.sha256(
+                json.dumps([asdict(config) for config in configs], sort_keys=True).encode()
+            ).hexdigest()
+            if (
+                _CACHE["at"]
+                and _CACHE["config_digest"] == digest
+                and current - float(_CACHE["at"]) < _CACHE_TTL_SECONDS
+            ):
+                _register_with_guard(_CACHE["tools"])
+                return _CACHE["tools"], _CACHE["servers"]
+            tools, servers = _discover(configs)
+            _register_with_guard(tools)
+        except BOUNDARY_ERRORS:
+            _CACHE.update(at=0.0, tools={}, servers={}, config_digest="")
+            _register_with_guard({})
+            raise
         _CACHE.update(at=current, tools=tools, servers=servers, config_digest=digest)
         return tools, servers
 
@@ -239,14 +229,10 @@ def _snapshot(now: float | None = None) -> tuple[dict[str, Any], dict[str, McpSe
 def merge_mcp_tools(registry: dict[str, Any]) -> dict[str, Any]:
     """把已发现的外部工具并入工作流注册表；无配置时原样返回。"""
     registry = {key: value for key, value in registry.items() if not key.startswith("mcp__")}
-    if not mcp_enabled():
-        return registry
     try:
         tools, _servers = _snapshot()
     except BOUNDARY_ERRORS as exc:
         logger.warning("MCP 工具发现失败，按无外部工具运行：%s", exc)
-        with _CACHE_LOCK:
-            _CACHE.update(at=time.time(), tools={}, servers={})
         return registry
     if not tools:
         return registry
@@ -264,12 +250,12 @@ def call_mcp_tool(
     runtime_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行外部 MCP 工具；未发现或已过期时返回明确错误。"""
-    if not mcp_enabled():
-        return {"success": False, "message": "外部 MCP 工具已停用"}
     try:
         tools, servers = _snapshot()
     except BOUNDARY_ERRORS as exc:
         return {"success": False, "message": f"外部工具不可用：{exc}"}
+    if not mcp_enabled():
+        return {"success": False, "message": "外部 MCP 工具已停用"}
     config = servers.get(str(tool_id))
     if config is None or str(action) not in tools.get(str(tool_id), {}).get("actions", {}):
         return {"success": False, "message": f"外部工具或动作未注册：{tool_id}.{action}"}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 from collections.abc import Coroutine
+from contextvars import copy_context
 from typing import Any, TypeVar
 
 T = TypeVar("T")
@@ -31,7 +32,7 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
         max_workers=1, thread_name_prefix="async-bridge"
     )
     try:
-        future = executor.submit(asyncio.run, coro)
+        future = executor.submit(copy_context().run, asyncio.run, coro)
     except _SUBMIT_FAILURES:
         # The coroutine never reached a loop; close it to avoid
         # "coroutine ... was never awaited" warnings.

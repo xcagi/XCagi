@@ -122,20 +122,22 @@ case $choice in
         
         # 健康检查
         print_info "正在检查后端服务..."
-        for i in {1..5}; do
-            if curl -s http://localhost:5000/health > /dev/null 2>&1; then
+        health_ok=false
+        for i in {1..40}; do
+            if curl -fsS http://localhost:5000/health/readiness > /dev/null 2>&1; then
                 print_success "后端服务健康检查通过"
                 health_ok=true
                 break
             fi
-            print_info "等待后端服务启动 (尝试 $i/5)..."
+            print_info "等待后端服务启动 (尝试 $i/40)..."
             sleep 3
         done
         
         if [ "$health_ok" = true ]; then
             print_success "所有服务启动成功!"
         else
-            print_warning "后端服务健康检查未通过，请查看日志"
+            print_error "后端服务未就绪，请查看日志"
+            exit 1
         fi
         
         echo ""

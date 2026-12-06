@@ -31,10 +31,12 @@ def signed_mod(tmp_path, monkeypatch):
     root = tmp_path / "mods"
     root.mkdir()
 
-    def install(version, content, *, loaded=False, owner="tenant:1", signed=True):
+    def install(
+        version, content, *, loaded=False, owner="tenant:1", signed=True, mod_id="fixture-mod"
+    ):
         source = tmp_path / ("source-" + version)
         source.mkdir(exist_ok=True)
-        manifest = {"id": "fixture-mod", "name": "Fixture", "version": version}
+        manifest = {"id": mod_id, "name": "Fixture", "version": version}
         (source / "manifest.json").write_text(json.dumps(manifest))
         (source / "logic.py").write_text(content)
         package = ModPackage(str(source)).create_package(
@@ -53,6 +55,70 @@ def signed_mod(tmp_path, monkeypatch):
         )
 
     return root, install
+
+
+def test_revoke_session_entitlement_blocks_next_request_to_running_signed_mod(
+    signed_mod, tmp_path, monkeypatch
+):
+    from datetime import timedelta
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.infrastructure.mods import mod_manager
+    from app.middleware.customer_mod_scope import CustomerModScopeMiddleware
+    from app.utils.time import utc_now_naive
+
+    root, install = signed_mod
+    manager = mod_manager.ModManager(str(root))
+    monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: manager)
+    mod_id = "sz-qsm-pro"
+    engine = create_engine(f"sqlite:///{tmp_path / 'enterprise.db'}")
+    User.__table__.create(engine)
+    UserSession.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr("app.db.session.get_host_db", factory)
+    monkeypatch.setattr(
+        "app.mod_sdk.runtime_frontend.authenticated_owner", lambda request: "tenant:7"
+    )
+    headers = {"X-Session-ID": "mod-entitlement-session"}
+    with factory.begin() as db:
+        db.add(User(id=1, username="mod-owner", password="unused", tenant_id=7))
+        db.flush()
+        db.add(
+            UserSession(
+                id=1,
+                user_id=1,
+                session_id=headers["X-Session-ID"],
+                market_user_id=78,
+                expires_at=utc_now_naive() + timedelta(hours=1),
+                entitled_mod_ids_json=json.dumps([mod_id]),
+            )
+        )
+    install("1.0.0", "fixture", mod_id=mod_id, owner="tenant:7")
+    receipts.mark_runtime_loaded(mod_id, mods_root=str(root), api_registered=True)
+    calls = []
+    app = FastAPI()
+    app.add_middleware(CustomerModScopeMiddleware)
+    path = f"/api/mod/{mod_id}/records"
+
+    @app.get(path)
+    def records():
+        calls.append(mod_id)
+        return {"total": 2}
+
+    with TestClient(app) as client:
+        assert client.get(path, headers=headers).json() == {"total": 2}
+        with factory.begin() as db:
+            db.get(UserSession, 1).entitled_mod_ids_json = "[]"
+        assert client.get(path, headers=headers).status_code == 403
+    engine.dispose()
+    assert calls == [mod_id]
+    assert receipts.read_verified_install(mod_id)["runtime_status"] == "running"
 
 
 def test_running_upgrade_keeps_old_code_until_new_process(signed_mod, monkeypatch):

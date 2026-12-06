@@ -348,7 +348,7 @@ docker-compose restart
 
 - 前端界面：http://localhost
 - 后端 API：http://localhost:5000
-- 健康检查：http://localhost:5000/health
+- 健康检查：http://localhost:5000/api/health
 - Redis：localhost:6379
 
 ## 注意事项

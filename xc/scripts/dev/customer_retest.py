@@ -26,6 +26,7 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 logger = logging.getLogger("customer_retest")
 
@@ -190,7 +191,7 @@ def _comment_on_issue(issue_number: int, receipt: dict[str, Any]) -> bool:
         return False
 
 
-def _record_knowledge(key12: str) -> None:
+def _record_knowledge(key12: str, *, full_key: str | None = None, attempt: UUID | None = None) -> None:
     """连接件5 生产侧：重测通过后把三件套沉淀为知识案例（fail-open）。"""
     path = Path(__file__).with_name("work_order_knowledge.py")
     if not path.is_file():
@@ -202,7 +203,10 @@ def _record_knowledge(key12: str) -> None:
     sys.modules.setdefault("work_order_knowledge", module)
     spec.loader.exec_module(module)
     try:
-        module.main(["--record", _spec_dedup_key(key12)])
+        command = ["--record", full_key if full_key is not None else _spec_dedup_key(key12)]
+        if attempt is not None:
+            command += ["--attempt-id", str(attempt)]
+        module.main(command)
     except BOUNDARY_ERRORS:  # 插件隔离边界：动态执行知识回流，失败不阻塞重测回执
         logger.debug("knowledge record skipped", exc_info=True)
 
@@ -224,14 +228,20 @@ def run(args: argparse.Namespace) -> int:
         return 1
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     receipt = retest(spec, args.base_url, expect_version=args.expect_version)
+    if attempt := getattr(args, "attempt_id", None):
+        receipt["attempt_id"] = str(attempt)
     retest_dir = _retest_dir()
     retest_dir.mkdir(parents=True, exist_ok=True)
     key12 = str(spec.get("dedup_key") or "")[:12]
     out = retest_dir / f"receipt-{key12}.json"
-    out.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+    encoded = json.dumps(receipt, ensure_ascii=False, indent=2)
+    if attempt:
+        with (retest_dir / f"attempt-{attempt}.json").open("x", encoding="utf-8") as handle:
+            handle.write(encoded)
+    out.write_text(encoded, encoding="utf-8")
     logger.info("retest receipt: %s verdict=%s", out, receipt["verdict"])
     if receipt["verdict"] == "pass":
-        _record_knowledge(key12)
+        _record_knowledge(key12, full_key=str(spec.get("dedup_key") or ""), attempt=attempt)
     if args.issue_comment:
         ok = _comment_on_issue(int(args.issue_comment), receipt)
         logger.info("issue comment: %s", "posted" if ok else "failed (non-blocking)")
@@ -248,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spec", default="", help="复现规格路径（缺省取最新一份）")
     parser.add_argument("--base-url", default="http://127.0.0.1:8787")
     parser.add_argument("--expect-version", default="", help="校验客户机应用版本（更新到位证据）")
+    parser.add_argument("--attempt-id", type=UUID, help="关联本次原工单复验调用")
     parser.add_argument("--issue-comment", default="", help="把回执摘要评论到工单 issue")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)

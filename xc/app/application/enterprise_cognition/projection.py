@@ -168,6 +168,9 @@ class ProjectionService:
                 started = self.clock()
                 if (
                     cursor is not None
+                    # Employee identity, pack and ledger change independently of
+                    # profile events. Read their current authoritative values together.
+                    and entity_type != "employee"
                     and not force_refresh
                     and row is not None
                     and row.expires_at > started

@@ -13,11 +13,18 @@ _TRUNCATED_KEY = "_observation_history_truncated"
 _MAX_OBSERVATIONS = 32
 
 
+def _observation_kind(snapshot: dict[str, Any]) -> str:
+    # Raw ERP reads predate labels. A label on a derived or uncertain record
+    # must survive serialization even if it cites fresh evidence.
+    if snapshot.get("freshness") != "fresh" or not snapshot.get("evidence"):
+        return "unknown"
+    kind = snapshot.get("knowledge_kind", "fact")
+    return kind if kind in ("fact", "inference", "prediction", "hypothesis") else "unknown"
+
+
 def public_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     result = {key: value for key, value in snapshot.items() if not key.startswith("_")}
-    result["knowledge_kind"] = (
-        "fact" if result.get("freshness") == "fresh" and result.get("evidence") else "unknown"
-    )
+    result["knowledge_kind"] = _observation_kind(result)
     return result
 
 
@@ -46,6 +53,8 @@ def read_observations(
     for item in history:
         if not isinstance(item, dict) or not item.get("evidence") or not item.get("source_version"):
             raise ValueError("invalid_observation_evidence")
+        if _observation_kind(item) != "fact":
+            raise ValueError("observation_requires_fact")
         if any(item.get(key) != value for key, value in expected_scope.items()):
             raise ValueError("observation_scope_mismatch")
         authority = {
@@ -114,6 +123,8 @@ def record_observation(raw: str | None, snapshot: dict[str, Any]) -> tuple[dict[
     }
     history, truncated = read_observations(raw, scope) if raw else ([], False)
     entry = public_snapshot(snapshot)
+    if entry["knowledge_kind"] != "fact":
+        raise ValueError("observation_requires_fact")
     instant = observation_time(entry)
     # An older valid snapshot is not a write authorization for the current envelope.
     # Preserve the last recorded value and expire the caller's derived projection.

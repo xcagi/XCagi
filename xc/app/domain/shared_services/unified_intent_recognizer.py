@@ -176,32 +176,38 @@ class UnifiedIntentRecognizer:
                 quick_recognize,
             )
 
-            # A current explicit refusal must not be replaced by an inherited
-            # pending business intent. Use the same reflex facts as the rule
-            # pipeline, before the quick path can erase the control flags.
-            if context_data and context_data.get("pending_confirmation"):
-                control = _reflex_basic_intents(message)
-                explicit_stop = control["is_negation_intent"] or is_standalone_stop(message)
-                if explicit_stop or control["is_goodbye"] or is_negation_intent(message):
-                    # A query about cancelled records can select its own registered read.
-                    current = {} if explicit_stop else cancellation_reference_read(message)
-                    return RecognizerResult(
-                        primary_intent=str(current.get("primary_intent") or "unk"),
-                        tool_key=current.get("tool_key"),
-                        intent_hints=current.get("intent_hints", []),
-                        is_negated=not current,
-                        is_greeting=False,
-                        is_goodbye=False,
-                        is_help=False,
-                        is_confirmation=False,
-                        is_negation_intent=not current,
-                        is_likely_unclear=False,
-                        all_matched_tools=current.get("all_matched_tools", []),
-                        slots=current.get("slots", {}),
-                        confidence=current.get("confidence", 0.0),
-                        sources_used=["rule"],
-                        raw_results={"reflex": control, "rule": current},
+            # Apply an explicit stop or refusal before a quick match, an old
+            # conversation intent or a model can suggest a business action.
+            control = _reflex_basic_intents(message)
+            explicit_stop = control["is_negation_intent"] or is_standalone_stop(message)
+            pending = bool(context_data and context_data.get("pending_confirmation"))
+            declined = explicit_stop or (pending and control["is_goodbye"])
+            current = {}
+            if not declined and is_negation_intent(message):
+                current = cancellation_reference_read(message)
+                if not current:
+                    rule = self._recognize_rule(message) or {}
+                    declined = pending or bool(
+                        rule.get("primary_intent") and rule.get("is_negated")
                     )
+            if declined or current:
+                return RecognizerResult(
+                    primary_intent=str(current.get("primary_intent") or "unk"),
+                    tool_key=current.get("tool_key"),
+                    intent_hints=current.get("intent_hints", []),
+                    is_negated=not current,
+                    is_greeting=False,
+                    is_goodbye=False,
+                    is_help=False,
+                    is_confirmation=False,
+                    is_negation_intent=not current,
+                    is_likely_unclear=False,
+                    all_matched_tools=current.get("all_matched_tools", []),
+                    slots=current.get("slots", {}),
+                    confidence=current.get("confidence", 0.0),
+                    sources_used=["rule"],
+                    raw_results={"reflex": control, "rule": current},
+                )
 
             if context_data:
                 quick_result = quick_recognize(message, context_data)

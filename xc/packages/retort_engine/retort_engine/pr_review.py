@@ -1,3 +1,4 @@
+# Modified by XCagi after the Retort 0.4.0 import.
 from __future__ import annotations
 
 import re
@@ -1198,7 +1199,7 @@ def _build_task_groups(
                 "comment_count": 0,
                 "publishable_comment_count": 0,
                 "stages": list(REVIEW_STAGES),
-                "risk_counts": {severity: 0 for severity in SEVERITIES},
+                "risk_counts": dict.fromkeys(SEVERITIES, 0),
             },
         )
         if file_path not in bucket["files"]:
@@ -1216,7 +1217,7 @@ def _build_task_groups(
                 "comment_count": 0,
                 "publishable_comment_count": 0,
                 "stages": list(REVIEW_STAGES),
-                "risk_counts": {severity: 0 for severity in SEVERITIES},
+                "risk_counts": dict.fromkeys(SEVERITIES, 0),
             },
         )
         if file_path and file_path not in bucket["files"]:
