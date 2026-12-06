@@ -22,6 +22,7 @@ from typing import Any
 
 from app.neuro_bus.bus import get_neuro_bus
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
+from app.neuro_bus.event_publisher_mixin import publish_domain_event
 from app.neuro_bus.domains.report_domain import (
     REPORT_MONTHLY_SUMMARY_FAILED,
     REPORT_MONTHLY_SUMMARY_GENERATED,
@@ -51,20 +52,15 @@ def _publish_event(
     # 延迟导入：避免模块级绑定导致测试 patch 不生效（test isolation）
     from app.neuro_bus.bus import get_neuro_bus
 
-    try:
-        if bus is None:
-            bus = get_neuro_bus()
-        event = NeuroEvent(
-            event_type=event_type,
-            payload=payload,
-            source=source,
-            priority=priority,
-        )
-        bus.publish(event)
-        return event.metadata.event_id
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("发布事件失败 %s: %s", event_type, exc)
-        return ""
+    return publish_domain_event(
+        event_type,
+        payload,
+        source=source,
+        priority=priority,
+        bus_factory=get_neuro_bus,
+        event_logger=logger,
+        bus=bus,
+    )
 
 
 def _resolve_generator():
