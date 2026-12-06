@@ -259,7 +259,7 @@
       "description": "管理端外部 CLI/Para 单次工具调用；保留工厂能力、工作区隔离及原回执，接单不代表业务完成。",
       "actions": {
         "develop": {
-          "description": "管理端小X软件工程。按任务在注册 Git 项目的独立工作树阅读、搜索、编辑代码，运行测试或构建并提交到本地任务分支。只验证已有代码时使用 verify，修改代码时使用 change；仅在要求推送时设置 publish，需要创建 GitHub 草稿 PR 时再设置 open_pr。工作区 ID 见当前输入契约。",
+          "description": "管理端小X软件工程。按任务在注册 Git 项目的独立工作树阅读、搜索、编辑代码，运行测试或构建并提交到本地任务分支。只验证已有代码时使用 verify，修改代码时使用 change；仅在要求推送时设置 publish，需要创建 GitHub 草稿 PR 时再设置 open_pr。工作区 ID 见当前输入契约。小X已通过受控读取掌握源码时，优先自己生成统一 Git diff（patch），宿主直接应用，不再另起编程 Agent；省略 patch 保留历史委托。",
           "risk": "high",
           "permission": "tool.super_employee.develop",
           "idempotent": false,
@@ -275,6 +275,7 @@
             "properties": {
               "workspace_id": {"type": "string", "minLength": 1, "maxLength": 128},
               "task": {"type": "string", "minLength": 1, "maxLength": 16000},
+              "patch": {"type": "string", "minLength": 1, "maxLength": 16000},
               "operation": {"type": "string", "enum": ["change", "verify"], "default": "change"},
               "publish": {"type": "boolean", "default": false},
               "open_pr": {"type": "boolean", "default": false}
@@ -282,7 +283,7 @@
             "allOf": [
               {
                 "if": {"properties": {"operation": {"const": "verify"}}, "required": ["operation"]},
-                "then": {"properties": {"publish": {"const": false}}}
+                "then": {"properties": {"publish": {"const": false}}, "not": {"required": ["patch"]}}
               },
               {
                 "if": {"properties": {"open_pr": {"const": true}}, "required": ["open_pr"]},
@@ -301,6 +302,7 @@
               "branch": {"type": "string"},
               "commit": {"type": "string"},
               "verification": {"type": "array"},
+              "patch_sha256": {"type": "string"},
               "published": {"type": "boolean"},
               "pull_request": {"type": "object"}
             }

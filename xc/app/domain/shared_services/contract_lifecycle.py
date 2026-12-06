@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from app.di.registry import get_service_registry
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -116,12 +117,9 @@ def notify_contract_expiry_items(
 ) -> dict[str, int]:
     from app.domain.shared_services.user_cs_intake_notice import _primary_contact_name
     from app.domain.shared_services.user_cs_pipeline import load_pipeline
-    from app.infrastructure.persistence.contract_expiry_notification_repository import (
-        get_contract_expiry_notification_repository,
-    )
 
     notified = pushed = failed = 0
-    repo = get_contract_expiry_notification_repository()
+    repo = get_service_registry().contract_expiry_notifications
 
     for raw in items or []:
         if not isinstance(raw, dict):

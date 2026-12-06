@@ -54,6 +54,7 @@ CASES = {
         APP + "test_stale_run_reconciler.py",
         APP + "test_stale_handoff_recovery.py",
         APP + "test_xiaox_queued_runtime.py",
+        APP + "test_xiaox_queued_feedback.py",
         APP + "test_xiaox_goal_verifier.py",
         APP + "test_xiaox_goal_source_evidence.py",
         APP + "test_xiaox_goal_verifier_transport.py",

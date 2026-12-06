@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  controlExecutorDecision,
   effectiveToolName,
   isToolFallbackEligible,
   pausedByOpenCodePolicy,
@@ -383,6 +384,45 @@ test('tools that are not installed are skipped', () => {
 test('a DEVFLEET_FORCE_* switch still overrides the chain', () => {
   assert.equal(toolAttemptPlan({ task: { tool: 'codex' }, env: { ...CHAIN, DEVFLEET_FORCE_CURSOR: '1' } }), null);
   assert.equal(effectiveToolName({ task: { tool: 'codex' }, env: { ...CHAIN, DEVFLEET_FORCE_CURSOR: '1' } }), 'cursor');
+});
+
+
+test('controlled tasks execute exactly the assigned tool, regardless of legacy fallback order', () => {
+  const title = `[xcmax:${'a'.repeat(32)}:${'b'.repeat(32)}] controlled`;
+  const task = { title, tool: 'codex' };
+  assert.deepEqual(controlExecutorDecision(task, CHAIN), { tool: 'codex', reason: '' });
+  assert.equal(effectiveToolName({ task, agentConfig: { devTool: 'cursor' }, env: CHAIN }), 'codex');
+  assert.deepEqual(toolAttemptPlan({ task, env: CHAIN }), ['codex']);
+  assert.deepEqual(toolAttemptPlan({ task, env: {} }), ['codex']);
+  assert.deepEqual(toolAttemptPlan({ task, env: { ...CHAIN, DEVFLEET_FORCE_CODEX: '1' } }), ['codex']);
+  assert.deepEqual(toolAttemptPlan({ task, env: CHAIN, isAvailable: tool => tool !== 'codex' }), []);
+});
+
+test('controlled tasks refuse missing, inconsistent or host-overridden assignments', () => {
+  const title = `[xcmax:${'a'.repeat(32)}:${'b'.repeat(32)}] controlled`;
+  for (const task of [{ title }, { title, tool: 'invalid' }, { title, tool: 'codex', tool_name: 'cursor' }]) {
+    assert.equal(controlExecutorDecision(task, {}).reason, 'control_executor_assignment_invalid');
+    assert.equal(effectiveToolName({ task, env: {}, agentConfig: { devTool: 'codex' }, fallback: 'codex' }), '');
+    assert.deepEqual(toolAttemptPlan({ task, env: CHAIN, agentConfig: { devTool: 'codex' } }), []);
+  }
+  const task = { title, tool: 'codex' };
+  const env = { ...CHAIN, DEVFLEET_FORCE_CURSOR: '1' };
+  assert.equal(controlExecutorDecision(task, env).reason, 'control_executor_host_policy_conflict');
+  assert.equal(effectiveToolName({ task, env }), '');
+  assert.deepEqual(toolAttemptPlan({ task, env }), []);
+  assert.equal(controlExecutorDecision({ title: 'legacy', tool: 'codex' }, env), null);
+});
+
+test('controlled task refusal precedes workspace allocation and cannot enter legacy fallback', () => {
+  const source = readFileSync(new URL('./para_e2e_agent.mjs', import.meta.url), 'utf8');
+  const handle = source.slice(source.indexOf('export async function handleTask('), source.indexOf('const taskQueuesByTool'));
+  assert.match(handle, /if \(controlDecision && \(controlDecision.reason \|\| !isAvailable\(controlDecision.tool\)\)\) \{\s*await failTask\(ws, task, controlDecision.reason \|\| 'control_executor_unavailable'\);\s*return;/);
+  assert.ok(handle.indexOf('const controlDecision = controlExecutorDecision(task)') < handle.indexOf('workspaceGrant = await bindWorkspaceTask(task)'));
+  assert.ok(handle.indexOf('workspaceGrant = await bindWorkspaceTask(task)') < handle.indexOf('taskDir = await prepareWorkspace(task)'));
+  assert.match(handle, /else if \(controlDecision \|\| requestedTool \|\| devTool \|\| reportOnly\)/);
+  const enqueue = source.slice(source.indexOf('function enqueueTask('), source.indexOf('async function recoverPendingTask('));
+  assert.match(enqueue, /if \(!controlExecutorDecision\(task\) && pausedByOpenCodePolicy\(assignedTool\)\)/);
+  assert.ok(handle.indexOf('await checkTaskControl(task)') < handle.indexOf('const controlDecision = controlExecutorDecision(task)'));
 });
 
 test('provider mode falls back only on quota, login, billing, rate-limit, timeout or provider errors', () => {

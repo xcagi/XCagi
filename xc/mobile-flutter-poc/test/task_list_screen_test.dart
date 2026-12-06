@@ -364,17 +364,17 @@ void main() {
   testWidgets('device read failures are unknown, then recover by polling',
       (tester) async {
     final api = TaskApi();
-    final repo = Tasks(api)
-      ..load = () async => [task()]
-      ..loadDevices = () async => [
-        const MobileDesktopDevice(
-          deviceId: 'desktop-1',
-          label: 'Mac',
-          platform: 'macos',
-          online: true,
-          lastSeenAt: '',
-        ),
-      ];
+    final repo = Tasks(api);
+    repo.load = () async => [task()];
+    repo.loadDevices = () async => [
+      const MobileDesktopDevice(
+        deviceId: 'desktop-1',
+        label: 'Mac',
+        platform: 'macos',
+        online: true,
+        lastSeenAt: '',
+      ),
+    ];
     addTearDown(() async {
       await repo.dispose();
       api.dispose();

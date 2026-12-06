@@ -256,3 +256,16 @@ def test_popup_and_websocket_are_closed(browser_api):
     browser_api.context.route_web_socket.call_args.args[1](socket)
     popup.close.assert_called_once()
     socket.close.assert_called_once()
+
+
+def test_failed_readback_after_action_requires_reconciliation(browser_api):
+    browser_api.assertion.to_have_value.side_effect = AssertionError("not confirmed")
+    result = PlaywrightComputer((ORIGIN,)).execute(
+        [NAVIGATE, {"action": "click", "target": {"selector": "#save"}}],
+        VERIFY,
+        lambda: False,
+    )
+    assert result["outcome"] == "unknown"
+    assert result["reconciliation_required"] is True
+    assert result["retryable"] is False
+    browser_api.locator.click.assert_called_once()

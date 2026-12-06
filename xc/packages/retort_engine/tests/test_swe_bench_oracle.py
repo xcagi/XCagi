@@ -111,5 +111,35 @@ def test_touched_files_from_patch_supports_diff_and_plus_plus_plus_headers() -> 
     assert touched_files_from_patch(patch) == ["new.py", "extra.py"]
 
 
+def test_issue_patch_case_requires_nonempty_disjoint_test_inventories() -> None:
+    patch = _patch("retort_engine/worker.py", "return True")
+    valid = {
+        "gold_patch": patch,
+        "predicted_patch": patch,
+        "fail_to_pass": ["new"],
+        "pass_to_pass": ["existing"],
+        "test_results": {"new": "passed", "existing": "passed"},
+    }
+    for override in (
+        {"fail_to_pass": []},
+        {"pass_to_pass": []},
+        {"fail_to_pass": "new"},
+        {"pass_to_pass": [""]},
+        {"fail_to_pass": ["new", "new"]},
+        {"pass_to_pass": ["new"]},
+        {"fail_to_pass": [None]},
+    ):
+        case = {**valid, **override}
+        outcome = evaluate_issue_patch_case(case)
+        assert outcome["status"] == "invalid_test_inventory"
+        assert outcome["resolved"] is False
+        assert build_issue_patch_benchmark([case])["status"] == "needs_attention"
+    no_tests = build_issue_patch_benchmark(
+        [{**valid, "fail_to_pass": [], "pass_to_pass": [], "test_results": {}}]
+    )
+    assert no_tests["summary"]["fail_to_pass_pass_rate"] == 0.0
+    assert no_tests["summary"]["pass_to_pass_pass_rate"] == 0.0
+
+
 def _patch(path: str, line: str) -> str:
     return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"

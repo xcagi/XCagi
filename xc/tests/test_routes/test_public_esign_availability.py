@@ -1,0 +1,39 @@
+from unittest.mock import Mock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.application import contract_lifecycle_app_service
+from app.fastapi_routes.contract_lifecycle_api import router
+from app.infrastructure.esign import esign_adapter, stub_esign_store
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("unavailable", ["provider", "verifier", "task_store", "expiry_check"])
+def test_public_signing_fails_closed_before_any_write(monkeypatch, method, unavailable):
+    monkeypatch.setenv("ESIGN_PROVIDER", "stub")
+    if unavailable != "provider":
+        monkeypatch.setattr(esign_adapter, "esign_provider_name", lambda: "stub")
+    if unavailable in {"task_store", "expiry_check"}:
+        monkeypatch.setattr(stub_esign_store, "verify_sign_token", lambda *_: True)
+    if unavailable == "expiry_check":
+        monkeypatch.setattr(stub_esign_store, "get_task", lambda _: {"task_id": "offline"})
+    complete = Mock(side_effect=AssertionError("unexpected write"))
+    notify = Mock(side_effect=AssertionError("unexpected lifecycle change"))
+    monkeypatch.setattr(stub_esign_store, "complete_task", complete)
+    monkeypatch.setattr(contract_lifecycle_app_service, "handle_esign_webhook", notify)
+
+    app = FastAPI()
+    app.include_router(router)
+    url = "/api/contract-lifecycle/esign/sign/offline"
+    with TestClient(app, raise_server_exceptions=False) as client:
+        if method == "GET":
+            response = client.get(url, params={"token": "offline"})
+        else:
+            response = client.post(url + "/complete", json={"token": "offline", "agree": True})
+    assert response.status_code == 503
+    assert response.json()["code"] == "ESIGN_UNAVAILABLE"
+    assert response.json()["success"] is False and "data" not in response.json()
+    complete.assert_not_called()
+    notify.assert_not_called()

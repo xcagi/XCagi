@@ -161,6 +161,35 @@ def test_stale_observation_never_executes(desktop, change):
     assert desktop[1].calls == []
 
 
+@pytest.mark.parametrize(
+    "next_step",
+    [
+        {"action": "click", "x": 8, "y": 8},
+        {"action": "move", "x": 8, "y": 8},
+        {"action": "drag", "x": 8, "y": 8, "to_x": 9, "to_y": 9},
+        {"action": "scroll", "x": 8, "y": 8, "clicks": 1},
+    ],
+)
+def test_coordinate_batch_stops_after_screen_changes(desktop, next_step):
+    result = run(desktop, [{"action": "click", "x": 2, "y": 3}, next_step])
+    assert result["code"] == "stale_observation"
+    assert result["status"] == "outcome_unknown"
+    assert result["steps_completed"] == 1
+    assert result["may_have_executed"] is True
+    assert result["success"] is result["verified"] is False
+    assert [call[0] for call in desktop[1].calls] == ["click"]
+
+
+def test_coordinate_batch_continues_on_unchanged_screen(desktop, monkeypatch):
+    gui = desktop[1]
+    monkeypatch.setattr(gui, "_input", lambda *args, **kwargs: gui.calls.append(args))
+    result = run(
+        desktop, [{"action": "click", "x": 2, "y": 3}, {"action": "click", "x": 8, "y": 8}]
+    )
+    assert result["steps_completed"] == 2
+    assert len(gui.calls) == 2
+
+
 def test_executed_input_without_assertion_is_not_task_success(desktop):
     result = run(desktop)
     assert result["success"] is result["verified"] is False
@@ -730,6 +759,78 @@ def test_click_text_cannot_promote_visual_prediction_or_ambiguous_text(desktop, 
             computer.execute(step, None, expected, lambda: False)["code"] == "control_unavailable"
         )
     assert not gui.calls
+
+
+@pytest.mark.parametrize("mode", ["text", "visual"])
+@pytest.mark.parametrize(
+    ("enabled", "native_size", "expected", "reason"),
+    [
+        (False, [16, 12], "unavailable", "native_control_disabled"),
+        (None, [16, 12], "unreliable", "native_control_state_unknown"),
+        (True, [32, 24], "unreliable", "native_coordinate_space_unverified"),
+        (True, [16, 12], "candidate", None),
+    ],
+)
+def test_pixel_grounding_respects_native_control_state(
+    desktop, monkeypatch, mode, enabled, native_size, expected, reason
+):
+    from app.desktop_automation import visual_grounding
+
+    computer, gui, _, _ = desktop
+    control = {
+        "name": "",
+        "control_type": "Button",
+        "enabled": enabled,
+        "bounds": [1, 2, 5, 6],
+        "automation_id": "",
+    }
+    monkeypatch.setattr(
+        module.windows_controls,
+        "inspect_window_controls",
+        lambda: {
+            "controls": [control],
+            "truncated": False,
+            "input_size": native_size,
+        },
+    )
+    source = "local_ocr" if mode == "text" else "local_ui_tars"
+    grounded = {
+        "source": source,
+        "status": "candidate",
+        "candidate": {"x": 2, "y": 3},
+        "coordinate_space": "input",
+    }
+    ocr = grounded if mode == "text" else {
+        "source": "local_ocr", "status": "no_reliable_match"
+    }
+    monkeypatch.setattr(module.control_grounding, "ground_text", lambda *_: ocr)
+    monkeypatch.setattr(visual_grounding, "ground_visual", lambda *_: grounded)
+    result = computer.observe(grounding_query="保存 Save", grounding_mode=mode)
+    assert result["success"] and result["grounding"]["status"] == expected
+    assert result["grounding"].get("reason") == reason
+    if reason:
+        assert "candidate" not in result["grounding"]
+        assert module.control_grounding.bind_text_target("保存 Save", result) is None
+    else:
+        assert result["grounding"] == grounded
+    assert not gui.calls
+
+
+def test_ocr_mixed_text_preserves_english_word_boundaries_and_duplicate_guard():
+    from app.desktop_automation.control_grounding import text_candidates
+
+    block = {
+        "text": "保 存 Ｓａｖｅ Now", "confidence": 0.96,
+        "left": 4, "top": 6, "width": 8, "height": 4,
+    }
+    dimensions = {"image_size": (32, 24), "input_size": (16, 12)}
+    assert text_candidates([block], "保存 Save Now", **dimensions) == [
+        {"valid": True, "x": 4, "y": 4, "confidence": 0.96}
+    ]
+    assert text_candidates([block], "保存 SaveNow", **dimensions) == []
+    duplicate = {**block, "text": "保存Save Now", "confidence": 0.2}
+    assert len(text_candidates([block, duplicate], "保存 Save Now", **dimensions)) == 2
+
 
 
 def test_batch_spatial_action_stops_when_first_action_changes_screen(desktop):

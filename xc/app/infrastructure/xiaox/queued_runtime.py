@@ -112,7 +112,12 @@ def stage_queued_request(
 
 
 def accept_initial_queue_feedback(
-    store: XiaoxBindingStore, parent: AgentRun, *, request_id: str, message: str
+    store: XiaoxBindingStore,
+    parent: AgentRun,
+    *,
+    request_id: str,
+    message: str,
+    source_turn: str | None = None,
 ) -> str:
     """Persist an explicit correction before the original worker's first claim."""
     from app.application.agent_orchestrator.observation_contract import append_runtime_user_answer
@@ -160,12 +165,16 @@ def accept_initial_queue_feedback(
         store._validate_authority(current, metadata, db, credential_current=credential_current)
         store._validate_control(current)
         requests = current.metadata["runtime_requests"]
+        pending = current.metadata.get("_xiaox_queued_request") or {}
+        if source_turn is not None and pending.get("request_key") != canonical_digest(
+            {"turn_id": source_turn, "owner": current.user_id}
+        ):
+            raise XiaoxBindingError("binding_conflict", "原排队回执与当前轮次不一致")
         if key in requests:
             receipt = requests[key]
             if receipt.get("digest") == digest and receipt.get("feedback_event_id"):
                 return receipt["feedback_event_id"]
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
-        pending = current.metadata.get("_xiaox_queued_request") or {}
         if (
             fenced != 1
             or current.status != "queued"

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
+
+from app.domain.browser_policy import canonical_origin
 
 BROWSER_ACTIONS = frozenset(
     {
@@ -32,13 +33,8 @@ def browser_action_allowed(action: str, params: dict[str, Any]) -> bool:
         return False
     if action == "browser_navigate" or "url" in params:
         try:
-            url = urlsplit(str(params.get("url") or ""))
-            return bool(
-                url.scheme in {"http", "https"}
-                and url.hostname
-                and url.username is None
-                and url.password is None
-            )
-        except ValueError:
+            canonical_origin(params.get("url"))
+            return True
+        except (ValueError, UnicodeError):
             return False
     return True

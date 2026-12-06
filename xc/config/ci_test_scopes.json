@@ -2,6 +2,39 @@
   "schema": 1,
   "groups": [
     {
+      "name": "admin-duty-panel-consolidation",
+      "reason": "Verify administrator access, host staffing receipts and job access when the duty tab uses the existing operations panel. Cover both sides of the archived component move.",
+      "paths": [
+        "modules/admin-duty-tab/XCmaxAdminDutyTab.vue.txt",
+        "xc/admin-console/src/components/admin/XCmaxAdminDutyTab.vue",
+        "xc/admin-console/src/components/admin/XCmaxAdminOpsTab.vue",
+        "xc/admin-console/src/views/XCmaxAdminView.vue"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/XCmaxAdminOpsTab.admin-console.test.ts",
+        "xc/frontend/src/components/DutyGap.admin-console.test.ts",
+        "xc/frontend/src/utils/roleMenuProfile.test.ts"
+      ],
+      "backend": [
+        "xc/tests/routes/test_xcmax_admin.py",
+        "xc/tests/test_routes/test_xcmax_admin_branch_cov.py"
+      ]
+    },
+    {
+      "name": "service-container",
+      "reason": "The shared service container supplies database and workflow services, replaceable dependencies, and the original contract expiry delivery repository.",
+      "paths": [
+        "xc/app/di/registry.py"
+      ],
+      "backend": [
+        "xc/tests/test_di_registry_contract.py",
+        "xc/tests/test_di/test_registry_and_deps.py",
+        "xc/tests/test_di/test_registry_mutation_kill.py",
+        "xc/tests/test_di/test_workflow_composition.py",
+        "xc/tests/test_services/test_contract_expiry_notify.py"
+      ]
+    },
+    {
       "name": "contract-lifecycle",
       "reason": "Contract signing, status lookup and expiry notifications share the existing lifecycle service and its registered HTTP routes.",
       "paths": [
@@ -525,12 +558,19 @@
       "name": "mobile-original-run-stream-and-identity",
       "reason": "MobileApiClient shares chat, admin and task SSE handling; cover original-run receipts, cancellation/ambiguity, session revocation, task approval and paired relay identity.",
       "paths": [
+        "xc/mobile-flutter-poc/lib/src/api/mobile_api.dart",
+        "xc/mobile-flutter-poc/lib/src/api/mobile_api_feedback.part.dart",
+        "xc/mobile-flutter-poc/lib/src/data/mobile_repository_chat.part.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_screen_bubble.part.dart",
+        "xc/mobile-flutter-poc/lib/src/features/chat/chat_task_feedback.part.dart",
         "xc/mobile-flutter-poc/lib/src/api/mobile_api_chat.part.dart",
         "xc/mobile-flutter-poc/lib/src/api/mobile_api_endpoints.part.dart",
         "xc/mobile-flutter-poc/lib/src/data/mobile_repository_git_relay.part.dart",
         "xc/mobile-flutter-poc/lib/src/data/offline/mobile_offline_store.dart"
       ],
       "mobile": [
+        "xc/mobile-flutter-poc/test/chat_task_feedback_test.dart",
         "xc/mobile-flutter-poc/test/mobile_super_employee_stream_test.dart",
         "xc/mobile-flutter-poc/test/mobile_turn_receipt_test.dart",
         "xc/mobile-flutter-poc/test/mobile_lan_ambiguous_dispatch_test.dart",
@@ -1401,6 +1441,21 @@
       ]
     },
     {
+      "name": "browser-navigation-and-recovery",
+      "reason": "Exercise navigation policy, browser actions and interrupted operations in the native and desktop executors.",
+      "paths": [
+        "xc/app/desktop_automation/computer_browser.py",
+        "xc/app/infrastructure/browser/navigation.py",
+        "xc/app/infrastructure/browser/runtime.py"
+      ],
+      "backend": [
+        "xc/tests/test_computer_use_browser.py",
+        "xc/tests/test_infrastructure/test_browser_policy.py",
+        "xc/tests/test_infrastructure/test_browser_runtime.py",
+        "xc/tests/test_application/test_browser_tool_process.py"
+      ]
+    },
+    {
       "name": "intent-benchmark-publication",
       "reason": "Intent benchmark publication retains the original rule and model measurement contract.",
       "paths": [
@@ -1408,6 +1463,7 @@
         ".github/workflows/fhd-intent-benchmark.yml",
         "xc/metrics/benchmark_run_mode.json",
         "xc/metrics/task_benchmark_report.json",
+        "xc/scripts/dev/benchmark_evidence.py",
         "xc/scripts/dev/task_benchmark_report.py"
       ],
       "backend": [
@@ -1509,6 +1565,7 @@
         "xc/tests/test_application/test_semantic_multiturn_deterministic.py",
         "xc/tests/test_application/test_workspace_resume_persistence.py",
         "xc/tests/test_application/test_xiaox_chat_delivery.py",
+        "xc/tests/test_application/test_xiaox_delivery_continuation.py",
         "xc/tests/test_ci/test_throttled_fetch.py",
         "xc/tests/test_mod_database_isolation.py",
         "xc/tests/test_phase1_p0_routes.py",

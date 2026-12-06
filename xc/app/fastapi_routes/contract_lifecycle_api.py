@@ -93,7 +93,6 @@ def esign_start(body: EsignStartBody):
         start_customer_esign,
         sync_contract_crm_metadata,
     )
-
     from app.infrastructure.esign.esign_adapter import esign_channel_status
 
     if esign_channel_status().get("available") is not True:
@@ -119,9 +118,7 @@ def esign_start(body: EsignStartBody):
     return JSONResponse({"success": True, "data": {"pipeline": doc}})
 
 
-@router.get("/esign/sign/{task_id}")
-def esign_sign_task_public(task_id: str, token: str = ""):
-    """客户签署页拉取任务信息（无需登录，须 token）。"""
+def _read_public_signing_task(task_id: str, token: str, *, agreed: bool = True):
     from app.infrastructure.esign.esign_adapter import esign_provider_name
     from app.infrastructure.esign.stub_esign_store import (
         get_task,
@@ -129,18 +126,31 @@ def esign_sign_task_public(task_id: str, token: str = ""):
         verify_sign_token,
     )
 
-    if esign_provider_name() != "stub":
-        return JSONResponse(
-            {"success": False, "error": "当前通道非自建电子签"},
-            status_code=400,
-        )
-    if not verify_sign_token(task_id, token):
-        return JSONResponse({"success": False, "error": "链接无效或已过期"}, status_code=403)
-    task = get_task(task_id)
-    if not task:
-        return JSONResponse({"success": False, "error": "签署任务不存在"}, status_code=404)
-    if task_ttl_exceeded(task):
-        return JSONResponse({"success": False, "error": "签署链接已过期"}, status_code=410)
+    try:
+        if esign_provider_name() != "stub":
+            return JSONResponse(
+                {"success": False, "error": "当前通道非自建电子签"}, status_code=400
+            )
+        if not agreed:
+            return JSONResponse({"success": False, "error": "请先勾选同意条款"}, status_code=400)
+        if verify_sign_token(task_id, token) is not True:
+            return JSONResponse({"success": False, "error": "链接无效或已过期"}, status_code=403)
+        task = get_task(task_id)
+        if not task:
+            return JSONResponse({"success": False, "error": "签署任务不存在"}, status_code=404)
+        if task_ttl_exceeded(task):
+            return JSONResponse({"success": False, "error": "签署链接已过期"}, status_code=410)
+    except NotImplementedError:
+        return _esign_unavailable()
+    return task
+
+
+@router.get("/esign/sign/{task_id}", responses={503: {"description": "电子签执行器不可用"}})
+def esign_sign_task_public(task_id: str, token: str = ""):
+    """客户签署页拉取任务信息（无需登录，须 token）。"""
+    task = _read_public_signing_task(task_id, token)
+    if isinstance(task, JSONResponse):
+        return task
     return JSONResponse(
         {
             "success": True,
@@ -158,11 +168,12 @@ def esign_sign_task_public(task_id: str, token: str = ""):
     )
 
 
-@router.post("/esign/sign/{task_id}/complete")
+@router.post(
+    "/esign/sign/{task_id}/complete", responses={503: {"description": "电子签执行器不可用"}}
+)
 def esign_sign_complete_public(task_id: str, body: EsignSignCompleteBody):
     """客户在自建签署页确认签署，自动推进合同状态。"""
     from app.application.contract_lifecycle_app_service import handle_esign_webhook
-    from app.infrastructure.esign.esign_adapter import esign_provider_name
     from app.infrastructure.esign.stub_esign_store import (
         complete_task,
         get_task,
@@ -170,20 +181,9 @@ def esign_sign_complete_public(task_id: str, body: EsignSignCompleteBody):
         verify_sign_token,
     )
 
-    if esign_provider_name() != "stub":
-        return JSONResponse(
-            {"success": False, "error": "当前通道非自建电子签"},
-            status_code=400,
-        )
-    if not body.agree:
-        return JSONResponse({"success": False, "error": "请先勾选同意条款"}, status_code=400)
-    if verify_sign_token(task_id, body.token) is not True:
-        return JSONResponse({"success": False, "error": "链接无效或已过期"}, status_code=403)
-    task = get_task(task_id)
-    if not task:
-        return JSONResponse({"success": False, "error": "签署任务不存在"}, status_code=404)
-    if task_ttl_exceeded(task):
-        return JSONResponse({"success": False, "error": "签署链接已过期"}, status_code=410)
+    task = _read_public_signing_task(task_id, body.token, agreed=body.agree)
+    if isinstance(task, JSONResponse):
+        return task
     if str(task.get("task_id") or "") != task_id or task.get("status") not in ("pending", "signed"):
         return JSONResponse({"success": False, "error": "原签署任务不匹配"}, status_code=409)
     owner = task.get("market_user_id")

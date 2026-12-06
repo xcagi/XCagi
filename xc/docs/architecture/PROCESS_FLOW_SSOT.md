@@ -869,6 +869,7 @@ python -m pytest \
   tests/test_application/test_enterprise_outcomes.py \
   tests/test_application/test_goal_verification_recovery.py \
   tests/test_application/test_xiaox_queued_runtime.py \
+  tests/test_application/test_xiaox_queued_feedback.py \
   tests/test_application/test_xiaox_gateway.py \
   tests/test_application/test_xiaox_employee_entry.py \
   tests/test_application/test_xiaox_goal_admission.py \

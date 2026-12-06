@@ -526,6 +526,45 @@ class TestSqliteRoundTrip:
 
 
 class TestSqliteSnapshots:
+    @pytest.mark.parametrize(
+        "metadata", ['{"state_hash":"stale"}', '{"state_hash":42}', "{}", "[]", "{"]
+    )
+    def test_recovery_replays_retained_events_when_snapshot_cannot_be_verified(
+        self, tmp_path, metadata
+    ):
+        import sqlite3
+        from contextlib import closing
+
+        path = str(tmp_path / "recovery.sqlite3")
+        stream = "orders"
+        events = [_make_event(payload={"n": number}) for number in range(3)]
+        ids = [event.metadata.event_id for event in events]
+        store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+        try:
+            for event in events:
+                store.append(event, stream_id=stream)
+            store.save_snapshot(stream, {"count": 2}, sequence_number=2)
+        finally:
+            store.close()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "UPDATE neuro_snapshots SET metadata = ? WHERE stream_id = ?", (metadata, stream)
+            )
+        store = EventStore(mode=EventStoreMode.SQLITE, storage_path=path)
+        try:
+            recovered = store.get_events_after_snapshot(stream)
+            assert [row.event.metadata.event_id for row in recovered] == ids
+            replayed = []
+            receipt = store.replay_stream(stream, callback=replayed.append)
+            assert [event.metadata.event_id for event in replayed] == ids
+            assert receipt["snapshot_used"] is False
+            assert receipt["snapshot_hash_verified"] is False
+            assert receipt["applied_events"] == 3
+        finally:
+            store.close()
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT metadata FROM neuro_snapshots").fetchone() == (metadata,)
+
     def test_save_and_get_snapshot(self, sqlite_store):
         sid = sqlite_store.save_snapshot("st", {"balance": 100}, sequence_number=5)
         assert sid.startswith("snap-")
@@ -716,6 +755,7 @@ class TestReplay:
             store.append(_make_event(), stream_id="agg")
         result = store.replay_stream("agg", use_snapshot=False)
         assert result["snapshot_used"] is False
+        assert result["snapshot_hash_verified"] is False
         assert result["applied_events"] == 3
 
     def test_replay_stream_tampered_snapshot_falls_back(self):

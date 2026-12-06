@@ -171,7 +171,8 @@ def _stopped_workbook_files(
             or str(_bound_actor(binding.context).id) != run.user_id
         ):
             return []
-        files = {}
+        rows = []
+        originals = {}
         for call in (ledger.get("calls") or {}).values():
             if (
                 call.get("state") != "completed"
@@ -184,15 +185,21 @@ def _stopped_workbook_files(
             receipt = read_call_receipt(store, binding, call)
             if (receipt.get("verification") or {}).get("status") != "verified":
                 continue
-            for file in verified_receipt_artifacts([{**call, "receipt": receipt}]):
-                artifact = next(
-                    item
-                    for item in receipt["artifacts"]
-                    if item["artifact_id"] == file["artifact_id"]
-                )
+            rows.append({**call, "receipt": receipt})
+            for artifact in receipt.get("artifacts") or []:
+                if isinstance(artifact, dict) and isinstance(artifact.get("metadata"), dict):
+                    uri, digest = artifact.get("uri"), artifact["metadata"].get("sha256")
+                    if isinstance(uri, str) and isinstance(digest, str):
+                        originals[(uri, digest)] = artifact
+        files = []
+        for file in verified_receipt_artifacts(rows):
+            artifact = originals[(file["uri"], file["metadata"]["sha256"])]
+            try:
                 read_verified_run_file(file["run_id"], artifact)
-                files[file["uri"]] = file
-        return list(files.values())
+            except (OSError, ValueError):
+                continue
+            files.append(file)
+        return files
     except (VerificationRecoveryError, XiaoxBindingError, OSError, ValueError):
         return []
 
@@ -326,7 +333,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
                                 "status": "unknown",
                                 "sessionId": scope.session_id,
                             },
-                            "outputArtifacts": files,
+                            "intermediateArtifacts": files,
                         },
                     },
                     ensure_ascii=False,

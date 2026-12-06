@@ -194,6 +194,8 @@ def released_runtime_artifacts(result: dict[str, Any]) -> list[dict[str, Any]]:
 def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Extract individually proven artifacts without deciding the parent outcome."""
     files: dict[tuple[str, str], dict[str, Any]] = {}
+    conflicts: set[tuple[str, str]] = set()
+    protocol = "xcagi.result-verification.v1"
     for row in rows:
         if not isinstance(row, dict) or not receipt_verified(row):
             continue
@@ -201,12 +203,16 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", run_id):
             continue
         verification = receipt.get("verification") or {}
-        if not isinstance(verification, dict) or verification.get("accepted") is not True:
+        if (
+            not isinstance(verification, dict)
+            or verification.get("accepted") is not True
+            or verification.get("protocol", protocol) != protocol
+        ):
             continue
         checked = {
             (evidence.get("artifact_id"), evidence.get("sha256"))
             for step in verification.get("steps") or []
-            if isinstance(step, dict)
+            if isinstance(step, dict) and step.get("protocol", protocol) == protocol
             for check in step.get("checks") or []
             if isinstance(check, dict)
             and check.get("source") == "run_artifact"
@@ -238,7 +244,16 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
             uri = f"/api/agent/runs/{run_id}/artifacts/{artifact_id}"
             if artifact.get("uri") != uri:
                 continue
-            files[(run_id, artifact_id)] = {
+            identity = (run_id, artifact_id)
+            original = files.get(identity)
+            if original is not None:
+                if (
+                    original["metadata"]["sha256"] != digest
+                    or original["artifact_type"] != artifact["artifact_type"]
+                ):
+                    conflicts.add(identity)
+                continue
+            files[identity] = {
                 "run_id": run_id,
                 "artifact_id": artifact_id,
                 "name": name,
@@ -246,7 +261,7 @@ def verified_receipt_artifacts(rows: list[dict[str, Any]]) -> list[dict[str, Any
                 "artifact_type": artifact["artifact_type"],
                 "metadata": {"sha256": digest},
             }
-    return list(files.values())
+    return [file for identity, file in files.items() if identity not in conflicts]
 
 
 def receipt_settled_failure(row: dict[str, Any]) -> bool:

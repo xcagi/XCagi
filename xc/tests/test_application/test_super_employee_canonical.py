@@ -134,8 +134,15 @@ def test_public_sync_and_stream_share_waiting_sql_run_without_native_execution(c
     assert changed["error_code"] == "execution_idempotency_conflict"
 
 
-def test_mesh_mode_admits_and_verifies_one_host_attempt(core, monkeypatch, tmp_path):
-    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+@pytest.mark.parametrize("mesh_configured", [True, False])
+def test_host_attempt_is_independent_of_para_configuration(
+    core, monkeypatch, tmp_path, mesh_configured
+):
+    if mesh_configured:
+        monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    else:
+        monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+        core.context["device_scope"] = "local_device"
     core.context.update(mode="task", force_cli_direct=False)
     marker = tmp_path / "host-receipt"
     monkeypatch.setattr(canonical, "_relay_receipt", lambda *args: pytest.fail("host redirected"))
@@ -164,7 +171,7 @@ def test_mesh_mode_admits_and_verifies_one_host_attempt(core, monkeypatch, tmp_p
         core.repo.get(first["run_id"]).error,
     )
     assert core.repo.get(first["run_id"]).steps[0].params["transport"] == "host_cli"
-    monkeypatch.delenv("PARA_MESHCENTRAL_URL")
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
     run = approve(core, first)
     assert run.status == "completed", run.error
     assert marker.read_text() == "ok" and len(calls) == 1
@@ -176,6 +183,15 @@ def test_mesh_mode_admits_and_verifies_one_host_attempt(core, monkeypatch, tmp_p
 def test_mesh_mode_requires_execution_binding_for_explicit_devices(core, monkeypatch, targets):
     monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
     core.context["target_devices"] = targets
+    response = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert response["error_code"] == "remote_device_binding_required"
+    assert response["execution_started"] is False and not core.repo.list_recent()
+
+
+@pytest.mark.parametrize("targets", [["node//remote"], ["all"]])
+def test_local_scope_rejects_conflicting_targets_without_para(core, monkeypatch, targets):
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL", raising=False)
+    core.context.update(device_scope="local_device", target_devices=targets)
     response = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
     assert response["error_code"] == "remote_device_binding_required"
     assert response["execution_started"] is False and not core.repo.list_recent()

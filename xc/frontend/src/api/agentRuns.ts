@@ -405,6 +405,14 @@ export const agentRunsApi = {
     }, { timeoutMs: 15000 })
   },
 
+  sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string) {
+    const url = `/api/agent/runs/${encodeURIComponent(runId)}/resume`
+    return api.post<AgentRunResponse & { feedback_receipt?: { request_id: string; event_id: string } }>(
+      url, { request_id: requestId, message, runtime_context: { queued_feedback_for_turn: turnId } },
+      { timeoutMs: 15_000, quiet: true, headers: getActiveExtensionModHeaders(url) },
+    )
+  },
+
   retryRun(runId: string): Promise<ApiResponse<AgentRunReference>> {
     return api.post<ApiResponse<AgentRunReference>>(`/api/agent/runs/${encodeURIComponent(runId)}/retry`, {}, { timeoutMs: 15000 })
   },
@@ -415,7 +423,10 @@ export const agentRunsApi = {
   },
 
   getRun(runId: string, signal?: AbortSignal): Promise<AgentRunResponse> {
-    return api.get<AgentRunResponse>(`/api/agent/runs/${encodeURIComponent(runId)}`, {}, { timeoutMs: 30_000, quiet: true, ...(signal ? { signal } : {}) })
+    const url = `/api/agent/runs/${encodeURIComponent(runId)}`
+    const headers = getActiveExtensionModHeaders(url)
+    return api.get<AgentRunResponse>(url, {}, { timeoutMs: 30_000, quiet: true,
+      ...(Object.keys(headers).length ? { headers } : {}), ...(signal ? { signal } : {}) })
   },
 
   listRuns(params: { limit?: number } = {}): Promise<ApiResponse<AgentRun[]>> {

@@ -10,6 +10,7 @@ from typing import Any
 from app.application.workspaces import WorkspaceError
 from app.domain.app_pure.execution_scope import FACTORY_TOKEN_ENV
 
+from .cli import CliExecutionError
 from .profiles import SuperEmployeeToolProfile
 from .protocols import ExecutionContext, WorkspacePorts
 
@@ -32,8 +33,14 @@ class ExecutionPolicy:
                 reg = self._ports.registry()
                 ws = reg.get(self._scope.grant.workspace_id)
                 return str(reg.checkout(ws, task_id=str(context.get("request_id") or "task")))
-            except WorkspaceError:
-                return str(self._ports.registry().get(None).root)
+            except WorkspaceError as exc:
+                raise CliExecutionError(
+                    self._p.display_tool,
+                    "workspace_unavailable",
+                    stage="workspace",
+                    started=False,
+                    stderr=str(exc),
+                ) from exc
         relay_repo = self._ports.relay_workspace(context)
         if relay_repo:
             return relay_repo

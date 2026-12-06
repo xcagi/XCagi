@@ -682,9 +682,14 @@ def verify_canonical_employee_completion(
             copy.deepcopy(child), repository.get, contracted=True, require_business_completion=False
         ):
             return _report("inconclusive", "employee_original_receipt_unverified", source)
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
+
+    planned = effect_safe_completion_steps(child)
+    if not planned:
+        return _report("inconclusive", "employee_plan_effects_unresolved", source)
     checks = []
     business_verified = True
-    for original_step in child.steps:
+    for original_step in planned:
         original_call = latest_step_call(child, original_step)
         current = {
             **original,

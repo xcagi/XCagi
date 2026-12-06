@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import agentRunsApi, { type AgentRun } from '@/api/agentRuns'
+import QueuedTaskFeedback from './QueuedTaskFeedback.vue'
+
+enableAutoUnmount(afterEach)
+const props = { runId: 'parent', turnId: 'original-turn', scopeKey: 'account-a:room' }
+const run = (status: string) => ({ run_id: props.runId, status }) as AgentRun
+function receipt(requestId: string) {
+  return { success: true, data: run('queued'), feedback_receipt: { request_id: requestId, event_id: 'evt1' } }
+}
+async function form() {
+  const wrapper = mount(QueuedTaskFeedback, { props })
+  await wrapper.get('button').trigger('click')
+  await wrapper.get('textarea').setValue('改用中文')
+  return wrapper
+}
+afterEach(() => {
+  vi.restoreAllMocks()
+  sessionStorage.clear()
+})
+
+describe('explicit feedback for the original queued turn', () => {
+  it('requires a matching receipt and rereads the original run after a 202', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _message, id) => receipt(id))
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', '改用中文', expect.stringMatching(/^feedback_/))
+    expect(read).toHaveBeenCalledExactlyOnceWith('parent')
+    expect(wrapper.text()).toContain('原任务已收到补充')
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('shows a 409 without starting another turn, then rereads the current state', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue({ status: 409 })
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('paused') })
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(read).toHaveBeenCalledExactlyOnceWith('parent')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('未取得反馈回执')
+    expect(wrapper.text()).not.toContain('已收到')
+    expect(wrapper.find('form').exists()).toBe(false)
+  })
+
+  it('restores the same retry ID after remount without storing the submitted text', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+      .mockImplementation(async (_run, _turn, _message, id) => receipt(id))
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('queued') })
+    const first = await form()
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    expect(first.text()).toContain('可用原内容重试')
+    expect(Object.values(sessionStorage)).not.toContain('改用中文')
+    first.unmount()
+    const retry = await form()
+    await retry.get('form').trigger('submit')
+    await flushPromises()
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(retry.text()).toContain('原任务已收到补充')
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('treats a generic success or a mismatched receipt as unconfirmed', async () => {
+    vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockResolvedValue(receipt('another-request'))
+    vi.spyOn(agentRunsApi, 'getRun').mockRejectedValue(new Error('offline'))
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('未读到反馈回执')
+    expect(wrapper.text()).toContain('暂时无法读取')
+    expect(wrapper.text()).not.toContain('已收到')
+  })
+})
