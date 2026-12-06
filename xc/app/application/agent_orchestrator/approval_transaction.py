@@ -41,6 +41,7 @@ from app.application.agent_orchestrator.worker_repository import (
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.agent_approval import AgentApprovalConsumption
 from app.domain.task_lifecycle.adapters import (
+    AGENT_TERMINAL_STATES,
     LEASED_STATES,
     LegacyTransitionError,
     execution_requeue_allowed,
@@ -402,14 +403,7 @@ def approve_and_enqueue(
             )
             if record is None:
                 raise ApprovalGrantError("审批任务不存在")
-            if execution is not None and execution.state in {
-                "rejected",
-                "completed",
-                "succeeded",
-                "cancelled",
-                "failed",
-                "timed_out",
-            }:
+            if execution is not None and execution.state in AGENT_TERMINAL_STATES:
                 raise ApprovalGrantError("任务已结束，不能审批通过后执行")
             # SQLite ignores FOR UPDATE. Fence the queue before reading its approver.
             if not reserve_approval_queue(db, execution):

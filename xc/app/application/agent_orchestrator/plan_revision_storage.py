@@ -11,7 +11,7 @@ import copy
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
-from app.domain.task_lifecycle.adapters import LegacyTransitionError
+from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, LegacyTransitionError
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.plan_revision import PlanRevision
@@ -587,14 +587,7 @@ def preserve_revision_evidence(
             )
             run.metadata["non_retryable"] = True
             run.metadata["recovery"] = {"state": "manual_reconciliation_required"}
-            if run.status not in {
-                "completed",
-                "succeeded",
-                "cancelled",
-                "rejected",
-                "failed",
-                "timed_out",
-            }:
+            if run.status not in AGENT_TERMINAL_STATES:
                 run.status = "blocked"
                 run.error = "superseded plan receipt requires reconciliation"
         return
