@@ -126,19 +126,14 @@ def build_public_founder_autonomy_projection(
 
 
 def _public_projection_targets(repo_root: Path | None = None) -> list[Path]:
-    root = repo_root
-    if root is None:
-        configured = str(os.environ.get("XCMAX_MONOREPO_ROOT") or "").strip()
-        root = (
-            Path(configured).expanduser().resolve()
-            if configured
-            else Path(__file__).resolve().parents[3]
+    targets: list[Path] = []
+    if repo_root is not None:
+        # An offline packaging caller can explicitly request its staging copies.
+        company_root = repo_root / "成都修茈科技有限公司"
+        market_root = company_root / "MODstore_deploy" / "market" / "public"
+        targets.extend(
+            root / "download-founder-autonomy.json" for root in (company_root, market_root)
         )
-    company_root = root / "成都修茈科技有限公司"
-    targets = [
-        company_root / "download-founder-autonomy.json",
-        company_root / "MODstore_deploy" / "market" / "public" / "download-founder-autonomy.json",
-    ]
     configured_live_roots = [
         item.strip()
         for item in str(os.environ.get("XCMAX_PUBLIC_SITE_LIVE_ROOTS") or "").split(",")
