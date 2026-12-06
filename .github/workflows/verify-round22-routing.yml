@@ -1,0 +1,67 @@
+name: Round 22 pinned routing and SQL readback
+on:
+  push:
+    branches: [verification/round22-routing-main-0ec61c4e]
+permissions:
+  contents: read
+jobs:
+  routing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [policy, routing-log, sql-recovery]
+    env:
+      SOURCE_SHA: 0ec61c4e0416c30f0f936e848a2687d0bbdfdb6c
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0ec61c4e0416c30f0f936e848a2687d0bbdfdb6c
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install original locked environment
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          if [ "$GROUP" = policy ]; then
+            torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+            uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+            .venv/bin/python -c 'import torch; print(torch.__version__)'
+          fi
+      - name: Execute original selectors in isolated process
+        working-directory: xc
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/evidence/tested-commit.txt"
+          git hash-object uv.lock > "$RUNNER_TEMP/evidence/uv-lock-blob"
+          case "$GROUP" in
+            policy) selector=tests/test_phase6_p19_backend.py::TestPredictActionIndex ;;
+            routing-log) selector=tests/test_neuro_bus/test_routing_log.py ;;
+            sql-recovery) selector=tests/test_neuro_bus/test_learning_sql_recovery.py ;;
+            *) exit 2 ;;
+          esac
+          printf '%s\n' "$selector" > "$RUNNER_TEMP/evidence/selector.txt"
+          git hash-object "${selector%%::*}" > "$RUNNER_TEMP/evidence/test-blob"
+          set +e
+          uv run --no-sync python -m pytest -q "$selector" --junitxml="$RUNNER_TEMP/evidence/results.xml" 2>&1 | tee "$RUNNER_TEMP/evidence/pytest.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$result" > "$RUNNER_TEMP/evidence/pytest-exit.txt"
+          exit "$result"
+      - name: Preserve original results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: round22-${{ matrix.group }}-0ec61c4e0416c30f0f936e848a2687d0bbdfdb6c
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 14
