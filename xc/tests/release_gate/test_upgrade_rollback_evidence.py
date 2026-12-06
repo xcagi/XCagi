@@ -185,43 +185,103 @@ def test_readback_preflight_runs_without_checkout_and_rejects_invalid_sha(
     assert result.returncode == 1, result.stdout + result.stderr
 
 
-def test_readback_publishes_only_release_identity_and_counts(tmp_path):
+@pytest.fixture
+def convergence_readback(tmp_path):
     repo = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load(
         (repo / ".github/workflows/fhd-release-convergence-readback.yml").read_text()
     )
-    step = workflow["jobs"]["readback"]["steps"][0]
+    command = workflow["jobs"]["readback"]["steps"][0]["run"]
     sha = "a" * 40
-    rid = f"xcagi-1.0.0.7-{sha}"
+    version = "1.0.0.7"
+    rid = f"xcagi-{version}-{sha}"
     rows = [
-        {"name": "origin_main", "status": "matched", "git_sha": sha, "secret": "private-host"},
-        {"name": "private-device", "status": "matched", "account": "private-account"},
+        {"name": "origin_main", "secret": "private-host"},
+        {"name": "modstore_production", "release_id": rid, "artifact_sha256": "b" * 64},
+        {"name": "fhd_production", "release_id": rid, "artifact_sha256": "c" * 64},
+        {"name": "desktop_stable_manifest", "release_id": rid},
+        {"name": "windows_stable_feed", "release_id": rid},
+        {"name": "macos_stable_feed", "release_id": rid},
     ]
+    for row in rows:
+        row.update(status="matched", git_sha=sha)
+    rows.append({"name": "private-device", "status": "matched", "account": "private-account"})
     response = {"ok": True, "data": {
         "schema": "release-convergence/v1", "release_sha": sha, "release_id": rid,
         "converged": True, "blockers": [], "sources": rows,
         "active_purchased_accounts": 3, "reported_installations": 7,
         "serial_number": "private-device",
     }}
-    input_file = tmp_path / "input.json"
-    input_file.write_text(json.dumps(response))
-    mock = tmp_path / "curl"
-    mock.write_text('#!/bin/bash\ncp "$INPUT" "${!#}"\n')
-    mock.chmod(0o755)
-    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env={
-        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "ADMIN_TOKEN": "fixture", "RELEASE_SHA": sha, "PRODUCT_VERSION": "1.0.0.7",
-        "ENDPOINT": "fixture", "RUNNER_TEMP": str(tmp_path), "GITHUB_RUN_ID": "1",
-        "INPUT": str(input_file),
-    }, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    artifact = (tmp_path / "release-convergence.json").read_text()
-    assert "private-" not in artifact + result.stdout + result.stderr
-    data = json.loads(artifact)["data"]
-    assert data["sources"] == [{"name": "origin_main", "status": "matched", "git_sha": sha,
-                                "release_id": None, "artifact_sha256": None}]
+
+    def run():
+        input_file = tmp_path / "input.json"
+        input_file.write_text(json.dumps(response))
+        curl = tmp_path / "curl"
+        curl.write_text('#!/bin/bash\ncp "$INPUT" "${!#}"\n')
+        curl.chmod(0o755)
+        # Run one polling attempt with the actual workflow predicate and redaction.
+        seq = tmp_path / "seq"
+        seq.write_text("#!/bin/sh\necho 1\n")
+        seq.chmod(0o755)
+        sleep = tmp_path / "sleep"
+        sleep.write_text("#!/bin/sh\nexit 0\n")
+        sleep.chmod(0o755)
+        result = subprocess.run(["bash", "-c", command], cwd=tmp_path, env={
+            **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "ADMIN_TOKEN": "fixture", "RELEASE_SHA": sha, "PRODUCT_VERSION": version,
+            "ENDPOINT": "fixture", "RUNNER_TEMP": str(tmp_path), "GITHUB_RUN_ID": "1",
+            "INPUT": str(input_file),
+        }, capture_output=True, text=True, timeout=5)
+        artifact = (tmp_path / "release-convergence.json").read_text()
+        assert "private-" not in artifact + result.stdout + result.stderr
+        assert not (tmp_path / "convergence-response.json").exists()
+        return result.returncode, json.loads(artifact)
+
+    return rows, run
+
+
+def test_readback_publishes_only_release_identity_and_counts(convergence_readback):
+    rows, run = convergence_readback
+    status, artifact = run()
+    assert status == 0
+    assert artifact["ok"] is True
+    data = artifact["data"]
+    assert data["converged"] is True
     assert data["reported_installations"] == 7
-    assert not (tmp_path / "convergence-response.json").exists()
+    assert data["active_purchased_accounts"] == 3
+    assert data["sources"] == [
+        {key: row.get(key) for key in ("name", "status", "git_sha", "release_id", "artifact_sha256")}
+        for row in rows if row["name"] != "private-device"
+    ]
+
+
+@pytest.mark.parametrize("change", [
+    "empty", "missing", "duplicate", "unverified", "wrong_git_sha", "wrong_release_id",
+    "no_modstore_digest", "invalid_fhd_digest",
+])
+def test_readback_rejects_incomplete_or_mismatched_sources(convergence_readback, change):
+    rows, run = convergence_readback
+    if change == "empty":
+        rows.clear()
+    elif change == "missing":
+        rows.pop(2)
+    elif change == "duplicate":
+        rows.append(rows[1].copy())
+    elif change == "unverified":
+        rows[0]["status"] = "unverified"
+    elif change == "wrong_git_sha":
+        rows[3]["git_sha"] = "e" * 40
+    elif change == "wrong_release_id":
+        rows[4]["release_id"] = "other-release"
+    elif change == "no_modstore_digest":
+        del rows[1]["artifact_sha256"]
+    else:
+        rows[2]["artifact_sha256"] = "wrong"
+    status, artifact = run()
+    assert status != 0
+    assert artifact["ok"] is False
+    assert artifact["data"]["converged"] is False
+    assert artifact["data"]["blockers"] == ["readback_not_verified"]
 
 
 def _native_windows(root, sha):

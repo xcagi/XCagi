@@ -50,28 +50,33 @@ jobs:
               "${ENDPOINT}?release-readback=${GITHUB_RUN_ID}-${attempt}" \
               -o "$raw"; then
               if jq -e --arg sha "$RELEASE_SHA" --arg rid "$expected_release_id" '
-                .ok == true and
-                .data.release_sha == $sha and
-                .data.release_id == $rid and
-                .data.converged == true and
-                .data.blockers == [] and
-                .data.schema == "release-convergence/v1"
-              ' "$raw" >/dev/null 2>&1; then
-                jq --arg sha "$RELEASE_SHA" --arg rid "$expected_release_id" '
-                  def count_value: if type == "number" and . >= 0 and . == floor then . else null end;
-                  {ok:true, data:{
-                    schema:"release-convergence/v1", release_sha:$sha, release_id:$rid,
-                    converged:true, blockers:[],
-                    active_purchased_accounts:(.data.active_purchased_accounts | count_value),
-                    reported_installations:(.data.reported_installations | count_value),
-                    sources:[.data.sources[] |
-                      select(.name as $name | ["origin_main","modstore_production","fhd_production",
-                        "desktop_stable_manifest","windows_stable_feed","macos_stable_feed"] | index($name)) |
-                      {name, status:(if .status == "matched" then "matched" else "unverified" end),
-                       git_sha:(if .git_sha == $sha then $sha else null end),
-                       release_id:(if .release_id == $rid then $rid else null end),
-                       artifact_sha256:(.artifact_sha256 | select(type == "string" and test("^[0-9a-f]{64}$")) // null)}]
-                  }}' "$raw" > "${RUNNER_TEMP}/convergence-summary.tmp" 2>/dev/null
+                def count_value: if type == "number" and . >= 0 and . == floor then . else null end;
+                def valid_digest: type == "string" and length == 64 and test("^[0-9a-f]{64}$");
+                ["origin_main","modstore_production","fhd_production","desktop_stable_manifest",
+                 "windows_stable_feed","macos_stable_feed"] as $required |
+                select(.ok == true and .data.schema == "release-convergence/v1" and
+                       .data.release_sha == $sha and .data.release_id == $rid and
+                       .data.converged == true and .data.blockers == []) |
+                .data as $data |
+                select($data.sources | type == "array") |
+                [$data.sources[] | select(.name as $n | $required | index($n))] as $public |
+                select(($public | map(.name) | sort) == ($required | sort)) |
+                select(all($public[];
+                  .status == "matched" and .git_sha == $sha and
+                  (.name == "origin_main" or .release_id == $rid) and
+                  ((.name != "modstore_production" and .name != "fhd_production") or
+                   (.artifact_sha256 | valid_digest))
+                )) |
+                {ok:true, data:{
+                  schema:"release-convergence/v1", release_sha:$sha, release_id:$rid,
+                  converged:true, blockers:[],
+                  active_purchased_accounts:($data.active_purchased_accounts | count_value),
+                  reported_installations:($data.reported_installations | count_value),
+                  sources:[$public[] |
+                    {name, status:"matched", git_sha:$sha,
+                     release_id:(if .release_id == $rid then $rid else null end),
+                     artifact_sha256:(if (.artifact_sha256 | valid_digest) then .artifact_sha256 else null end)}]
+                }}' "$raw" > "${RUNNER_TEMP}/convergence-summary.tmp" 2>/dev/null; then
                 mv "${RUNNER_TEMP}/convergence-summary.tmp" "${RUNNER_TEMP}/release-convergence.json"
                 exit 0
               fi

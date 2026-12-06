@@ -1,5 +1,7 @@
 """Execute the required aggregate gates against success, skip, and failure states."""
 
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -423,7 +425,8 @@ def test_android_candidate_signer_requires_matching_debug_certificate(
     assert not step.get("continue-on-error")
     assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in step["run"]
     assert '"$apksigner" verify --verbose --print-certs "$apk"' in step["run"]
-    script = step["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    script = ROOT / "xc/mobile-flutter-poc/scripts/verify_android_candidate_signer.py"
+    assert "python3 scripts/verify_android_candidate_signer.py" in step["run"]
     digest = "317fb6af3e999d03a2953e40833f7c5a4801bfe04ad1e3f5b0e4bfbd5fa196ba"
     gradle_report = tmp_path / "gradle.txt"
     apk_report = tmp_path / "signer.txt"
@@ -436,11 +439,62 @@ def test_android_candidate_signer_requires_matching_debug_certificate(
     lines += [row.format(digest=digest, other="0" * 64) for row in rows]
     apk_report.write_text("\n".join(lines) + "\n")
     result = subprocess.run(
-        [sys.executable, "-c", script, str(gradle_report), str(apk_report)],
+        [sys.executable, str(script), str(gradle_report), str(apk_report)],
         capture_output=True,
         text=True,
     )
     assert (result.returncode == 0) is expected, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "gradle_config, certificate, subject, valid",
+    [
+        ("release", b"test public certificate", "CN=Enterprise Test", True),
+        ("release", b"another public certificate", "CN=Enterprise Test", False),
+        ("release", b"test public certificate", "CN=Android Debug", False),
+        ("release", b"test public certificate", "", False),
+        ("release", b"test public certificate", "   ", False),
+        ("release", b"test public certificate", "CN=Enterprise Test\nSigner #2 certificate DN: CN=Other", False),
+        ("debug", b"test public certificate", "CN=Enterprise Test", False),
+    ],
+)
+def test_build_all_android_signer_receipt(tmp_path, gradle_config, certificate, subject, valid):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())
+    steps = workflow["jobs"]["mobile-android"]["steps"]
+    build = next(step for step in steps if step.get("name") == "Build and verify candidate APK")
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert not build.get("continue-on-error") and not upload.get("if")
+    assert build["working-directory"] == "xc/mobile-flutter-poc"
+    run = build["run"]
+    assert run.index("flutter build apk --release") < run.index('"$apksigner" verify --verbose --print-certs "$apk"')
+    assert "keytool -exportcert" in run and "-alias \"$XCAGI_ANDROID_KEY_ALIAS\"" in run
+    assert 'certificate_args=(--release-certificate "$RUNNER_TEMP/candidate-signer.der")' in run
+    assert '"${certificate_args[@]}"' in run
+    assert "python3 scripts/verify_android_candidate_signer.py" in run
+    assert ':app:signingReport' in run and 'sha256sum app-release.apk > SHA256SUMS' in run
+    assert upload["with"]["name"] == "xcagi-android-apk"
+    assert upload["with"]["path"] == "${{ runner.temp }}/android-candidate/"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    digest = hashlib.sha256(b"test public certificate").hexdigest()
+    gradle = tmp_path / "gradle.txt"
+    gradle.write_text(f"Variant: release\nConfig: {gradle_config}\nSHA-256: {digest}\n")
+    apk = tmp_path / "signer.txt"
+    apk.write_text(
+        f"Number of signers: 1\nSigner #1 certificate SHA-256 digest: {digest}\n"
+        + (f"Signer #1 certificate DN: {subject}\n" if subject else "")
+    )
+    cert = tmp_path / "alias.der"
+    cert.write_bytes(certificate)
+    script = ROOT / "xc/mobile-flutter-poc/scripts/verify_android_candidate_signer.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(gradle), str(apk), "--release-certificate", str(cert)],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is valid, result.stderr
+    if valid:
+        assert json.loads(result.stdout) == {"signing": "release-signed", "signer_sha256": digest}
 
 
 def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
