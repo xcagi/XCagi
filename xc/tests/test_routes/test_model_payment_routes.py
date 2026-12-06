@@ -649,7 +649,12 @@ def test_company_usage_report_reads_only_original_tenant_receipts(client_mp, tmp
 
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "ledger.json"))
     monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-    principal = SimpleNamespace(id="admin", tenant_id=21, tier="admin")
+    principal = SimpleNamespace(id="admin", tenant_id=21, tier="enterprise", role="user")
+    monkeypatch.setattr("app.fastapi_routes.rbac._require_rbac_manager", lambda _: principal)
+    monkeypatch.setattr(
+        "app.application.tenant_rbac_policy.owner_permission_for_user",
+        lambda user: user.id == "admin",
+    )
     monkeypatch.setattr(
         "app.infrastructure.auth.dependencies.get_logged_in_user", lambda _: principal
     )
@@ -677,8 +682,9 @@ def test_company_usage_report_reads_only_original_tenant_receipts(client_mp, tmp
     assert {g["task_id"] for g in data["groups"]} == {"t1", "t2"}
     principal.tenant_id = 22
     assert report().json()["data"]["settled_usage_units"] == 8
-    principal.tier = "enterprise"
+    principal.id = "employee"
     assert report().status_code == 403
+    principal.id = "admin"
     assert client_mp.get("/api/model-payment/usage?user_id=foreign").status_code == 403
     own = client_mp.get("/api/model-payment/usage").json()["data"]
     assert {e["run_id"] for e in own["entries"]} == {"legacy", "other"}

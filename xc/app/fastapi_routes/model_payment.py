@@ -400,14 +400,14 @@ class TenantBudgetUpdate(BaseModel):
     expected_revision: int = Field(ge=0, lt=2**63 - 1)
 
 
-def _budget_owner(request):
+def _tenant_billing_owner(request):
     from app.application.tenant_rbac_policy import owner_permission_for_user
     from app.fastapi_routes.rbac import _require_rbac_manager
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
     user = _require_rbac_manager(request)
     if is_platform_admin(user) or not owner_permission_for_user(user):
-        raise HTTPException(403, "仅企业所有者可管理本企业预算")
+        raise HTTPException(403, "仅企业所有者可访问本企业费用治理")
     return user
 
 
@@ -416,7 +416,7 @@ def tenant_budget(request: Request):
     """读取当前企业自启用以来的成本单位、预留和最新核准版本。"""
     from app.infrastructure.billing.tenant_budget import read_budget
 
-    user = _budget_owner(request)
+    user = _tenant_billing_owner(request)
     return {"success": True, "data": read_budget(str(user.tenant_id))}
 
 
@@ -425,7 +425,7 @@ def set_tenant_budget(request: Request, body: TenantBudgetUpdate):
     """从新的运行时准入开始累计，null 暂停上限，调整上限保留原已用和预留。"""
     from app.infrastructure.billing.tenant_budget import BudgetRevisionConflict, configure_budget
 
-    user = _budget_owner(request)
+    user = _tenant_billing_owner(request)
     try:
         receipt = configure_budget(
             str(user.tenant_id), str(user.id), body.limit_units, body.expected_revision
@@ -444,7 +444,7 @@ def usage(
     scope: Literal["user", "tenant"] = "user",
 ):
     """AI 用量账本：AgentRun/XCauto/工具/员工成本审计与钱包扣费对账入口。"""
-    from app.infrastructure.auth.dependencies import get_logged_in_user, require_admin_user
+    from app.infrastructure.auth.dependencies import get_logged_in_user
     from app.infrastructure.billing.model_usage import (
         get_model_wallet,
         list_model_usage_entries,
@@ -454,11 +454,8 @@ def usage(
     )
 
     if scope == "tenant":
-        user = require_admin_user(request)
-        tenant = str(user.tenant_id or "")
-        if not tenant:
-            raise HTTPException(403, "需要已授权的企业身份")
-        return JSONResponse({"success": True, "data": tenant_usage_summary(tenant)})
+        user = _tenant_billing_owner(request)
+        return JSONResponse({"success": True, "data": tenant_usage_summary(str(user.tenant_id))})
     user = get_logged_in_user(request)
     owner = str(user.id)
     if user_id and user_id != owner:

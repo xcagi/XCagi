@@ -273,11 +273,16 @@ def test_existing_owner_session_loses_budget_authority_when_tenant_is_suspended(
     path = "/api/model-payment/usage/budget"
     with TestClient(app) as client:
         client.cookies.set("session_id", sid)
+        report_path = "/api/model-payment/usage?scope=tenant&tenant_id=other"
+        report = client.get(report_path)
+        assert report.status_code == 200, report.text
+        assert report.json()["data"]["tenant_id"] == str(tenant)
         approved = client.put(path, json={"expected_revision": 0, "limit_units": 4})
         assert approved.status_code == 200, approved.text
         assert approved.json()["data"]["authorized_by"] == str(owner)
         with get_host_db() as db:
             db.get(Tenant, tenant).is_active = False
         assert client.get(path).status_code == 403
+        assert client.get(report_path).status_code == 403
         assert client.put(path, json={"expected_revision": 1, "limit_units": 10}).status_code == 403
         assert read_budget(str(tenant))["limit_units"] == 4
