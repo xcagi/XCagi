@@ -11,6 +11,10 @@ on:
         required: false
         default: ""
         type: string
+      source_sha:
+        description: "Expected full source commit for this candidate"
+        required: false
+        type: string
       ios_signing_mode:
         description: "iOS signing mode. Choose xcode-managed only when authorized to update Apple provisioning assets."
         required: true
@@ -53,9 +57,14 @@ jobs:
         shell: bash
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Requested source SHA does not match this workflow checkout"
+            exit 1
+          fi
           python3 scripts/dev/verify_version_anchors.py
           . scripts/deploy/lib/version.sh
           version="$(product_version)"

@@ -108,6 +108,7 @@ jobs:
           echo "day=$day" >> "$GITHUB_OUTPUT"
 
       - name: Commit the nightly candidate to main
+        id: publish_candidate
         if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         run: |
           set -euo pipefail
@@ -141,6 +142,7 @@ jobs:
               git commit --amend --no-edit
             done
             if git push origin "$candidate:refs/heads/main"; then
+              printf 'source_sha=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
               break
             fi
             [ "$attempt" = 3 ] && exit 1
@@ -151,11 +153,13 @@ jobs:
         if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
         env:
           PRODUCT_VERSION: ${{ steps.prepare.outputs.version }}
+          SOURCE_SHA: ${{ steps.publish_candidate.outputs.source_sha }}
           APPROVED_IOS_VERSIONS: ${{ inputs.ios_candidate_versions || vars.NIGHTLY_IOS_CANDIDATE_VERSIONS }}
         run: |
           set -euo pipefail
           : "${PRODUCT_VERSION:?Prepared product version is required}"
-          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f ios_signing_mode=offline)
+          : "${SOURCE_SHA:?The successfully pushed candidate SHA is required}"
+          args=(--repo "$REPO" --ref main -f "version=$PRODUCT_VERSION" -f "source_sha=$SOURCE_SHA" -f ios_signing_mode=offline)
           if tuple=$(jq -ers --arg v "$PRODUCT_VERSION" '
             select(length == 1) | .[0] | select(type == "object") | .[$v]
             | select(type == "object")
