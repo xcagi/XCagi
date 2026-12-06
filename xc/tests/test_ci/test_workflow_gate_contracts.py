@@ -442,3 +442,38 @@ def test_android_candidate_signer_requires_matching_debug_certificate(
     )
     assert (result.returncode == 0) is expected, result.stdout + result.stderr
 
+
+def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
+    root = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
+    job = root["jobs"]["mod-ecosystem"]
+    assert not job.get("if") and not job.get("continue-on-error")
+    steps = job["steps"]
+    named = {step.get("name"): index for index, step in enumerate(steps) if step.get("name")}
+    checkout = named["Check out the pinned store and dashboard contracts"]
+    install = named["Install the locked employee frontend compiler"]
+    for name in (
+        "Verify worksheet selection and submission receipts",
+        "Verify LAN branding and registered duty roster labels",
+        "Verify Mod store and rollback controls",
+    ):
+        index = named[name]
+        assert install < index < checkout, name
+        assert steps[index]["working-directory"] == "xc/frontend"
+        assert not steps[index].get("if") and not steps[index].get("continue-on-error")
+    assert not steps[checkout].get("if") and not steps[checkout].get("continue-on-error")
+    for name in (
+        "Verify the four split employee blueprint contracts",
+        "Verify the external dashboard against the shipped HTML and script",
+        "Verify signed Mod lifecycle and store receipts",
+    ):
+        index = named[name]
+        assert checkout < index, name
+        assert not steps[index].get("if") and not steps[index].get("continue-on-error")
+    runtime = root["jobs"]["runtime-contracts"]["steps"]
+    for target in (
+        "tests/test_ci/test_security_daily_evidence.py",
+        "tests/test_application/test_xiaox_knowledge_authority.py",
+    ):
+        matches = [step for step in runtime if target in step.get("run", "")]
+        assert len(matches) == 1 and not matches[0].get("continue-on-error")
+        assert not matches[0].get("if")
