@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.application.elt.errors import EltError
 from app.db.session import get_db_dependency
 from app.infrastructure.auth.dependencies import require_permission
+from app.infrastructure.auth.tenant_context import is_platform_admin
 from app.mod_sdk.product_skus import resolve_product_sku
 
 
@@ -129,11 +130,7 @@ def list_auto_ingest_batches(
     from app.application.elt.auto_ingest_service import get_auto_ingest_service
     from app.infrastructure.tenant_scope import tenant_id_for_write
 
-    if not mine and not (
-        getattr(user, "role", None) == "admin"
-        and getattr(user, "tier", None) == "admin"
-        and getattr(user, "tenant_id", None) is None
-    ):
+    if not mine and not is_platform_admin(user):
         raise HTTPException(
             status_code=403,
             detail={"code": "ELT_AUTO_INGEST_FORBIDDEN", "message": "只能查看自己的入库批次"},

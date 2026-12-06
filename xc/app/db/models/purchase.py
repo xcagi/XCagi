@@ -132,6 +132,22 @@ class PurchaseInbound(TenantScopedMixin, Base):
     )
 
 
+class PurchaseInboundEvent(TenantScopedMixin, Base):
+    """Immutable source envelope and transport receipt for one posted inbound."""
+
+    __tablename__ = "purchase_inbound_events"
+    __table_args__ = (
+        Index("ix_purchase_event_recovery", "event_type", "state", "event_id"),
+        CheckConstraint("tenant_id IS NOT NULL OR state = 'unscoped_review'", name="ck_purchase_event_scope"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    inbound_id: Mapped[int] = mapped_column(ForeignKey("purchase_inbounds.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    envelope: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
 class PurchaseInboundItem(TenantScopedMixin, Base):
     __tablename__ = "purchase_inbound_items"
 

@@ -35,7 +35,7 @@
 - 可信候选发布器使用仓库既有的 [Gitleaks 8.18.4（MIT）](https://github.com/gitleaks/gitleaks/releases/tag/v8.18.4)，发布前扫描 `base..candidate` 的全部新增提交、合并解冲突内容及提交消息。规则和空忽略表来自可信发布环境，不接受候选配置、忽略文件或 `gitleaks:allow` 注释；扫描器缺失、版本错误或扫描失败一律拒绝发布。扫描只识别已知秘密形态，不能替代上述隔离，也不能保证识别任意编码后的凭据。
 - Para 云端不在本仓库，无法新增「凭授权换凭据」接口；授权目前只在 MODstore 与 Mac 代理两端校验和审计，签名供下一版兑换接口使用。
 - `MODSTORE_CREDENTIAL_GRANT_SIGNING_KEY` 未配置时，签名用进程内随机钥，只在本进程内可校验。
-- Mac 子进程「只给作用域内密钥」默认关闭（`XCMAX_CREDENTIAL_SCOPED_CHILD_ENV=1` 开启），需先在 Mac 上确认 Codex 只依赖作用域内变量或 `~/.codex` 登录态。
+- Mac 执行端按工具的模型环境白名单启动子进程。显式派单授权会进一步限定密钥范围，并核对原派单任务 ID 和有效期。带授权的任务结束时，执行端在审计日志旁的 `.revoked` 目录保留按任务 ID 摘要命名的撤销标记。与原审计路径一起保留该目录，可在重启后继续拒绝已撤销任务。
 - 日志脱敏覆盖：消息文本；异常堆栈原文不改写。
 
 ## 3. 生产迁移步骤（待批准，按顺序）
@@ -61,7 +61,7 @@
 1. `install -d -m 0700 ~/.xcmax/credentials`，把 `DEVFLEET_DEVICE_TOKEN`、`OPENAI_API_KEY` 等写成 `0600` 文件。
 2. LaunchAgent 环境加 `XCMAX_CREDENTIAL_FILE_DIR=~/.xcmax/credentials`（绝对路径），删掉 plist 里的明文值。
 3. 用 `install_para_e2e_agent.sh` 重装代理（已包含 `credential_vault.mjs`），确认审计文件有 `para_device_ws` 命中。
-4. 观察一轮派单无误后，再设 `XCMAX_CREDENTIAL_SCOPED_CHILD_ENV=1`，确认 Codex 正常、审计里 `mode=scoped`。
+4. 核对一轮测试派单的 `child_env` 记录，确认 `task_id`、`grant_id`、`grant_status` 及 `mode=model_allowlist`。任务结束后用原测试任务验证撤销，核对独立任务仍能按其自身授权工作。
 5. `~/.codex/config.toml` 不放密钥；Codex 登录态或 API Key 只走作用域内变量。17632 端口旧进程不在本次范围。
 
 ### 3.4 测试账号

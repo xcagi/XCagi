@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.application import agent_tool_lifecycle as service
 from app.application.agent_tool_lifecycle import Actor, ToolLifecycleError
+from app.infrastructure.auth.tenant_context import is_platform_admin, tenant_id_for_user
 from app.infrastructure.tenant_scope import current_tenant_id
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -34,15 +34,6 @@ def _tenant() -> int:
     return int(tenant)
 
 
-def _header_auth_enabled() -> bool:
-    return (os.environ.get("XCAGI_AGENT_TOOL_HEADER_AUTH") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
 def _role_from_user(user: Any) -> str:
     for attr in ("role", "account_role", "tier"):
         value = str(getattr(user, attr, "") or "").strip().lower()
@@ -64,20 +55,12 @@ def actor_from_request(request: Request) -> Actor:
     if user is not None and not getattr(user, "is_active", True):
         raise ToolLifecycleError("account_disabled", "账户已被禁用", 403)
     if user is not None and getattr(user, "id", None) is not None:
+        if tenant_id_for_user(user) != tenant and not is_platform_admin(user):
+            raise ToolLifecycleError("tenant_forbidden", "当前账号不属于此企业", 403)
         role = _role_from_user(user)
         employee_id = str(getattr(user, "employee_id", "") or user.id)
         return Actor(str(user.id), role, None if role == "admin" else employee_id, tenant)
-    if not _header_auth_enabled():
-        raise ToolLifecycleError("auth_required", "请先登录后再管理工具", 401)
-    role = str(request.headers.get("X-Actor-Role") or "").strip().lower()
-    actor_id = str(request.headers.get("X-Actor-Id") or "").strip()
-    if role not in {"admin", "employee", "readonly"} or not actor_id:
-        raise ToolLifecycleError("auth_required", "请先登录后再管理工具", 401)
-    employee_header = str(request.headers.get("X-Employee-Id") or "").strip()
-    if role != "admin" and employee_header and employee_header != actor_id:
-        raise ToolLifecycleError("forged_employee", "员工不存在", 404)
-    header_employee_id: str | None = None if role == "admin" else actor_id
-    return Actor(actor_id, role, header_employee_id, tenant)
+    raise ToolLifecycleError("auth_required", "请先登录后再管理工具", 401)
 
 
 def _run(action: Callable[[], JSONResponse]) -> JSONResponse:

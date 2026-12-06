@@ -626,7 +626,9 @@ class TestCreatePurchaseInbound:
                 db.refresh = refresh_with_fault
                 yield db
 
-        def publish(event_type, payload):
+        def publish(event, *, _preserve_queue_identity):
+            assert _preserve_queue_identity is True
+            event_type, payload = event.event_type, event.payload
             # The existing event consumer must see committed business data from
             # another session, never a row that may still be rolled back.
             assert event_type == "inventory.inbound_created"
@@ -637,8 +639,10 @@ class TestCreatePurchaseInbound:
                 assert reader.query(InventoryTransaction).count() == 1
             if fault == "event_error":
                 raise OSError("event transport unavailable")
-            return "" if fault == "queue_rejected" else "event-inbound-1"
+            return fault != "queue_rejected"
 
+        bus = MagicMock()
+        bus.publish.side_effect = publish
         with (
             patch("app.domain.shared_services.purchase_service.get_db", database),
             patch("app.domain.shared_services.inventory_service.get_db", database),
@@ -646,7 +650,6 @@ class TestCreatePurchaseInbound:
                 "app.domain.shared_services.accounting_services.create_journal_entry",
                 return_value={"success": True, "data": {"id": 1}},
             ),
-            patch.object(svc, "_publish_event", side_effect=publish) as publisher,
         ):
             result = svc.create_purchase_inbound(
                 {
@@ -656,19 +659,20 @@ class TestCreatePurchaseInbound:
                     "items": [
                         {"order_item_id": 1, "product_id": 1, "quantity": 10, "unit_price": 12.5}
                     ],
-                }
+                },
+                event_bus=bus,
             )
         assert result["success"] is expected
-        assert publisher.call_count == int(expected)
+        assert bus.publish.call_count == int(expected)
         if expected:
             assert result["data"]["status"] == "completed"
             assert result["data"]["journal_entry_id"] == 1
             if fault in {"event_error", "queue_rejected"}:
-                assert result["event_delivery"] == {"status": "unconfirmed"}
+                assert result["event_delivery"]["status"] == "unconfirmed"
             else:
                 assert result["event_delivery"] == {
                     "status": "queued",
-                    "event_id": "event-inbound-1",
+                    "event_id": bus.publish.call_args.args[0].metadata.event_id,
                 }
         else:
             assert "event_delivery" not in result
@@ -691,6 +695,7 @@ class TestCreatePurchaseInbound:
             id=1,
             inbound_no="PTEST",
             supplier_id=1,
+            warehouse_id=1,
             total_amount=2000.0,
             status="completed",
         )
@@ -904,7 +909,7 @@ class TestGenerateInboundNo:
         assert result.startswith("PI")
 
 
-def _crash_before_inbound_publication(url, envelope):
+def _crash_before_inbound_publication(url, envelope, point):
     import asyncio
     import os
 
@@ -923,7 +928,9 @@ def _crash_before_inbound_publication(url, envelope):
             yield session
 
     class BeforeEnqueue:
-        def publish(self, event):
+        is_running = True
+
+        def publish(self, event, *, _preserve_queue_identity):
             assert event.event_type == "inventory.inbound_created"
             os._exit(47)
 
@@ -933,11 +940,18 @@ def _crash_before_inbound_publication(url, envelope):
         patch("app.domain.shared_services.inventory_service.get_db", database),
     ):
         event = NeuroEvent.from_dict(envelope, preserve_queue_identity=True)
-        asyncio.run(handle_auto_inbound_requested(event, bus=BeforeEnqueue()))
+        if point == "before_claim":
+            with patch(
+                "app.domain.shared_services.purchase_service.submit_purchase_event",
+                side_effect=lambda *args, **kwargs: os._exit(46),
+            ):
+                asyncio.run(handle_auto_inbound_requested(event, bus=BeforeEnqueue()))
+        else:
+            asyncio.run(handle_auto_inbound_requested(event, bus=BeforeEnqueue()))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("crash_before_publish", [False, True])
+@pytest.mark.parametrize("crash_before_publish", [None, "before_claim", "during_send"])
 async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
     tmp_path, monkeypatch, crash_before_publish
 ):
@@ -958,11 +972,13 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
     try:
         Base.metadata.create_all(engine)
         with Session(engine) as db:
-            db.add_all([
-                Product(id=1, name="test", unit="个"),
-                Warehouse(id=1, code="W", name="warehouse", status="active"),
-                Supplier(id=1, code="S", name="supplier"),
-            ])
+            db.add_all(
+                [
+                    Product(id=1, name="test", unit="个"),
+                    Warehouse(id=1, code="W", name="warehouse", status="active"),
+                    Supplier(id=1, code="S", name="supplier"),
+                ]
+            )
             db.commit()
 
         @contextlib.contextmanager
@@ -973,20 +989,26 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
         monkeypatch.setattr("app.domain.shared_services.purchase_service.get_db", database)
         monkeypatch.setattr("app.domain.shared_services.inventory_service.get_db", database)
         bus = MagicMock()
-        root = NeuroEvent("inventory.auto_inbound_requested", {
-            "supplier_id": 1, "warehouse_id": 1, "task_id": "task-stock-9",
-            "items": [{"product_id": 1, "quantity": 3, "unit_price": 0}],
-        })
+        root = NeuroEvent(
+            "inventory.auto_inbound_requested",
+            {
+                "supplier_id": 1,
+                "warehouse_id": 1,
+                "task_id": "task-stock-9",
+                "items": [{"product_id": 1, "quantity": 3, "unit_price": 0}],
+            },
+        )
         root.metadata.source = "OCRServiceDomain"
         root.metadata.causation_id = "original-ocr-completion"
         if crash_before_publish:
             writer = multiprocessing.get_context("spawn").Process(
-                target=_crash_before_inbound_publication, args=(str(engine.url), root.to_dict())
+                target=_crash_before_inbound_publication,
+                args=(str(engine.url), root.to_dict(), crash_before_publish),
             )
             writer.start()
             try:
-                writer.join(30)
-                assert writer.exitcode == 47
+                writer.join(90)
+                assert writer.exitcode == (46 if crash_before_publish == "before_claim" else 47)
             finally:
                 if writer.is_alive():
                     writer.kill()
@@ -1002,9 +1024,11 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
         conflict = await handle_auto_inbound_requested(reopened, bus=bus)
         assert conflict["reason"] == "event_receipt_conflict"
         events = [call.args[0] for call in bus.publish.call_args_list]
-        expected = [] if crash_before_publish else [
-            "inventory.inbound_created", "finance.approval_requested"
-        ]
+        expected = (
+            []
+            if crash_before_publish
+            else ["inventory.inbound_created", "finance.approval_requested"]
+        )
         assert [item.event_type for item in events] == expected
         assert all(item.metadata.causation_id == root.metadata.event_id for item in events)
         assert all(item.payload["task_id"] == "task-stock-9" for item in events)
@@ -1014,13 +1038,88 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
             assert reader.query(InventoryLedger).one().quantity == 3
             first_number = reader.query(PurchaseInbound).one().inbound_no
 
+        import asyncio
+        import json
+
+        from app.application.agent_orchestrator.purchase_recovery import (
+            reconcile_purchase_notifications,
+        )
+        from app.application.agent_orchestrator.run_sql_repository import (
+            SQLAlchemyAgentRunRepository,
+        )
+        from app.db.models.purchase import PurchaseInboundEvent
+        from app.neuro_bus.bus import NeuroBus
+
+        with database() as reader:
+            by_type = {row.event_type: row for row in reader.query(PurchaseInboundEvent)}
+            assert set(by_type) == {"inventory.inbound_created", "finance.approval_requested"}
+            notice = by_type["inventory.inbound_created"]
+            assert (
+                notice.state
+                == {None: "queued", "before_claim": "pending", "during_send": "dispatching"}[
+                    crash_before_publish
+                ]
+            )
+            original = json.loads(notice.envelope)
+            assert original["metadata"]["event_id"] == notice.event_id
+            assert original["metadata"]["causation_id"] == root.metadata.event_id
+            approval = by_type["finance.approval_requested"]
+            assert approval.state == ("pending" if crash_before_publish else "queued")
+            assert json.loads(approval.envelope)["payload"]["business_id"] == notice.inbound_id
+
+        if crash_before_publish == "before_claim":
+            with database() as db:
+                db.add(
+                    PurchaseInboundEvent(
+                        event_id="!damaged",
+                        inbound_id=notice.inbound_id,
+                        tenant_id=1,
+                        event_type="inventory.inbound_created",
+                        envelope="{",
+                        state="pending",
+                    )
+                )
+                db.commit()
+        recovery_bus = NeuroBus(enable_metrics=False)
+        seen = []
+
+        async def observe(event):
+            seen.append(event.metadata.event_id)
+
+        recovery_bus.subscribe("inventory.inbound_created", observe)
+        monkeypatch.setattr("app.db.session.get_db", database)
+        monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: recovery_bus)
+        await recovery_bus.start()
+        try:
+            repo = SQLAlchemyAgentRunRepository()
+            assert reconcile_purchase_notifications(
+                repository=repo, stopped=lambda: False, cursor={}
+            ) == int(crash_before_publish == "before_claim")
+            assert (
+                reconcile_purchase_notifications(repository=repo, stopped=lambda: False, cursor={})
+                == 0
+            )
+            if crash_before_publish == "before_claim":
+                async with asyncio.timeout(3):
+                    while not seen:
+                        await asyncio.sleep(0.01)
+            assert seen == (
+                [original["metadata"]["event_id"]] if crash_before_publish == "before_claim" else []
+            )
+        finally:
+            await recovery_bus.stop()
+        if crash_before_publish == "before_claim":
+            with database() as db:
+                assert db.get(PurchaseInboundEvent, "!damaged").state == "invalid"
         with tenant_scope(2):
             with Session(engine) as db:
-                db.add_all([
-                    Product(id=2, name="second", unit="个"),
-                    Warehouse(id=2, code="W2", name="warehouse", status="active"),
-                    Supplier(id=2, code="S2", name="supplier"),
-                ])
+                db.add_all(
+                    [
+                        Product(id=2, name="second", unit="个"),
+                        Warehouse(id=2, code="W2", name="warehouse", status="active"),
+                        Supplier(id=2, code="S2", name="supplier"),
+                    ]
+                )
                 db.commit()
             root.payload.update(supplier_id=2, warehouse_id=2)
             root.payload["items"][0]["product_id"] = 2
@@ -1032,3 +1131,91 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
 
     finally:
         engine.dispose()
+
+
+def test_legacy_unscoped_manual_receipt_keeps_event_for_review(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.db.db_base import Base
+    from app.db.models import (
+        InventoryTransaction,
+        Product,
+        PurchaseInbound,
+        PurchaseInboundEvent,
+        Supplier,
+        Warehouse,
+    )
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy-unscoped.sqlite'}")
+    monkeypatch.setenv("XCAGI_TENANT_ALLOW_UNSCOPED_WRITE", "1")
+    monkeypatch.setenv("XCAGI_TENANT_ALLOW_LEGACY_NULL_VISIBLE", "1")
+
+    @contextlib.contextmanager
+    def database():
+        with Session(engine) as db:
+            yield db
+
+    try:
+        Base.metadata.create_all(engine)
+        with tenant_scope(None):
+            with database() as db:
+                db.add_all(
+                    [
+                        Product(id=1, name="legacy", unit="ea"),
+                        Supplier(id=1, code="1", name="supplier"),
+                        Warehouse(id=1, code="w", name="W", status="active"),
+                    ]
+                )
+                db.commit()
+            monkeypatch.setattr("app.domain.shared_services.purchase_service.get_db", database)
+            monkeypatch.setattr("app.domain.shared_services.inventory_service.get_db", database)
+            bus = MagicMock()
+            result = PurchaseService().create_purchase_inbound(
+                {"supplier_id": 1, "warehouse_id": 1, "items": []}, event_bus=bus
+            )
+            assert result["success"] is True
+            assert result["event_delivery"]["status"] == "unscoped_review"
+            bus.publish.assert_not_called()
+            with database() as db:
+                # Static original IDs only: ORM intentionally hides all rows with no active tenant.
+                assert db.execute(PurchaseInbound.__table__.select()).all()[0].tenant_id is None
+                assert db.execute(InventoryTransaction.__table__.select()).all() == []
+                row = db.execute(PurchaseInboundEvent.__table__.select()).one()
+                assert row.tenant_id is None and row.state == "unscoped_review"
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("host_user", "host_tenant", "claimed", "expected"),
+    [(7, 1, 7, 7), (7, 1, "7", 7), (None, None, 7, None), (7, 2, 7, None),
+     (9, 1, 7, None), (1, 1, True, None)],
+)
+def test_purchase_approval_envelope_only_binds_verified_host_applicant(host_user, host_tenant, claimed, expected):
+    import json
+    from types import SimpleNamespace
+
+    from app.domain.aiopen.principal import ScreenPrincipal
+    from app.domain.shared_services.purchase_event_delivery import (
+        stage_purchase_events,
+        verified_purchase_applicant,
+    )
+    from app.infrastructure.aiopen.principal_context import screen_principal_scope
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    parent = NeuroEvent(
+        "inventory.auto_inbound_requested",
+        {"applicant_id": claimed, "verified_applicant_id": 77, "tenant_id": host_tenant},
+    )
+    receipt = SimpleNamespace(id=3, inbound_no="NBPI-3", supplier_id=1)
+    db = MagicMock()
+    with screen_principal_scope(ScreenPrincipal.from_ids(host_user, host_tenant)):
+        verified = verified_purchase_applicant(parent)
+        stage_purchase_events(db, receipt, {"total_amount": 0}, parent, verified)
+    approval = db.add.call_args_list[-1].args[0]
+    payload = json.loads(approval.envelope)["payload"]
+    assert payload["verified_applicant_id"] == expected
+    assert payload["tenant_id"] == 1
+    assert payload["business_id"] == receipt.id

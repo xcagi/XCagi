@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from pathlib import Path
@@ -261,17 +260,11 @@ def _section_as(suite: Suite, caplog: pytest.LogCaptureFixture, db_path: Path) -
         switched == 200 and (_data(other).get("tools") or []) == [],
         "switching the authorized tenant drops the previous tenant catalog",
     )
-    previous = os.environ.get("XCAGI_AGENT_TOOL_HEADER_AUTH")
-    os.environ["XCAGI_AGENT_TOOL_HEADER_AUTH"] = "0"
-    try:
-        denied, denied_body = suite.call(
-            "POST", "/api/agent-tools", body=_base_body("header_admin_should_fail")
-        )
-    finally:
-        if previous is None:
-            os.environ.pop("XCAGI_AGENT_TOOL_HEADER_AUTH", None)
-        else:
-            os.environ["XCAGI_AGENT_TOOL_HEADER_AUTH"] = previous
+    response = suite.client.post(
+        "/api/agent-tools", headers={"X-Actor-Role": "admin", "X-Actor-Id": "admin-1"},
+        json=_base_body("header_admin_should_fail"),
+    )
+    denied, denied_body = response.status_code, response.json()
     suite.record(
         "AS10",
         {"header_role": "admin", "header_auth": False},

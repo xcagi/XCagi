@@ -20,7 +20,7 @@ from app.neuro_bus.events.inventory_events import (
     InventoryTransferEvent,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.scalars import coerce_float as _coerce_float
+from app.utils.scalars import coerce_float as _coerce_float  # noqa: F401 -- legacy import surface
 
 logger = logging.getLogger(__name__)
 
@@ -122,31 +122,14 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
     data = result.get("data") or {}
     inbound_id = data.get("id")
     inbound_no = data.get("inbound_no")
-    total_amount = data.get("total_amount")
-    if total_amount is None:
-        total_amount = inbound_data.get("total_amount")
-
-    _publish_event(
-        "finance.approval_requested",
-        {
-            "business_type": "purchase_inbound",
-            "business_id": inbound_id,
-            "amount": _coerce_float(total_amount),
-            "applicant_id": payload.get("applicant_id"),
-            "inbound_no": inbound_no,
-            "supplier_id": payload.get("supplier_id"),
-            "invoice_no": payload.get("invoice_no"),
-            "ocr_request_id": payload.get("ocr_request_id"),
-        },
-        bus=bus,
-        parent=event,
-        priority=EventPriority.HIGH,
-    )
     return {
         "success": True,
         "inbound_id": inbound_id,
         "inbound_no": inbound_no,
         "business_id": inbound_id,
+        "approval_delivery": result.get("approval_delivery"),
+        **({"reconciliation_required": True} if isinstance(result.get("approval_delivery"), dict)
+           and result["approval_delivery"].get("status") != "queued" else {}),
     }
 
 

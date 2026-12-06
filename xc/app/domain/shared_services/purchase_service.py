@@ -27,6 +27,12 @@ from app.db.models import (
 from app.db.session import get_db
 from app.domain.context.current_request import current_tenant_id
 from app.domain.shared_services.inventory_service import InventoryService
+from app.domain.shared_services.purchase_event_delivery import (
+    purchase_event_receipts,
+    stage_purchase_events,
+    submit_purchase_event,
+    verified_purchase_applicant,
+)
 from app.domain.shared_services.purchase_service_supplier_mixin import (
     DATE_FIELDS,
     PurchaseSupplierMixin,
@@ -109,8 +115,13 @@ def _existing_auto_inbound(db, numbers, data):
     return {
         "success": False,
         "reconciliation_required": True,
+        "event_receipts": purchase_event_receipts(db, receipts[0].id, receipts[0].tenant_id)
+        if matches
+        else [],
         "reason": "followup_unconfirmed" if matches else "event_receipt_conflict",
-        "message": "原事件入库单已存在，后续审批投递结果待核对" if matches else "原事件与持久入库单不一致",
+        "message": "原事件入库单已存在，后续审批投递结果待核对"
+        if matches
+        else "原事件与持久入库单不一致",
     }
 
 
@@ -471,6 +482,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
     ) -> dict[str, Any]:
         if invalid := items_without_product(data.get("items") or []):
             return invalid
+        verified_applicant = verified_purchase_applicant(parent_event)
         event_numbers = ()
         with get_db() as db:
             try:
@@ -618,6 +630,8 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     "total_amount": float(inbound.total_amount or 0),
                     "items": data.get("items", []),
                 }
+                event_ids = stage_purchase_events(db, inbound, event_payload, parent_event, verified_applicant)
+                receipt_tenant = current_tenant_id()
                 db.commit()
             except IntegrityError:
                 db.rollback()
@@ -631,27 +645,25 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 logger.error("创建采购入库单失败: %s", e)
                 return {"success": False, "message": str(e)}
 
-        # Transport is outside the business transaction. Do not roll back or
-        # misreport a committed receipt if the bus is unavailable. Queued is
-        # not a durable-delivery or downstream-consumption acknowledgement.
-        try:
-            if parent_event is None and event_bus is None:
-                event_id = self._publish_event("inventory.inbound_created", event_payload)
-            else:
-                event_id = self._publish_event(
-                    "inventory.inbound_created", event_payload, bus=event_bus, parent=parent_event
+        from app.neuro_bus.bus import get_neuro_bus
+
+        bus = get_neuro_bus() if event_bus is None else event_bus
+        receipts = []
+        for event_id in event_ids:
+            try:
+                receipts.append(
+                    submit_purchase_event(event_id, receipt_tenant, bus=bus, sessions=get_db)
                 )
-        except RECOVERABLE_ERRORS:
-            logger.warning("采购入库已提交，事件发布未确认", exc_info=True)
-            event_id = ""
-        delivery = {"status": "unconfirmed"}
-        if isinstance(event_id, str) and event_id:
-            delivery = {"status": "queued", "event_id": event_id}
+            except RECOVERABLE_ERRORS:
+                logger.warning("入库单已提交，事件投递需核对", exc_info=True)
+                receipts.append({"status": "unconfirmed", "event_id": event_id})
+        delivery = receipts[0]
         return {
             "success": True,
             "data": receipt,
             "message": "入库成功",
             "event_delivery": delivery,
+            **({"approval_delivery": receipts[1]} if len(receipts) > 1 else {}),
         }
 
     def _validate_receiving_order(self, db, data):
@@ -900,6 +912,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 "posting_consistent": not issues,
                 "issues": issues,
                 "receipt_id": receipt.id,
+                "event_receipts": purchase_event_receipts(db, receipt.id, tenant_id),
                 "receipt_no": receipt.inbound_no,
                 "source_amount": str(total),
                 "source_line_count": len(receipt.items),

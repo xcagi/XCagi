@@ -99,11 +99,16 @@ async def test_legacy_transport_uncertainty_is_not_an_empty_success(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["platform", "external", "no_token", "other_endpoint"])
 async def test_document_completion_preserves_the_callers_route_on_an_active_loop(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, route
 ):
     from types import SimpleNamespace
 
+    from app.domain.shared_services.conversation.modstore_adapter import (
+        ModstoreOpenAICompatibleClient,
+        ModstorePlatformAdapter,
+    )
     from app.infrastructure.billing import model_usage as ledger
     from app.infrastructure.llm import client
 
@@ -111,19 +116,29 @@ async def test_document_completion_preserves_the_callers_route_on_an_active_loop
 
     def complete(**request):
         calls.append(request)
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
-            usage={"prompt_tokens": 3, "completion_tokens": 2},
-            xcagi={
+        return {
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            "xcagi": {
                 "request_id": "document-1",
                 "billed": True,
                 "provider": "account",
                 "model": "chosen",
             },
-        )
+        }
 
-    owner = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+    if route == "external":
+        owner = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+    else:
+        adapter = ModstorePlatformAdapter(
+            auth_token="" if route == "no_token" else "test-only",
+            platform_url="https://different.invalid" if route == "other_endpoint" else None,
+        )
+        adapter.chat_completion_sync = complete
+        owner = ModstoreOpenAICompatibleClient(adapter)
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "receipts.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    ledger.set_model_wallet_balance("anonymous", 10)
     monkeypatch.setenv("XCAGI_GENAI_TRACE_ENABLED", "0")
     monkeypatch.setenv("XCAGI_GUARDRAILS_ENABLED", "0")
     with client.request_llm_mode("online"), client.llm_client_scope(owner, "chosen"):
@@ -135,8 +150,11 @@ async def test_document_completion_preserves_the_callers_route_on_an_active_loop
         assert calls[0]["response_format"] == {"type": "json_object"}
         assert calls[0]["timeout"] == 3
     (entry,) = ledger.list_model_usage_entries()
-    assert (entry["usage_key"], entry["total_tokens"], entry["wallet_backend"]) == (
-        "document-1",
-        5,
-        "audit",
-    )
+    assert entry["total_tokens"] == 5
+    if route == "platform":
+        assert (entry["usage_key"], entry["wallet_backend"]) == ("document-1", "audit")
+        assert ledger.get_model_wallet("anonymous")["balance_units"] == 10
+    else:
+        assert entry["usage_key"] != "document-1"
+        assert entry["billing_status"] == "debited"
+        assert ledger.get_model_wallet("anonymous")["balance_units"] == 9

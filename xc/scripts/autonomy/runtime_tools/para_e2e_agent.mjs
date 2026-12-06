@@ -78,8 +78,17 @@ const token = credentialVault.getCredential('DEVFLEET_DEVICE_TOKEN', {
   taskId: 'agent-session', purpose: 'para_device_ws', fallback: resolveDeviceToken, required: true,
 });
 // Model children receive only their model authentication; prompt grants may only narrow it.
-const toolEnv = (prompt, tool, taskId = '', baseEnv = process.env) =>
-  credentialVault.childEnv(baseEnv, parseCredentialGrant(prompt), { tool, taskId });
+function toolEnv(prompt, tool, taskId = '', baseEnv = process.env) {
+  let grant;
+  try { grant = parseCredentialGrant(prompt); }
+  catch (error) {
+    credentialVault.audit('child_env', {
+      task_id: taskId, purpose: `tool:${tool}`, grant_status: 'invalid', outcome: 'denied',
+    });
+    throw error;
+  }
+  return credentialVault.childEnv(baseEnv, grant, { tool, taskId });
+}
 const workspaceTaskGrants = new WeakMap();
 const apiBase = (process.env.DEVFLEET_API_URL || 'http://localhost:3001').replace(/\/$/, '');
 const workspaceRoot = process.env.DEVFLEET_WORKSPACE_ROOT || '/tmp/devfleet-e2e/agent-workspace';

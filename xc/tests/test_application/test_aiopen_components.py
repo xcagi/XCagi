@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from email.message import Message
+from hashlib import sha256
 from io import BytesIO
 from threading import Event
 from typing import Any
@@ -160,9 +163,10 @@ def test_key_registry_owns_only_injected_state_and_key_sources() -> None:
     assert generated["key"] == "aiopen_local-token"
     assert generated["label"] == "local client"
     assert generated["created_at"] == 42.0
-    assert values["runtime_keys"]["aiopen_local-token"]["label"] == "local client"
-    assert values["runtime_keys"]["aiopen_local-token"]["created_at"] == 42.0
-    assert set(values["runtime_keys"]) == {"aiopen_local-token"}
+    stored = "service-sha256:" + sha256(generated["key"].encode()).hexdigest()
+    assert values["runtime_keys"][stored]["label"] == "local client"
+    assert values["runtime_keys"][stored]["created_at"] == 42.0
+    assert set(values["runtime_keys"]) == {stored}
     assert registry.verify(None) is False
     assert registry.verify(generated["key"]) is True
     assert registry.revoke(generated["key"]) is True
@@ -214,3 +218,68 @@ def test_key_registry_requires_its_configured_store(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="persist"):
         verifier.generate()
     assert not registry().authorize(key)["ok"]
+
+
+def test_migrate_service_key_registry_preserves_grants_and_revocation(tmp_path):
+    from secrets import token_urlsafe
+
+    path = tmp_path / "keys.json"
+    original = "old-service-fixture"
+    client = "aiopen_client_fixture"
+    client_digest = "client-sha256:" + sha256(client.encode()).hexdigest()
+    grant = {"label": "old", "scopes": ["read"], "total_calls": 4, "expires_at": 150}
+    path.write_text(json.dumps({original: grant, client_digest: {"scopes": ["screen"]}}))
+
+    def registry():
+        return ApiKeyRegistry(RuntimeState({}), lambda: "", token_urlsafe, lambda: 100, lambda: path)
+
+    def issue(_):
+        return registry().generate("new")["key"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        issued = list(pool.map(issue, range(6)))
+    document = json.loads(path.read_text())
+    assert document["schema_version"] == 2
+    saved = document["keys"]
+    assert len(saved) == 8 and client_digest in saved
+    assert all(secret not in path.read_text() for secret in [original, client, *issued])
+    digest = "service-sha256:" + sha256(original.encode()).hexdigest()
+    assert all(saved[digest][k] == value for k, value in grant.items())
+    reopened = registry()
+    assert reopened.verify(original) and reopened.authorize(original, "read")["ok"]
+    assert not reopened.authorize(original, "write")["ok"]
+    assert not reopened.authorize(original, now=151)["ok"]
+    assert not reopened.verify(digest) and not reopened.authorize(digest)["ok"]
+    assert not reopened.revoke(digest)
+    assert reopened.authorize(client, "screen")["ok"] and not reopened.verify(client)
+    assert len(reopened.list_keys()) == 8
+    assert reopened.revoke(original) and not registry().verify(original)
+    assert all(registry().verify(key) for key in issued)
+
+
+def test_service_key_migration_failure_keeps_original_registry(tmp_path, monkeypatch):
+    path = tmp_path / "keys.json"
+    original = "old-service-fixture"
+    raw = json.dumps({original: {"label": "old"}})
+    path.write_text(raw)
+    registry = ApiKeyRegistry(RuntimeState({}), lambda: "", lambda _: "fixture", lambda: 1, lambda: path)
+    with monkeypatch.context() as failure:
+        def unavailable(_fd):
+            raise OSError("synthetic write failure")
+
+        failure.setattr("app.application.aiopen.runtime.os.fsync", unavailable)
+        with pytest.raises(OSError, match="migrate"):
+            registry.generate()
+    assert path.read_text() == raw
+    assert registry.verify(original)
+    digest = next(iter(json.loads(path.read_text())["keys"]))
+    conflict = json.dumps({original: {"label": "A"}, digest: {"label": "B"}})
+    path.write_text(conflict)
+    with pytest.raises(OSError, match="conflicting"):
+        registry.generate()
+    assert path.read_text() == conflict
+    duplicate = '{"legacy":{"label":"A"},"legacy":{"label":"B"}}'
+    path.write_text(duplicate)
+    with pytest.raises(OSError, match="read"):
+        registry.generate()
+    assert path.read_text() == duplicate

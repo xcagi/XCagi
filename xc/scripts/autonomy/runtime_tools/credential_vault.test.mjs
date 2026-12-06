@@ -212,6 +212,8 @@ test('a scoped task uses only its own current grant and persists access evidence
   const vault = createCredentialVault({ env, auditPath, now: () => 0 });
   const grant = { task_id: 'task', grant_id: 'grant', scopes: ['OPENAI_API_KEY'], expires_at: 30 };
   assert.throws(() => parseCredentialGrant(GRANT_PROMPT_KEY + '={'), /invalid_credential_grant/);
+  const line = GRANT_PROMPT_KEY + '=' + JSON.stringify(grant);
+  assert.throws(() => parseCredentialGrant(`${line}\n${line}`), /ambiguous_credential_grant/);
   assert.throws(() => vault.childEnv(env, grant, { tool: 'codex', taskId: 'other' }), /task_mismatch/);
   assert.throws(() => vault.getCredential('OPENAI_API_KEY', { taskId: 'other', purpose: 'model', grant }), /task_mismatch/);
   const fileVault = createCredentialVault({ env: { CODEX_API_KEY: env.CODEX_API_KEY }, auditPath, now: () => 0 });

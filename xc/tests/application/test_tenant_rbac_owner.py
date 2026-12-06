@@ -177,9 +177,13 @@ def test_owner_can_manage_tenant_roles_without_platform_privilege_or_cross_tenan
         svc.assign_user_role(owner_id, f"tenant:{other_tenant}:Auditor", tenant_id=tenant_id)
 
 
-def test_invitation_binds_only_target_market_identity_once_and_never_moves_other_workspace() -> (
-    None
-):
+def test_invitation_binds_only_target_market_identity_once_and_never_moves_other_workspace(
+    tmp_path, monkeypatch
+) -> None:
+    from app.domain.app_pure.audit_log_reader import read_audit_receipt
+
+    audit_path = tmp_path / "tenant-audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(audit_path))
     owner_id, tenant_id, _owner_name, _sid = _workspace()
     target = f"member-{uuid4().hex[:12]}"
     invite = create_tenant_invitation(
@@ -219,6 +223,10 @@ def test_invitation_binds_only_target_market_identity_once_and_never_moves_other
         session_id=sid,
     )
     assert accepted["tenant_id"] == tenant_id
+    for response, action in ((invite, "tenant_invite_created"), (accepted, "tenant_invite_accepted")):
+        assert response["audit_persisted"] is True
+        assert read_audit_receipt(int(response["audit_id"]))["action"] == action
+    assert invite["code"] not in audit_path.read_text(encoding="utf-8")
     with get_host_db() as db:
         member = db.get(User, member_id)
         assert (member.tenant_id, member.market_user_id, member.role) == (

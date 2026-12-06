@@ -45,15 +45,12 @@ class ModstoreProvider:
         )
         from app.domain.shared_services.conversation.modstore_adapter import (
             ModstorePlatformAdapter,
-            configured_platform_url,
         )
 
         adapter = self._adapter
         connection = (
-            adapter._connection()
+            adapter.authenticated_billing_connection()
             if isinstance(adapter, ModstorePlatformAdapter)
-            and adapter.auth_token
-            and adapter.platform_url == configured_platform_url()
             else None
         )
         t0 = time.perf_counter()
@@ -67,7 +64,7 @@ class ModstoreProvider:
             record_ai_call(self.provider_id, "chat", "success", time.perf_counter() - t0)
             if isinstance(result, dict):
                 publish_reasoning(reasoning_from_message(result))
-                if connection is not None and adapter._connection() == connection:
+                if connection is not None and adapter.authenticated_billing_connection() == connection:
                     return AuthenticatedPlatformCompletion(result)
             return cast("dict[str, Any] | None", result)
         except RECOVERABLE_ERRORS:

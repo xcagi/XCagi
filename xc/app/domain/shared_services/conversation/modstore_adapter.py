@@ -854,6 +854,11 @@ class ModstorePlatformAdapter:
         token_len = len(self.auth_token or "")
         return f"<ModstorePlatformAdapter {configured} url={self.platform_url}, default={self.default_provider}/{self.default_model}, source={source}, token={'*' * min(token_len, 8)} ({token_len} chars), user={self.user_id}>"
 
+    def authenticated_billing_connection(self) -> Connection | None:
+        if self.auth_token and self.platform_url == configured_platform_url():
+            return self._connection()
+        return None
+
     def _connection(self) -> Connection:
         return Connection(
             self.platform_url, _strip_bearer_prefix(self.auth_token), self.user_id, self.timeout

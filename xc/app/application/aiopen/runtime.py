@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
@@ -26,6 +27,8 @@ _RATE_LIMITED = "AIOPEN_RATE_LIMITED"
 _QUOTA_EXCEEDED = "AIOPEN_QUOTA_EXCEEDED"
 _CLIENT_PREFIX = "aiopen_client_"
 _CLIENT_DIGEST_PREFIX = "client-sha256:"
+_SERVICE_DIGEST_PREFIX = "service-sha256:"
+_DIGEST_PREFIXES = (_CLIENT_DIGEST_PREFIX, _SERVICE_DIGEST_PREFIX)
 _MAX_ACTIVE_CLIENT_KEYS = 8
 _KeyParams = ParamSpec("_KeyParams")
 _KeyResult = TypeVar("_KeyResult")
@@ -36,9 +39,41 @@ class ClientKeyLimitReached(Exception):
 
 
 def _storage_key(secret: str) -> str:
-    if secret.startswith(_CLIENT_PREFIX):
-        return _CLIENT_DIGEST_PREFIX + sha256(secret.encode()).hexdigest()
-    return "" if secret.startswith(_CLIENT_DIGEST_PREFIX) else secret
+    if not secret or secret.startswith(_DIGEST_PREFIXES):
+        return ""
+    prefix = _CLIENT_DIGEST_PREFIX if secret.startswith(_CLIENT_PREFIX) else _SERVICE_DIGEST_PREFIX
+    return prefix + sha256(secret.encode()).hexdigest()
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate API key registry field")
+    return fields
+
+
+def _migrate_key_entries(entries: dict[str, dict[str, Any]]) -> bool:
+    """Normalize legacy plaintext identities without overwriting an existing grant."""
+    converted = {}
+    for secret in entries:
+        if secret.startswith(_DIGEST_PREFIXES):
+            digest = secret.split(":", 1)[1]
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise OSError("invalid API key digest")
+            continue
+        if secret.startswith(_CLIENT_PREFIX):
+            raise OSError("unexpected plaintext client key")
+        stored = _storage_key(secret)
+        if not stored or stored in entries or stored in converted:
+            raise OSError("conflicting API key identities")
+        meta = dict(entries[secret])
+        label = "客户端" if stored.startswith(_CLIENT_DIGEST_PREFIX) else "服务"
+        meta["key_preview"] = f"{label} · {stored[-8:]}"
+        converted[stored] = (secret, meta)
+    for stored, (secret, meta) in converted.items():
+        del entries[secret]
+        entries[stored] = meta
+    return bool(converted)
 
 
 def _shared_keys(
@@ -110,6 +145,7 @@ class ApiKeyRegistry:
         with self._lock:
             path = self._path()
             if path is None:
+                _migrate_key_entries(self._entries())
                 yield
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,65 +161,68 @@ class ApiKeyRegistry:
         return self._storage()
 
     def _entries(self) -> dict[str, dict[str, Any]]:
-        # 始终拿到可写引用：持久化加载必须挂回共享状态，否则重启后 Key 不可见。
-        with self._lock:
-            entries = self._state.keys(create=True)
-            if not self._loaded:
-                self._loaded = True
-                path = self._path()
-                if path is not None and path.is_file():
-                    try:
-                        raw = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        raw = None
-                    if isinstance(raw, dict):
-                        for key, meta in raw.items():
-                            if isinstance(key, str) and key and isinstance(meta, dict):
-                                entries.setdefault(key, meta)
-            return entries
+        return self._state.keys(create=True)
 
     def _reload_shared(self, path: Path) -> None:
         entries = self._state.keys(create=True)
         if not path.exists():
             if self._loaded:
                 entries.clear()
+            else:
+                _migrate_key_entries(entries)
             self._loaded = True
             return
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
         except (OSError, ValueError) as exc:
             entries.clear()
             raise OSError("could not read shared API keys") from exc
+        # Earlier workers require every top-level value to be a grant dict. A
+        # versioned envelope makes them stop before treating a digest as a key
+        # or rewriting this registry while a deployment is rolling over.
+        if isinstance(raw, dict) and "schema_version" in raw and not isinstance(
+            raw["schema_version"], dict
+        ):
+            if type(raw["schema_version"]) is not int or raw["schema_version"] != 2 or set(raw) != {"schema_version", "keys"}:
+                raise OSError("unsupported API key registry format")
+            raw = raw["keys"]
         if not isinstance(raw, dict) or any(
             not isinstance(key, str) or not key or not isinstance(meta, dict)
             for key, meta in raw.items()
         ):
             entries.clear()
             raise OSError("invalid shared API keys")
+        if _migrate_key_entries(raw) and not self._write_entries(path, raw):
+            entries.clear()
+            raise OSError("could not migrate API keys")
         entries.clear()
         entries.update(raw)
         self._loaded = True
 
     def _persist(self) -> bool:
         path = self._path()
-        if path is None:
+        return path is None or self._write_entries(path, self._entries())
+
+    @staticmethod
+    def _write_entries(path: Path, entries: dict[str, dict[str, Any]]) -> bool:
+        temporary = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(
+                mode="w", dir=path.parent, encoding="utf-8", delete=False
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump({"schema_version": 2, "keys": entries}, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(path)
             return True
-        with self._lock:
-            temporary = None
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(
-                    mode="w", dir=path.parent, encoding="utf-8", delete=False
-                ) as stream:
-                    temporary = Path(stream.name)
-                    json.dump(self._entries(), stream, ensure_ascii=False, indent=2)
-                temporary.replace(path)
-                return True
-            except OSError:
-                if temporary is not None:
-                    with suppress(OSError):
-                        temporary.unlink(missing_ok=True)
-                return False
+        except OSError:
+            return False
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
 
     # ── 校验与生命周期 ────────────────────────────────────────────────
 
@@ -195,15 +234,15 @@ class ApiKeyRegistry:
         if not env_key and not entries:
             return False
         got = (provided or "").strip()
-        if not got:
+        if not got or got.startswith(_DIGEST_PREFIXES):
             return False
         if env_key and compare_digest(got.encode("utf-8"), env_key.encode("utf-8")):
             return True
         # Compatibility endpoints verify a service key without a per-tool scope.
-        entry = entries.get(got)
+        entry = entries.get(_storage_key(got))
         return (
             entry is not None
-            and not got.startswith((_CLIENT_PREFIX, _CLIENT_DIGEST_PREFIX))
+            and not got.startswith(_CLIENT_PREFIX)
             and (
                 entry.get("expires_at") is None or not self._key_expired(entry, self._clock())
             )
@@ -264,6 +303,7 @@ class ApiKeyRegistry:
         if daily_quota is not None and int(daily_quota) > 0:
             entry["daily_quota"] = int(daily_quota)
         stored = _storage_key(key)
+        entry["key_preview"] = ("客户端" if client_key else "服务") + " · " + stored[-8:]
         with self._lock:
             entries = self._entries()
             removed = {}
@@ -285,7 +325,6 @@ class ApiKeyRegistry:
                         )
                 for previous in removed:
                     del entries[previous]
-                entry["key_preview"] = "客户端 · " + stored[-8:]
             entries[stored] = entry
             if not self._persist():
                 del entries[stored]
@@ -516,6 +555,8 @@ class ApiKeyRegistry:
             return self._deny(_KEY_INVALID, "未配置任何 AIOPEN Key")
         if not got:
             return self._deny(_KEY_INVALID, "缺少 X-AIOPEN-Key")
+        if got.startswith(_DIGEST_PREFIXES):
+            return self._deny(_KEY_INVALID, "X-AIOPEN-Key 无效")
         if env_key and compare_digest(got.encode("utf-8"), env_key.encode("utf-8")):
             return {
                 "ok": True,

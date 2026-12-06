@@ -180,13 +180,8 @@ class TestHandleAutoInboundRequested:
         assert result["success"] is True
         assert result["inbound_id"] == 100
         assert result["inbound_no"] == "IN-100"
-        # The committed purchase service owns the creation notification.
-        assert [et for et, _ in published] == ["finance.approval_requested"]
-        # Check finance payload
-        fin_payload = next(p for et, p in published if et == "finance.approval_requested")
-        assert fin_payload["business_type"] == "purchase_inbound"
-        assert fin_payload["business_id"] == 100
-        assert fin_payload["amount"] == 200.0
+        assert published == []
+        # The real purchase service writes both envelopes in its posting transaction.
 
     @pytest.mark.asyncio
     async def test_business_failure_publishes_inbound_failed(
@@ -282,9 +277,8 @@ class TestHandleAutoInboundRequested:
         result = await handle_auto_inbound_requested(event)
 
         assert result["success"] is True
-        # Verify the fallback total_amount was used in finance event
-        fin_payload = next(p for et, p in published if et == "finance.approval_requested")
-        assert fin_payload["amount"] == 99.5
+        assert svc_instance.create_purchase_inbound.call_args.args[0]["total_amount"] == 99.5
+        assert published == []
 
     @pytest.mark.asyncio
     async def test_handles_none_payload(self, monkeypatch: pytest.MonkeyPatch) -> None:

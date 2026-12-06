@@ -88,8 +88,10 @@ export function defaultBackends(env = process.env) {
 }
 
 export function parseCredentialGrant(text) {
-  const line = String(text || '').split(/\r?\n/).reverse().find((l) => l.startsWith(`${GRANT_PROMPT_KEY}=`));
-  if (!line) return null;
+  const lines = String(text || '').split(/\r?\n/).filter(line => line.startsWith(`${GRANT_PROMPT_KEY}=`));
+  if (lines.length === 0) return null;
+  if (lines.length !== 1) throw new Error('ambiguous_credential_grant');
+  const [line] = lines;
   let raw;
   try {
     raw = JSON.parse(line.slice(GRANT_PROMPT_KEY.length + 1));
@@ -148,7 +150,7 @@ export function createCredentialVault({
     }
     try {
       mkdirSync(dirname(auditPath), { recursive: true });
-      appendFileSync(auditPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+      appendFileSync(auditPath, `${JSON.stringify(record)}\n`, { mode: 0o600, flush: true });
     } catch {
       throw new Error('credential_audit_unavailable');
     }
@@ -209,15 +211,18 @@ export function createCredentialVault({
     const status = grantStatus(grant, taskId);
     const scopes = !grant ? null : (status === 'active' ? grant.scopes : []);
     const out = modelChildEnv(baseEnv, { tool, scopes });
+    let denial = '';
+    if (status !== 'active' && status !== 'none') denial = `credential_grant_${status}`;
+    else if (grant && MODEL_AUTH[tool] && !MODEL_AUTH[tool].some(name => out[name])) {
+      denial = 'model_credential_not_granted';
+    }
     audit('child_env', {
       task_id: taskId || grant?.task_id || 'unknown', purpose: `tool:${tool || 'unknown'}`,
       mode: 'model_allowlist', grant_id: grant?.grant_id, grant_status: status,
+      outcome: denial ? 'denied' : 'allowed', reason: denial || undefined,
       stripped_count: Object.keys(baseEnv).length - Object.keys(out).length,
     });
-    if (status !== 'active' && status !== 'none') throw new Error(`credential_grant_${status}`);
-    if (grant && MODEL_AUTH[tool] && !MODEL_AUTH[tool].some(name => out[name])) {
-      throw new Error('model_credential_not_granted');
-    }
+    if (denial) throw new Error(denial);
     return out;
   }
 
@@ -229,7 +234,7 @@ export function createCredentialVault({
     // blocks later use even if the original grant is omitted on redelivery.
     const marker = revocationPath(key);
     mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-    writeFileSync(marker, '', { mode: 0o600 });
+    writeFileSync(marker, '', { mode: 0o600, flush: true });
     audit('grant_revoke', { task_id: key, reason });
   }
 
