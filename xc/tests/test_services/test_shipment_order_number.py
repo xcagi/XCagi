@@ -21,7 +21,7 @@ def allocator(tmp_path, monkeypatch):
 
 
 def test_shared_document_sequence_and_restart(allocator):
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
 
@@ -44,7 +44,7 @@ def test_shared_document_sequence_and_restart(allocator):
         [
             sys.executable,
             "-c",
-            "from app.legacy.documents.legacy_shipment_document import load_legacy_shipment_document_generator as load; "
+            "from app.infrastructure.documents.shipment_resources import load_legacy_shipment_document_generator as load; "
             "import os; g=load(caller_file=__file__ if '__file__' in globals() else 'test').ShipmentDocumentGenerator("
             "output_dir=os.environ['XCAGI_DATA_DIR']); print(g.generate_document('', {'products': [{'name': 'restart', 'quantity_kg': 2}]}).order_number)",
         ],
@@ -74,7 +74,7 @@ def test_history_concurrency_and_month_rollover(allocator):
 
 
 def test_failure_creates_no_document(allocator, monkeypatch):
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
 
@@ -95,7 +95,7 @@ def test_failure_creates_no_document(allocator, monkeypatch):
 
 @pytest.mark.parametrize("legacy", [False, True])
 def test_custom_output_history_is_scoped(allocator, legacy):
-    from app.legacy.documents.legacy_shipment_document import (
+    from app.infrastructure.documents.shipment_resources import (
         load_legacy_shipment_document_generator,
     )
 

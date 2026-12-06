@@ -155,7 +155,7 @@ class TestShipmentDownload:
         outputs = Path(get_shipment_output_dir())
         from openpyxl import load_workbook
 
-        from app.legacy.documents.legacy_shipment_document import (
+        from app.infrastructure.documents.shipment_resources import (
             load_legacy_shipment_document_generator,
         )
 

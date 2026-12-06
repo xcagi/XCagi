@@ -20,6 +20,7 @@ from app.domain.shared_services.conversation_service import (
 )
 from app.domain.shared_services.conversation_service import (
     begin_conversation_write,
+    delete_owned_conversation,
     lock_conversation_session,
     public_session_metadata,
     queued_chat_binding,
@@ -460,7 +461,13 @@ class TaskConversationStore:
             cursor = page["next_after_id"]
 
     def get_history(
-        self, *, session_id: str, user_id: int, mod_id: str = "", **pagination
+        self,
+        *,
+        session_id: str,
+        user_id: int,
+        mod_id: str = "",
+        tenant_id: str | None = None,
+        **pagination,
     ) -> dict[str, Any]:
         from app.application.ai_chat.conversation_history import (
             reconcile_queued_chat_reply,
@@ -471,7 +478,7 @@ class TaskConversationStore:
         page = self.get_conversation(session_id=session_id, user_id=user_id, **pagination)
         session = page["session"]
         revision = session.get("revision") if isinstance(session, dict) else None
-        tenant = str(current_tenant_id() or "")
+        tenant = str(current_tenant_id() or "") if tenant_id is None else tenant_id
         turn_id = str(pagination.get("turn_id") or "")
         context = {
             "local_user_id": user_id,
@@ -559,15 +566,16 @@ class TaskConversationStore:
             "durable": True,
         }
 
-    def list_sessions(self, *, user_id: int, limit: int, offset: int = 0) -> list[dict[str, Any]]:
+    def list_sessions(
+        self, *, user_id: int, limit: int, offset: int = 0, newest_created: bool = False
+    ) -> list[dict[str, Any]]:
         with get_db() as db:
-            sessions = (
-                ordered_public_sessions(db)
-                .filter(AIConversationSession.user_id == user_id)
-                .offset(offset)
-                .limit(limit)
-                .all()
-            )
+            query = ordered_public_sessions(db).filter(AIConversationSession.user_id == user_id)
+            if newest_created:
+                query = query.order_by(None).order_by(
+                    AIConversationSession.created_at.desc(), AIConversationSession.id.desc()
+                )
+            sessions = query.offset(offset).limit(limit).all()
             return [_session_row(db, session) for session in sessions]
 
     def prepare_revision(
@@ -643,35 +651,8 @@ class TaskConversationStore:
 
     def delete_session(self, *, session_id: str, user_id: int) -> bool:
         """Retain an owner-scoped tombstone, including IDs whose first turn is pending."""
-        if session_id.startswith(EMPLOYEE_MEMORY_PREFIX):
-            return False
         with get_db() as db:
-            begin_conversation_write(db)
-            previous = (
-                db.query(AIConversationSession)
-                .filter(AIConversationSession.session_id == session_id)
-                .with_for_update()
-                .first()
-            )
-            if previous is not None and (
-                previous.user_id != user_id or previous.deleted_at is not None
-            ):
-                return False
-            session = lock_conversation_session(
-                db,
-                session_id=session_id,
-                user_id=user_id,
-                create=True,
-            )
-            db.query(AIConversation).filter(
-                AIConversation.session_id == session_id,
-            ).delete(synchronize_session=False)
-            session.revision += 1
-            session.deleted_at = datetime.now()
-            session.message_count = 0
-            session.title = session.summary = None
-            db.commit()
-            return previous is not None
+            return delete_owned_conversation(db, session_id, user_id, tombstone_missing=True)
 
     def recall_snapshot(
         self, *, session_id: str, user_id: int, message_id: int

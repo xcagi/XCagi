@@ -21,13 +21,13 @@ def _route_client(router: APIRouter, *, app: FastAPI | None = None, headers=None
 
 @pytest.fixture
 def conv_compat_client() -> TestClient:
-    from app.legacy.routes.conversation import compat_routes
+    from app.fastapi_routes.domains.conversation import chat_routes
 
-    return _route_client(compat_routes.router)
+    return _route_client(chat_routes.router)
 
 
 @patch(
-    "app.legacy.routes.conversation.compat_routes.execute_compat_chat",
+    "app.fastapi_routes.domains.conversation.chat_routes.execute_compat_chat",
     new_callable=AsyncMock,
 )
 def test_ai_chat_unified_compat(mock_exec: AsyncMock, conv_compat_client: TestClient) -> None:
@@ -38,7 +38,7 @@ def test_ai_chat_unified_compat(mock_exec: AsyncMock, conv_compat_client: TestCl
 
 
 @patch(
-    "app.legacy.routes.conversation.compat_routes.execute_compat_chat_batch",
+    "app.fastapi_routes.domains.conversation.chat_routes.execute_compat_chat_batch",
     new_callable=AsyncMock,
 )
 def test_ai_chat_batch_compat(mock_exec: AsyncMock, conv_compat_client: TestClient) -> None:

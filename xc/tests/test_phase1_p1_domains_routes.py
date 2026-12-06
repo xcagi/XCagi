@@ -223,7 +223,7 @@ def conversation_client(monkeypatch) -> TestClient:
         lambda request: SimpleNamespace(id=1),
     )
     monkeypatch.setattr(
-        "app.legacy.routes.conversation.compat_extra.task_conversation_store.get_conversation",
+        "app.fastapi_routes.domains.conversation.history_routes.task_conversation_store.get_conversation",
         lambda **kwargs: {"session": None, "messages": []},
     )
     app = FastAPI()
@@ -441,7 +441,7 @@ def audit_client() -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-@patch("app.domain.app_pure.audit_log_reader.list_audit_log_entries")
+@patch("app.fastapi_routes.domains.admin_audit.admin_audit_routes.list_audit_log_entries")
 def test_admin_audit_logs_json(mock_list: MagicMock, audit_client: TestClient) -> None:
     mock_list.return_value = {"entries": [], "total": 0}
     r = audit_client.get("/api/admin/audit-logs")
@@ -449,7 +449,7 @@ def test_admin_audit_logs_json(mock_list: MagicMock, audit_client: TestClient) -
     assert r.json()["success"] is True
 
 
-@patch("app.domain.app_pure.audit_log_reader.export_audit_log_csv")
+@patch("app.fastapi_routes.domains.admin_audit.admin_audit_routes.export_audit_log_csv")
 def test_admin_audit_logs_csv(mock_export: MagicMock, audit_client: TestClient) -> None:
     mock_export.return_value = "id,action\n"
     r = audit_client.get("/api/admin/audit-logs", params={"format": "csv"})

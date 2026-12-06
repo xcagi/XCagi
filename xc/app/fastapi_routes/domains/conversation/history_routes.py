@@ -20,6 +20,7 @@ from app.application.task_conversation_store import (
     durable_user_id,
     task_conversation_store,
 )
+from app.fastapi_routes.domains.conversation.conversation_routes import conversations_active
 from app.request_active_mod_ctx import (
     get_request_active_mod_id,
     normalize_active_mod_id,
@@ -53,29 +54,28 @@ def _xcagi_resolve_session_scope(
     return (uid, mod)
 
 
-def _xcagi_request_user_id(request: Request, explicit_user_id: Any) -> str:
-    """Prefer the authenticated local actor over a caller-controlled body value."""
-    from app.request_active_mod_ctx import parse_active_mod_header
+def _xcagi_request_identity(request: Request, explicit_user_id: Any) -> tuple[str, dict]:
+    from app.infrastructure.auth.conversation_scope import verified_conversation_identity
+    from app.infrastructure.auth.dependencies import get_logged_in_user, resolve_session_user
 
-    if parse_active_mod_header(request.headers) or get_request_active_mod_id():
-        from app.fastapi_routes.domains.conversation.conversation_routes import _history_actor
-
-        # Durable Mod history must use the same live entitlement as native
-        # read/delete/save routes. Never fall back to a caller's legacy bucket.
-        return _history_actor(request)
+    if request.headers.get("x-xcagi-active-mod-id", "").strip() or get_request_active_mod_id():
+        return verified_conversation_identity(request, get_logged_in_user(request))
     try:
-        from app.infrastructure.auth.dependencies import resolve_session_user
-
         user = resolve_session_user(request)
-        actor_id = getattr(user, "id", None) if user is not None else None
-        if actor_id is not None:
-            return str(actor_id)
     except RECOVERABLE_ERRORS:
-        pass
+        user = None
+    if user is not None and durable_user_id(getattr(user, "id", None)) is not None:
+        if not getattr(user, "is_active", True):
+            raise HTTPException(status_code=403, detail="账户已被禁用")
+        return verified_conversation_identity(request, user)
     fallback = str(explicit_user_id or "default").strip() or "default"
     if durable_user_id(fallback) is not None:
-        return f"legacy:{fallback}"
-    return fallback
+        fallback = f"legacy:{fallback}"
+    return fallback, {}
+
+
+def _xcagi_request_user_id(request: Request, explicit_user_id: Any) -> str:
+    return _xcagi_request_identity(request, explicit_user_id)[0]
 
 
 def _xcagi_strip_html(text: str) -> str:
@@ -351,18 +351,11 @@ def ai_conversation_new(body: dict = Body(default_factory=dict)) -> dict:
     return {"success": True, "data": {"session_id": sid}}
 
 
-@router.get("/conversations/active")
-def conversations_active(request: Request) -> dict:
-    """Reopen the conversation this owner last finished."""
-    from app.application.ai_chat.active_conversation import active_conversation_for
-    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
-
-    context = request_runtime_context(request, {})
-    conversation_id = active_conversation_for(
-        context.get("local_user_id") or context.get("actor_id") or context.get("user_id"),
-        tenant_id=str(context.get("tenant_id") or ""),
-    )
-    return {"success": True, "conversation_id": conversation_id}
+router.get(
+    "/conversations/active",
+    response_model=dict,
+    description="Reopen the conversation this owner last finished.",
+)(conversations_active)
 
 
 @router.get("/conversations/{conversation_id}")
@@ -376,7 +369,7 @@ def conversations_get(
     turn_id: str | None = Query(default=None, max_length=256),
 ) -> dict:
     cid = (conversation_id or "").strip()
-    resolved_user_id = _xcagi_request_user_id(request, user_id)
+    resolved_user_id, verified_scope = _xcagi_request_identity(request, user_id)
     scope = _xcagi_resolve_session_scope(resolved_user_id, mod_id)
     numeric_user_id = durable_user_id(scope[0])
     if numeric_user_id is not None:
@@ -386,7 +379,8 @@ def conversations_get(
             task_conversation_store.get_history(
                 session_id=cid,
                 user_id=numeric_user_id,
-                mod_id=scope[1],
+                mod_id=verified_scope.get("mod_id") or "",
+                tenant_id=verified_scope.get("tenant_id") or "",
                 limit=limit,
                 before_id=before_id,
                 turn_id=turn_id,

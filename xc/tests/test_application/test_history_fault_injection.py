@@ -38,12 +38,11 @@ def test_delay_fault_is_finite_nonnegative_and_bounded(tmp_path, monkeypatch, va
 
 
 def test_history_fault_callers_use_sync_route_workers():
-    from app.fastapi_routes.domains.conversation import conversation_routes
-    from app.legacy.routes.conversation import compat_extra
+    from app.fastapi_routes.domains.conversation import conversation_routes, history_routes
 
     for route in (
         conversation_routes.conversations_get,
-        compat_extra.conversations_get,
-        compat_extra.conversations_sessions_list,
+        history_routes.conversations_get,
+        history_routes.conversations_sessions_list,
     ):
         assert not inspect.iscoroutinefunction(route)

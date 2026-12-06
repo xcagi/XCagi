@@ -594,6 +594,7 @@ class SuperEmployeeRoutes:
                     history = task_conversation_store.get_history(
                         session_id=conversation_id,
                         user_id=uid,
+                        tenant_id=str(turn.get("tenant_id") or ""),
                         mod_id=str(turn.get("mod_id") or ""),
                         turn_id=turn_id,
                     )

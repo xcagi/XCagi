@@ -14,7 +14,9 @@ from typing import Literal
 
 from fastapi import FastAPI
 
-from app.legacy.routes.legacy_gap import register_legacy_gap_routers
+from app.fastapi_routes.domains.optional_routes import (
+    register_optional_domain_routes as register_legacy_gap_routers,
+)
 from app.runtime_integrity import record_runtime_component
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -377,11 +379,7 @@ def _register_payment_routes(app: FastAPI) -> None:
 
 
 def _register_legacy_gap_if_enabled(app: FastAPI) -> None:
-    """Mount legacy_gap domain routers if XCAGI_REGISTER_LEGACY_ROUTES env is set.
-
-    legacy_gap routers are superseded by xcagi_compat (SSOT) — no double-mount.
-    Force-only via XCAGI_REGISTER_LEGACY_ROUTES=1 for migration debugging.
-    """
+    """Enable supplemental domain routes when migration debugging is requested."""
     if os.environ.get("XCAGI_REGISTER_LEGACY_ROUTES", "").strip().lower() in (
         "1",
         "true",
@@ -389,10 +387,7 @@ def _register_legacy_gap_if_enabled(app: FastAPI) -> None:
         "on",
     ):
         register_legacy_gap_routers(app)
-        logger.warning(
-            "legacy gap routers mounted (XCAGI_REGISTER_LEGACY_ROUTES=1); "
-            "may duplicate xcagi_compat routes"
-        )
+        logger.info("Registered optional domain routes (XCAGI_REGISTER_LEGACY_ROUTES=1)")
 
 
 def _register_approval_routes(app: FastAPI) -> None:
