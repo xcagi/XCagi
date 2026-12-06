@@ -2,8 +2,7 @@
 # 为 Mod 试点生成 RSA2 密钥对，并提示上传沙箱（解除 invalid-signature）
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-MODSTORE_DEPLOY_ROOT="${MODSTORE_DEPLOY_ROOT:-${XCMAX_ARCHIVE_ROOT:-$HOME/XCMAX-archives}/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy}"
+: "${MODSTORE_DEPLOY_ROOT:?Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution}"
 KEYS_DIR="${MODSTORE_DEPLOY_ROOT}/keys"
 ENV_FILE="${MODSTORE_DEPLOY_ROOT}/.env"
 STAMP="$(date +%Y%m%d%H%M%S)"

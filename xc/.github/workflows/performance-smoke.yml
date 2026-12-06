@@ -30,7 +30,7 @@ on:
       - "xc/ops/deploy/requirements-dev.txt"
       - "xc/app/application/chat_stream_replay.py"
       - "xc/app/application/task_conversation_store.py"
-      - "成都修茈科技有限公司/MODstore_deploy/chaos/**"
+      - "xc/tests/stability/**"
       - "xc/frontend/e2e/sla-perf.spec.ts"
       - "xc/frontend/e2e/helpers.ts"
       - "xc/frontend/e2e/performance-budget.ts"

@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.fastapi_routes.mobile_api import get_mobile_user
+from app.infrastructure.auth.conversation_scope import verified_conversation_identity
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -23,18 +24,45 @@ def _conversation_state_uid(user: Any) -> int:
     return uid if uid > 0 else 0
 
 
-@router.put("/conversations/{conversation_id}/pin")
-async def mobile_conversation_toggle_pin(conversation_id: str, user=Depends(get_mobile_user)):
+def _state_service(request: Request, user: Any):
+    from app.application.conversation_state_service import ConversationStateService
+
+    _, scope = verified_conversation_identity(request, user)
+    return ConversationStateService(
+        tenant_id=scope.get("tenant_id") or "", mod_id=scope.get("mod_id") or ""
+    )
+
+
+@router.get("/conversations/states")
+async def mobile_conversation_states(request: Request, user=Depends(get_mobile_user)):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().toggle_pinned(
+            data=_state_service(request, user).get_all_states(user_id=uid)
+        )
+    except RECOVERABLE_ERRORS:
+        logger.exception("mobile_conversation_states")
+        return JSONResponse(
+            format_mobile_response(None, "会话操作失败", success=False, code=500), status_code=500
+        )
+
+
+@router.put("/conversations/{conversation_id}/pin")
+async def mobile_conversation_toggle_pin(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
+    uid = _conversation_state_uid(user)
+    if uid <= 0:
+        return JSONResponse(
+            format_mobile_response(None, "未授权", success=False, code=401), status_code=401
+        )
+    try:
+        return format_mobile_response(
+            data=_state_service(request, user).toggle_pinned(
                 user_id=uid, conversation_id=conversation_id
             )
         )
@@ -46,17 +74,17 @@ async def mobile_conversation_toggle_pin(conversation_id: str, user=Depends(get_
 
 
 @router.post("/conversations/{conversation_id}/mark-unread")
-async def mobile_conversation_mark_unread(conversation_id: str, user=Depends(get_mobile_user)):
+async def mobile_conversation_mark_unread(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().mark_unread(
+            data=_state_service(request, user).mark_unread(
                 user_id=uid, conversation_id=conversation_id
             )
         )
@@ -68,17 +96,19 @@ async def mobile_conversation_mark_unread(conversation_id: str, user=Depends(get
 
 
 @router.post("/conversations/{conversation_id}/mark-read")
-async def mobile_conversation_mark_read(conversation_id: str, user=Depends(get_mobile_user)):
+async def mobile_conversation_mark_read(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().mark_read(user_id=uid, conversation_id=conversation_id)
+            data=_state_service(request, user).mark_read(
+                user_id=uid, conversation_id=conversation_id
+            )
         )
     except RECOVERABLE_ERRORS:
         logger.exception("mobile_conversation_mark_read")
@@ -88,17 +118,17 @@ async def mobile_conversation_mark_read(conversation_id: str, user=Depends(get_m
 
 
 @router.put("/conversations/{conversation_id}/followed")
-async def mobile_conversation_toggle_followed(conversation_id: str, user=Depends(get_mobile_user)):
+async def mobile_conversation_toggle_followed(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().toggle_followed(
+            data=_state_service(request, user).toggle_followed(
                 user_id=uid, conversation_id=conversation_id
             )
         )
@@ -110,17 +140,17 @@ async def mobile_conversation_toggle_followed(conversation_id: str, user=Depends
 
 
 @router.put("/conversations/{conversation_id}/hidden")
-async def mobile_conversation_toggle_hidden(conversation_id: str, user=Depends(get_mobile_user)):
+async def mobile_conversation_toggle_hidden(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().toggle_hidden(
+            data=_state_service(request, user).toggle_hidden(
                 user_id=uid, conversation_id=conversation_id
             )
         )
@@ -132,17 +162,17 @@ async def mobile_conversation_toggle_hidden(conversation_id: str, user=Depends(g
 
 
 @router.delete("/conversations/{conversation_id}")
-async def mobile_conversation_delete(conversation_id: str, user=Depends(get_mobile_user)):
+async def mobile_conversation_delete(
+    conversation_id: str, request: Request, user=Depends(get_mobile_user)
+):
     uid = _conversation_state_uid(user)
     if uid <= 0:
         return JSONResponse(
             format_mobile_response(None, "未授权", success=False, code=401), status_code=401
         )
     try:
-        from app.application.conversation_state_service import ConversationStateService
-
         return format_mobile_response(
-            data=ConversationStateService().delete(user_id=uid, conversation_id=conversation_id)
+            data=_state_service(request, user).delete(user_id=uid, conversation_id=conversation_id)
         )
     except RECOVERABLE_ERRORS:
         logger.exception("mobile_conversation_delete")

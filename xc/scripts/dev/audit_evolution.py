@@ -18,11 +18,11 @@ import argparse
 import sys
 from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_MODSTORE_DEPLOY = _REPO_ROOT / "成都修茈科技有限公司" / "MODstore_deploy"
-sys.path.insert(0, str(_MODSTORE_DEPLOY))
+_FHD_ROOT = Path(__file__).resolve().parents[2]
+if str(_FHD_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FHD_ROOT))
 
-from modstore_server.evolution_ledger import list_events, mark_audited
+from scripts.dev.modstore_ledger import load_evolution_ledger
 
 
 def _parse_since(since: str | None) -> float | None:
@@ -111,7 +111,7 @@ def main() -> int:
         if not args.verdict:
             print("ERROR: --verdict required with --mark-audited", file=sys.stderr)
             return 2
-        ok = mark_audited(args.mark_audited, args.verdict)
+        ok = load_evolution_ledger().mark_audited(args.mark_audited, args.verdict)
         if ok:
             print(f"Event {args.mark_audited} marked as {args.verdict}")
             return 0
@@ -119,7 +119,7 @@ def main() -> int:
         return 1
 
     since_days = _parse_since(args.since) if args.since else None
-    events = list_events(
+    events = load_evolution_ledger().list_events(
         event_type=args.event,
         final_status=args.status,
         since_days=since_days,

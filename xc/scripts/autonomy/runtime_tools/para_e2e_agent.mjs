@@ -818,7 +818,6 @@ async function sourceWorkspaceFromTask(task) {
     .map((entry) => entry.trim())
     .filter(Boolean);
   candidates.push(...envSources);
-  candidates.push('/Users/a4243342/Desktop/XCMAX');
 
   const description = String(task?.description || '');
   const match = description.match(/管理端来源工作区：([^\r\n]+)/);
@@ -854,11 +853,7 @@ async function sourceWorkspaceMatchesRepo(sourceWorkspace, repoUrl) {
   const wanted = normalizeRepoKey(repoUrl);
   if (!wanted) return true;
   const remotes = await gitMaybe(sourceWorkspace, ['remote', '-v']);
-  if (remotes.split(/\r?\n/).some((line) => normalizeRepoKey(line.split(/\s+/)[1] || '').includes(wanted))) {
-    return true;
-  }
-  return wanted.includes('github.com/42433422/xcmax')
-    && sourceWorkspace.replace(/\\/g, '/').endsWith('/XCMAX');
+  return remotes.split(/\r?\n/).some(line => normalizeRepoKey(line.split(/\s+/)[1] || '') === wanted);
 }
 
 async function refreshBaseBranchFromOrigin(taskDir, repoUrl, baseBranch) {

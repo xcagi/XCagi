@@ -1057,7 +1057,7 @@ class TestGetWorkflowRunConclusion:
 
 
 class TestMergeAndDispatchApi:
-    @pytest.mark.parametrize("repo", ["xcagi/XCMAX", "42433422/XCMAX", "test/repo"])
+    @pytest.mark.parametrize("repo", ["xcagi/XCagi", "XCAGI/XCAGI", "test/repo"])
     def test_retired_close_api_cannot_write_or_claim_success(self, capsys, repo) -> None:
         client = _make_real_client()
         client.repo = repo
@@ -1070,7 +1070,7 @@ class TestMergeAndDispatchApi:
 
     def test_current_organization_cannot_merge_outside_ordered_window(self, monkeypatch) -> None:
         client = _make_real_client()
-        client.repo = "xcagi/XCMAX"
+        client.repo = "xcagi/XCagi"
         client.client = MagicMock()
         monkeypatch.setattr(sla, "integration_window_open", lambda: False)
 
@@ -1081,28 +1081,28 @@ class TestMergeAndDispatchApi:
         )
         client.client.put.assert_not_called()
 
-    @pytest.mark.parametrize("repo", ["xcagi/XCMAX", "42433422/XCMAX"])
+    @pytest.mark.parametrize("repo", ["xcagi/XCagi", "XCAGI/XCAGI"])
     def test_repository_alias_requires_same_github_id(self, repo) -> None:
         client = _make_real_client()
         client.repo = repo
         client.client = MagicMock()
         response = client.client.get.return_value
         response.status_code = 200
-        response.json.return_value = {"id": 1262665373, "full_name": "xcagi/XCMAX"}
+        response.json.return_value = {"id": 1484367460, "full_name": "xcagi/XCagi"}
 
         assert client.verify_managed_repository() == (True, "ok")
-        assert client.repo == "xcagi/XCMAX"
+        assert client.repo == "xcagi/XCagi"
         client.client.get.assert_called_once_with(f"https://api.github.com/repos/{repo}")
 
-    @pytest.mark.parametrize("repo", ["xcagi/XCMAX", "42433422/XCMAX"])
+    @pytest.mark.parametrize("repo", ["xcagi/XCagi", "XCAGI/XCAGI"])
     @pytest.mark.parametrize(
         "metadata",
         [
             {},
             [],
-            {"id": True, "full_name": "xcagi/XCMAX"},
-            {"id": 99, "full_name": "xcagi/XCMAX"},
-            {"id": 1262665373, "full_name": "other/XCMAX"},
+            {"id": True, "full_name": "xcagi/XCagi"},
+            {"id": 99, "full_name": "xcagi/XCagi"},
+            {"id": 1484367460, "full_name": "other/XCMAX"},
         ],
     )
     def test_reused_or_unproven_repository_name_cannot_authorize_merge(
@@ -1126,7 +1126,7 @@ class TestMergeAndDispatchApi:
     @pytest.mark.parametrize("status", [403, 429, 503])
     def test_repository_lookup_failure_cannot_authorize_merge(self, monkeypatch, status) -> None:
         client = _make_real_client()
-        client.repo = "42433422/XCMAX"
+        client.repo = "XCAGI/XCAGI"
         client.client = MagicMock()
         client.client.get.return_value.status_code = status
         monkeypatch.setattr(sla, "integration_window_open", lambda: True)
@@ -1142,7 +1142,7 @@ class TestMergeAndDispatchApi:
         self, monkeypatch
     ) -> None:
         client = _make_real_client()
-        client.repo = "42433422/XCMAX"
+        client.repo = "XCAGI/XCAGI"
         client.client = MagicMock()
         client.client.get.side_effect = sla.httpx.ReadTimeout("metadata response lost")
         monkeypatch.setattr(sla, "integration_window_open", lambda: True)
@@ -1156,13 +1156,13 @@ class TestMergeAndDispatchApi:
 
     def test_merge_rechecks_identity_after_previous_success(self, monkeypatch) -> None:
         client = _make_real_client()
-        client.repo = "42433422/XCMAX"
+        client.repo = "XCAGI/XCAGI"
         client.client = MagicMock()
         response = client.client.get.return_value
         response.status_code = 200
         response.json.side_effect = [
-            {"id": 1262665373, "full_name": "xcagi/XCMAX"},
-            {"id": 99, "full_name": "xcagi/XCMAX"},
+            {"id": 1484367460, "full_name": "xcagi/XCagi"},
+            {"id": 99, "full_name": "xcagi/XCagi"},
         ]
         monkeypatch.setattr(sla, "integration_window_open", lambda: True)
 
@@ -1179,12 +1179,12 @@ class TestMergeAndDispatchApi:
         from scripts.ci import para_pr_integration
 
         client = _make_real_client()
-        client.repo = "42433422/XCMAX"
+        client.repo = "XCAGI/XCAGI"
         client.client = MagicMock()
         client.client.get.return_value.status_code = 200
         client.client.get.return_value.json.return_value = {
-            "id": 1262665373,
-            "full_name": "xcagi/XCMAX",
+            "id": 1484367460,
+            "full_name": "xcagi/XCagi",
         }
         client.client.put.return_value.status_code = 200
         client.client.put.return_value.json.return_value = {"merged": True, "sha": "c" * 40}
@@ -1197,7 +1197,7 @@ class TestMergeAndDispatchApi:
         assert client.merge_pr(42, expected_head_sha="d" * 40) == (True, "ok", "c" * 40)
         lease_check.assert_called_once_with(42, "d" * 40)
         client.client.put.assert_called_once_with(
-            "https://api.github.com/repos/xcagi/XCMAX/pulls/42/merge",
+            "https://api.github.com/repos/xcagi/XCagi/pulls/42/merge",
             json={"merge_method": "squash", "sha": "d" * 40},
         )
 
@@ -1400,12 +1400,12 @@ class TestMergeAndDispatchApi:
 class TestMainScanRegularPrs:
     def test_current_organization_never_falls_back_to_unordered_merge(self, monkeypatch) -> None:
         monkeypatch.setenv("GITHUB_TOKEN", "fake")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "xcagi/XCMAX")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "xcagi/XCagi")
         monkeypatch.setenv(sla.QUEUE_VARIABLE, "[]")
         monkeypatch.setattr(sla, "load_trusted_authors", lambda _: ["octocat"])
         monkeypatch.setattr(sla, "_append_stale", MagicMock())
         client = _mock_client()
-        client.repo = "xcagi/XCMAX"
+        client.repo = "xcagi/XCagi"
         client.list_self_heal_prs.return_value = []
         client.list_pending_deliveries.return_value = []
         client.list_regular_prs.return_value = [_make_pr()]
@@ -1419,7 +1419,7 @@ class TestMainScanRegularPrs:
         client.list_regular_prs.assert_not_called()
         client.merge_pr.assert_not_called()
 
-    @pytest.mark.parametrize("repo", ["xcagi/XCMAX", "42433422/XCMAX"])
+    @pytest.mark.parametrize("repo", ["xcagi/XCagi", "XCAGI/XCAGI"])
     def test_unverified_repository_blocks_before_any_recovery_or_dispatch(
         self, monkeypatch, repo
     ) -> None:
@@ -1544,3 +1544,13 @@ class TestMainScanRegularPrs:
         rc = sla.main(["--scan-regular-prs", "--allowlist-path", str(allowlist)])
 
         assert rc == 1
+
+
+@pytest.mark.parametrize("repo", ["xcagi/XCMAX", "42433422/XCMAX"])
+def test_retired_repository_cannot_take_the_generic_merge_path(repo):
+    client = _make_real_client()
+    client.repo = repo
+    client.client = MagicMock()
+    assert sla._is_managed_repository(repo)
+    assert client.verify_managed_repository() == (False, "retired_repository")
+    assert not client.client.mock_calls

@@ -86,6 +86,7 @@ defaults:
     working-directory: xc
 
 env:
+  XCMAX_PUBLIC_SITE_LIVE_ROOTS: ${{ vars.XCMAX_PUBLIC_SITE_LIVE_ROOTS }}
   XCAGI_BUILD_SHA: ${{ inputs.release_sha }}
 
 jobs:
@@ -307,7 +308,9 @@ jobs:
           ref: ${{ github.sha }}
           path: release-controller
           persist-credentials: false
-          sparse-checkout: xc/scripts/release
+          sparse-checkout: |
+            xc/scripts/release
+            xc/scripts/package
       - name: Verify frozen mainline source and original run provenance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -447,7 +450,7 @@ jobs:
           # Snapshot exact old bytes before a slow upload; a concurrent publisher invalidates this CAS.
           pointer_guard="${staging_dir}/pointer-guard.py"
           pointer_archive="/var/www/update/releases/rollback/interim-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          scp "${SSH_OPTS[@]}" "成都修茈科技有限公司/MODstore_deploy/scripts/sync_site_download_release.py" "root@${HOST}:${pointer_guard}"
+          scp "${SSH_OPTS[@]}" "release-controller/xc/scripts/package/public_release_pointer.py" "root@${HOST}:${pointer_guard}"
           ssh "${SSH_OPTS[@]}" "root@${HOST}" \
             "python3 '${pointer_guard}' --snapshot --pointer-target '${pointer_target}' --archive-dir '${pointer_archive}'"
           uploaded=0
@@ -546,7 +549,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             xc/scripts/security
-            scripts/ci
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -577,6 +579,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Enforce fresh exact-SHA zero-critical/high security scan
         env:
+          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
+          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -1209,15 +1213,21 @@ jobs:
               "chmod 0644 '$remote_tmp' && mv -f '$remote_tmp' '$target'"
           }
 
+          public_targets="$(python3 release-controller/xc/scripts/release/public_site_pointer_targets.py)"
+          targets_b64="$(printf '%s\n' "$public_targets" | base64 | tr -d '\n')"
           rollback_root="/var/www/update/releases/rollback/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           official_root="/var/www/xcagi-v${version}"
           stable_root="/var/www/update/releases/stable"
           ssh "${SSH_OPTS[@]}" "root@${HOST}" "bash -s" -- \
-            "$rollback_root" "$official_root" "$stable_root" <<'REMOTE_BACKUP'
+            "$rollback_root" "$official_root" "$stable_root" "$targets_b64" <<'REMOTE_BACKUP'
           set -euo pipefail
           backup_root="$1"
           official_root="$2"
           stable_root="$3"
+          mapfile -t site_targets < <(printf '%s' "$4" | base64 -d)
+          for target in "${site_targets[@]}"; do
+            test -d "$(dirname "$target")"
+          done
           mkdir -p "$backup_root/files"
           : > "$backup_root/missing"
           for target in \
@@ -1228,10 +1238,7 @@ jobs:
             "$official_root/enterprise/latest-mac.yml" \
             "$official_root/manifest.json" \
             "$official_root/download-release.json" \
-            "/root/成都修茈科技有限公司/download-release.json" \
-            "/root/成都修茈科技有限公司/MODstore_deploy/market/public/download-release.json" \
-            "/root/成都修茈科技有限公司/MODstore_deploy/market/dist/download-release.json" \
-            "/root/成都修茈科技有限公司/corp-butler/download-release.json"
+            "${site_targets[@]}"
           do
             if [ -f "$target" ]; then
               mkdir -p "$backup_root/files$(dirname "$target")"
@@ -1567,7 +1574,15 @@ jobs:
       needs.verify-download.result == 'success' &&
       needs.verify-public-windows-signature.result == 'success'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: xc/scripts/release
       - uses: actions/download-artifact@v8
         with:
           name: xcagi-download-manifest
@@ -1608,28 +1623,15 @@ jobs:
           chmod 600 ~/.ssh/id_ci
           ssh-keyscan -H "${HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
           SSH_OPTS=(-i "$HOME/.ssh/id_ci" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=15)
-          root_target="/root/成都修茈科技有限公司/download-release.json"
-          remote_tmp="${root_target}.tmp.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
-          scp "${SSH_OPTS[@]}" "$pointer" "root@${HOST}:${remote_tmp}"
-          ssh "${SSH_OPTS[@]}" "root@${HOST}" "bash -s" -- "$remote_tmp" "$root_target" <<'REMOTE'
-          set -euo pipefail
-          incoming="$1"
-          root_target="$2"
-          chmod 0644 "$incoming"
-          mv -f "$incoming" "$root_target"
-          for target in \
-            "/root/成都修茈科技有限公司/MODstore_deploy/market/public/download-release.json" \
-            "/root/成都修茈科技有限公司/MODstore_deploy/market/dist/download-release.json" \
-            "/root/成都修茈科技有限公司/corp-butler/download-release.json"
-          do
-            if [ -d "$(dirname "$target")" ]; then
-              tmp="${target}.tmp.$$"
-              cp -f "$root_target" "$tmp"
-              chmod 0644 "$tmp"
-              mv -f "$tmp" "$target"
-            fi
-          done
-          REMOTE
+          public_targets="$(python3 xc/scripts/release/public_site_pointer_targets.py)"
+          while IFS= read -r target; do
+            ssh "${SSH_OPTS[@]}" "root@${HOST}" "test -d '$(dirname "$target")'"
+          done <<< "$public_targets"
+          while IFS= read -r target; do
+            remote_tmp="${target}.tmp.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+            scp "${SSH_OPTS[@]}" "$pointer" "root@${HOST}:${remote_tmp}"
+            ssh "${SSH_OPTS[@]}" "root@${HOST}" "chmod 0644 '$remote_tmp' && mv -f '$remote_tmp' '$target'"
+          done <<< "$public_targets"
 
   verify-download-center:
     needs: [generate-manifest, verify-download, publish-website-pointer]

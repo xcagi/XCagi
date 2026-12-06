@@ -37,8 +37,8 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 # 路径锚点。脚本位于 xc/scripts/baseline/measure.py。
 # ---------------------------------------------------------------------------
 SCRIPT = Path(__file__).resolve()
-FHD_ROOT = SCRIPT.parents[2]  # .../XCMAX/FHD
-REPO_ROOT = SCRIPT.parents[3]  # .../XCMAX
+FHD_ROOT = SCRIPT.parents[2]  # xc product directory
+REPO_ROOT = SCRIPT.parents[3]  # current checkout
 OUT_DIR = FHD_ROOT / "baselines"
 SNAP_DIR = OUT_DIR / "snapshots"
 

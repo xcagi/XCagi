@@ -10,12 +10,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODSTORE_DEPLOY = Path(
-    os.environ.get(
-        "MODSTORE_DEPLOY_ROOT",
-        Path.home() / "XCMAX-archives/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy",
-    )
-)
+
+def modstore_deployment() -> Path:
+    root = os.environ.get("MODSTORE_DEPLOY_ROOT")
+    if not root or not (Path(root) / "modstore_server").is_dir():
+        raise SystemExit("Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution")
+    return Path(root).resolve()
+
+
 PORT = os.environ.get("MODSTORE_PORT", "8788")
 BASE = f"http://127.0.0.1:{PORT}"
 USER = os.environ.get("MOD_PILOT_MERCHANT_USER", "modpilot")
@@ -23,7 +25,7 @@ PASSWORD = os.environ.get("MOD_PILOT_MERCHANT_PASSWORD", "ModPilot2026!")
 
 
 def main() -> int:
-    sys.path.insert(0, str(MODSTORE_DEPLOY))
+    sys.path.insert(0, str(modstore_deployment()))
     from modstore_server import alipay_service
 
     snap = alipay_service.diagnostics_snapshot()

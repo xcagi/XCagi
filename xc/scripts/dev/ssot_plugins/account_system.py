@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -13,6 +12,7 @@ _FHD_ROOT = Path(__file__).resolve().parents[3]
 if str(_FHD_ROOT) not in sys.path:
     sys.path.insert(0, str(_FHD_ROOT))
 from app.domain.app_pure.account_tier_derivation import BUDGET_RANGES, derive_account_tier
+from scripts.dev.modstore_contract import contract_root
 from scripts.dev.ssot_plugins.plugin_base import ROOT, load_registry
 
 ACCOUNT_DOC = ROOT / "docs" / "account_system_ssot.md"
@@ -24,25 +24,17 @@ INDUSTRY_ALIASES = ROOT / "config" / "industry_mod_aliases.json"
 LOGIN_ACTIONS = ROOT / "frontend" / "src" / "components" / "login" / "LoginAccountActions.vue"
 ADMIN_VIEW = ROOT / "frontend" / "src" / "views" / "AdminEntitlementsView.vue"
 AUTH_API = ROOT / "frontend" / "src" / "api" / "auth.ts"
-SITE_ROOT = Path(os.environ.get("XCMAX_REPO") or ROOT.parent) / "成都修茈科技有限公司"
-MARKET_ROOT = Path(os.environ.get("MODSTORE_DEPLOY_ROOT") or SITE_ROOT / "MODstore_deploy")
-COMMERCE_TERMS_MIRRORS = (
-    MARKET_ROOT / "modstore_server" / "data" / "commerce_terms.generated.json",
-    MARKET_ROOT
-    / "java_payment_service"
-    / "src"
-    / "main"
-    / "resources"
-    / "commerce_terms.generated.json",
-)
+SITE_ROOT = ROOT.parent / "成都修茈科技有限公司"
 OFFICIAL_SITE = SITE_ROOT / "index.html"
 OFFICIAL_SITE_PRICING = SITE_ROOT / "pricing.html"
-ACCOUNT_LICENSE_VIEW = (
-    MARKET_ROOT / "market" / "src" / "views" / "public" / "AccountLicensePlansView.vue"
+COMMERCE_TERMS_MIRRORS = (
+    Path("modstore_server/data/commerce_terms.generated.json"),
+    Path("java_payment_service/src/main/resources/commerce_terms.generated.json"),
 )
-MARKET_REGISTER_VIEW = MARKET_ROOT / "market" / "src" / "views" / "public" / "RegisterView.vue"
-PAYMENT_CHECKOUT_VIEW = MARKET_ROOT / "market" / "src" / "views" / "PaymentCheckoutView.vue"
-ACCOUNT_LICENSE_CATALOG = MARKET_ROOT / "modstore_server" / "account_license_plans.py"
+ACCOUNT_LICENSE_VIEW = Path("market/src/views/public/AccountLicensePlansView.vue")
+MARKET_REGISTER_VIEW = Path("market/src/views/public/RegisterView.vue")
+PAYMENT_CHECKOUT_VIEW = Path("market/src/views/PaymentCheckoutView.vue")
+ACCOUNT_LICENSE_CATALOG = Path("modstore_server/account_license_plans.py")
 BUDGET_FRONT_FILES = (ADMIN_VIEW, AUTH_API)
 
 EXPECTED_BUDGETS = ("1–5 万", "5–10 万", "10–50 万", "50–100 万")
@@ -247,7 +239,13 @@ def _check_budgets(errors: list[str]) -> None:
 
 def _check_market_and_site(errors: list[str]) -> None:
     terms = _load_json(SAAS_PLANS, errors).get("commercial_terms")
-    for mirror in COMMERCE_TERMS_MIRRORS:
+    try:
+        market = contract_root()
+    except ValueError as exc:
+        errors.append(str(exc))
+        return
+    for relative in COMMERCE_TERMS_MIRRORS:
+        mirror = market / relative
         text = _read_text(mirror, errors)
         try:
             if text and json.loads(text) != terms:
@@ -255,40 +253,48 @@ def _check_market_and_site(errors: list[str]) -> None:
         except json.JSONDecodeError:
             errors.append(f"{_display_path(mirror)} JSON 无效")
 
-    license_view_text = _read_text(ACCOUNT_LICENSE_VIEW, errors)
+    license_view_text = _read_text(market / ACCOUNT_LICENSE_VIEW, errors)
     for snippet in (
         "paymentAccountPlans",
         "saas-permanent-standard",
         "commercial_terms",
     ):
         if snippet not in license_view_text:
-            errors.append(f"{_display_path(ACCOUNT_LICENSE_VIEW)} 缺少购买流程契约: {snippet}")
+            errors.append(
+                f"{_display_path(market / ACCOUNT_LICENSE_VIEW)} 缺少购买流程契约: {snippet}"
+            )
 
     public_texts = {
-        ACCOUNT_LICENSE_VIEW: license_view_text,
-        MARKET_REGISTER_VIEW: _read_text(MARKET_REGISTER_VIEW, errors),
-        PAYMENT_CHECKOUT_VIEW: _read_text(PAYMENT_CHECKOUT_VIEW, errors),
-        ACCOUNT_LICENSE_CATALOG: _read_text(ACCOUNT_LICENSE_CATALOG, errors),
+        market / ACCOUNT_LICENSE_VIEW: license_view_text,
+        market / MARKET_REGISTER_VIEW: _read_text(market / MARKET_REGISTER_VIEW, errors),
+        market / PAYMENT_CHECKOUT_VIEW: _read_text(market / PAYMENT_CHECKOUT_VIEW, errors),
+        market / ACCOUNT_LICENSE_CATALOG: _read_text(market / ACCOUNT_LICENSE_CATALOG, errors),
     }
     for path, text in public_texts.items():
         for prohibited in PROHIBITED_PUBLIC_COPY:
             if prohibited in text:
                 errors.append(f"{_display_path(path)} 包含内部解释词: {prohibited}")
 
-    market_registration_text = public_texts[MARKET_REGISTER_VIEW]
+    market_registration_text = public_texts[market / MARKET_REGISTER_VIEW]
     for snippet in ("创建 XCAGI 账号",):
         if snippet not in market_registration_text:
-            errors.append(f"{_display_path(MARKET_REGISTER_VIEW)} 缺少注册流程文案: {snippet}")
+            errors.append(
+                f"{_display_path(market / MARKET_REGISTER_VIEW)} 缺少注册流程文案: {snippet}"
+            )
 
-    checkout_text = public_texts[PAYMENT_CHECKOUT_VIEW]
+    checkout_text = public_texts[market / PAYMENT_CHECKOUT_VIEW]
     for snippet in ("完成支付", "更新支付结果", "你的 XCAGI 方案已生效"):
         if snippet not in checkout_text:
-            errors.append(f"{_display_path(PAYMENT_CHECKOUT_VIEW)} 缺少支付流程文案: {snippet}")
+            errors.append(
+                f"{_display_path(market / PAYMENT_CHECKOUT_VIEW)} 缺少支付流程文案: {snippet}"
+            )
 
-    catalog_text = public_texts[ACCOUNT_LICENSE_CATALOG]
+    catalog_text = public_texts[market / ACCOUNT_LICENSE_CATALOG]
     for title in EXPECTED_PUBLIC_PLAN_TITLES.values():
         if title not in catalog_text:
-            errors.append(f"{_display_path(ACCOUNT_LICENSE_CATALOG)} 缺少方案名称: {title}")
+            errors.append(
+                f"{_display_path(market / ACCOUNT_LICENSE_CATALOG)} 缺少方案名称: {title}"
+            )
 
     for path in (OFFICIAL_SITE, OFFICIAL_SITE_PRICING):
         text = _read_text(path, errors)
@@ -393,7 +399,13 @@ def run(
         terms = json.loads(SAAS_PLANS.read_text(encoding="utf-8"))["commercial_terms"]
         if not isinstance(terms, dict):
             raise ValueError("commercial_terms 必须为 object")
-        for path in COMMERCE_TERMS_MIRRORS:
+        try:
+            market = contract_root()
+        except ValueError as exc:
+            print(f"account-system: {exc}", file=sys.stderr)
+            return 1
+        for relative in COMMERCE_TERMS_MIRRORS:
+            path = market / relative
             if not dry_run:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(

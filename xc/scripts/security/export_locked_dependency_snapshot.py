@@ -98,7 +98,7 @@ def build_snapshot(root: Path, sha: str, job_id: str) -> dict:
         "detector": {
             "name": DETECTOR,
             "version": "1.1.0",
-            "url": "https://github.com/42433422/XCMAX/blob/main/xc/scripts/security/export_locked_dependency_snapshot.py",
+            "url": f"https://github.com/xcagi/XCagi/blob/{sha}/xc/scripts/security/export_locked_dependency_snapshot.py",
         },
         "scanned": datetime.now(UTC).isoformat(),
         "manifests": manifests,

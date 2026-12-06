@@ -97,7 +97,7 @@ check_magic() {
   local file="$1"
   local filename="$2"
   local magic
-  magic=$(head -c 4 "$file" | xxd -p 2>/dev/null || true)
+  magic=$(head -c 4 "$file" | od -An -tx1 | tr -d '[:space:]')
   case "$filename" in
     *.exe)
       # PE: MZ header (4D5A)
@@ -108,7 +108,7 @@ check_magic() {
       ;;
     *.dmg)
       # UDIF DMG stores its koly signature at the start of the final 512-byte trailer.
-      magic=$(tail -c 512 "$file" | head -c 4 | xxd -p 2>/dev/null || true)
+      magic=$(tail -c 512 "$file" | head -c 4 | od -An -tx1 | tr -d '[:space:]')
       if [[ "$magic" != "6b6f6c79" ]]; then
         echo "  ::error::Not a valid DMG (expected koly magic, got ${magic})"
         return 1

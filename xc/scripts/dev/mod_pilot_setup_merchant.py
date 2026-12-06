@@ -12,12 +12,15 @@ import urllib.request
 from pathlib import Path
 
 FHD_ROOT = Path(__file__).resolve().parents[2]
-MODSTORE_DEPLOY = Path(
-    os.environ.get(
-        "MODSTORE_DEPLOY_ROOT",
-        Path.home() / "XCMAX-archives/m0-fhd-bulk-20260605/成都修茈科技有限公司/MODstore_deploy",
-    )
-)
+
+
+def modstore_deployment() -> Path:
+    root = os.environ.get("MODSTORE_DEPLOY_ROOT")
+    if not root or not (Path(root) / "modstore_server").is_dir():
+        raise SystemExit("Set MODSTORE_DEPLOY_ROOT to the installed MODstore distribution")
+    return Path(root).resolve()
+
+
 MERCHANT_USER = os.environ.get("MOD_PILOT_MERCHANT_USER", "modpilot")
 MERCHANT_PASS = os.environ.get("MOD_PILOT_MERCHANT_PASSWORD", "")
 ADMIN_USER = os.environ.get("MOD_PILOT_ADMIN_USER", "testuser")
@@ -49,10 +52,10 @@ def grant_merchant() -> None:
             "--no-admin",
             "--reset-password",
         ],
-        cwd=MODSTORE_DEPLOY,
+        cwd=modstore_deployment(),
         check=True,
     )
-    sys.path.insert(0, str(MODSTORE_DEPLOY))
+    sys.path.insert(0, str(modstore_deployment()))
     from modstore_server.models import User, get_session_factory, init_db
 
     init_db()
@@ -84,7 +87,7 @@ def grant_admin() -> None:
             "mod-pilot-admin@localhost",
             "--reset-password",
         ],
-        cwd=MODSTORE_DEPLOY,
+        cwd=modstore_deployment(),
         check=True,
     )
     log(f"管理账号就绪: {ADMIN_USER}")
@@ -129,8 +132,7 @@ def sync_fhd_local_user() -> None:
 
 
 def main() -> int:
-    if not MODSTORE_DEPLOY.is_dir():
-        raise SystemExit(f"MODstore_deploy 不存在: {MODSTORE_DEPLOY}")
+    modstore_deployment()
     if not MERCHANT_PASS or not ADMIN_PASS:
         raise SystemExit("请从密钥库注入 MOD_PILOT_MERCHANT_PASSWORD / MOD_PILOT_ADMIN_PASSWORD")
     grant_admin()

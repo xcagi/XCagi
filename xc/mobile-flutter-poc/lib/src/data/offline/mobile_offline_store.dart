@@ -240,6 +240,60 @@ class MobileOfflineStore {
     );
   }
 
+  // Server-confirmed list preferences share this account/server's display TTL.
+  static const _displayPrefix = 'conversation-display:';
+
+  Future<List<Map<String, Object?>>> cachedConversationDisplay() async {
+    final now = _nowMs;
+    final records = await _db.customSelect(
+      "SELECT value FROM meta WHERE key GLOB 'conversation-display:*'",
+    ).get();
+    final rows = <Map<String, Object?>>[];
+    for (final record in records) {
+      try {
+        final value = jsonDecode(record.data['value'] as String);
+        if (value is! Map<String, dynamic>) continue;
+        final acquired = value.remove('cached_at');
+        if (acquired is int && acquired > _cacheCutoff(now) && acquired <= now) {
+          rows.add(value);
+        }
+      } on FormatException {
+        // One corrupt optional preference must not discard the rest of the list.
+      }
+    }
+    return rows;
+  }
+
+  Future<void> cacheConversationDisplay(List<Map<String, Object?>> rows,
+      {bool replaceAll = false, String? resetId}) async {
+    final now = _nowMs;
+    await _db.transaction(() async {
+      if (replaceAll) {
+        await _db.customUpdate("DELETE FROM meta WHERE key GLOB 'conversation-display:*'");
+      }
+      if (resetId != null) {
+        await _db.customUpdate('DELETE FROM meta WHERE key = ?',
+            variables: [Variable<String>('$_displayPrefix$resetId')]);
+      }
+      for (final row in rows) {
+        final id = row['conversation_id'];
+        final unread = row['unread_count'];
+        if (id is! String || id.isEmpty || unread is! int || unread < 0 ||
+            row['is_pinned'] is! bool || row['is_hidden'] is! bool ||
+            row['is_followed'] is! bool) {
+          continue;
+        }
+        final value = jsonEncode({
+          'conversation_id': id, 'is_pinned': row['is_pinned'],
+          'is_hidden': row['is_hidden'], 'is_followed': row['is_followed'],
+          'unread_count': unread, 'cached_at': now,
+        });
+        await _db.customUpdate('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)',
+            variables: [Variable<String>('$_displayPrefix$id'), Variable<String>(value)]);
+      }
+    });
+  }
+
   // ── Scoped chat composer restoration ───────────────────────────
   // Draft text is local to this account/server database. Uploaded bytes and
   // reusable upload IDs are deliberately excluded: the remote upload receipt

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import tempfile
 import zipfile
 
@@ -39,12 +40,18 @@ def normalize_package_zip_path(src: str) -> str:
         try:
             with zipfile.ZipFile(normalized, "w", zipfile.ZIP_DEFLATED) as out:
                 for info in zf.infolist():
-                    if info.is_dir() or not info.filename.startswith(f"{root_name}/"):
+                    if not info.filename.startswith(f"{root_name}/"):
                         continue
                     arc = info.filename[len(root_name) + 1 :]
                     if not arc:
                         continue
-                    out.writestr(arc, zf.read(info.filename))
+                    if info.is_dir():
+                        out.writestr(arc, b"")
+                        continue
+                    with zf.open(info) as source, out.open(
+                        arc, "w", force_zip64=info.file_size >= zipfile.ZIP64_LIMIT
+                    ) as destination:
+                        shutil.copyfileobj(source, destination, length=1024 * 1024)
             returned = True
             return normalized
         finally:

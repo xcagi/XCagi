@@ -52,6 +52,9 @@ def test_snapshot_uses_exact_lock_and_local_editable_metadata(tmp_path):
         (tmp_path / filename).write_text("invalid dirty content\n")
     project.write_text('[project]\nname="langgraph-local"\nversion="9.9.9"\n')
     snapshot = mod.build_snapshot(tmp_path, sha, "job-1")
+    assert snapshot["detector"]["url"] == (
+        f"https://github.com/xcagi/XCagi/blob/{sha}/xc/scripts/security/export_locked_dependency_snapshot.py"
+    )
     requirements = snapshot["manifests"]["xc/XCAGI/requirements.lock.txt"]["resolved"]
     assert requirements["langgraph-local"] == {"package_url": "pkg:pypi/langgraph-local@1.2.3"}
     assert requirements["coverage"] == {"package_url": "pkg:pypi/coverage@7.13.5"}

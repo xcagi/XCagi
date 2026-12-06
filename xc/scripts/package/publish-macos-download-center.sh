@@ -91,6 +91,10 @@ host="${FHD_PUSH_HOST:-119.27.178.147}"
 ssh_dir="$tmpdir/ssh"; mkdir "$ssh_dir"; printf '%s\n' "$DESKTOP_SSH_KEY" > "$ssh_dir/id"; chmod 600 "$ssh_dir/id"
 ssh-keyscan -H "$host" > "$ssh_dir/known_hosts"
 ssh_opts=(-i "$ssh_dir/id" -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+public_targets="$(python3 "$script_root/scripts/release/public_site_pointer_targets.py")"
+while IFS= read -r target; do
+  ssh "${ssh_opts[@]}" "root@$host" "test -d '$(dirname "$target")'"
+done <<< "$public_targets"
 remote_root="/var/www/xcagi-v$version/builds/$release_git_sha"
 remote_payload="$remote_root/enterprise"
 ssh "${ssh_opts[@]}" "root@$host" "mkdir -p '$remote_payload' && chmod 0755 '$remote_root' '$remote_payload'"
@@ -124,13 +128,9 @@ done
 for root in "$remote_payload" "/var/www/xcagi-v$version/enterprise" "/var/www/update/releases/stable/enterprise"; do
   publish_json_atomically "$latest_mac" "$root/latest-mac.yml"
 done
-for target in \
-  '/root/成都修茈科技有限公司/download-release.json' \
-  '/root/成都修茈科技有限公司/MODstore_deploy/market/public/download-release.json' \
-  '/root/成都修茈科技有限公司/MODstore_deploy/market/dist/download-release.json' \
-  '/root/成都修茈科技有限公司/corp-butler/download-release.json'; do
+while IFS= read -r target; do
   publish_json_atomically "$tmpdir/download-release.json" "$target"
-done
+done <<< "$public_targets"
 for route in "$immutable_base/enterprise/latest-mac.yml" "https://xiu-ci.com/releases/stable/enterprise/latest-mac.yml" "https://xiu-ci.com/xcagi-v$version/enterprise/latest-mac.yml"; do
   curl --http1.1 -fsSL --retry 3 --connect-timeout 15 --max-time 120 "$route?sha=$release_git_sha" -o "$tmpdir/public-feed"; cmp "$latest_mac" "$tmpdir/public-feed"
 done

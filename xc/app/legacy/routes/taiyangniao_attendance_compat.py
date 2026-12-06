@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import importlib
 import logging
-import os
 import sqlite3
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -35,79 +32,15 @@ router = APIRouter(
 )
 
 
-def _candidate_mod_roots() -> list[Path]:
-    roots: list[Path] = []
-
-    def add(raw: str | os.PathLike[str] | None) -> None:
-        if not raw:
-            return
-        try:
-            p = Path(raw).expanduser().resolve()
-        except (OSError, RuntimeError):
-            return
-        if p not in roots:
-            roots.append(p)
-
-    for env_name in (
-        "XCAGI_MODS_ROOT",
-        "XCAGI_MODS_DIR",
-        "XCAGI_BUNDLED_MODS_DIR",
-    ):
-        add(os.environ.get(env_name))
-
-    for env_name in ("XCAGI_DATA_DIR", "XCAGI_DESKTOP_DATA_DIR"):
-        raw = (os.environ.get(env_name) or "").strip()
-        if raw:
-            add(Path(raw) / "mods")
-
-    try:
-        from app.desktop_runtime.desktop_runtime_paths import get_desktop_data_dir
-
-        add(get_desktop_data_dir() / "mods")
-    except RECOVERABLE_ERRORS:
-        pass
-
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
-        from app.infrastructure.mods.registry import get_mod_registry
-
-        meta = get_mod_registry().get_mod_metadata(MOD_ID)
-        if meta and meta.mod_path:
-            add(Path(meta.mod_path).parent)
-        resolved = get_mod_manager().resolve_mod_directory(MOD_ID)
-        if resolved:
-            add(Path(resolved).parent)
-    except RECOVERABLE_ERRORS:
-        pass
-
-    fhd_root = Path(__file__).resolve().parents[2]
-    add(fhd_root / "mods")
-
-    cwd = Path.cwd().resolve()
-    for base in [cwd, *cwd.parents[:6]]:
-        add(base / "mods")
-
-    return roots
-
-
-def _ensure_sunbird_backend_on_path() -> Path | None:
-    for root in _candidate_mod_roots():
-        backend = root / MOD_ID / "backend"
-        if (backend / "attendance_engine" / "convert.py").is_file():
-            backend_str = str(backend)
-            if backend_str not in sys.path:
-                sys.path.insert(0, backend_str)
-            return backend
-    return None
-
-
 def _load_convert_attendance_file() -> Callable[..., dict[str, Any]]:
-    _ensure_sunbird_backend_on_path()
-    module = importlib.import_module("attendance_engine.convert")
-    convert_fn = module.convert_attendance_file
-    if not callable(convert_fn):
+    from app.mod_sdk.attendance import ensure_attendance_engine_on_path
+
+    ensure_attendance_engine_on_path()
+    from attendance_engine.convert import convert_attendance_file
+
+    if not callable(convert_attendance_file):
         raise RuntimeError("attendance_engine.convert.convert_attendance_file 不可用")
-    return cast("Callable[..., dict[str, Any]]", convert_fn)
+    return cast("Callable[..., dict[str, Any]]", convert_attendance_file)
 
 
 def _load_products_personnel_roster_from_host() -> list[tuple[str, str, str]]:

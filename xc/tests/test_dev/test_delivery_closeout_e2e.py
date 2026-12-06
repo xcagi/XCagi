@@ -47,16 +47,6 @@ def _shared_setup_case_0(version, sha, pipeline):
 
 
 _FHD_ROOT = Path(__file__).resolve().parents[2]
-_REPO_ROOT = _FHD_ROOT.parent
-
-# 真实市场端验收判定（复用时只依赖标准库，可独立加载）
-_MODSTORE_ACCEPTANCE = (
-    _REPO_ROOT
-    / "成都修茈科技有限公司"
-    / "MODstore_deploy"
-    / "modstore_server"
-    / "release_acceptance.py"
-)
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -79,9 +69,10 @@ to_issue = _load_module(
 
 @pytest.fixture(scope="module")
 def judge() -> Any:
-    if not _MODSTORE_ACCEPTANCE.exists():
-        pytest.skip("market acceptance judge not in checkout")
-    return _load_module("real_release_acceptance", _MODSTORE_ACCEPTANCE)
+    from tests.public_site_contract import market_contract_root
+
+    judge_path = market_contract_root() / "modstore_server/release_acceptance.py"
+    return _load_module("real_release_acceptance", judge_path)
 
 
 @dataclass

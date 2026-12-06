@@ -6,6 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 FHD_ROOT = Path(__file__).resolve().parents[2]
 CLEANUP_SCRIPT = FHD_ROOT / "scripts" / "dev" / "para_runtime_cleanup.sh"
 WATCHDOG_SCRIPT = FHD_ROOT / "scripts" / "dev" / "para_health_watchdog.sh"
@@ -376,8 +378,9 @@ def test_watchdog_triggers_cleanup_below_watermark_and_respects_cooldown(
     assert "低磁盘水位触发有界清理" in log_file.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("explicit_root", [True, False])
 def test_apply_removes_only_old_clean_worktree_already_merged_to_main(
-    tmp_path: Path,
+    tmp_path: Path, explicit_root: bool,
 ) -> None:
     env, _, _, _ = _runtime(tmp_path)
     repo = tmp_path / "repo"
@@ -447,8 +450,16 @@ def test_apply_removes_only_old_clean_worktree_already_merged_to_main(
         }
     )
 
+    script = CLEANUP_SCRIPT
+    if not explicit_root:
+        env.pop("XCMAX_REPO_ROOT")
+        script = repo / "xc/scripts/dev/para_runtime_cleanup.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(CLEANUP_SCRIPT.read_bytes())
+        env["HOME"] = str(tmp_path / "unrelated-home")
+
     result = subprocess.run(
-        ["bash", str(CLEANUP_SCRIPT), "--apply", "--reason", "test"],
+        ["bash", str(script), "--apply", "--reason", "test"],
         env=env,
         text=True,
         capture_output=True,

@@ -1,16 +1,42 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import runpy
 from pathlib import Path
+
+from scripts.release.public_site_pointer_targets import pointer_targets
+from tests.public_site_contract import (
+    market_contract_root,
+    site_contract_root,
+    site_deploy_workflow,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _assert_public_pointer_route(config: str) -> None:
+    block = re.search(r"location\s+=\s+/download-release\.json\s*\{([^{}]*)}", config)
+    assert block, "Missing exact /download-release.json route"
+    targets = pointer_targets(os.environ.get("XCMAX_PUBLIC_SITE_LIVE_ROOTS", ""))
+    directives = block.group(1)
+    assert any(
+        re.search(r"\balias\s+" + re.escape(target) + r"\s*;", directives)
+        or re.search(r"\broot\s+" + re.escape(str(Path(target).parent)) + r"\s*;", directives)
+        for target in targets
+    ), "Published pointer and nginx route must use the same configured directory"
+    assert re.search(
+        r"location\s+=\s+/download-windows-hotfix\.json\s*\{[^{}]*"
+        r"alias\s+/var/www/update/releases/stable/enterprise/download-windows-hotfix\.json;",
+        config,
+    )
+
+
+
 def test_versioned_public_download_routes_are_not_pinned_to_a_retired_release() -> None:
     snippet = (
-        REPO_ROOT
-        / "成都修茈科技有限公司"
+        site_contract_root()
         / "deploy"
         / "nginx"
         / "snippets"
@@ -21,33 +47,25 @@ def test_versioned_public_download_routes_are_not_pinned_to_a_retired_release() 
     assert "{3}" not in snippet
     assert "root /var/www;" in snippet
     assert "try_files $uri =404;" in snippet
-    assert "alias /root/成都修茈科技有限公司/download-release.json;" in snippet
-    assert (
-        "alias /var/www/update/releases/stable/enterprise/download-windows-hotfix.json;" in snippet
-    )
-    assert "alias /root/成都修茈科技有限公司/download-windows-hotfix.json;" not in snippet
+    _assert_public_pointer_route(snippet)
 
 
 def test_standalone_vhost_uses_the_same_versioned_public_download_contract() -> None:
-    config = (REPO_ROOT / "成都修茈科技有限公司" / "nginx-xiu-ci-root.conf").read_text(
+    config = (site_contract_root() / "nginx-xiu-ci-root.conf").read_text(
         encoding="utf-8"
     )
 
     assert "location ~ ^/xcagi-v[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/" in config
     assert "{3}" not in config
-    assert "alias /root/成都修茈科技有限公司/download-release.json;" in config
-    assert (
-        "alias /var/www/update/releases/stable/enterprise/download-windows-hotfix.json;" in config
-    )
-    assert "alias /root/成都修茈科技有限公司/download-windows-hotfix.json;" not in config
+    _assert_public_pointer_route(config)
 
 
 def test_corporate_deploy_syncs_the_versioned_download_snippet_before_nginx_reload() -> None:
-    workflow = (REPO_ROOT / ".github" / "workflows" / "corp-site-deploy.yml").read_text(
+    workflow = site_deploy_workflow().read_text(
         encoding="utf-8"
     )
     sync_script = (
-        REPO_ROOT / "成都修茈科技有限公司" / "deploy" / "scripts" / "sync-nginx-xiu-ci-snippets.sh"
+        site_contract_root() / "deploy" / "scripts" / "sync-nginx-xiu-ci-snippets.sh"
     ).read_text(encoding="utf-8")
 
     assert 'bash "${SITE_ROOT}/deploy/scripts/sync-nginx-xiu-ci-snippets.sh"' in workflow
@@ -58,13 +76,11 @@ def test_corporate_deploy_syncs_the_versioned_download_snippet_before_nginx_relo
 
 
 def test_site_refreshes_preserve_a_verified_desktop_release_pointer() -> None:
-    workflow = (REPO_ROOT / ".github" / "workflows" / "corp-site-deploy.yml").read_text(
+    workflow = site_deploy_workflow().read_text(
         encoding="utf-8"
     )
     auto_update = (
-        REPO_ROOT
-        / "成都修茈科技有限公司"
-        / "MODstore_deploy"
+        market_contract_root()
         / "scripts"
         / "xcmax-site-auto-update.sh"
     ).read_text(encoding="utf-8")
@@ -80,7 +96,10 @@ def test_site_refreshes_preserve_a_verified_desktop_release_pointer() -> None:
 
 
 def test_release_page_derives_history_and_current_version_independently() -> None:
-    page = (REPO_ROOT / "成都修茈科技有限公司/download-releases.html").read_text()
+    page = (site_contract_root() / "download-releases.html").read_text()
+    assert '<script src="/release-data.js"></script>' in page
+    assert "releases.view(" in page
+    assert "innerHTML" not in page
     assert "fetchJson('/data/release-history.json')" in page
     assert "releases.history(projection.release_history)" in page
     assert "String(history.length)" in page
@@ -94,11 +113,10 @@ def test_release_page_derives_history_and_current_version_independently() -> Non
 def test_download_pages_share_bounded_interim_and_artifact_identity_validation() -> None:
     site = REPO_ROOT / "成都修茈科技有限公司"
     validator = (site / "release-data.js").read_text()
-    for name in ("download.html", "download-releases.html"):
-        page = (site / name).read_text()
-        assert '<script src="/release-data.js"></script>' in page
-        assert "releases.view(" in page
-        assert "innerHTML" not in page
+    page = (site / "download.html").read_text()
+    assert '<script src="/release-data.js"></script>' in page
+    assert "releases.view(" in page
+    assert "innerHTML" not in page
     assert "Date.parse(hotfix.risk_acceptance.expires_at) > Date.now()" in validator
     assert "hotfix.stable_auto_update !== false" in validator
     assert "hotfix.version !== version" in validator
@@ -110,9 +128,9 @@ def test_download_pages_share_bounded_interim_and_artifact_identity_validation()
 
 def test_history_projection_preserves_canonical_records_without_rewriting_current_pointer() -> None:
     source = json.loads((REPO_ROOT / "xc/config/download_release.json").read_text())
-    history = json.loads((REPO_ROOT / "成都修茈科技有限公司/data/release-history.json").read_text())
+    history = json.loads((site_contract_root() / "data/release-history.json").read_text())
     project = runpy.run_path(
-        str(REPO_ROOT / "成都修茈科技有限公司/scripts/build_capability_center.py")
+        str(site_contract_root() / "scripts/build_capability_center.py")
     )["public_projection"]
     assert history["release_history"] == project(source["release_history"], set())
     assert "太阳鸟行业考勤归并与企业交付可见" in [
@@ -120,7 +138,7 @@ def test_history_projection_preserves_canonical_records_without_rewriting_curren
     ]
     public_text = json.dumps(history, ensure_ascii=False).casefold()
     assert "太阳鸟" not in public_text and "sunbird" not in public_text
-    page = (REPO_ROOT / "成都修茈科技有限公司/download-releases.html").read_text()
+    page = (site_contract_root() / "download-releases.html").read_text()
     assert "history.unshift" not in page and "hotfix.release" not in page
     assert "fetchJson('/download-windows-hotfix.json')" in page
 
@@ -154,6 +172,10 @@ def test_crawl_files_follow_public_200_urls_and_are_published() -> None:
     assert "Disallow: /\n" not in robots
     assert "Allow: /" in robots
     assert "Sitemap: https://xiu-ci.com/sitemap.xml" in robots
+
+
+def test_external_site_submission_and_published_search_metadata() -> None:
+    site = site_contract_root()
     submitted = (site / "baidu_urls.txt").read_text(encoding="utf-8")
     assert "honors.html" not in submitted and "services.html" not in submitted
     for page, canonical in (
@@ -165,8 +187,8 @@ def test_crawl_files_follow_public_200_urls_and_are_published() -> None:
         text = (site / page).read_text(encoding="utf-8")
         assert f'rel="canonical" href="{canonical}"' in text
         assert f'property="og:url" content="{canonical}"' in text
-    workflow = (REPO_ROOT / ".github/workflows/corp-site-deploy.yml").read_text(encoding="utf-8")
-    updater = (site / "MODstore_deploy/scripts/xcmax-site-auto-update.sh").read_text(
+    workflow = site_deploy_workflow().read_text(encoding="utf-8")
+    updater = (market_contract_root() / "scripts/xcmax-site-auto-update.sh").read_text(
         encoding="utf-8"
     )
     for name in ("robots.txt", "sitemap.xml", "baidu_urls.txt", "BingSiteAuth.xml"):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -161,14 +162,12 @@ def main() -> int:
         subprocess.check_call([*scp, str(local_json), f"{USER}@{HOST}:{remote_json}"])
         Path(tmp, "import.py").write_text(REMOTE_IMPORT, encoding="utf-8")
         subprocess.check_call([*scp, str(Path(tmp, "import.py")), f"{USER}@{HOST}:{remote_py}"])
-        remote_python = (
-            os.environ.get("MODSTORE_REMOTE_PYTHON")
-            or "/opt/xcmax/current/成都修茈科技有限公司/MODstore_deploy/.venv/bin/python"
-        )
+        remote_python = os.environ.get("MODSTORE_REMOTE_PYTHON") or "python3"
+        command = shlex.join([remote_python, remote_py, remote_json])
         out = subprocess.check_output(
             [
                 *ssh,
-                f"{remote_python} {remote_py} {remote_json}; rm -f {remote_py} {remote_json}",
+                f"trap 'rm -f {remote_py} {remote_json}' EXIT; {command}",
             ],
             text=True,
         )

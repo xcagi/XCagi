@@ -115,6 +115,7 @@ class XcagiMobileEndpoints {
   static const aiGroupFollowedTemplate = '$base/ai-groups/{groupId}/followed';
   static const aiGroupHiddenTemplate = '$base/ai-groups/{groupId}/hidden';
   static const aiGroupDeleteTemplate = '$base/ai-groups/{groupId}';
+  static const conversationStates = '$base/conversations/states';
   static const conversationPinTemplate =
       '$base/conversations/{conversationId}/pin';
   static const conversationMarkUnreadTemplate =

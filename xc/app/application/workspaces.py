@@ -27,7 +27,7 @@ class WorkspaceError(RuntimeError):
 
 
 def _xcmax_repo_root() -> Path:
-    """含 FHD 的工程根（如 ``~/Desktop/XCMAX``）。
+    """当前宿主检出中包含 xc 的工程根。
 
     与 ``super_employee_service._cli_workspace`` 的默认解析保持一致：让工厂派工覆盖整个
     工程而非仅 FHD 子目录。

@@ -19,7 +19,7 @@ PARA_CLEANUP_ARCHIVE_KEEP="${PARA_CLEANUP_ARCHIVE_KEEP:-2}"
 PARA_MANUAL_DB_BACKUP_RETENTION_DAYS="${PARA_MANUAL_DB_BACKUP_RETENTION_DAYS:-14}"
 PARA_MANUAL_DB_BACKUP_KEEP="${PARA_MANUAL_DB_BACKUP_KEEP:-2}"
 XCMAX_WORKTREE_GC_ENABLED="${XCMAX_WORKTREE_GC_ENABLED:-1}"
-XCMAX_REPO_ROOT="${XCMAX_REPO_ROOT:-${HOME}/Desktop/XCMAX}"
+XCMAX_REPO_ROOT="${XCMAX_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)}"
 XCMAX_WORKTREE_ROOT="${XCMAX_WORKTREE_ROOT:-/private/tmp}"
 XCMAX_WORKTREE_RETENTION_MINUTES="${XCMAX_WORKTREE_RETENTION_MINUTES:-360}"
 XCMAX_EPHEMERAL_GC_ENABLED="${XCMAX_EPHEMERAL_GC_ENABLED:-1}"
@@ -341,7 +341,7 @@ cleanup_merged_worktrees() {
     return 0
   }
   git -C "${XCMAX_REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1 || {
-    log "XCMAX 仓库不可用，跳过 Git 工作树回收: ${XCMAX_REPO_ROOT}"
+    log "指定仓库不可用，跳过 Git 工作树回收: ${XCMAX_REPO_ROOT}"
     return 0
   }
   git -C "${XCMAX_REPO_ROOT}" show-ref --verify --quiet refs/remotes/origin/main || {
