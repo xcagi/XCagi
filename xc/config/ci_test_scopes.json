@@ -651,10 +651,10 @@
         "xc/app/application/replanning_evolution.py",
         "xc/app/infrastructure/experience_readback.py",
         "xc/tests/conftest.py",
-        "packages/retort_engine/retort_engine/evolution_evidence.py",
-        "packages/retort_engine/retort_engine/evolution_optimizer.py",
-        "packages/retort_engine/retort_engine/evolution_workflow.py",
-        "packages/retort_engine/tests/test_persistent_evolution.py"
+        "xc/packages/retort_engine/retort_engine/evolution_evidence.py",
+        "xc/packages/retort_engine/retort_engine/evolution_optimizer.py",
+        "xc/packages/retort_engine/retort_engine/evolution_workflow.py",
+        "xc/packages/retort_engine/tests/test_persistent_evolution.py"
       ],
       "backend": [
         "xc/tests/neuro/test_*.py",

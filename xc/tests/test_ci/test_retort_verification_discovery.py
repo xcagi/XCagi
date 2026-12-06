@@ -47,10 +47,17 @@ def test_ordinary_verified_request_needs_no_external_checkout(run, tmp_path):
     workflow = yaml.safe_load((root / ".github/workflows/fhd-para-github-worker.yml").read_text())
     steps = workflow["jobs"]["independent-verification"]["steps"]
     (discover,) = (s for s in steps if s.get("id") == "request")
-    (checkout,) = (s for s in steps if s.get("with", {}).get("path") == "retort")
+    (checkout,) = (s for s in steps if s.get("with", {}).get("path") == "verifier")
     (verify,) = (s for s in steps if s.get("id") == "protocol")
-    assert steps.index(discover) < steps.index(checkout) < steps.index(verify)
-    assert checkout["if"] == verify["if"] == "steps.request.outputs.retort == 'true'"
+    assert steps.index(checkout) < steps.index(discover) < steps.index(verify)
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert verify["if"] == "steps.request.outputs.retort == 'true'"
+    assert verify["working-directory"] == "verifier"
+    assert "pip install ./xc/packages/retort_engine" in verify["run"]
+    assert not any(s.get("with", {}).get("repository") == "xcagi/XCMAX" for s in steps)
+    (candidate,) = (s for s in steps if s.get("with", {}).get("path") == "after")
+    assert steps.index(verify) < steps.index(candidate)
     assert "--stage discover" in discover["run"]
     assert "--stage verify" in verify["run"]
 
