@@ -11,7 +11,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
-def frozen_conversation(trusted_actor):
+def frozen_conversation(trusted_actor, request):
     actor = trusted_actor(role="admin", mod_id="private-a")
     context = {
         **actor.context,
@@ -25,13 +25,22 @@ def frozen_conversation(trusted_actor):
             session_id=context["session_id"], user_id=actor.user_id, role="user", content="own note"
         )
     run = AgentRun(user_id=str(actor.user_id), message="resume", status="blocked")
-    run.metadata["runtime_context"] = dict(context)
+    original = getattr(request, "param", {})
+    if isinstance(original, dict):
+        original = {**context, **original}
+    run.metadata["runtime_context"] = original
     SQLAlchemyAgentRunRepository(session_factory=actor.factory).save(run)
     reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory).get(run.run_id)
-    assert reopened.metadata["runtime_context"]["session_id"] == context["session_id"]
+    assert reopened.metadata["runtime_context"] == original
     return reopened, context
 
 
+@pytest.mark.parametrize(
+    "frozen_conversation",
+    [{}, {"session_id": None}, {"conversation_id": None}],
+    indirect=True,
+    ids=["both-aliases", "conversation-only", "session-only"],
+)
 def test_recovery_accepts_the_original_persisted_scope(frozen_conversation):
     run, context = frozen_conversation
     assert continuation_conversation_error(run, context) == ""
@@ -56,12 +65,17 @@ def test_frozen_scope_changes_are_rejected_before_history_lookup(
     assert "原任务冻结的会话范围" in continuation_conversation_error(run, {**context, **different})
 
 
+@pytest.mark.parametrize(
+    "frozen_conversation",
+    [[], {"conversation_id": "conflicting-original-alias"}],
+    indirect=True,
+    ids=["invalid-shape", "inconsistent-session-aliases"],
+)
 def test_malformed_persisted_context_is_not_treated_as_unscoped(frozen_conversation, monkeypatch):
     run, context = frozen_conversation
-    run.metadata["runtime_context"] = []
 
     def must_not_open(*args, **kwargs):
         pytest.fail("a malformed original context cannot select a history store")
 
     monkeypatch.setattr("app.db.session.get_db", must_not_open)
-    assert "原任务冻结的会话范围无法读取" in continuation_conversation_error(run, context)
+    assert "原任务冻结的会话范围" in continuation_conversation_error(run, context)

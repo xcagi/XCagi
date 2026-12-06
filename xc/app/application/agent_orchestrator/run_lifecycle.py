@@ -202,9 +202,9 @@ def continuation_conversation_error(
     revision = context.get("_conversation_revision")
     if type(revision) is not int or revision < 0:
         return "恢复任务缺少原会话版本，不能使用旧上下文"
-    if "_conversation_revision" in original and (
-        original.get("session_id") or original.get("conversation_id")
-    ):
+    original_session = str(original.get("session_id") or "")
+    original_conversation = str(original.get("conversation_id") or "")
+    if "_conversation_revision" in original and (original_session or original_conversation):
         from app.application.agent_orchestrator.run_models import RunContextScope
 
         incoming = RunContextScope(
@@ -213,7 +213,15 @@ def continuation_conversation_error(
             conversation or session,
             revision,
         )
-        if type(original["_conversation_revision"]) is not int or not incoming.matches(run):
+        if (
+            type(original["_conversation_revision"]) is not int
+            or (
+                original_session
+                and original_conversation
+                and original_session != original_conversation
+            )
+            or not incoming.matches(run)
+        ):
             return "与原任务冻结的会话范围或版本不符，拒绝恢复旧上下文"
     from app.application.agent_orchestrator.business_write_guard import _same_database
     from app.application.task_conversation_store import durable_user_id
