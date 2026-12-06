@@ -228,3 +228,68 @@ def test_build_uses_runner_code_and_records_verified_bytes(project, tmp_path, mo
     assert info["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert output.with_suffix(".hap.sha256").read_text().split()[0] == info["sha256"]
     assert "--no-codesign" in invocations[-1]
+
+
+def harmony_upload_job():
+    workflow = yaml.load(
+        (ROOT.parent / ".github/workflows/build-all-packages.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    return workflow["jobs"]["mobile-ohos"]["steps"]
+
+
+def test_all_packages_uploads_exact_harmony_evidence():
+    steps = harmony_upload_job()
+    verify = next(i for i, step in enumerate(steps) if step.get("name") == "Verify HarmonyOS candidate evidence")
+    upload = next(i for i, step in enumerate(steps) if step.get("uses") == "actions/upload-artifact@v4")
+    assert verify < upload
+    config = steps[upload]["with"]
+    assert config["path"].splitlines() == [
+        "xc/dist/XCAGI-harmony-unsigned.hap",
+        "xc/dist/XCAGI-harmony-unsigned.hap.sha256",
+        "xc/dist/XCAGI-harmony-unsigned.hap.build-info.json",
+    ]
+    assert config["if-no-files-found"] == "error"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [None, "missing_hap", "empty_hap", "missing_checksum", "missing_info", "bad_checksum",
+     "bad_digest", "wrong_sha", "dirty_source", "wrong_run", "wrong_signature", "wrong_state"],
+)
+def test_all_packages_checks_harmony_evidence_before_upload(tmp_path, mutation):
+    command = next(
+        step["run"] for step in harmony_upload_job()
+        if step.get("name") == "Verify HarmonyOS candidate evidence"
+    )
+    hap = tmp_path / "dist/XCAGI-harmony-unsigned.hap"
+    hap.parent.mkdir()
+    hap.write_bytes(b"synthetic HAP bytes")
+    digest = hashlib.sha256(hap.read_bytes()).hexdigest()
+    checksum = hap.with_suffix(".hap.sha256")
+    checksum.write_text(f"{digest}  {hap.name}\n")
+    info_path = hap.with_suffix(".hap.build-info.json")
+    info = {"sha256": digest, "source_commit": "a" * 40, "source_dirty": False,
+            "build_run_id": "12345", "state": "candidate", "signature": "unsigned",
+            "acceptance": "pending", "target": "ohos-arm64"}
+    changes = {"bad_digest": {"sha256": "0" * 64}, "wrong_sha": {"source_commit": "b" * 40},
+               "dirty_source": {"source_dirty": True}, "wrong_run": {"build_run_id": "54321"},
+               "wrong_signature": {"signature": "signed"}, "wrong_state": {"state": "published"}}
+    info.update(changes.get(mutation, {}))
+    info_path.write_text(json.dumps(info))
+    if mutation == "missing_hap":
+        hap.unlink()
+    elif mutation == "empty_hap":
+        hap.write_bytes(b"")
+    elif mutation == "missing_checksum":
+        checksum.unlink()
+    elif mutation == "missing_info":
+        info_path.unlink()
+    elif mutation == "bad_checksum":
+        checksum.write_text(f"{digest}  another.hap\n")
+    result = subprocess.run(
+        ["bash", "-e", "-c", command], cwd=tmp_path,
+        env={**os.environ, "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "12345"},
+        capture_output=True, text=True,
+    )
+    assert (result.returncode == 0) == (mutation is None), result.stderr
