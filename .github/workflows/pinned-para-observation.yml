@@ -1,0 +1,57 @@
+name: Read authenticated HTTP admission and three durable SQL runs
+on:
+  push:
+    branches: [verification/employee-admin-sql-03f8c40b]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 03f8c40ba88fce641d6f97ed2dbc56b44eb17856
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 03f8c40ba88fce641d6f97ed2dbc56b44eb17856
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("tests/test_routes/test_im_routes_branch_cov.py")
+          source = path.read_text()
+          source = source.replace('import sqlite3\n', 'import json\nimport os\nimport sqlite3\nfrom pathlib import Path\n', 1)
+          read = '    assert run.steps[0].attempt_count == 0 and run.tool_calls == []'
+          deny = '        service.assert_not_called()'
+          anon = '        assert admin_employee_client.post(url, json={"message": "hi"}).status_code == 401'
+          assert source.count(read) == source.count(anon) == 1
+          source = source.replace(anon, '        anonymous = admin_employee_client.post(url, json={"message": "hi"})\n        assert anonymous.status_code == 401')
+          source = source.replace(deny, deny + """
+                  record = {"route": employee, "anonymous": anonymous.status_code,
+                            "ordinary_member": denied.status_code, "constructed_services": service.call_count}
+                  Path(os.environ["RUNNER_TEMP"], "receipts", employee+"-rejections.json").write_text(json.dumps(record))
+          """, 1)
+          source = source.replace(read, read + """
+              record = {"route": employee, "http": resp.status_code, "execution_state": result["execution_state"],
+                        "accepted": result["dispatch"]["accepted"], "user_id": run.user_id,
+                        "tenant_id": run.metadata["runtime_context"]["tenant_id"],
+                        "sql_run_id": run.run_id, "status": run.status, "durable": run.metadata["persistence"]["durable"],
+                        "attempts": run.steps[0].attempt_count, "tool_calls": len(run.tool_calls)}
+              Path(os.environ["RUNNER_TEMP"], "receipts", employee+"-approval.json").write_text(json.dumps(record))
+          """)
+          path.write_text(source)
+          PY
+          uv run --no-sync pytest -q tests/test_routes/test_im_routes_branch_cov.py::test_employee_invoke_requires_admin_session tests/test_routes/test_im_routes_branch_cov.py::test_employee_invoke_persists_pending_approval --junitxml="$RUNNER_TEMP/receipts/admin-readback.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
