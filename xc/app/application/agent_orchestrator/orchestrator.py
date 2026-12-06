@@ -352,8 +352,10 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         from app.application.agent_orchestrator.approval_grant import (
             authorization_scope_hash,
         )
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         scope = dict(context)
         if not isinstance(scope.get("_actor_authorization"), dict):
@@ -960,7 +962,9 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
             for node in nodes
         ]
         if stable_step_ids:
-            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+            from app.domain.task_lifecycle.agent_runtime_contract import (
+                canonical_digest as canonical_hash,
+            )
 
             for step in run.steps:
                 step.step_id = f"step_{canonical_hash([run.run_id, step.node_id])[:32]}"
@@ -1227,7 +1231,9 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 return
             if node.node_id in approval_ids:
                 node.risk = "high"
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         audited_plan = plan_to_dict(plan)
         run.add_event(
@@ -1431,9 +1437,20 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 approval_scope_matches,
             )
 
-            auto_decision = self.auto_execution_decision(step, runtime_context)
-            if auto_decision is None and not (
-                approved and approved in {step.step_id, step.node_id}
+            binding = (run.metadata.get("dispatch") or {}).get("automatic_continuation") or {}
+            automatic_wait = binding.get("step_id") == step.step_id
+            if automatic_wait:
+                from time import time
+
+                auto_decision = None
+                if time() < binding["exp"] and approval_scope_matches(run, step, receipt=binding):
+                    auto_decision = self.auto_execution_decision(
+                        step, runtime_context, waiting_continuation=True
+                    )
+            else:
+                auto_decision = self.auto_execution_decision(step, runtime_context)
+            if auto_decision is None and (
+                automatic_wait or approved not in {step.step_id, step.node_id}
             ):
                 step.status = "waiting_user"
                 run.status = "waiting_user"
@@ -1450,7 +1467,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 )
                 stopped_for_interaction = True
                 return {"success": True, "requires_approval": True, "step_id": step.step_id}
-            if auto_decision is not None and not self._can_auto_execute(step):
+            if auto_decision is not None and (automatic_wait or not self._can_auto_execute(step)):
                 # 自动审批模式下由共享自治策略授权，仍写事件供事后核对。
                 run.add_event(
                     "step.auto_approved",
@@ -1481,11 +1498,29 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                     },
                 )
                 return denial
+            first_attempt = True
             while True:
-                if approved in {
-                    step.step_id,
-                    step.node_id,
-                } and not approval_scope_matches(run, step):
+                automatic_scope_changed = (
+                    automatic_wait
+                    and not first_attempt
+                    and (
+                        time() >= binding["exp"]
+                        or not approval_scope_matches(run, step, receipt=binding)
+                        or self.auto_execution_decision(
+                            step, runtime_context, waiting_continuation=True, preview=True
+                        )
+                        is None
+                    )
+                )
+                first_attempt = False
+                if automatic_scope_changed or (
+                    approved
+                    in {
+                        step.step_id,
+                        step.node_id,
+                    }
+                    and not approval_scope_matches(run, step)
+                ):
                     step.status = run.status = "waiting_user"
                     run.error = step.error = "审批后的身份范围、参数或工具契约已变化，请重新审批"
                     if not any(
@@ -1499,6 +1534,12 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                             "message": run.error,
                         }
                     (run.metadata.get("dispatch") or {}).pop("approved_step_id", None)
+                    if automatic_scope_changed:
+                        run.add_event(
+                            "step.waiting_user",
+                            run.error,
+                            {"step_id": step.step_id, "reason": "automatic_scope_changed"},
+                        )
                     run.add_event("approval.scope_changed", run.error, {"step_id": step.step_id})
                     self._repo.save(run)
                     stopped_for_interaction = True

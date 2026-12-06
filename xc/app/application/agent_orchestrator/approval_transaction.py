@@ -11,8 +11,11 @@ from app.application.agent_orchestrator.approval_grant import (
     _EVIDENCE_KEY,
     ApprovalGrantError,
     ApprovalGrantStorageError,
+    ManualApprovalRequired,
     _consume_validated_approval,
     _params_hash,
+    approval_receipt_claims,
+    latest_wait_event,
     validate_approval_grant,
     waiting_step,
 )
@@ -270,6 +273,76 @@ def _validate_signed_approval(
     return validate_approval_grant(token, run=run, principal_id=principal_id)
 
 
+def _bind_continuation_session(
+    run: AgentRun,
+    principal_id: str,
+    runtime_context: dict[str, Any],
+    authenticated_binding: dict[str, Any] | None,
+    authenticated_actor_binding: dict[str, Any] | None,
+) -> None:
+    if runtime_context.get("source") == "chat_approval_full_auto":
+        context = run.metadata.get("runtime_context") or {}
+        if (
+            set(runtime_context) != {"source"}
+            or run.user_id != principal_id
+            or not authenticated_actor_binding
+            or authenticated_actor_binding != context.get("_actor_authorization")
+            or authenticated_binding != context.get("_mod_authorization")
+        ):
+            raise ManualApprovalRequired("自动续跑需要原账号和原登录会话，请在原任务中确认")
+        return
+    renew_approval_session(
+        run,
+        principal_id=principal_id,
+        authenticated_binding=authenticated_binding,
+        authenticated_actor_binding=authenticated_actor_binding,
+    )
+
+
+def _stage_automatic_continuation(run: AgentRun, claims: dict[str, Any], principal_id: str) -> None:
+    from app.application.agent_orchestrator.run_repair import RunRepair
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+
+    step = waiting_step(run)
+    context = run.metadata.get("runtime_context") or {}
+    event = latest_wait_event(run, step) if step is not None else None
+    if (
+        step is None
+        or step.tool_id == "catalog_products_v1"
+        or event is None
+        or claims.get("waiting_event_id") != event.event_id
+        or event.data.get("reason")
+        or "idempotent" not in event.data
+        or step.output.get("requires_user_decision")
+        or actor_tool_denial(step.tool_id, step.action, context, step.params) is not None
+        or RunRepair.auto_execution_decision(step, context, waiting_continuation=True, preview=True)
+        is None
+    ):
+        raise ManualApprovalRequired("此步骤需要你在原任务中确认")
+    binding = {
+        key: claims[key]
+        for key in ("step_id", "tool_id", "action", "jti", "exp", "waiting_event_id")
+    }
+    binding.update(approval_receipt_claims(run, step, claims=claims))
+    step.status, run.status, run.error = "pending", "queued", ""
+    run.metadata["dispatch"] = {
+        "state": "queued",
+        "queued_at": utc_now_iso(),
+        "requested_by": principal_id,
+        "automatic_continuation": binding,
+    }
+    run.add_event(
+        "task.queued",
+        "已提交自动续跑，执行前将复核本步骤权限",
+        {
+            "step_id": step.step_id,
+            "grant_id": claims["jti"],
+            "requested_by": principal_id,
+            "source": "chat_approval_full_auto",
+        },
+    )
+
+
 def _apply_signed_approval(
     run: AgentRun,
     token: str,
@@ -277,6 +350,9 @@ def _apply_signed_approval(
     principal_id: str,
     runtime_context: dict[str, Any],
 ) -> None:
+    if runtime_context.get("source") == "chat_approval_full_auto":
+        _stage_automatic_continuation(run, claims, principal_id)
+        return
     if claims["tool_id"] == "catalog_products_v1":
         evidence = dict(run.metadata.get(_EVIDENCE_KEY) or {})
         step_id = str(claims["step_id"])
@@ -366,11 +442,12 @@ def approve_and_enqueue(
             if queue.expire_approval_if_due(run_id):
                 raise ApprovalGrantError("审批已超时")
             run = copy.deepcopy(previous)
-            renew_approval_session(
+            _bind_continuation_session(
                 run,
-                principal_id=principal_id,
-                authenticated_binding=authenticated_binding,
-                authenticated_actor_binding=authenticated_actor_binding,
+                principal_id,
+                runtime_context,
+                authenticated_binding,
+                authenticated_actor_binding,
             )
             _apply_signed_approval(run, token, claims, principal_id, runtime_context)
             try:
@@ -416,11 +493,12 @@ def approve_and_enqueue(
             claims = _validate_signed_approval(run, token, principal_id, body)
             if not queue.expire_approval_if_due_in_session(db, execution, book, utc_now_iso()):
                 jti = str(claims["jti"])
-                renew_approval_session(
+                _bind_continuation_session(
                     run,
-                    principal_id=principal_id,
-                    authenticated_binding=authenticated_binding,
-                    authenticated_actor_binding=authenticated_actor_binding,
+                    principal_id,
+                    runtime_context,
+                    authenticated_binding,
+                    authenticated_actor_binding,
                 )
                 _consume_and_enqueue(
                     db,

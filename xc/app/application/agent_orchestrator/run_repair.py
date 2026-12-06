@@ -423,7 +423,11 @@ class RunRepair:
 
     @staticmethod
     def auto_execution_decision(
-        step: AgentStep, runtime_context: dict[str, Any] | None = None
+        step: AgentStep,
+        runtime_context: dict[str, Any] | None = None,
+        *,
+        waiting_continuation: bool = False,
+        preview: bool = False,
     ) -> dict[str, Any] | None:
         """Return the autonomy decision that authorizes this step without a new human click.
 
@@ -444,22 +448,37 @@ class RunRepair:
             2
         ]:
             return None
-        if str(step.risk or "").lower() == "low" and bool(step.idempotent):
+        if (
+            not waiting_continuation
+            and str(step.risk or "").lower() == "low"
+            and bool(step.idempotent)
+        ):
             return {"decision": "allow", "reason": "low-risk idempotent step", "risk": "low"}
         approval_mode = str(context.get("chat_approval_mode") or "").strip()
         if approval_mode not in {"auto", "full"}:
             return None
         if approval_mode == "full" and not _live_full_mode_owner(context):
             return None
-        from app.domain.autonomy.autonomy_guard import evaluate_risk
+        from app.domain.autonomy.autonomy_guard import get_autonomy_guard
         from app.domain.autonomy.risk_types import (
             ProhibitedActionError,
             RiskLevel,
             parse_risk_level,
         )
 
+        guard = get_autonomy_guard()
+        if waiting_continuation:
+            spec = guard.get_action_spec(step.tool_id, step.action)
+            if (
+                approval_mode != "full"
+                or spec is None
+                or spec.get("approval") in {"always", "interactive"}
+                or str(step.risk).lower() not in {"low", "medium"}
+            ):
+                return None
+        evaluate = guard.preview if preview else guard.evaluate
         try:
-            decision = evaluate_risk(
+            decision = evaluate(
                 {
                     "action": f"{step.tool_id}.{step.action}" if step.tool_id else step.action,
                     "tool_id": step.tool_id,
@@ -472,6 +491,11 @@ class RunRepair:
         except ProhibitedActionError:
             return None
         if decision.decision == "blocked" or not decision.allowed or decision.requires_confirmation:
+            return None
+        if waiting_continuation and (
+            decision.decision not in {"allow", "auto_approve"}
+            or decision.risk_level not in {RiskLevel.LOW, RiskLevel.MEDIUM}
+        ):
             return None
         rank = {
             RiskLevel.LOW: 0,
