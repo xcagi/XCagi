@@ -371,7 +371,7 @@ def test_system_test_db_enable(
 
 @pytest.fixture
 def product_compat_client() -> TestClient:
-    from app.fastapi_routes.domains.product import compat_routes
+    from app.fastapi_routes.domains.product import catalog_routes as compat_routes
 
     return _route_client(compat_routes.router)
 

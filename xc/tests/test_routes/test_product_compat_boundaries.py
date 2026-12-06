@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes.domains.product import compat_routes as routes
+from app.fastapi_routes.domains.product import catalog_routes as routes
 
 MUTATIONS = [
     ("create", "/products/add", {"product_name": "Widget", "unit": "个"}),

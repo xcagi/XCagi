@@ -94,7 +94,7 @@ def test_mod_export_routes_keep_filters_and_read_auth(monkeypatch, tmp_path, ext
 
     from app.fastapi_routes.domains.product import routes
     from app.infrastructure.mods.mod_manager import import_mod_backend_py
-    from app.fastapi_routes.domains.product import compat_routes as compat
+    from app.fastapi_routes.domains.product import catalog_routes as compat
 
     artifact = tmp_path / "products.xlsx"
     artifact.write_bytes(b"export result")
