@@ -11,19 +11,19 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def compat_app_client() -> TestClient:
-    from app.legacy.routes.conversation import compat_extra, compat_routes
+    from app.fastapi_routes.domains.conversation import chat_routes, history_routes
     from app.legacy.routes.sidebar_capability_compat import router as sidebar_router
 
     app = FastAPI()
-    app.include_router(compat_routes.router, prefix="/api")
-    app.include_router(compat_extra.router, prefix="/api")
+    app.include_router(chat_routes.router, prefix="/api")
+    app.include_router(history_routes.router, prefix="/api")
     app.include_router(sidebar_router)
     return TestClient(app, raise_server_exceptions=False)
 
 
 def test_chat_send_alias_registered(compat_app_client: TestClient) -> None:
     with patch(
-        "app.legacy.routes.conversation.compat_routes.execute_compat_chat",
+        "app.fastapi_routes.domains.conversation.chat_routes.execute_compat_chat",
         new=MagicMock(return_value={"success": True, "reply": "ok"}),
     ) as mock_chat:
         # execute_compat_chat is async — patch with AsyncMock-like

@@ -104,11 +104,14 @@ def test_active_pointer_temporary_file_is_private_before_writing(
 
 def test_active_route_is_registered_before_the_session_path() -> None:
     from app.fastapi_routes.domains.conversation.conversation_routes import router
-    from app.legacy.routes.conversation.compat_extra import router as live_router
+    from app.fastapi_routes.domains.conversation.history_routes import router as live_router
 
     paths = [getattr(route, "path", "") for route in router.routes]
     assert paths.index("/api/conversations/active") < paths.index("/api/conversations/{session_id}")
     live_paths = [getattr(route, "path", "") for route in live_router.routes]
+    active = next(route for route in router.routes if route.path == "/api/conversations/active")
+    live = next(route for route in live_router.routes if route.path == "/conversations/active")
+    assert live.endpoint is active.endpoint
     assert live_paths.index("/conversations/active") < live_paths.index(
         "/conversations/{conversation_id}"
     )

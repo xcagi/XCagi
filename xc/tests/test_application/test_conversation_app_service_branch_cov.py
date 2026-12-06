@@ -81,7 +81,7 @@ def test_native_and_compat_pass_verified_scope_to_history(trusted_actor, monkeyp
 
     from app.application.task_conversation_store import task_conversation_store
     from app.fastapi_routes.domains.conversation.conversation_routes import router as native
-    from app.legacy.routes.conversation.compat_extra import router as legacy
+    from app.fastapi_routes.domains.conversation.history_routes import router as legacy
 
     actor = trusted_actor(tenant_id=17)
     app = FastAPI()
