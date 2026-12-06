@@ -80,6 +80,29 @@ class TestPlanSerialization:
         assert restored.nodes[0].branches[0].condition["threshold"]["values"] == [2]
         assert restored.nodes[0].params["selection"]["ids"] == [7]
 
+    def test_restored_snapshot_does_not_mutate_source(self):
+        original = _plan()
+        original.metadata["review"] = {"approved_nodes": ["n1"]}
+        original.nodes[0].params["selection"] = {"ids": [7]}
+        original.nodes[0].branches[0].condition["threshold"] = {"values": [2]}
+        snapshot = plan_to_dict(original)
+        restored = plan_from_dict(snapshot)
+        assert restored is not None
+        restored.metadata["review"]["approved_nodes"].append("n2")
+        restored.nodes[0].params["selection"]["ids"].append(8)
+        restored.nodes[0].branches[0].condition["threshold"]["values"].append(4)
+        assert snapshot == plan_to_dict(original)
+
+    def test_missing_or_unknown_risk_is_not_restored_as_low(self):
+        snapshot = plan_to_dict(_plan())
+        snapshot.pop("risk_level")
+        snapshot["nodes"][0].pop("risk")
+        snapshot["nodes"][1]["risk"] = "unknown"
+        restored = plan_from_dict(snapshot)
+        assert restored is not None
+        assert restored.risk_level == "medium"
+        assert [node.risk for node in restored.nodes] == ["medium", "medium"]
+
     def test_roundtrip_preserves_conditional_edges(self):
         original = _plan()
         restored = plan_from_dict(plan_to_dict(original))

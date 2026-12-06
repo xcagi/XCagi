@@ -35,6 +35,7 @@ from app.application.agent_orchestrator.run_record_mapping import (
 from app.application.agent_orchestrator.run_state_dimensions import (
     _run_evidence_snapshot as _run_evidence_snapshot,
 )
+from app.application.agent_orchestrator.run_state_dimensions import assert_no_active_success
 from app.application.agent_orchestrator.run_state_dimensions import (
     valid_control_update as valid_control_update,
 )
@@ -1345,6 +1346,7 @@ class SQLAlchemyAgentRunRepository:
         original_output = copy.deepcopy(run.final_output)
         preserved_status = run.status
         ensure_terminal_business_result(run)
+        assert_no_active_success(run)
         if previous is not None and run.status != preserved_status:
             assert_legacy_transition("agent", previous.status, run.status)
         if require_requested_status and run.status != requested_status:

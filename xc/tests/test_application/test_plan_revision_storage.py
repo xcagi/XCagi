@@ -239,6 +239,16 @@ def test_revision_keeps_original_identity_receipts_and_frozen_success(sql, backe
     )
 
 
+def test_revision_rejects_malformed_original_node_instead_of_dropping_it(sql):
+    repo, _queue, _factory = sql
+    original = _failed_run(repo)
+    proposal = _proposal(original)
+    original.metadata["plan"]["nodes"].append("malformed node")
+    with pytest.raises(PlanRevisionError, match="Original durable plan is malformed"):
+        prepare_plan_revision(original, proposal)
+    assert repo.get(original.run_id).metadata["plan_revision"]["version"] == 0
+
+
 def test_two_concurrent_revisions_have_exactly_one_winner(sql):
     repo, _queue, _factory = sql
     original = _failed_run(repo, new_ids=("new_0", "new_1"))
