@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
-from ipaddress import ip_address
 
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.security.lan_config import get_lan_config, lan_guard_path_is_bypassed
 from app.security.lan_ip import get_client_ip
+from app.security.lan_ip import ip_in_cidrs as _ip_in_cidrs
 from app.security.license_store import is_ip_explicitly_allowed, touch_allowed_client
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -88,22 +88,6 @@ def _authenticated_public_admin(scope: Scope, cfg) -> bool:
             exc_info=True,
         )
         return False
-
-
-def _ip_in_cidrs(ip: str, cidrs) -> bool:
-    if not ip:
-        return False
-    try:
-        addr = ip_address(ip)
-    except ValueError:
-        return False
-    for net in cidrs:
-        try:
-            if addr in net:
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
 
 
 async def _send_json(send: Send, status: int, body: dict) -> None:
