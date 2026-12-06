@@ -54,7 +54,10 @@ class ShipmentDomainHandlers:
                 order_date=str(p.get("order_date") or ""),
                 source_fingerprint=str(p.get("source_fingerprint") or ""),
                 source_kind=str(p.get("source_kind") or ""),
+                creation_event=event,
             )
+            if not result.get("success"):
+                result.setdefault("reconciliation_required", True)
             try_complete_command_reply(event, result)
             return result
         except RECOVERABLE_ERRORS as e:

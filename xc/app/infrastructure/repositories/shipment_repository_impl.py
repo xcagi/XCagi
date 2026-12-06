@@ -1,4 +1,7 @@
+import json
 from typing import cast
+
+from sqlalchemy import select, update
 
 from app.db.models import ShipmentRecord
 from app.db.session import get_db
@@ -36,6 +39,65 @@ class SQLAlchemyShipmentRepository(ShipmentRepository):
             db.refresh(db_record)
             shipment.id = db_record.id
             return shipment
+
+    def save_creation_event(self, shipment, event, result_fields):
+        from app.db.models.shipment import ShipmentCreationReceipt
+        from app.db.models.tenant import Tenant
+        from app.domain.context.current_request import current_tenant_id, owned_tenant_scope
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+        from app.infrastructure.persistence.shipment_creation_receipt import shipment_inputs
+
+        if event.event_type != "shipment.created":
+            raise ValueError("事件不是原发货创建申请")
+        event_id = event.metadata.event_id
+        digest = canonical_digest(shipment_inputs(event.payload))
+        table = ShipmentCreationReceipt
+        with get_db() as db:
+            # The conditional UPDATE obtains a write lock before reading on both SQLite and
+            # PostgreSQL. Only the admitted producer can have created this original receipt.
+            match = [table.event_id == event_id, table.input_digest == digest]
+            current = current_tenant_id()
+            if current is not None:
+                match.append(table.tenant_id == current)
+            if db.execute(update(table).where(*match).values(input_digest=digest)).rowcount != 1:
+                raise ValueError("发货原事件缺失，或企业与原始内容不一致")
+            receipt = db.get(table, event_id)
+            if canonical_digest(json.loads(receipt.inputs)) != digest:
+                raise ValueError("发货原件内容无法核验")
+            tenant = receipt.tenant_id
+            with owned_tenant_scope(tenant):
+                if (
+                    db.execute(
+                        select(Tenant.id)
+                        .where(Tenant.id == tenant, Tenant.is_active.is_(True))
+                        .with_for_update()
+                    ).scalar_one_or_none()
+                    is None
+                ):
+                    raise ValueError("发货原企业已停用或无法核实")
+                if receipt.shipment_id is not None:
+                    record = (
+                        db.query(ShipmentRecord)
+                        .filter_by(id=receipt.shipment_id, tenant_id=tenant)
+                        .one_or_none()
+                    )
+                    if record is None or record.creation_event_id != event_id:
+                        raise ValueError("原发货单已删除或身份无法核实")
+                    result = json.loads(receipt.result or "null")
+                    if not isinstance(result, dict) or result.get("id") != receipt.shipment_id:
+                        raise ValueError("原发货回执无法核实")
+                    return result, True
+                record = ShipmentRecord(
+                    tenant_id=tenant, creation_event_id=event_id, **self._to_db_model(shipment)
+                )
+                db.add(record)
+                db.flush()
+                shipment.id = record.id
+                result = {**shipment.to_dict(), **result_fields}
+                receipt.shipment_id = record.id
+                receipt.result = json.dumps(result, ensure_ascii=False, allow_nan=False)
+                db.flush()
+                return result, False
 
     def find_by_id(self, shipment_id: int) -> Shipment | None:
         """根据 ID 查询发货单"""

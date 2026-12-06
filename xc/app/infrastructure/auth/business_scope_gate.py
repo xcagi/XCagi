@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 from app.infrastructure.auth.dependencies import get_logged_in_user, resolve_session_user
 from app.mod_sdk.product_skus import resolve_product_sku
 
-_TENANT_SCOPED_PREFIXES = ("/api/print/label-jobs",)
+_TENANT_SCOPED_PREFIXES = ("/api/print/label-jobs", "/api/shipment/creation-receipts")
 _PRINTER_DEVICE_PATHS = frozenset(
     f"/api/print/{p}"
     for p in ("printers", "printer-selection", "default", "test", "validate", "diagnose")

@@ -382,7 +382,7 @@ def _registered_router_business_event(
         )
         return {"success": bool(ok), "event": "inventory.changed"}
     if action == "shipment_create":
-        from app.neuro_bus.application_neuro_bridge import publish_neuro_event
+        from app.neuro_bus.application_neuro_bridge import publish_shipment_creation
 
         payload = {
             "unit_name": str(params.get("unit_name") or "").strip(),
@@ -407,17 +407,7 @@ def _registered_router_business_event(
             return exc.result()
         if task_id := runtime_context.get("task_id"):
             payload["task_id"] = task_id
-        ok = publish_neuro_event("shipment.created", payload, "shipment")
-        if not ok:
-            logger.info("business shipment.create: neuro publish skipped or failed (stack off?)")
-        return {
-            "success": bool(ok),
-            "delivery_status": "queued" if ok else "rejected",
-            "published": ok,
-            "event": "shipment.created",
-            "record_id": None,
-            "unit_name": payload["unit_name"],
-        }
+        return publish_shipment_creation(payload)
     return {"success": False, "message": f"未知 business_event action: {action}"}
 
 

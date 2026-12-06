@@ -242,6 +242,25 @@ def shipment_orders_list(limit: int = Query(default=100, ge=1, le=5000)):
     return {"success": True, "data": inner, "count": len(inner)}
 
 
+@router.get("/api/shipment/creation-receipts/{event_id}")
+def shipment_creation_receipt(event_id: str, request: Request):
+    from app.domain.context.current_request import current_tenant_id, owned_tenant_scope
+    from app.infrastructure.auth.dependencies import require_permission
+    from app.infrastructure.persistence.shipment_creation_receipt import (
+        read_shipment_creation_receipt,
+    )
+
+    user = require_permission("shipment.view")(request)
+    tenant = user.tenant_id
+    if type(tenant) is not int or tenant <= 0 or current_tenant_id() not in (None, tenant):
+        raise HTTPException(403, "缺少发货原件的企业读取权限")
+    with owned_tenant_scope(tenant):
+        receipt = read_shipment_creation_receipt(event_id)
+    if receipt is None:
+        raise HTTPException(404, "未找到发货签发记录")
+    return {"success": True, "data": receipt}
+
+
 @router.get("/api/shipment/orders/search")
 def shipment_orders_search(q: str = Query(default="")):
     qs = (q or "").strip()
