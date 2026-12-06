@@ -1,0 +1,83 @@
+name: Smoke main Windows original installer
+on:
+  push:
+    branches: [verify/766-windows-main-installer-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  original-installer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+      ORIGIN_RUN: '47694201687'
+      ORIGINAL_ARTIFACT: '16006527148'
+      ARCHIVE_SHA: 357a7646d700ab3f9c9231faa03383f573caec5deab91a0baefb479f1f868642
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+          persist-credentials: false
+      - name: Download exact original archive and verify build identity fields
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=Join-Path $env:RUNNER_TEMP 'original-candidate.zip'
+          curl.exe --fail --silent --show-error --location --retry 2 --header "Authorization: Bearer $env:GH_TOKEN" --output $bundle "https://api.github.com/repos/xcagi/XCagi/actions/artifacts/$env:ORIGINAL_ARTIFACT/zip"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $bundle).Hash.ToLowerInvariant() -cne $env:ARCHIVE_SHA) { throw 'Exact source artifact archive digest mismatch' }
+          $name='XCAGI-Enterprise-Setup-1.0.0.8-x64.exe'
+          $allow=@($name,'build-receipt.json','SHA256SUMS')
+          $zip=[IO.Compression.ZipFile]::OpenRead($bundle)
+          try {
+            if (@($zip.Entries).Count -ne 3) { throw 'Unexpected candidate archive contents' }
+            foreach ($key in $allow) {
+              $entries=@($zip.Entries | Where-Object FullName -CEQ $key)
+              if ($entries.Count -ne 1) { throw "Missing or duplicate expected file: $key" }
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0],(Join-Path $env:RUNNER_TEMP $key))
+            }
+          } finally { $zip.Dispose() }
+          $exe=Get-Item (Join-Path $env:RUNNER_TEMP $name)
+          $b=Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'build-receipt.json') | ConvertFrom-Json
+          $digest=(Get-FileHash $exe.FullName).Hash.ToLowerInvariant()
+          if ($b.source_sha -cne $env:SOURCE_SHA -or $b.run_id -cne $env:ORIGIN_RUN -or $b.version -cne '1.0.0.8' -or $b.filename -cne $name) { throw 'Build receipt source mismatch' }
+          if ($b.sha256 -cne $digest -or $b.size -ne $exe.Length -or $b.published -ne $false -or $b.installer_tested -ne $false) { throw 'Build receipt digest or original state mismatch' }
+          if ((Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'SHA256SUMS')).Trim() -cne "$digest  $name") { throw 'Original checksum file mismatch' }
+          $status = (Get-AuthenticodeSignature $exe.FullName).Status.ToString()
+          if ($status -cne 'NotSigned' -or $b.signature_status -cne $status -or $exe.VersionInfo.ProductVersion -cne "1.0.0.8+$env:SOURCE_SHA") { throw 'Windows version/signature mismatch' }
+          [ordered]@{source_sha=$env:SOURCE_SHA; native_run=$env:ORIGIN_RUN; artifact=$env:ORIGINAL_ARTIFACT; archive_sha256=$env:ARCHIVE_SHA; file=$name; bytes=$exe.Length; sha256=$digest; signature=$status; product_version=$exe.VersionInfo.ProductVersion; smoke='pending'} | ConvertTo-Json | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'main-install-receipt.json')
+      - name: Verify existing manual-package policy, install, start and uninstall original
+        working-directory: xc
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA) { throw "Wrong source checkout" }
+          if ((git rev-parse HEAD:xc/config/windows_signing_acceptance.json).Trim() -cne '8e0439a8285dcdeabadef6c6f98dfa2f87f47a03') { throw "Changed risk acceptance" }
+          @'
+          import datetime, pathlib, runpy
+          helper=runpy.run_path("scripts/package/generate-windows-hotfix-pointer.py")
+          record=helper["load_acceptance"](pathlib.Path("config/windows_signing_acceptance.json"),datetime.datetime.now(datetime.timezone.utc))
+          assert record["id"]=="WSA-2026-09-17-01" and record["scope"]=="public_download" and record["windows_stable_feed"]=="closed"
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Original unsigned acceptance is invalid' }
+          $file=Join-Path $env:RUNNER_TEMP 'main-install-receipt.json'
+          $record=Get-Content -Raw $file | ConvertFrom-Json
+          $exe=Join-Path $env:RUNNER_TEMP $record.file
+          try {
+            & ./scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $exe -ExpectedBuildSha $env:SOURCE_SHA -ExpectedProductVersion '1.0.0.8' -AllowUnsigned *>&1 | ForEach-Object { "$_" -replace '(?i)pairingCode=[^;\s]+','pairingCode=[redacted]' }
+            $record.smoke='passed'
+          } catch {
+            $record.smoke='failed'
+            throw
+          } finally {
+            $record | ConvertTo-Json | Tee-Object -FilePath $file
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-main-install-receipt-cc60147a107f01cd0d7e731f1a26b49deb1ed0e3
+          path: ${{ runner.temp }}/main-install-receipt.json
+          if-no-files-found: warn
+          retention-days: 7
