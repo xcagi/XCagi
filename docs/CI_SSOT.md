@@ -14,7 +14,7 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 
 仪表盘 DOM 合约回归使用 `xc/scripts/ci/fetch_dashboard_contract.py` 从本仓 `xc/delivery/dashboard-contract/` 离线校验两份已公开原件的固定 SHA-256 后写入指定测试目录，不再实时下载公网文件或读取旧仓。设置 `XCAGI_DASHBOARD_ASSETS_ROOT` 指向该目录，运行 `xc/frontend/tests/xcmaxDashboardStatusEvidence.test.ts`。两份原件仅供原 DOM 回归，不是完整生产发布目录。网页宿主默认从 `/var/lib/xcagi-dashboard/current` 提供完整发布工件，可用同一环境变量指定其他发布目录。时间轨图同步须显式选择受信发布工作目录，禁止发现旧 checkout 或默认写入安装态。原件更新时须审阅文件版本、来源及授权并更新对应摘要。
 
-Mod 宿主独立回归先于外部取件执行，12 个原测试选择器仍全部运行并单独保存 `host-mod-ecosystem-junit`。外部商店及四个拆分员工包继续使用原固定版本，合同缺失仍使工程检查失败，不能以宿主结果替代跨服务结果。员工合同本地测试通过 `XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT` 指向已经取得的原包，或从本仓 `xc/mods/employees/` 读取对应包；保留原八个 SHA-256 校验，不再由 pytest 隐式访问旧仓。#338 仍跟踪外部原件迁移与授权问题。
+Mod 宿主独立回归先于外部取件执行，12 个原测试选择器仍全部运行并单独保存 `host-mod-ecosystem-junit`。外部商店保留原固定版本和跨服务回归。四个拆分员工包的原八个 SHA-256 校验及业务断言由根工程检查的独立 `workflow-employee-contracts` job 从当前检出树 `xc/mods/employees/` 读取，不再跟随商店旧仓 checkout。授权本地复验可通过 `XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT` 指向已验证的原包。合同缺失、摘要不匹配或测试未执行仍使验收失败，不能以宿主结果替代跨服务结果。#338 仍跟踪原件授权及迁入：在四包获准进入当前仓并通过原验收前，本项不得核销；不得将私有原件直接发布到公开仓。
 
 真实模型留出集由根工作流 `task-holdout-real-model.yml` 手动派发。工作流限定本仓受保护的 main 和首次运行，沿用所选模型验收环境、13 项任务、3 轮试验和 140 分钟上限。39 次任务全部通过才满足该套件的 1.0 工程门槛。部署方须在本仓配置原有的受审环境和授权模型配额，按对应 SHA、数据集与原始试验回执验收。
 
