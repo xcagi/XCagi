@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.application.customer_service.service_request_response import (
     record_service_request_response,
+    service_request_page,
 )
 from app.db.session import get_db
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -170,25 +171,17 @@ async def list_requests(
     per_page: int = Query(default=20, ge=1, le=100),
 ):
     with get_db() as db:
-        from app.db.models.service_request import ServiceRequest
-
-        q = db.query(ServiceRequest)
-        if status:
-            q = q.filter(ServiceRequest.status == status)
-        if source_instance_id:
-            q = q.filter(ServiceRequest.source_instance_id == source_instance_id)
-        if request_type:
-            q = q.filter(ServiceRequest.request_type == request_type)
-        total = q.count()
-        items = (
-            q.order_by(ServiceRequest.created_at.desc())
-            .offset((page - 1) * per_page)
-            .limit(per_page)
-            .all()
+        items, total = service_request_page(
+            db,
+            status=status,
+            source_instance_id=source_instance_id,
+            request_type=request_type,
+            page=page,
+            per_page=per_page,
         )
         return {
             "success": True,
-            "data": [item.to_dict() for item in items],
+            "data": items,
             "total": total,
             "page": page,
             "per_page": per_page,

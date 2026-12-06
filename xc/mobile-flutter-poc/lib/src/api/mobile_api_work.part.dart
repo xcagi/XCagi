@@ -89,27 +89,6 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
-  Future<Map<String, Object?>> legacyBridgeRequests({
-    int page = 1,
-    int perPage = 20,
-    String? status,
-    String? requestType,
-  }) {
-    final query = <String, String>{'page': '$page', 'per_page': '$perPage'};
-    final cleanStatus = status?.trim();
-    if (cleanStatus != null && cleanStatus.isNotEmpty) {
-      query['status'] = cleanStatus;
-    }
-    final cleanRequestType = requestType?.trim();
-    if (cleanRequestType != null && cleanRequestType.isNotEmpty) {
-      query['request_type'] = cleanRequestType;
-    }
-    return getJson(
-      XcagiMobileEndpoints.legacyServiceBridgeRequests,
-      query: query,
-    );
-  }
-
   Future<MobileEnvelope<Map<String, Object?>>> bridgeRespond({
     required int id,
     required String response,
@@ -122,19 +101,6 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
       'status': 'resolved',
     });
     return MobileEnvelope.fromJson(json, _asObjectMap);
-  }
-
-  Future<Map<String, Object?>> legacyBridgeRespond({
-    required int id,
-    required String response,
-    String respondedBy = 'android',
-  }) {
-    return putJson(XcagiMobileEndpoints.legacyServiceBridgeRespond(id), {
-      'response': response.trim(),
-      'responded_by':
-          respondedBy.trim().isEmpty ? 'android' : respondedBy.trim(),
-      'status': 'resolved',
-    });
   }
 
   Future<Map<String, Object?>> inventoryItems() {
@@ -306,10 +272,6 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
         'workflow_ai_employees': {employeeId: enabled}
       },
     );
-  }
-
-  Future<Map<String, Object?>> modsList() {
-    return getJson(XcagiMobileEndpoints.legacyModsList);
   }
 
   Future<Map<String, Object?>> financeSummary() {

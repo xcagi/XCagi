@@ -379,7 +379,7 @@ def _employee_ssot_payload(request: Request, user: contracts.MobilePrincipal) ->
 
 _worklists = WorklistRoutes(
     WorklistRoutesPorts(
-        database=backends.database,
+        read_models=_read_models,
         employee_ssot_payload=contracts.late_callback(lambda: _employee_ssot_payload),
     ),
     get_mobile_user,

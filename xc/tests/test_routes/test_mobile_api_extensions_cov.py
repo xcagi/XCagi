@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import Request
+from starlette.requests import Request
 
 from app.db.models.user import Session as HostSession
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -670,7 +671,7 @@ class TestMobileServiceBridgeRequestRespond:
         """branch [863,864]: request_id <= 0 → 400."""
         body = SimpleNamespace(status="resolved", response="ok", responded_by="admin")
         result = await m.mobile_service_bridge_request_respond(
-            request_id=0, body=body, user=_user()
+            request=Request({"type": "http", "headers": []}), request_id=0, body=body, user=_user()
         )
         assert result.status_code == 400
 
@@ -679,7 +680,7 @@ class TestMobileServiceBridgeRequestRespond:
         """branch [868,873]: status not in valid list → 400."""
         body = SimpleNamespace(status="bogus_status", response="ok", responded_by="admin")
         result = await m.mobile_service_bridge_request_respond(
-            request_id=1, body=body, user=_user()
+            request=Request({"type": "http", "headers": []}), request_id=1, body=body, user=_user()
         )
         assert result.status_code == 400
 
@@ -687,7 +688,9 @@ class TestMobileServiceBridgeRequestRespond:
     async def test_user_none(self, m):
         """branch [873,874]: user is None → 401."""
         body = SimpleNamespace(status="resolved", response="ok", responded_by="admin")
-        result = await m.mobile_service_bridge_request_respond(request_id=1, body=body, user=None)
+        result = await m.mobile_service_bridge_request_respond(
+            request=Request({"type": "http", "headers": []}), request_id=1, body=body, user=None
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -699,7 +702,10 @@ class TestMobileServiceBridgeRequestRespond:
 
         with patch("app.db.session.get_db", return_value=mock_db):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=99, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=99,
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 404
 
@@ -711,7 +717,10 @@ class TestMobileServiceBridgeRequestRespond:
 
         with patch("app.db.session.get_db", side_effect=err_class("DB gone")):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=1, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=1,
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 500
 

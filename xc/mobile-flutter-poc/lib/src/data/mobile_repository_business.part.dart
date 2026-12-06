@@ -52,25 +52,16 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
     String? status,
     String? requestType,
   }) async {
-    try {
-      final response = await _client.bridgeRequests(
-        status: status,
-        requestType: requestType,
+    final response = await _client.bridgeRequests(
+      status: status,
+      requestType: requestType,
+    );
+    if (!response.success) {
+      throw MobileRepositoryException(
+        response.message.ifEmpty('移动端服务桥接请求列表加载失败'),
       );
-      if (!response.success) {
-        throw MobileRepositoryException(
-          response.message.ifEmpty('移动端服务桥接请求列表加载失败'),
-        );
-      }
-      return _bridgeItemsFromData(response.data);
-    } on MobileApiException catch (error) {
-      if (error.statusCode != 404) rethrow;
-      final legacy = await _client.legacyBridgeRequests(
-        status: status,
-        requestType: requestType,
-      );
-      return _bridgeItemsFromData(_nestedDataMap(legacy));
     }
+    return _bridgeItemsFromData(response.data);
   }
 
   Future<void> respondBridgeRequest({
@@ -85,22 +76,13 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
     if (text.isEmpty) {
       throw const MobileRepositoryException('回复不能为空');
     }
-    try {
-      final result = await _client.bridgeRespond(
-        id: id,
-        response: text,
-        respondedBy: respondedBy,
-      );
-      if (!result.success) {
-        throw MobileRepositoryException(result.message.ifEmpty('回复失败'));
-      }
-    } on MobileApiException catch (error) {
-      if (error.statusCode != 404) rethrow;
-      await _client.legacyBridgeRespond(
-        id: id,
-        response: text,
-        respondedBy: respondedBy,
-      );
+    final result = await _client.bridgeRespond(
+      id: id,
+      response: text,
+      respondedBy: respondedBy,
+    );
+    if (!result.success) {
+      throw MobileRepositoryException(result.message.ifEmpty('回复失败'));
     }
   }
 

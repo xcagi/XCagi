@@ -13,6 +13,7 @@ from sqlalchemy import Table
 
 from app.application.customer_service.service_request_response import (
     record_service_request_response,
+    service_request_page,
 )
 from app.application.mobile_extensions.protocols import (
     DatabaseCall,
@@ -102,6 +103,18 @@ class SupportRoutes:
 
         self._persist_mobile_cs_request = _persist_mobile_cs_request
 
+        def ticket_source(request: Request, user: MobilePrincipal) -> str | None:
+            from app.infrastructure.auth.mobile_session import ADMIN_ROLES
+
+            uid = getattr(user, "id", None)
+            if type(uid) is not int or uid <= 0:
+                raise HTTPException(status_code=403, detail="工单需要具名账号")
+            if str(getattr(user, "role", "")).lower() in ADMIN_ROLES:
+                _, error = ports.require_mobile_admin(request, user)
+                if error is None:
+                    return None
+            return ports.mobile_cs_source_id(user)
+
         @router.get("/service-bridge/requests", response_model=None)
         async def mobile_service_bridge_requests(
             request: Request,
@@ -118,31 +131,25 @@ class SupportRoutes:
                     status_code=401,
                 )
 
+            source = ticket_source(request, user)
+            if source is not None and source_instance_id and source != source_instance_id:
+                return format_mobile_response(data=paginate_list([], 0, page, per_page))
             with ports.database() as db:
-                from app.db.models.service_request import ServiceRequest
-
-                q = db.query(ServiceRequest)
-                if status:
-                    q = q.filter(ServiceRequest.status == status)
-                if source_instance_id:
-                    q = q.filter(ServiceRequest.source_instance_id == source_instance_id)
-                if request_type:
-                    q = q.filter(ServiceRequest.request_type == request_type)
-                total = q.count()
-                items = (
-                    q.order_by(ServiceRequest.created_at.desc())
-                    .offset((page - 1) * per_page)
-                    .limit(per_page)
-                    .all()
+                items, total = service_request_page(
+                    db,
+                    status=status,
+                    source_instance_id=source or source_instance_id,
+                    request_type=request_type,
+                    page=page,
+                    per_page=per_page,
                 )
-                return format_mobile_response(
-                    data=paginate_list([r.to_dict() for r in items], total, page, per_page)
-                )
+            return format_mobile_response(data=paginate_list(items, total, page, per_page))
 
         self.mobile_service_bridge_requests = mobile_service_bridge_requests
 
         @router.put("/service-bridge/requests/{request_id}/respond", response_model=None)
         async def mobile_service_bridge_request_respond(
+            request: Request,
             request_id: int,
             body: MobileServiceBridgeRespondBody,
             user: MobilePrincipal | None = Depends(get_user),
@@ -163,13 +170,15 @@ class SupportRoutes:
                     status_code=401,
                 )
 
+            source = ticket_source(request, user)
             try:
                 with ports.database() as db:
                     result = record_service_request_response(
                         db,
                         request_id,
                         response=body.response,
-                        responded_by=body.responded_by,
+                        responded_by=ports.safe_user_text(user, "username") or f"mobile:{user.id}",
+                        source_instance_id=source,
                         responded_at=ports.now(),
                         status=body.status,
                     )
