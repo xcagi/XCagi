@@ -13,16 +13,25 @@ def _im_sqlite_db(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """``sqlite://`` 在 SQLAlchemy 下无法持久化表；IM 测试使用临时文件库。"""
     db_file = tmp_path / "im_v0_test.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    from datetime import timedelta
+
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
     from app.db.db_base import Base
     from app.db.init_db import ensure_sqlite_im_bootstrap, init_im_tables
+    from app.db.models.user import Session as UserSession
     from app.db.models.user import User
+    from app.domain.shared_services.session_service import SessionService
     from app.fastapi_routes import im_routes
+    from app.utils.time import utc_now_naive
 
     engine = create_engine(f"sqlite:///{db_file}")
     session_factory = sessionmaker(bind=engine)
+    monkeypatch.setattr("app.db.HostSessionLocal", session_factory)
+    monkeypatch.setattr(
+        "app.application.facades.session_facade.get_session_service", SessionService
+    )
     monkeypatch.setattr(im_routes, "get_host_engine", lambda: engine)
     monkeypatch.setattr(im_routes, "HostSessionLocal", session_factory)
     monkeypatch.setattr(im_routes, "_schema_ready", False)
@@ -44,6 +53,13 @@ def _im_sqlite_db(monkeypatch: pytest.MonkeyPatch, tmp_path):
                         is_active=True,
                     )
                 )
+            session.add(
+                UserSession(
+                    user_id=uid,
+                    session_id=f"im-session-{uid}",
+                    expires_at=utc_now_naive() + timedelta(hours=1),
+                )
+            )
         session.commit()
     yield
     engine.dispose()
@@ -65,7 +81,7 @@ def _disable_lan_guard(monkeypatch: pytest.MonkeyPatch) -> None:
 def _csrf_headers(client: TestClient, user_id: str) -> dict[str, str]:
     client.get("/api/health")
     token = client.cookies.get("csrf_token") or ""
-    return {"X-User-ID": user_id, "X-CSRF-Token": token}
+    return {"X-Session-ID": f"im-session-{user_id}", "X-CSRF-Token": token}
 
 
 def test_im_direct_conversation_and_message(client: TestClient):
@@ -105,7 +121,17 @@ def test_im_direct_conversation_and_message(client: TestClient):
 
 
 def test_im_websocket_ping(client: TestClient):
-    with client.websocket_connect("/ws/im?user_id=9") as ws:
+    with client.websocket_connect("/ws/im?session_id=im-session-9") as ws:
         ws.send_text("ping")
         data = ws.receive_text()
         assert "pong" in data
+
+
+def test_im_websocket_rejects_unverified_user_id(client: TestClient, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
+    with client.websocket_connect("/ws/im?user_id=9", headers={"X-User-ID": "9"}) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == 4401

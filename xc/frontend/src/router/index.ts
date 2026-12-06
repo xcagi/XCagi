@@ -134,14 +134,14 @@ router.beforeEach(async (to, _from, finish) => {
         next({
           name: 'login',
           query: {
-            redirect: to.path === '/' ? '/xcmax-admin' : to.fullPath,
+            redirect: to.path === '/' && !to.query.taskId ? '/xcmax-admin' : to.fullPath,
             error: '需要管理员账号登录后访问',
           },
           replace: true,
         })
         return
       }
-      if (to.name === 'chat' && to.path === '/' && (_from === START_LOCATION || _from.name === 'login')) {
+      if (to.name === 'chat' && to.path === '/' && !to.query.taskId && (_from === START_LOCATION || _from.name === 'login')) {
         next({ name: ADMIN_OPERATOR_HOME_ROUTE, replace: true })
         return
       }
@@ -290,7 +290,8 @@ router.beforeEach(async (to, _from, finish) => {
     /* Pinia 未就绪时忽略 */
   }
 
-  if (to.path === '/' || to.name === 'chat') {
+  // Task focus uses the host chat with its canonical task controls, even when a Mod supplies a chat home.
+  if ((to.path === '/' || to.name === 'chat') && !(typeof to.query.taskId === 'string' && to.query.taskId.trim())) {
     const modChat = resolvePlannerPagePath('/')
     const modChatPath = modChat.split('?')[0] || modChat
     if (modChat !== '/' && to.path !== modChatPath) {

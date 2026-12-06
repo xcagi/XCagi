@@ -57,7 +57,7 @@ class RequestLifecycle:
         title = str(body.get("title") or "").strip()
         if not flow_key or not title:
             raise HTTPException(status_code=400, detail="flow_key 与 title 为必填项")
-        actor = self.access.actor(request, x_user_id, fallback=body.get("applicant_id"))
+        actor = self.access.actor(request, x_user_id)
         if actor is None:
             raise HTTPException(status_code=401, detail="请先登录")
         business_id = body.get("business_id")
@@ -151,7 +151,7 @@ class RequestLifecycle:
               "dry_run": false    # true 时只返回待清理数量，不真正删除
             }
         """
-        actor = self.access.actor(request, x_user_id, fallback=body.get("user_id"))
+        actor = self.access.actor(request, x_user_id)
         if actor is None:
             raise HTTPException(status_code=401, detail="请先登录")
         statuses = normalize_statuses(body.get("statuses") or body.get("status"))

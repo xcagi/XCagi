@@ -74,7 +74,7 @@ function truncateArgValues(value: unknown): unknown {
 const rows = computed(() =>
   (props.items || []).map((item) => ({
     tool: item.tool,
-    title: ATTACHMENT_TOOL_LABELS[item.tool] || item.tool,
+    title: ATTACHMENT_TOOL_LABELS[item.tool] || '读取附件',
     ok: item.ok !== false,
     ms: Number.isFinite(item.ms) ? item.ms : 0,
     argsText: item.args && Object.keys(item.args).length ? JSON.stringify(truncateArgValues(item.args), null, 2) : '',

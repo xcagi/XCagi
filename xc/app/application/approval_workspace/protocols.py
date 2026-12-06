@@ -22,9 +22,7 @@ SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 
 class ActorResolver(Protocol):
-    def __call__(
-        self, request: Request, x_user_id: str | None = None, fallback: int | None = None
-    ) -> int | None: ...
+    def __call__(self, request: Request, x_user_id: str | None = None) -> int | None: ...
 
 
 class RequestView(Protocol):

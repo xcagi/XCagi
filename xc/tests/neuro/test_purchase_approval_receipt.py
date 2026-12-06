@@ -29,6 +29,9 @@ from app.neuro_bus.events.events_base import NeuroEvent
 def approval_case(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + str(tmp_path / "purchase.db"))
     Base.metadata.create_all(engine)
+    from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
+
+    ensure_ai_action_audit_table(engine)
 
     @contextmanager
     def database():
@@ -85,6 +88,14 @@ async def test_same_original_approval_survives_redelivery_and_reads_back_in_work
     assert second["success"] and second["replayed"], second
     assert first["approval_id"] == second["approval_id"]
     assert first["plan_id"] == second["plan_id"]
+    assert first["audit_id"] == second["audit_id"]
+    assert first["audit_status"] == second["audit_status"] == "persisted"
+    from app.domain.shared_services.ai_action_audit_service import read_ai_action
+
+    with database() as db:
+        audit = read_ai_action(db, first["audit_id"])
+        assert audit["payload"]["source_event_id"] == event.metadata.event_id
+        assert audit["payload"]["request_no"] == first["approval_id"]
     assert bus.publish.call_count == 1
     with owned_tenant_scope(7):
         detail = workspace.get_request_detail(first["workspace_request_id"])
@@ -203,3 +214,61 @@ async def test_foreign_worker_scope_cannot_accept_the_original_request(approval_
     assert result["reconciliation_required"] and not result["success"]
     with owned_tenant_scope(7), database() as db:
         assert db.query(ApprovalRequest).count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing_table", "insert_failure"])
+async def test_failed_mandatory_audit_rolls_back_workbench_and_notification(approval_case, case):
+    from sqlalchemy import text
+
+    event, database = approval_case
+    bus = Mock()
+    with database() as db:
+        if case == "missing_table":
+            db.execute(text("DROP TABLE ai_action_audit"))
+        else:
+            db.execute(
+                text(
+                    "CREATE TRIGGER audit_fail BEFORE INSERT ON ai_action_audit BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+                )
+            )
+    result = await finance.handle_approval_requested(event, bus=bus)
+    assert not result["success"] and result["reconciliation_required"]
+    assert not bus.publish.called
+    with owned_tenant_scope(7), database() as db:
+        assert db.query(ApprovalRequest).count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["missing_id", "wrong_row", "wrong_source", "missing_row", "lost_source"]
+)
+async def test_historical_approval_cannot_substitute_another_audit_row(approval_case, case):
+    from sqlalchemy import text
+
+    from app.domain.shared_services.ai_action_audit_service import write_ai_action
+
+    event, database = approval_case
+    bus = Mock()
+    receipt = await finance.handle_approval_requested(event, bus=bus)
+    assert receipt["success"]
+    with owned_tenant_scope(7), database() as db:
+        row = db.query(ApprovalRequest).one()
+        data = json.loads(row.business_data)
+        if case == "missing_id":
+            del data["submission_audit_id"]
+        elif case == "wrong_row":
+            data["submission_audit_id"] = write_ai_action(
+                db, "11", "approval.submit_ai_workflow", {}, return_id=True
+            )
+        elif case == "wrong_source":
+            data["submission_audit_id"] = "jsonl:1"
+        elif case == "lost_source":
+            db.execute(text("DROP TABLE ai_action_audit"))
+        else:
+            db.execute(text("DELETE FROM ai_action_audit"))
+        row.business_data = json.dumps(data)
+    result = await finance.handle_approval_requested(event, bus=bus)
+    assert not result["success"] and result["audit_status"] == "unknown"
+    assert result["audit_id"] is None and result["approval_id"] == receipt["approval_id"]
+    assert result["reconciliation_required"] and bus.publish.call_count == 1

@@ -253,7 +253,6 @@ def _isolate_edition_and_product_sku_env(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("XCAGI_DATA_DIR", str(_PYTEST_RUNTIME_ROOT / "app-data"))
-    monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
     monkeypatch.setenv(
         "XCAGI_PRODUCT_SKU_FILE",
         os.path.join(PROJECT_ROOT, "tests", "_fixtures", "no-product-sku.json"),

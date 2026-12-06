@@ -356,12 +356,6 @@ def _registered_router_business_docking_family(
     }
 
 
-def _remember_business_shipment(payload: dict) -> dict:
-    from app.application.shipment_business_record import remember_business_shipment
-
-    return remember_business_shipment(payload)
-
-
 def _registered_router_business_event(
     action: str, params: dict, runtime_context: dict, profile: str, user_message: str
 ) -> dict:
@@ -411,15 +405,17 @@ def _registered_router_business_event(
             validate_shipment_products(payload["items"])
         except ShipmentQuantityValidationError as exc:
             return exc.result()
+        if task_id := runtime_context.get("task_id"):
+            payload["task_id"] = task_id
         ok = publish_neuro_event("shipment.created", payload, "shipment")
         if not ok:
             logger.info("business shipment.create: neuro publish skipped or failed (stack off?)")
-        remembered = _remember_business_shipment(payload)
         return {
-            "success": bool(ok or remembered.get("success")),
+            "success": bool(ok),
+            "delivery_status": "queued" if ok else "rejected",
             "published": ok,
             "event": "shipment.created",
-            "record_id": remembered.get("record_id"),
+            "record_id": None,
             "unit_name": payload["unit_name"],
         }
     return {"success": False, "message": f"未知 business_event action: {action}"}

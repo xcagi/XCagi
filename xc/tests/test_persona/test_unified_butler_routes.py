@@ -11,7 +11,10 @@
 from __future__ import annotations
 
 import importlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.fastapi_routes.domains.misc import routes as misc_routes
 
@@ -25,6 +28,14 @@ _FAKE_PERSONA_VIEW = {
     "interaction_count": 12,
     "last_inferred_at": None,
 }
+
+
+@pytest.fixture(autouse=True)
+def signed_in_owner(monkeypatch):
+    monkeypatch.setattr(
+        "app.infrastructure.auth.dependencies.resolve_session_user",
+        lambda request: SimpleNamespace(id=7, is_active=True),
+    )
 
 
 def _req():
@@ -47,14 +58,11 @@ def test_infer_returns_persona_view():
     assert resp["inference"]["source"] == "persona"
 
 
-def test_resolve_persona_user_id_keeps_session_scoped_string():
-    """旧客户端仍可传会话字符串键；新对话流已改用账号级键（见 owner key 测试）。"""
+def test_claimed_profile_owner_cannot_replace_the_authenticated_account():
     req = _req()
-    assert (
-        misc_routes._resolve_persona_user_id(req, {"user_id": "web_normal_sess-abc"})
-        == "web_normal_sess-abc"
-    )
-    assert misc_routes._resolve_persona_user_id(req, {"user_id": "7"}) == "7"
+    req.headers = {"X-User-ID": "21"}
+    assert misc_routes._resolve_persona_user_id(req, {"user_id": "web_normal_sess-abc"}) == "7"
+    assert misc_routes._resolve_persona_user_id(req, query_user_id="21") == "7"
 
 
 def test_no_persona_falls_back_to_bridge_default_not_butler():

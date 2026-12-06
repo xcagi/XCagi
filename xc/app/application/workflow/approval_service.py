@@ -136,6 +136,7 @@ class ApprovalService:
         title: str | None = None,
         request_id: str | None = None,
         registration: ApprovalRegistration | None = None,
+        require_submission_audit: bool = False,
     ) -> ApprovalRequest:
         request_id = request_id or uuid.uuid4().hex
         request = ApprovalRequest(
@@ -162,6 +163,7 @@ class ApprovalService:
             plan=plan,
             title=title,
             **({"registration": registration} if registration is not None else {}),
+            **({"require_submission_audit": True} if require_submission_audit else {}),
         )
         if metadata is None and require_persistence:
             raise ApprovalPersistenceError("审批请求未能持久化，已阻止数据库写入")
@@ -185,6 +187,7 @@ class ApprovalService:
         plan: PlanGraph | None = None,
         title: str | None = None,
         registration: ApprovalRegistration | None = None,
+        require_submission_audit: bool = False,
     ) -> dict[str, Any] | None:
         """将内存审批请求写入 DB approval_requests 表（幂等且外键完整）。
 
@@ -200,6 +203,7 @@ class ApprovalService:
             plan=plan,
             title=title,
             **({"registration": registration} if registration is not None else {}),
+            **({"require_submission_audit": True} if require_submission_audit else {}),
         )
 
     def get_request_metadata(self, request_id: str) -> dict[str, Any] | None:

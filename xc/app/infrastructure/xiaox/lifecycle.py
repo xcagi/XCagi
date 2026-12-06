@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.application.agent_runtime.verification_budget import (
     fold_runtime_time as fold_runtime_time,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import RunEvent
 
 PROTOCOL = "xiaox.lifecycle.v1"
 METHODS = frozenset({"turn/started", "turn/completed", "item/started", "item/completed"})
@@ -340,7 +343,7 @@ def _advance_lifecycle(
 
 def reduce_runtime_event(
     run: Any, metadata: dict[str, Any], event: dict[str, Any], *, generation: int, host_attempt: int
-) -> None:
+) -> RunEvent:
     """Pure mutation retried only by the existing SQL run CAS boundary."""
     fact, native = _event_fact(event)
     target = _advance_lifecycle(metadata, fact, generation=generation, host_attempt=host_attempt)
@@ -372,7 +375,7 @@ def reduce_runtime_event(
                 target["call_id"] = call_id
                 fact["call_id"] = call_id
                 fact["child_run_id"] = call.get("child_run_id") or None
-    run.add_event("runtime.xiaox." + fact["method"].replace("/", "."), data=fact)
+    return run.add_event("runtime.xiaox." + fact["method"].replace("/", "."), data=fact)
 
 
 def preserve_lifecycle_evidence(run: Any, previous: Any, *, cas: bool) -> None:

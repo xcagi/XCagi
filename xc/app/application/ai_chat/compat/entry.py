@@ -26,12 +26,6 @@ from app.application.ai_chat.compat.persona import (
     request_session_candidates,
     summarize_context_for_log,
 )
-from app.application.ai_chat.compat.persona import (
-    recent_history as _recent_history,
-)
-from app.application.ai_chat.compat.persona import (
-    resolve_chat_user_id as _resolve_chat_user_id,
-)
 from app.application.ai_chat.compat.protocols import (
     ChatBackends,
     ChatBody,
@@ -502,9 +496,7 @@ async def compat_chat_stream_async(
         _fast_paths(),
         PersonaEnricher(
             _conversation_service,
-            _resolve_chat_user_id,
             _derive_industry_from_session,
-            _recent_history,
             _summarize_context_for_log,
             logger,
         ),

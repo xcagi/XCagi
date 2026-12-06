@@ -1,17 +1,7 @@
-"""
-FastAPI 依赖函数：用于敏感路由的身份/令牌校验。
-
-当前实现为轻量"软校验"层：
-- 读取 `X-User-ID` 请求头作为用户 ID（与审批模块保持一致）
-- 对写操作路由（导出/删除/审批）可选地要求 DB 写令牌
-- 不强制身份验证（兼容未登录的桌面模式）；强制检查由各路由按需开启
-
-Phase 计划：等待正式会话/JWT 层就绪后，替换为标准 OAuth2 Bearer 校验。
-"""
+"""FastAPI dependencies for live user identity, permissions, and database write tokens."""
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -19,11 +9,6 @@ from fastapi import Header, HTTPException, Request
 from starlette.requests import HTTPConnection
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-
-def _write_lock_enabled() -> bool:
-    v = (os.environ.get("FHD_DISABLE_DB_WRITE_LOCK") or "").strip().lower()
-    return v not in {"1", "true", "yes", "on"}
 
 
 class CurrentUser:
@@ -45,9 +30,7 @@ def get_current_user(
     request: Request,
     x_user_id: str | None = Header(default=None, alias="X-User-ID"),
 ) -> CurrentUser:
-    """
-    FastAPI `Depends` 工厂：优先从登录会话解析用户；测试模式可回退 X-User-ID。
-    """
+    """Resolve the authenticated session. A supplied user ID is never identity proof."""
     user = resolve_session_user(request)
     if user is not None and not getattr(user, "is_active", True):
         raise HTTPException(
@@ -59,23 +42,10 @@ def get_current_user(
         )
     if user is not None and getattr(user, "id", None) is not None:
         return CurrentUser(user_id=int(user.id), raw_header=x_user_id)
-    if _allow_x_user_id_header():
-        uid: int | None = None
-        if x_user_id and str(x_user_id).strip().lstrip("-").isdigit():
-            try:
-                uid = int(str(x_user_id).strip())
-            except (TypeError, ValueError):
-                uid = None
-        return CurrentUser(user_id=uid, raw_header=x_user_id)
-    return CurrentUser(user_id=None, raw_header=x_user_id)
+    from app.infrastructure.auth.agent_principal import verified_mobile_principal
 
-
-def _allow_x_user_id_header() -> bool:
-    return os.environ.get("FHD_ALLOW_X_USER_ID_HEADER", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
+    mobile = verified_mobile_principal(request.headers.get("Authorization", ""))
+    return CurrentUser(user_id=int(mobile[0].user_id) if mobile else None, raw_header=x_user_id)
 
 
 def require_identified_user(
@@ -84,7 +54,7 @@ def require_identified_user(
 ) -> CurrentUser:
     """严格版：若未提供合法会话用户则返回 401。"""
     user = get_current_user(request, x_user_id=x_user_id)
-    if not user.is_identified and _write_lock_enabled():
+    if not user.is_identified:
         raise HTTPException(
             status_code=401,
             detail={
@@ -121,7 +91,10 @@ def session_id_from_request(request: HTTPConnection) -> str:
 
 
 def resolve_session_user(request: HTTPConnection) -> Any | None:
-    sid = session_id_from_request(request)
+    return resolve_session_user_id(session_id_from_request(request))
+
+
+def resolve_session_user_id(sid: str) -> Any | None:
     if not sid:
         return None
     from app.application.facades.session_facade import get_session_service

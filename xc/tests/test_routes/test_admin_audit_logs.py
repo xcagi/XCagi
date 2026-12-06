@@ -165,7 +165,7 @@ def test_read_persisted_receipt_by_id(tmp_path, monkeypatch, isolated_login_host
         assert client.get(url).status_code == 401
 
 
-@pytest.mark.parametrize("suffix", ["", "?format=csv", "/1"])
+@pytest.mark.parametrize("suffix", ["", "?format=csv", "/1", "/ai_action_audit/1"])
 def test_global_audit_requires_platform_scope(suffix, tmp_path, monkeypatch):
     from fastapi import FastAPI
 
@@ -178,3 +178,50 @@ def test_global_audit_requires_platform_scope(suffix, tmp_path, monkeypatch):
     app.dependency_overrides[get_logged_in_user] = lambda: actor
     with TestClient(app) as client:
         assert client.get("/api/admin/audit-logs" + suffix).status_code == 403
+
+
+def test_admin_sql_audit_read_uses_exact_host_source(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi import FastAPI
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from app.domain.shared_services.ai_action_audit_service import (
+        ensure_ai_action_audit_table,
+        write_ai_action,
+    )
+    from app.fastapi_routes.domains.admin_audit.admin_audit_routes import router
+
+    engine = create_engine("sqlite:///" + str(tmp_path / "audit.db"))
+    ensure_ai_action_audit_table(engine)
+
+    @contextmanager
+    def database():
+        with Session(engine) as db, db.begin():
+            yield db
+
+    monkeypatch.setattr("app.db.session.get_host_db", database)
+    with database() as db:
+        receipt = write_ai_action(
+            db,
+            "4",
+            "approval.submit_ai_workflow",
+            {"request_no": "approved", "api_key": "not-returned"},
+            return_id=True,
+        )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_logged_in_user] = lambda: SimpleNamespace(
+        role="admin", tier="admin", tenant_id=None
+    )
+    with TestClient(app) as reader:
+        path = "/api/admin/audit-logs/" + receipt.replace(":", "/")
+        body = reader.get(path).json()
+        assert body["audit_id"] == receipt
+        assert body["data"]["payload"] == {"request_no": "approved"}
+        assert reader.get("/api/admin/audit-logs/ai_action_audit/999").status_code == 404
+        with database() as db:
+            db.execute(text("DROP TABLE ai_action_audit"))
+        assert reader.get(path).status_code == 503
+    engine.dispose()

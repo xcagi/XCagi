@@ -65,3 +65,28 @@ def admin_audit_receipt(audit_id: int, _admin=Depends(_require_admin_user)):
     if record is None:
         return JSONResponse({"success": False, "message": "未找到审计回执"}, status_code=404)
     return {"success": True, "audit_id": str(audit_id), "data": record}
+
+
+@router.get("/audit-logs/ai_action_audit/{record_id}")
+def admin_ai_action_receipt(record_id: int, _admin=Depends(_require_admin_user)):
+    """Read the host AI-action source by its own primary key."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.db.session import get_host_db
+    from app.domain.shared_services.ai_action_audit_service import read_ai_action
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    try:
+        with get_host_db() as db:
+            record = read_ai_action(db, f"ai_action_audit:{record_id}")
+    except (SQLAlchemyError,) + RECOVERABLE_ERRORS:
+        return JSONResponse(
+            {"success": False, "source": "ai_action_audit", "source_status": "unavailable"},
+            status_code=503,
+        )
+    if record is None:
+        return JSONResponse(
+            {"success": False, "source": "ai_action_audit", "source_status": "not_found"},
+            status_code=404,
+        )
+    return {"success": True, "audit_id": record["audit_id"], "data": record}

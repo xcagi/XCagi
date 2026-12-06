@@ -50,6 +50,10 @@ class ShipmentDomainHandlers:
                 items_data=p.get("items") or [],
                 contact_person=str(p.get("contact_person") or ""),
                 contact_phone=str(p.get("contact_phone") or ""),
+                external_order_number=str(p.get("external_order_number") or ""),
+                order_date=str(p.get("order_date") or ""),
+                source_fingerprint=str(p.get("source_fingerprint") or ""),
+                source_kind=str(p.get("source_kind") or ""),
             )
             try_complete_command_reply(event, result)
             return result

@@ -1312,7 +1312,10 @@ async def test_restart_recovers_only_unattempted_authorized_purchase_approval(
             yield db
             db.commit()
 
+    from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
+
     Base.metadata.create_all(engine)
+    ensure_ai_action_audit_table(engine)
     with database() as db:
         db.add_all(
             [
@@ -1405,6 +1408,12 @@ async def test_restart_recovers_only_unattempted_authorized_purchase_approval(
             event = NeuroEvent.from_dict(original, preserve_queue_identity=True)
             duplicate = await finance.handle_approval_requested(event, bus=recovery_bus)
             assert duplicate["replayed"] and duplicate["approval_id"] == receipt["approval_id"]
+            assert receipt["audit_id"] == duplicate["audit_id"]
+            from app.domain.shared_services.ai_action_audit_service import read_ai_action
+            with database() as db:
+                record = read_ai_action(db, receipt["audit_id"])
+                assert record["payload"]["source_event_id"] == approval_id
+                assert record["payload"]["request_no"] == receipt["approval_id"]
         else:
             assert approvals == []
         with database() as db:

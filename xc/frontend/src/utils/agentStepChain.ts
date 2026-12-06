@@ -5,10 +5,11 @@
  * 历史回执兼容 node_results；界面复用 shadcn-vue Trace。
  */
 import { getToolName, isToolUIPart, type UIMessage } from 'ai'
+import type { UiChatMessage } from '@/types/chat-ui'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
 import type { ExecutionObservation } from '@/api/agentRuns'
 import { asRecord, asNonNegativeNumber } from '@/utils/typeGuards'
-import { readExecutionObservation } from '@/utils/agentRunTraceModel'
+import { readExecutionObservation, type TracePhaseStatus } from '@/utils/agentRunTraceModel'
 import { actionDisplayName, toolDisplayName } from '@/utils/toolLabels'
 
 export type AgentStepState = 'pending' | 'running' | 'success' | 'failed' | 'waiting' | 'blocked' | 'unknown' | 'deferred' | 'partial'
@@ -45,7 +46,9 @@ export interface AgentStepView extends ExecutionObservation {
   live: boolean
 }
 
-const STATE_LABELS: Record<AgentStepState, string> = {
+export type ToolStatus = AgentStepState | TracePhaseStatus
+
+const STATE_LABELS: Record<ToolStatus, string> = {
   pending: '待执行',
   running: '执行中',
   success: '已完成',
@@ -55,9 +58,11 @@ const STATE_LABELS: Record<AgentStepState, string> = {
   unknown: '待核对',
   deferred: '待处理',
   partial: '部分完成',
+  paused: '已暂停',
+  cancelled: '已取消',
 }
 
-const STATE_ICONS: Record<AgentStepState, string> = {
+const STATE_ICONS: Record<ToolStatus, string> = {
   pending: 'fa-circle-o',
   running: 'fa-circle-o-notch fa-spin',
   success: 'fa-check-circle',
@@ -67,13 +72,15 @@ const STATE_ICONS: Record<AgentStepState, string> = {
   unknown: 'fa-question-circle',
   deferred: 'fa-clock-o',
   partial: 'fa-adjust',
+  paused: 'fa-pause-circle',
+  cancelled: 'fa-ban',
 }
 
-export function stepStateLabel(state: AgentStepState): string {
+export function stepStateLabel(state: ToolStatus): string {
   return STATE_LABELS[state] || state
 }
 
-export function stepStateIcon(state: AgentStepState): string {
+export function stepStateIcon(state: ToolStatus): string {
   return STATE_ICONS[state] || 'fa-circle-o'
 }
 
@@ -104,6 +111,25 @@ export function stepsFromNodeResults(rows: ChatNodeResultLike[] | undefined): Ag
     })
   })
   return steps
+}
+
+export function isExplicitIncompleteStep(step: AgentStepView): boolean {
+  return step.state === 'deferred' || step.state === 'partial' || step.state === 'unknown'
+}
+
+/** Reconcile live tool events with their receipts before rendering historical turns. */
+export function messageToolSteps(message: UiChatMessage, active: boolean): AgentStepView[] {
+  const live = message.liveSteps || []
+  if (active && live.length) return live
+
+  const finalSteps = stepsFromNodeResults(message.nodeResults)
+  const receipts = new Map(finalSteps.map(step => [step.id, step]))
+  const merged = [
+    ...live.map(step => isExplicitIncompleteStep(step) ? step : receipts.get(step.id) || step),
+    ...finalSteps.filter(step => !live.some(item => item.id === step.id)),
+  ]
+  return active ? merged : merged.map(step => step.state === 'running'
+    ? { ...step, state: 'unknown', hint: '执行结果待核对' } : step)
 }
 
 export type ToolCallEventLike = Omit<Extract<PlannerSseEvent, { type: 'tool_call' }>, 'type'>
@@ -163,7 +189,8 @@ export function chainState(steps: AgentStepView[]): AgentStepState {
   if (steps.some((step) => step.state === 'failed')) return 'failed'
   if (steps.some((step) => step.state === 'blocked')) return 'blocked'
   if (steps.some((step) => step.state === 'waiting')) return 'waiting'
-  if (steps.some((step) => step.state === 'running' || step.state === 'pending')) return 'running'
+  if (steps.some((step) => step.state === 'running')) return 'running'
+  if (steps.some((step) => step.state === 'pending')) return 'pending'
   if (steps.some((step) => step.state === 'partial')) return 'partial'
   if (steps.some((step) => step.state === 'deferred')) return 'deferred'
   return 'success'

@@ -7,11 +7,13 @@ from contextlib import contextmanager
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.application.workflow.approval_service import ApprovalPersistenceError
 from app.db.models.approval import ApprovalRequest
 from app.db.models.purchase import PurchaseInboundEvent
 from app.domain.context.current_request import current_tenant_id, owned_tenant_scope
+from app.domain.shared_services.ai_action_audit_service import read_ai_action
 from app.domain.shared_services.purchase_approval_source import validate_purchase_approval_source
 
 
@@ -37,11 +39,35 @@ def _read_request(db, request_id, plan_id, node, tenant, actor):
         )
     ):
         raise ValueError("已有审批与原采购申请不一致")
+    audit_id = data.get("submission_audit_id")
+    try:
+        with db.begin_nested():
+            audit = read_ai_action(db, audit_id)
+    except (SQLAlchemyError, ValueError):
+        audit = None
+    expected = {
+        "approval_request_id": row.id,
+        "request_no": request_id,
+        "plan_id": plan_id,
+        "node_id": node.node_id,
+        "tenant_id": tenant,
+        "business_id": node.params["business_id"],
+        "source_event_id": node.params["source_event_id"],
+    }
+    confirmed = bool(
+        audit
+        and audit["action"] == "approval.submit_ai_workflow"
+        and str(audit["actor"]) == str(actor)
+        and audit["payload"] == expected
+    )
     return {
         "approval_id": row.request_no,
         "plan_id": plan_id,
         "status": row.status,
         "workspace_request_id": row.id,
+        "audit_id": audit_id if confirmed else None,
+        "audit_status": "persisted" if confirmed else "unknown",
+        "reconciliation_required": not confirmed,
         "business_id": node.params["business_id"],
     }
 
@@ -99,6 +125,7 @@ def persist_purchase_approval(event, node, service):
                 runtime_context={"local_user_id": str(actor), "tenant_id": str(tenant)},
                 request_id=request_id,
                 require_persistence=True,
+                require_submission_audit=True,
                 registration=validate_registration,
             )
             replayed = False
@@ -108,5 +135,5 @@ def persist_purchase_approval(event, node, service):
         with get_db() as db:
             receipt = _read_request(db, request_id, plan_id, node, tenant, actor)
             if receipt is None:
-                raise ValueError("审批工作台未读到原采购申请")
+                raise ValueError("未能同时确认原采购审批和提交审计")
             return {**receipt, "replayed": replayed}

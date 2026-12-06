@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from app.application.approval_workspace_app_service import (
-    _allow_x_user_id_header,
     _approve_ai_workflow_request_without_node,
     _audit,
     _can_review_ai_workflow_request,
@@ -196,28 +195,6 @@ def test_legacy_restore_approval_fails_closed_without_agent_run(tmp_path, snapsh
             assert reopened.execute(text("pragma integrity_check")).scalar_one() == "ok"
     finally:
         engine.dispose()
-
-
-class TestAllowXUserIdHeader:
-    def test_default_false(self, monkeypatch):
-        monkeypatch.delenv("FHD_ALLOW_X_USER_ID_HEADER", raising=False)
-        assert _allow_x_user_id_header() is False
-
-    @pytest.mark.parametrize(
-        "value,expected",
-        [
-            ("1", True),
-            ("true", True),
-            ("yes", True),
-            ("false", False),
-            ("", False),
-            ("  true  ", True),
-            ("TRUE", True),
-        ],
-    )
-    def test_explicit_header_policy(self, monkeypatch, value, expected):
-        monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", value)
-        assert _allow_x_user_id_header() is expected
 
 
 class TestGenerateRequestNo:
@@ -406,10 +383,8 @@ class TestResolveActor:
             user = Mock()
             user.id = None
             mock_resolve.return_value = user
-            # Falls through to x_user_id / fallback
             result = _resolve_actor(request, x_user_id="10")
-            # _allow_x_user_id_header defaults to False in test env unless set
-            assert result is None or result == 10
+            assert result is None
 
     def test_session_user_none(self):
         request = Mock()
@@ -418,13 +393,13 @@ class TestResolveActor:
             result = _resolve_actor(request)
             assert result is None
 
-    def test_x_user_id_header_allowed(self, monkeypatch):
+    def test_header_cannot_supply_missing_actor(self, monkeypatch):
         monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
         request = Mock()
         with patch("app.infrastructure.auth.dependencies.resolve_session_user") as mock_resolve:
             mock_resolve.return_value = None
             result = _resolve_actor(request, x_user_id="5")
-            assert result == 5
+            assert result is None
 
     def test_x_user_id_header_not_allowed(self, monkeypatch):
         monkeypatch.delenv("FHD_ALLOW_X_USER_ID_HEADER", raising=False)
@@ -440,27 +415,6 @@ class TestResolveActor:
         with patch("app.infrastructure.auth.dependencies.resolve_session_user") as mock_resolve:
             mock_resolve.return_value = None
             result = _resolve_actor(request, x_user_id="abc")
-            assert result is None
-
-    def test_fallback_used(self):
-        request = Mock()
-        with patch("app.infrastructure.auth.dependencies.resolve_session_user") as mock_resolve:
-            mock_resolve.return_value = None
-            result = _resolve_actor(request, fallback=99)
-            assert result == 99
-
-    def test_fallback_invalid(self):
-        request = Mock()
-        with patch("app.infrastructure.auth.dependencies.resolve_session_user") as mock_resolve:
-            mock_resolve.return_value = None
-            result = _resolve_actor(request, fallback="not_a_number")
-            assert result is None
-
-    def test_fallback_none(self):
-        request = Mock()
-        with patch("app.infrastructure.auth.dependencies.resolve_session_user") as mock_resolve:
-            mock_resolve.return_value = None
-            result = _resolve_actor(request, fallback=None)
             assert result is None
 
 

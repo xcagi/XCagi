@@ -232,41 +232,31 @@ class TestShipmentEventPrimaryEnabled:
 
 
 class TestShipmentEventPrimaryFailSafe:
-    """Event-primary degrades to the core path when the NeuroBus runtime is not serving.
-
-    Guards the foot-gun where ``XCAGI_EVENT_PRIMARY`` is enabled in a deployment that
-    runs without the bus (e.g. ``XCAGI_NEURO_INTENT=0``): the write must succeed via the
-    direct path, not fail.
-    """
-
-    def test_create_degrades_to_core_when_loop_absent(self):
+    @pytest.mark.parametrize(
+        "method, args",
+        [
+            ("create_shipment", ("公司A", [])),
+            ("cancel_shipment", (5,)),
+            ("delete_shipment", (5,)),
+            ("mark_as_printed", (5,)),
+        ],
+    )
+    @pytest.mark.parametrize("unavailable", ["loop_missing", "loop_stopped", "bus_stopped"])
+    def test_unavailable_event_primary_never_writes_through_core(self, method, args, unavailable):
         facade, core, flag = _make_facade(event_primary_enabled=True)
+        loop = MagicMock()
+        loop.is_running.return_value = unavailable != "loop_stopped"
+        bus = MagicMock()
+        bus.is_running = unavailable != "bus_stopped"
         with (
             flag,
             patch(
                 "app.application.facades.shipment_event_primary.get_neuro_main_loop",
-                return_value=None,
+                return_value=None if unavailable == "loop_missing" else loop,
             ),
+            patch("app.application.facades.shipment_event_primary.get_neuro_bus", return_value=bus),
         ):
-            result = facade.create_shipment("公司A", [])
-        core.create_shipment.assert_called_once()
-        assert result["success"] is True
-
-    def test_create_degrades_to_core_when_bus_stopped(self):
-        facade, core, flag = _make_facade(event_primary_enabled=True)
-        stopped_bus = MagicMock()
-        stopped_bus.is_running = False
-        with (
-            flag,
-            patch(
-                "app.application.facades.shipment_event_primary.get_neuro_main_loop",
-                return_value=MagicMock(),
-            ),
-            patch(
-                "app.application.facades.shipment_event_primary.get_neuro_bus",
-                return_value=stopped_bus,
-            ),
-        ):
-            result = facade.cancel_shipment(5)
-        core.cancel_shipment.assert_called_once_with(5)
-        assert result["success"] is True
+            result = getattr(facade, method)(*args)
+        assert not result["success"] and "NeuroBus" in result["message"]
+        getattr(core, method).assert_not_called()
+        bus.publish.assert_not_called()

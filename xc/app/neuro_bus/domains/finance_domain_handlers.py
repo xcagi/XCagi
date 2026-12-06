@@ -161,20 +161,24 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
     )
 
     if purchase:
+        from sqlalchemy.exc import SQLAlchemyError
+
         from app.application.approval_workspace.purchase_receipt import persist_purchase_approval
 
         try:
             receipt = persist_purchase_approval(event, node, _resolve_approval_service()())
-        except RECOVERABLE_ERRORS as exc:
+        except (SQLAlchemyError,) + RECOVERABLE_ERRORS as exc:
             return {
                 "success": False,
+                "audit_id": None,
+                "audit_status": "unknown",
                 "reconciliation_required": True,
                 "stage": "purchase_approval",
                 "business_id": business_id,
                 "error": str(exc),
             }
-        if receipt["replayed"]:
-            return {"success": True, **receipt}
+        if receipt["reconciliation_required"] or receipt["replayed"]:
+            return {"success": not receipt["reconciliation_required"], **receipt}
         approval_id, plan_id, status_value = (
             receipt["approval_id"],
             receipt["plan_id"],
@@ -225,6 +229,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
             "applicant_id": applicant_id,
             "plan_id": plan_id,
             "status": status_value or "pending",
+            **({"audit_id": receipt["audit_id"]} if purchase else {}),
         },
         bus=bus,
         parent=event,
@@ -243,7 +248,7 @@ async def handle_approval_requested(event: NeuroEvent, *, bus=None) -> dict[str,
         "plan_id": plan_id,
         "business_id": business_id,
         "approval_event_id": approval_event_id,
-        **({"workspace_request_id": receipt["workspace_request_id"]} if purchase else {}),
+        **(receipt if purchase else {}),
     }
 
 

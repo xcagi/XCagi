@@ -33,7 +33,6 @@ from app.application.trae_super_employee_service import (
     TraeSuperEmployeeService as TraeSuperEmployeeService,
 )
 from app.application.workspaces import get_workspace_registry as get_workspace_registry
-from app.config import Config
 from app.db import HostSessionLocal, get_host_engine
 from app.domain.app_pure.execution_scope import factory_context as factory_context
 from app.fastapi_routes.im_cs_admin_routes import _is_admin_customer_service_session
@@ -76,20 +75,6 @@ def _uid(user: CurrentUser) -> int:
 
 
 def _uid_for_request(request: Request, user: CurrentUser) -> int:
-    """从 session 用户或手机 JWT Bearer 解析当前 uid。
-
-    IM 端点同时被管理端(session 鉴权)和手机端(手机 JWT Bearer)调用，而
-    require_identified_user 只认 session，手机 Bearer 会回落到匿名(uid 0)→
-    会话成员校验 403。手机 Bearer 存在时优先用它解出的真实 uid。无硬编码。
-    """
-    try:
-        from app.security.mobile_jwt import user_id_from_mobile_bearer
-
-        bearer_uid = user_id_from_mobile_bearer(request.headers.get("Authorization"))
-        if bearer_uid:
-            return int(bearer_uid)
-    except (ImportError, ValueError, TypeError):
-        pass
     if user is not None and user.user_id is not None:
         return int(user.user_id)
     raise HTTPException(
@@ -114,24 +99,20 @@ def _require_admin_customer_service_session(request: Request, db) -> JSONRespons
     )
 
 
+def _resolve_ws_user(ws: WebSocket):
+    from app.infrastructure.auth.dependencies import (
+        resolve_session_user_id,
+        session_id_from_request,
+    )
+
+    sid = session_id_from_request(ws) or ws.query_params.get("session_id")
+    user = resolve_session_user_id(str(sid or "").strip())
+    return user if user is not None and getattr(user, "is_active", True) else None
+
+
 def _resolve_ws_user_id(ws: WebSocket) -> int | None:
-    from app.infrastructure.auth.dependencies import _allow_x_user_id_header
-
-    cookie_name = getattr(Config, "SESSION_COOKIE_NAME", "session_id")
-    sid = ws.cookies.get(cookie_name) or ws.query_params.get("session_id")
-    if sid:
-        from app.application.facades.session_facade import get_session_service
-
-        user = get_session_service().validate_session(str(sid).strip())
-        if user is None or not getattr(user, "is_active", True):
-            return None
-        return int(user.id)
-
-    if _allow_x_user_id_header():
-        q_uid = ws.query_params.get("user_id")
-        if q_uid and str(q_uid).strip().isdigit():
-            return int(str(q_uid).strip())
-    return None
+    user = _resolve_ws_user(ws)
+    return int(user.id) if user is not None else None
 
 
 async def _notify_offline_im_members(

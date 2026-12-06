@@ -102,33 +102,26 @@ def test_label_products_allow_enterprise_tenant(monkeypatch) -> None:
     assert client.get("/api/print/label-jobs/products").status_code != 403
 
 
-def test_shipment_create_records_the_unit(monkeypatch) -> None:
+def test_shipment_create_submits_the_unit_without_claiming_a_record_id(monkeypatch) -> None:
+    from unittest.mock import Mock
+
     from app.domain.shared_services.tools_workflow_shipments_docs import (
         _registered_router_business_event,
     )
 
-    seen = {}
-
-    def remember(payload):
-        seen["unit"] = payload.get("unit_name")
-        return {"success": True, "record_id": 42}
-
-    monkeypatch.setattr(
-        "app.domain.shared_services.tools_workflow_shipments_docs._remember_business_shipment",
-        remember,
-    )
-    monkeypatch.setattr(
-        "app.neuro_bus.application_neuro_bridge.publish_neuro_event", lambda *_a, **_k: True
-    )
+    publish = Mock(return_value=True)
+    monkeypatch.setattr("app.neuro_bus.application_neuro_bridge.publish_neuro_event", publish)
     result = _registered_router_business_event(
         "shipment_create",
         {"unit_name": "MAC验收出货客户", "items": [{"product_name": "Paint", "quantity_kg": 2}]},
-        {},
+        {"task_id": "task-7"},
         "admin",
         "",
     )
-    assert result["published"] is True and result["record_id"] == 42
-    assert seen["unit"] == "MAC验收出货客户"
+    assert result["published"] is True and result["record_id"] is None
+    assert result["delivery_status"] == "queued"
+    assert publish.call_args.args[1]["unit_name"] == "MAC验收出货客户"
+    assert publish.call_args.args[1]["task_id"] == "task-7"
 
 
 def test_pdf_full_read_writes_requested_json(tmp_path: Path) -> None:

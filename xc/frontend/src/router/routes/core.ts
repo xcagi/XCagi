@@ -1,6 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router'
 
-/** 基础入口路由：index.html 重定向 / 登录系列 / 对话 / 独立工作区 / 知识库 / 局域网授权 */
+/** 基础入口路由：index.html 重定向 / 登录系列 / 对话 / 知识库 / 局域网授权 */
 export const CORE_ROUTES: RouteRecordRaw[] = [
   {
     path: '/index.html',
@@ -47,17 +47,22 @@ export const CORE_ROUTES: RouteRecordRaw[] = [
     path: '/',
     name: 'chat',
     component: () => import('../../views/ChatView.vue'),
+    props: (route) => ({
+      workspaceTaskId: typeof route.query.taskId === 'string' ? route.query.taskId : '',
+      workspaceConversationId: typeof route.query.taskId === 'string' && route.query.taskId.trim()
+        ? String(route.query.conversation || route.query.taskId) : '',
+    }),
     meta: { title: '智能对话' },
   },
   {
     path: '/workspaces/:taskId',
     name: 'task-workspace',
-    component: () => import('../../views/ChatView.vue'),
-    props: (route) => ({
-      workspaceTaskId: String(route.params.taskId || ''),
-      workspaceConversationId: String(route.query.conversation || route.params.taskId || ''),
+    // Legacy deep links only: all task conversations now render in the main chat.
+    redirect: (route) => ({
+      name: 'chat',
+      query: { ...route.query, taskId: String(route.params.taskId || ''), conversation: String(route.query.conversation || route.params.taskId || '') },
+      hash: route.hash,
     }),
-    meta: { title: '独立工作区' },
   },
   {
     path: '/persy/knowledge',

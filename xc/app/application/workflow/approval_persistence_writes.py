@@ -27,6 +27,7 @@ def persist_workflow_approval(
     plan: PlanGraph | None = None,
     title: str | None = None,
     registration: ApprovalRegistration | None = None,
+    require_submission_audit: bool = False,
 ) -> dict[str, Any] | None:
     """Persist an interactive approval and its resumable workflow snapshot."""
     from app.application.workflow import approval_persistence as facade
@@ -186,29 +187,39 @@ def persist_workflow_approval(
                 )
                 db.add(persisted)
                 db.flush()
-                try:
-                    with db.begin_nested():
-                        db.execute(
-                            facade.text(
-                                "INSERT INTO ai_action_audit (actor, action, payload) "
-                                "VALUES (:actor, :action, :payload)"
-                            ),
-                            {
-                                "actor": str(applicant.id),
-                                "action": "approval.submit_ai_workflow",
-                                "payload": facade.json.dumps(
-                                    {
-                                        "approval_request_id": persisted.id,
-                                        "request_no": persisted.request_no,
-                                        "plan_id": request.plan_id,
-                                        "node_id": request.node_id,
-                                    },
-                                    ensure_ascii=False,
-                                ),
-                            },
-                        )
-                except facade._APPROVAL_STORAGE_ERRORS:
-                    facade.logger.warning("AI 审批提交审计写入失败")
+                from app.domain.shared_services.ai_action_audit_service import write_ai_action
+
+                audit_payload = {
+                    "approval_request_id": persisted.id,
+                    "request_no": persisted.request_no,
+                    "plan_id": request.plan_id,
+                    "node_id": request.node_id,
+                }
+                if require_submission_audit:
+                    audit_payload.update(
+                        tenant_id=int(persisted.tenant_id),
+                        business_id=request.params["business_id"],
+                        source_event_id=request.params["source_event_id"],
+                    )
+                    audit_id = write_ai_action(
+                        db,
+                        str(applicant.id),
+                        "approval.submit_ai_workflow",
+                        audit_payload,
+                        return_id=True,
+                    )
+                    business_data["submission_audit_id"] = audit_id
+                    persisted.business_data = facade.json.dumps(
+                        business_data, ensure_ascii=False, default=str
+                    )
+                else:
+                    try:
+                        with db.begin_nested():
+                            write_ai_action(
+                                db, str(applicant.id), "approval.submit_ai_workflow", audit_payload
+                            )
+                    except facade._APPROVAL_STORAGE_ERRORS:
+                        facade.logger.warning("AI 审批提交审计写入失败")
                 metadata = {
                     "id": int(persisted.id),
                     "request_no": str(persisted.request_no),
@@ -220,7 +231,9 @@ def persist_workflow_approval(
                         f"?request_no={persisted.request_no}"
                     ),
                 }
-            event_identity = approval_event_identity(existing if existing is not None else persisted)
+            event_identity = approval_event_identity(
+                existing if existing is not None else persisted
+            )
             if publish is not None:
                 publish(metadata)
         try:
@@ -340,25 +353,20 @@ def mark_durable_outcome(
             persisted.status = status
             if not success:
                 persisted.rejection_reason = facade.WORKFLOW_EXECUTION_FAILED_CODE
+                from app.domain.shared_services.ai_action_audit_service import write_ai_action
+
                 try:
-                    db.execute(
-                        facade.text(
-                            "INSERT INTO ai_action_audit (actor, action, payload) "
-                            "VALUES (:actor, :action, :payload)"
-                        ),
-                        {
-                            "actor": str(persisted.applicant_id or "").strip(),
-                            "action": "approval.execute_ai_workflow_failed",
-                            "payload": facade.json.dumps(
-                                {
-                                    "request_no": request_id,
-                                    "code": safe_code,
-                                    "message": safe_message,
-                                },
-                                ensure_ascii=False,
-                            ),
-                        },
-                    )
+                    with db.begin_nested():
+                        write_ai_action(
+                            db,
+                            str(persisted.applicant_id or "").strip(),
+                            "approval.execute_ai_workflow_failed",
+                            {
+                                "request_no": request_id,
+                                "code": safe_code,
+                                "message": safe_message,
+                            },
+                        )
                 except facade._APPROVAL_STORAGE_ERRORS:
                     facade.logger.warning("AI 审批执行失败审计写入失败 request_no=%s", request_id)
             persisted.updated_at = datetime.now()

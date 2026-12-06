@@ -260,3 +260,24 @@ def test_invitation_binds_only_target_market_identity_once_and_never_moves_other
     with get_host_db() as db:
         assert db.get(User, outsider_id).tenant_id == outsider_tenant
         assert db.get(Tenant, outsider_tenant).owner_user_id == outsider_id
+
+
+def test_existing_owner_session_loses_budget_authority_when_tenant_is_suspended(tmp_path, monkeypatch):
+    from app.fastapi_routes.model_payment import router as payment_router
+    from app.infrastructure.billing.tenant_budget import read_budget
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    owner, tenant, _name, sid = _workspace()
+    app = FastAPI()
+    app.include_router(payment_router)
+    path = "/api/model-payment/usage/budget"
+    with TestClient(app) as client:
+        client.cookies.set("session_id", sid)
+        approved = client.put(path, json={"expected_revision": 0, "limit_units": 4})
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["data"]["authorized_by"] == str(owner)
+        with get_host_db() as db:
+            db.get(Tenant, tenant).is_active = False
+        assert client.get(path).status_code == 403
+        assert client.put(path, json={"expected_revision": 1, "limit_units": 10}).status_code == 403
+        assert read_budget(str(tenant))["limit_units"] == 4

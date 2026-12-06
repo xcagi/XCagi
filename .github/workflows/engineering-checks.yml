@@ -461,6 +461,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_application/test_task_cost_budget.py
           tests/test_application/test_replanning_evolution.py
+          tests/test_neuro_bus/test_replanning_experience.py::test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected
           tests/test_application/test_change_request_auditor_status.py
           tests/test_ci/test_retort_verification_discovery.py
           tests/test_application/test_jsonl_encoder_convergence.py
