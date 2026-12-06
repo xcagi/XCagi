@@ -66,6 +66,11 @@ def backup_database(
     文件合并，保证备份出来的库是一致的。备份后跑 integrity_check 校验，
     校验失败删除备份文件并返回 None。
     """
+    if _uses_postgresql():
+        raise RuntimeError(
+            "Desktop SQLite backup cannot protect the active database; "
+            "back up PostgreSQL before running the canonical Alembic upgrade."
+        )
     dirs = ensure_desktop_dirs(data_dir)
     db = dirs["data"] / "xcagi.db"
     if not db.exists():
@@ -308,7 +313,8 @@ def _read_stamped_revisions(db_path: Path) -> tuple[str, ...]:
 
 
 def _uses_postgresql() -> bool:
-    return os.environ.get("DATABASE_URL", "").startswith("postgresql")
+    scheme = os.environ.get("DATABASE_URL", "").partition(":")[0].lower()
+    return scheme.split("+", 1)[0] in {"postgresql", "postgres"}
 
 
 def _postgresql_stamped_revisions() -> tuple[str, ...]:
