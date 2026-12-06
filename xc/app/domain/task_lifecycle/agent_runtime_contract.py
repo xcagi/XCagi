@@ -8,6 +8,7 @@ import json
 import re
 from typing import Any
 
+from app.domain.task_lifecycle.attachment_coverage import aggregate_attachment_windows
 from app.domain.task_lifecycle.goal_review_models import (
     GOAL_REVIEW_BATCH_SIZE,
     goal_review_spans,
@@ -294,7 +295,7 @@ def _file_source(data: dict[str, Any], *, origin: str) -> dict[str, Any] | None:
     if (
         isinstance(name, str)
         and isinstance(text, str)
-        and text.strip()
+        and (text.strip() or (isinstance(coverage, dict) and "parsed_sha256" in coverage and text))
         and isinstance(sha256, str)
         and re.fullmatch(r"[0-9a-f]{64}", sha256)
         and isinstance(coverage, dict)
@@ -319,6 +320,7 @@ def runtime_file_evidence(
     request = contract["request"]
     sources: dict[str, dict[str, Any]] = {}
     upload_ids: set[str] = set()
+    attachment_windows: dict[str, dict[str, dict[str, Any]]] = {}
     for item in request.get("attachments") or []:
         if item.get("source") != "owned_elt_upload":
             continue
@@ -423,6 +425,17 @@ def runtime_file_evidence(
             continue
         if source := _file_source(data, origin="evidence"):
             sources[identity] = source
+            if (
+                (row.get("tool_id"), row.get("action"))
+                == ("conversation_history", "read_attachment")
+                and "parsed_sha256" in source["coverage"]
+            ):
+                attachment_windows.setdefault(upload_id, {})[identity] = source
+    for upload_id, windows in attachment_windows.items():
+        if aggregate := aggregate_attachment_windows(windows):
+            original = sources.get(upload_id)
+            if original is None or original["sha256"] == aggregate["sha256"]:
+                sources[upload_id] = aggregate
     return sources
 
 
