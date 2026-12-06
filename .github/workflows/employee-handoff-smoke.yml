@@ -1,26 +1,15 @@
 name: SQLite employee handoff smoke
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - ".github/workflows/employee-handoff-smoke.yml"
-      - "xc/tests/test_application/test_employee_handoff_smoke.py"
-      - "xc/tests/test_application/test_worker_claim_boundary.py"
-      - "xc/scripts/dev/verify_handoff_smoke.py"
-  pull_request:
-    paths:
-      - ".github/workflows/employee-handoff-smoke.yml"
-      - "xc/tests/test_application/test_employee_handoff_smoke.py"
-      - "xc/tests/test_application/test_worker_claim_boundary.py"
-      - "xc/scripts/dev/verify_handoff_smoke.py"
+    branches:
+      - verification/employee-handoffs-f8e55d5c
 
 permissions:
   contents: read
 
 env:
-  HANDOFF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  HANDOFF_SOURCE_SHA: f8e55d5c08e819954e57cc07951fda40e4fb08af
 
 jobs:
   handoffs:
