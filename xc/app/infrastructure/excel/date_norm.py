@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numbers
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any, cast
 
 import pandas as pd
@@ -21,6 +21,7 @@ _CN_DATE = re.compile(
 _ISO_LIKE = re.compile(
     r"(?P<year>\d{4})\s*[-/.年]\s*(?P<month>\d{1,2})\s*[-/.月]\s*(?P<day>\d{1,2})"
 )
+_LOCAL_CLOCK = re.compile(r"(?:T|\s+)(\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)")
 _NUMBER_NOISE = re.compile(r"[,\s¥￥$元人民币]")
 _DATE_HINT = re.compile(r"[-/.年月日号]")
 _DATE_NAME = re.compile(r"日期|时间|date|time|账期", re.IGNORECASE)
@@ -76,10 +77,14 @@ def first_date(
     iso_match = _ISO_LIKE.search(text)
     if iso_match and (match is None or iso_match.start() < match.start()):
         try:
-            return datetime(
+            calendar_date = date(
                 int(iso_match.group("year")),
                 int(iso_match.group("month")),
                 int(iso_match.group("day")),
+            )
+            clock = _LOCAL_CLOCK.fullmatch(text, iso_match.end())
+            return datetime.combine(
+                calendar_date, time.fromisoformat(clock[1]) if clock else time()
             )
         except ValueError:
             return None

@@ -97,9 +97,9 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
             if status:
                 query = query.filter(PurchaseOrder.status == status)
             if start_date:
-                query = query.filter(PurchaseOrder.order_date >= start_date)
+                query = query.filter(PurchaseOrder.order_date >= as_date(start_date))
             if end_date:
-                query = query.filter(PurchaseOrder.order_date <= end_date)
+                query = query.filter(PurchaseOrder.order_date <= as_date(end_date))
 
             total = query.count()
             orders = (
@@ -833,9 +833,9 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
             if order_id:
                 query = query.filter(PurchaseInbound.order_id == order_id)
             if start_date:
-                query = query.filter(PurchaseInbound.inbound_date >= start_date)
+                query = query.filter(PurchaseInbound.inbound_date >= as_date(start_date))
             if end_date:
-                query = query.filter(PurchaseInbound.inbound_date <= end_date)
+                query = query.filter(PurchaseInbound.inbound_date <= as_date(end_date))
 
             total = query.count()
             inbounds = (

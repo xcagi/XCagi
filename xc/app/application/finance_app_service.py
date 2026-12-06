@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -15,7 +15,7 @@ from app.db.models.purchase import PurchaseOrder, Supplier
 from app.db.models.shipment import ShipmentRecord
 from app.db.session import get_db
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.time import utc_now_naive
+from app.utils.time import as_date, utc_now_naive
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +96,9 @@ class FinanceAppService:
             # 采购成本（采购订单实际支付额）
             purchase_q = db.query(func.sum(PurchaseOrder.paid_amount))
             if start_date:
-                purchase_q = purchase_q.filter(PurchaseOrder.order_date >= start_date)
+                purchase_q = purchase_q.filter(PurchaseOrder.order_date >= as_date(start_date))
             if end_date:
-                purchase_q = purchase_q.filter(PurchaseOrder.order_date <= end_date)
+                purchase_q = purchase_q.filter(PurchaseOrder.order_date <= as_date(end_date))
             total_cost = _to_float(purchase_q.scalar()) or 0.0
 
             # 应付款（采购订单中 total_amount - paid_amount，状态非 cancelled）
@@ -204,9 +204,9 @@ class FinanceAppService:
             )
 
             if start_date:
-                q = q.filter(PurchaseOrder.order_date >= start_date)
+                q = q.filter(PurchaseOrder.order_date >= as_date(start_date))
             if end_date:
-                q = q.filter(PurchaseOrder.order_date <= end_date)
+                q = q.filter(PurchaseOrder.order_date <= as_date(end_date))
             if status:
                 q = q.filter(PurchaseOrder.status == status)
 
@@ -508,16 +508,16 @@ class FinanceAppService:
         with get_db() as db:
             months = []
             for m in range(1, 13):
-                month_start = datetime(target_year, m, 1)
+                month_start = date(target_year, m, 1)
                 last_day = calendar.monthrange(target_year, m)[1]
-                month_end = datetime(target_year, m, last_day, 23, 59, 59)
+                month_end = date(target_year, m, last_day)
 
                 revenue = (
                     _to_float(
                         db.query(func.sum(ShipmentRecord.amount))
                         .filter(
-                            ShipmentRecord.created_at >= month_start,
-                            ShipmentRecord.created_at <= month_end,
+                            ShipmentRecord.created_at >= datetime.combine(month_start, time.min),
+                            ShipmentRecord.created_at <= datetime.combine(month_end, time.max),
                         )
                         .scalar()
                     )

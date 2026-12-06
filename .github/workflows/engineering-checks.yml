@@ -324,6 +324,8 @@ jobs:
         run: >-
           uv run --no-sync pytest -q
           tests/test_application/test_erp_agent_document_tools.py::test_table_employee_delivers_quoted_cells_intact
+          tests/test_infrastructure/test_excel_query_pipeline.py::test_text_currency_sum_requires_numeric_conversion
+          tests/test_infrastructure/test_excel_query_pipeline.py::test_query_date_conversion_preserves_time_of_day_for_text_and_native_cells
           tests/test_mods/test_excel_employee_chain.py::test_table_writer_rejects_malformed_text_before_replacing_output
           tests/test_routes/test_product_compat_boundaries.py::test_word_export_delivers_all_matching_rows_or_rejects
       - name: Verify proactive delivery and scheduler reliability

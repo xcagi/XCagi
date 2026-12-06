@@ -1,6 +1,7 @@
 """统计销售、库存和采购。"""
 
-from datetime import date, datetime
+from calendar import monthrange
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, cast
 
@@ -23,6 +24,7 @@ from app.db.session import get_db
 from app.domain.shared_services.report_export import export_report_to_excel
 from app.domain.value_objects.date_range import reporting_date_bounds
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
+from app.utils.time import as_date
 
 REPORT_FILTERS = {
     "sales": (
@@ -336,9 +338,9 @@ class ReportService(NeuroEventPublisherMixin):
             query = db.query(PurchaseOrder)
 
             if start_date:
-                query = query.filter(PurchaseOrder.order_date >= start_date)
+                query = query.filter(PurchaseOrder.order_date >= as_date(start_date))
             if end_date:
-                query = query.filter(PurchaseOrder.order_date <= end_date)
+                query = query.filter(PurchaseOrder.order_date <= as_date(end_date))
 
             orders = query.all()
 
@@ -446,7 +448,8 @@ class ReportService(NeuroEventPublisherMixin):
     def get_dashboard_summary(self) -> dict[str, Any]:
         with get_db() as db:
             today = datetime.now()
-            month_start = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            month_start = today.date().replace(day=1)
+            month_end = month_start.replace(day=monthrange(today.year, today.month)[1])
 
             product_count = db.query(func.count(Product.id)).scalar() or 0
             supplier_count = (
@@ -455,13 +458,17 @@ class ReportService(NeuroEventPublisherMixin):
 
             month_sales = (
                 db.query(func.count(SalesOrder.id), func.sum(SalesOrder.total_amount))
-                .filter(SalesOrder.created_at >= month_start)
+                .filter(
+                    SalesOrder.created_at.between(
+                        datetime.combine(month_start, time.min), datetime.combine(month_end, time.max)
+                    )
+                )
                 .first()
             )
 
             month_purchases = (
                 db.query(func.count(PurchaseOrder.id), func.sum(PurchaseOrder.total_amount))
-                .filter(PurchaseOrder.order_date >= month_start)
+                .filter(PurchaseOrder.order_date.between(month_start, month_end))
                 .first()
             )
 

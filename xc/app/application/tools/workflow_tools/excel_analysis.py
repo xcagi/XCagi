@@ -362,6 +362,13 @@ def aggregate_frame(df: pd.DataFrame, args: Payload) -> pd.DataFrame:
         column, op = str(metric.get("column") or "").strip(), str(metric.get("op") or "").strip()
         if column not in df.columns or op not in {"sum", "mean", "count", "min", "max"}:
             raise ValueError("invalid_aggregation_metrics")
+        # pandas sum concatenates strings, including currency-formatted text.
+        if (
+            op == "sum"
+            and df[column].dtype.kind in "OUS"
+            and any(isinstance(value, (str, bytes)) for value in df[column])
+        ):
+            raise ValueError("sum_requires_numeric_conversion")
         if op not in operations.setdefault(column, []):
             operations[column].append(op)
     if not operations:
@@ -748,6 +755,7 @@ class ExcelAnalysis:
                     "invalid_aggregation_metrics",
                     "missing_aggregation_metrics",
                     "invalid_group_by",
+                    "sum_requires_numeric_conversion",
                 }:
                     code = "aggregation_failed"
                 return {"success": False, "error": code}

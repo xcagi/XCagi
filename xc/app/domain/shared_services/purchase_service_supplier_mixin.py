@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import PurchaseOrder, Supplier
 from app.domain.context.current_request import current_tenant_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import as_date
 
 logger = logging.getLogger(__name__)
 
@@ -64,18 +65,6 @@ def _supplier_name_lock(db: Any, tenant_id: int, name: str) -> None:
             text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
             {"key": f"supplier:{tenant_id}:{name.casefold()}"},
         )
-
-
-def as_date(value: Any, default: date | None = None) -> date | None:
-    """SQLite 日期列只接受 date 对象：收敛前端 ISO 字符串与空值。"""
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    try:
-        return date.fromisoformat(str(value or "").strip()[:10])
-    except ValueError:
-        return default
 
 
 def items_without_product(items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -309,9 +298,9 @@ class PurchaseSupplierMixin:
                 func.sum(PurchaseOrder.total_amount).label("amount"),
             )
             if start_date:
-                query = query.filter(PurchaseOrder.order_date >= start_date)
+                query = query.filter(PurchaseOrder.order_date >= as_date(start_date))
             if end_date:
-                query = query.filter(PurchaseOrder.order_date <= end_date)
+                query = query.filter(PurchaseOrder.order_date <= as_date(end_date))
             stats = query.group_by(PurchaseOrder.status).all()
             result = {
                 status or "unknown": {
