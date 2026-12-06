@@ -193,3 +193,41 @@ def test_gradual_replay_does_not_retry_rejected_cohort_in_later_stage(
         assert dlq.replay(candidates[0]) == (False, "already_replayed")
     finally:
         dlq.close()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_replay_without_publisher_preserves_original_for_later_delivery(tmp_path, persistent):
+    path = str(tmp_path / "no-publisher.sqlite3") if persistent else None
+    dlq = DeadLetterQueue(storage_path=path)
+    try:
+        event = NeuroEvent(event_type="test.no_publisher", payload={})
+        entry_id = dlq.enqueue(event, DeadLetterReason.TIMEOUT, "first failure", 0)
+
+        assert dlq.replay(entry_id) == (False, "replay_publisher_unavailable")
+        assert dlq.replay_all(rate_limit_qps=0) == 0
+        assert list(dlq.replay_with_progress(rate_limit_qps=0)) == [(0, 1, entry_id)]
+        assert dlq.replay_gradual(stages=[1.0], stage_interval=0)["replayed"] == 0
+        assert dlq.get_stats()["replayed"] == 0
+        assert not dlq._deduplicator.is_replayed(entry_id, 0)
+
+        if persistent:
+            assert [row["action"] for row in dlq.get_audit_history(entry_id)] == ["enqueued"]
+            dlq.close()
+            dlq = DeadLetterQueue(storage_path=path)
+
+        original = dlq.dequeue(entry_id)
+        assert original is not None
+        assert original.original_event.metadata.event_id == event.metadata.event_id
+        seen = []
+        dlq.on_replay(lambda incoming: seen.append(incoming.metadata.event_id))
+        assert dlq.replay(entry_id) == (True, "")
+        assert dlq.replay(entry_id) == (False, "already_replayed")
+        assert seen == [event.metadata.event_id]
+        assert dlq.get_stats()["replayed"] == 1
+        if persistent:
+            assert [row["action"] for row in dlq.get_audit_history(entry_id)] == [
+                "enqueued",
+                "replay_recorded",
+            ]
+    finally:
+        dlq.close()

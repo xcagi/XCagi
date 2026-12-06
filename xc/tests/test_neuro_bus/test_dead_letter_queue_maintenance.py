@@ -124,8 +124,11 @@ class TestReplayGradual:
         """Branch [851→852]: replay succeeds → replayed incremented."""
         dlq = make_dlq()
         _enqueue(dlq)
+        seen = []
+        dlq.on_replay(seen.append)
         report = dlq.replay_gradual(stages=[1.0])
         assert report["replayed"] == 1
+        assert len(seen) == 1
 
 
 # ===========================================================================
