@@ -548,17 +548,38 @@ def _project_collaboration_result(employee_id: str, plan: PlanGraph, run: Any) -
                 "error": step.error,
             }
         )
+    # A receipt cannot establish responsibility outside the original roster.
+    # Preserve raw step status for diagnostics, but never publish contradictory
+    # per-employee success flags when the graph's identity is untrustworthy.
+    roster_valid = exact and set(expected) == seen and not (set(outputs) - set(expected))
+    if not roster_valid:
+        completed_outputs = {}
+    else:
+        # A completed descendant cannot establish an accepted handoff when an
+        # upstream receipt is missing or invalid. Keep unrelated branches.
+        while True:
+            invalid = {
+                node_id
+                for node_id in completed_outputs
+                if any(dep not in completed_outputs for dep in expected[node_id].depends_on)
+            }
+            if not invalid:
+                break
+            for node_id in invalid:
+                completed_outputs.pop(node_id)
+    for row in node_results:
+        row["success"] = roster_valid and row["node_id"] in completed_outputs
+
     success = bool(
         run.status == "completed"
-        and exact
+        and roster_valid
         and set(expected) == seen == set(outputs)
         and node_results
         and all(row["success"] for row in node_results)
     )
     admission = bool(
         not success
-        and exact
-        and set(expected) == seen
+        and roster_valid
         and assignment
         and run.status == "waiting_user"
         and child_result_state(run) == "waiting_approval"
@@ -566,10 +587,7 @@ def _project_collaboration_result(employee_id: str, plan: PlanGraph, run: Any) -
         and all(row.status in {"pending", "waiting_user", "completed"} for row in run.steps)
         and all(row["success"] for row in node_results if row["status"] == "completed")
     )
-    # Retain only individually matching receipts under the complete original
-    # plan/roster. A partial projection is never permission to release dependents.
-    if not exact or set(expected) != seen or set(outputs) - set(expected):
-        completed_outputs = {}
+    # A partial projection is never permission to release dependents.
     completed_ids = sorted(completed_outputs)
     result = {
         "skipped": False,

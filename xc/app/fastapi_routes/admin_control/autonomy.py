@@ -283,7 +283,32 @@ class AutonomyAdmin:
             )
             if isinstance(result, JSONResponse):
                 return result
-            return {"ok": True, "result": result}
+            # A transport-level success is not a maintenance execution receipt.
+            # Accept the explicit completed state only; retain unrecognized states
+            # for reconciliation instead of asserting that the loop was triggered.
+            receipt = result.get("result", result) if isinstance(result, dict) else None
+            if (
+                isinstance(result, dict)
+                and isinstance(receipt, dict)
+                and not any(
+                    node.get(flag) is False
+                    for node in (result, receipt)
+                    for flag in ("ok", "success")
+                )
+                and receipt.get("status") == "completed"
+                and isinstance(receipt.get("run_id"), str)
+                and receipt["run_id"].strip()
+            ):
+                return {"ok": True, "result": result}
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "code": "maintenance_run_unconfirmed",
+                    "message": "未取得有效的维护运行回执，请核对原任务状态；不要自动重发。",
+                    "result": result,
+                },
+                status_code=409,
+            )
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("admin force self-maintenance failed: %s", exc)
             return JSONResponse(

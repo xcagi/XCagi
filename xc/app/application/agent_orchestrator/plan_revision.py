@@ -17,7 +17,7 @@ from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.agent_orchestrator.param_references import validate_plan_references
-from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, active_plan_steps
 from app.application.workflow.workflow_types import (
     Branch,
     PlanGraph,
@@ -397,13 +397,18 @@ def classify_local_failure(run: AgentRun, step: AgentStep) -> FailureResult:
             (transient, "transient", "retry"),
             (permanent, "permanent", "redecompose"),
         ):
-            if set(codes) & known:
+            matched = next((value for value in codes if value in known), None)
+            if matched is not None:
                 kind, strategy = category, recovery
+                # Report the same concrete code that determined the recovery strategy.
+                code = matched
                 break
     completed = [row["node_id"] for row in frozen_verified_results(run)]
-    failed = {item.node_id for item in run.steps if item.status == "failed"}
-    successors: dict[str, set[str]] = {item.node_id: set() for item in run.steps}
-    for item in run.steps:
+    # Superseded failures remain in the immutable ledger, not in the current graph.
+    active_steps = active_plan_steps(run)
+    failed = {item.node_id for item in active_steps if item.status == "failed"}
+    successors: dict[str, set[str]] = {item.node_id: set() for item in active_steps}
+    for item in active_steps:
         for source in item.depends_on:
             successors.setdefault(source, set()).add(item.node_id)
     roots = sorted(
@@ -417,7 +422,7 @@ def classify_local_failure(run: AgentRun, step: AgentStep) -> FailureResult:
         kind=kind,
         strategy=strategy,
         outcome="unknown" if uncertain else "partial" if completed else "failed",
-        root_node_ids=roots or [step.node_id],
+        root_node_ids=(roots or [step.node_id]) if step in active_steps else [step.node_id],
         completed_node_ids=completed,
         evidence_call_ids=[call.call_id for call in calls],
         error_code=code,

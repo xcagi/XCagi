@@ -410,9 +410,21 @@ class XiaoxTransport:
         timeout: float | None = None,
         **kwargs: Any,
     ) -> Any:
+        def invoke() -> Any:
+            # StopIteration cannot safely cross an asyncio Future on all supported
+            # Python versions. Normalize EOF inside the SDK worker, not after await.
+            try:
+                return fn(*args, **kwargs)
+            except (StopIteration, EOFError) as exc:
+                raise XiaoxTransportError(
+                    "xiaox_connection_lost",
+                    "Xiaox transport reached EOF",
+                    outcome_unknown=outcome_unknown,
+                ) from exc
+
         try:
             async with asyncio.timeout(timeout or self.config.timeout_seconds):
-                return await asyncio.to_thread(fn, *args, **kwargs)
+                return await asyncio.to_thread(invoke)
         except TimeoutError:
             raise XiaoxTransportError(
                 "xiaox_timeout", "Xiaox request timed out", outcome_unknown=outcome_unknown
@@ -681,14 +693,18 @@ class XiaoxTransport:
                             outcome_unknown=True,
                             timeout=self.config.turn_timeout_seconds,
                         )
+                        if notice is None:
+                            raise XiaoxTransportError(
+                                "xiaox_connection_lost",
+                                "Xiaox notification stream reached EOF",
+                                outcome_unknown=True,
+                            )
                     except XiaoxTransportError as exc:
                         if exc.code not in {"xiaox_connection_lost", "xiaox_request_failed", "xiaox_timeout"}:
                             raise
                         terminal = await self._read_terminal_turn(self.turn_id)
                         if terminal is None:
                             raise
-                        for recovered in self._readback_messages(terminal, open_messages):
-                            yield recovered
                         completed = True
                         yield {
                             "method": "turn/completed",
@@ -696,7 +712,12 @@ class XiaoxTransport:
                             "turn_id": self.turn_id,
                             "observation_source": "native_snapshot",
                             "payload": {"threadId": self.thread_id, "turn": terminal},
+                            "terminal_readback_pending": bool(
+                                terminal["status"] == "completed" and open_messages
+                            ),
                         }
+                        for recovered in self._readback_messages(terminal, open_messages):
+                            yield recovered
                         break
                     payload = notice.payload
                     if hasattr(payload, "model_dump"):
@@ -733,7 +754,14 @@ class XiaoxTransport:
                                 "Runtime completion is invalid",
                                 outcome_unknown=True,
                             )
-                        if turn["status"] == "completed" and open_messages:
+                        # Persist the authenticated terminal before any optional
+                        # readback can block, fail, or be cancelled by the host.
+                        completed = True
+                        event["terminal_readback_pending"] = bool(
+                            turn["status"] == "completed" and open_messages
+                        )
+                        yield event
+                        if event["terminal_readback_pending"]:
                             for recovered in self._readback_messages(turn, open_messages):
                                 yield recovered
                             if open_messages:
@@ -741,10 +769,8 @@ class XiaoxTransport:
                                 if terminal and terminal["status"] == turn["status"]:
                                     for recovered in self._readback_messages(terminal, open_messages):
                                         yield recovered
-                        completed = True
-                    yield event
-                    if completed:
                         break
+                    yield event
         except TimeoutError:
             raise XiaoxTransportError(
                 "xiaox_timeout", "Xiaox turn timed out", outcome_unknown=True
@@ -792,6 +818,12 @@ class XiaoxTransport:
                         timeout=self.config.turn_timeout_seconds,
                         outcome_unknown=True,
                     )
+                    if notice is None:
+                        raise XiaoxTransportError(
+                            "xiaox_connection_lost",
+                            "Xiaox compaction notification stream reached EOF",
+                            outcome_unknown=True,
+                        )
                     payload = notice.payload
                     if hasattr(payload, "model_dump"):
                         payload = payload.model_dump(by_alias=True, mode="json")
