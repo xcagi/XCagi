@@ -36,6 +36,17 @@ def _write_candidate(project: Path, current: str, day: str, main_sha: str) -> st
     if any(row.get("version") == version for row in catalog.get("release_history", [])):
         raise ValueError(f"release version {version} is already reserved")
 
+    # The installed HarmonyOS client compares integer build codes for upgrades.
+    # Reserve one code in the same isolated write as the daily product version.
+    manifest_file = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
+    manifest = json.loads(manifest_file.read_bytes())
+    app = manifest["app"]
+    code = app["versionCode"]
+    if app["versionName"] != current or type(code) is not int or not 0 < code < 2**31 - 1:
+        raise ValueError("invalid HarmonyOS version or exhausted candidate build code")
+    app["versionCode"] = code + 1
+    manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     lines = version_file.read_text(encoding="utf-8").splitlines(keepends=True)
     anchor = next(i for i, line in enumerate(lines) if "**XCAGI 稳定产品版本**" in line)
     if f"`{current}`" not in lines[anchor]:
