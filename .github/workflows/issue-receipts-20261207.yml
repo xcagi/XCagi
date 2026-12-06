@@ -1,0 +1,70 @@
+name: Pinned issue regression receipts
+on:
+  push:
+    branches: [verify/open-issue-receipts-20261207]
+permissions:
+  contents: read
+jobs:
+  targeted:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: main-intake
+            source: fa533cc65d9d43db227f47d05d5d6f4f934e78a4
+            targets: tests/test_application/test_super_employee_canonical.py tests/test_application/test_xiaox_queued_runtime.py tests/test_application/test_xiaox_queued_dispatcher.py tests/test_agent_runtime_hierarchy_integration.py
+          - suite: android-786
+            source: c5d4e11e981af8d57c2491f963380425567c6682
+            targets: tests/test_ci/test_workflow_gate_contracts.py tests/test_dev/test_release_android_workflow.py
+          - suite: release-787
+            source: a0ba99aeb724d7913469a6a2b69e0ead50c7cfda
+            targets: tests/release_gate/test_upgrade_rollback_evidence.py
+          - suite: neurobus-788
+            source: f757c964399f2bba5c87952886ef54ebc65d2384
+            targets: tests/test_neuro_bus/test_event_store_coverage.py tests/test_neuro_application_event_consumers.py tests/test_db/test_neuro_event_identity_migration.py tests/test_neuro_bus/test_event_correlation_contract.py
+          - suite: harmony-782
+            source: 41c7b08e6eefa0ee2b9dd14ca0402b4775a72ea0
+            targets: tests/test_dev/test_harmony_hap_candidate.py
+          - suite: routing-775
+            source: a11d77d655ba8d263e427c454d215a7da3fbadd4
+            targets: tests/test_neuro_bus/test_dev_routing_policy_digest.py
+          - suite: ci-776
+            source: 9fe77a3783bb17633389b318490d28367c2a507d
+            targets: tests/test_ci/test_frontend_workflow_deduplication.py tests/test_application/test_employee_pack_http_admission.py tests/test_application/test_xiaox_plan_revision_development.py
+          - suite: ci-778
+            source: 820212b3c5cb236d9f63398626cc464a8558c369
+            targets: tests/test_ci/test_frontend_workflow_deduplication.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install repository-locked test dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run original tests from the selected commit
+        working-directory: xc
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ matrix.source }}
+          TEST_FILES: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          read -r -a tests <<< "$TEST_FILES"
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
+            --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.source }}
+          path: ${{ runner.temp }}/pinned-results.xml
+          if-no-files-found: error
+          retention-days: 7
