@@ -147,8 +147,21 @@ def test_missing_native_end_never_publishes_partial_message(setup_runtime):
     start = completed()[0]
     message = event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
     delta = event("item/agentMessage/delta", {"delta": "未核验的部分答复"}, item_id="message-one")
-    result = asyncio.run(invoke(store, Transport(store, [start, message, delta]), completion_mode="reply"))
+    transport = Transport(store, [start, message, delta])
+
+    async def bounded():
+        return await asyncio.wait_for(
+            invoke(store, transport, completion_mode="reply"), timeout=5
+        )
+
+    result = asyncio.run(bounded())
     assert not result["ok"] and not result["reply_completed"]
+    assert result["execution_state"] == "unknown"
+    assert store.run.status == "blocked"
+    assert store.run.metadata["xiaox_runtime"]["revoked"] is True
+    assert store.run.metadata["xiaox_runtime"]["coordinator_active"] is False
+    assert len(transport.inputs) == 1
+    assert "exit" in store.log
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
     assert "未核验的部分答复" not in result["output"]
