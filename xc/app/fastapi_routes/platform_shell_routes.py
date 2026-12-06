@@ -307,18 +307,24 @@ async def platform_shell_office_confirm(body: OfficeConfirmBody, request: Reques
             raise HTTPException(status_code=400, detail="file_path 不能为空")
         from pathlib import Path
 
-        from app.application.attendance_import_app_service import import_attendance_workbook
+        from app.application.attendance_import_app_service import (
+            HistoricalSyncSourceError,
+            import_attendance_workbook,
+        )
         from app.mod_sdk.workspace import resolve_existing_workspace_file
         from app.utils.path_io.path_utils import get_app_data_dir
 
         excel_path = resolve_existing_workspace_file(body.file_path)
         db_path = Path(get_app_data_dir()) / "data" / "mod_dbs" / "taiyangniao-pro.db"
-        result = import_attendance_workbook(
-            excel_path,
-            db_path,
-            source_file_key=body.source_name or body.file_path,
-            sync_ui_tables=True,
-        )
+        try:
+            result = import_attendance_workbook(
+                excel_path,
+                db_path,
+                source_file_key=body.source_name or body.file_path,
+                sync_ui_tables=True,
+            )
+        except HistoricalSyncSourceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"success": True, "data": result}
     if intent == "erp_products":
         return {

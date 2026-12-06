@@ -25,6 +25,7 @@ from app.application.agent_orchestrator.task_models import (
     TaskControlCommand,
     TaskControlStatus,
     acknowledge_task_projection,
+    assert_backfill_run_authority,
     control_stops_execution,
     mod_id_of_run,
     task_from_run,
@@ -542,6 +543,7 @@ class InMemoryAgentRunRepository:
                 if (projection.tenant_id, projection.user_id, projection.task_id) != key:
                     raise ValueError("任务投影与原执行记录身份不一致")
                 if current is None:
+                    assert_backfill_run_authority(run, list(self._runs.values()))
                     current = projection
             elif current is None:
                 raise ValueError("任务账本缺少执行记录")
