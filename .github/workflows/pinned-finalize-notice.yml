@@ -1,0 +1,146 @@
+name: Pinned customer finalization notice acknowledgement and replay
+on:
+  push:
+    branches: [verification/finalize-notice-e390d0b5]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      TARGET_REVISION: e390d0b5b6c40162c3244fb2defb93f75749fb51
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e390d0b5b6c40162c3244fb2defb93f75749fb51
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Run public finalization and original explicit notice controls
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/finalize-notice"
+          git rev-parse HEAD > "$RUNNER_TEMP/finalize-notice/tested-commit.txt"
+          test ! -e tests/test_mod_sdk/test_customer_service_finalize_delivery.py
+          cat > tests/test_mod_sdk/test_customer_service_finalize_delivery.py <<'CONTROL'
+          """Finalize a submitted local form and verify notification replay against physical originals."""
+          
+          from pathlib import Path
+          
+          import pytest
+          from fastapi import FastAPI
+          from fastapi.testclient import TestClient
+          
+          from app.domain.shared_services import user_cs_pipeline as pipelines
+          from app.infrastructure.mods.mod_manager import import_mod_backend_py
+          
+          MOD = "xcagi-customer-service-bridge"
+          FINALIZE = f"/api/mod/{MOD}/user-cs/demand-form/finalize"
+          
+          
+          @pytest.fixture
+          def submitted(tmp_path, monkeypatch):
+              monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+              monkeypatch.setattr(pipelines, "_pipeline_roots", lambda: [tmp_path])
+          
+              def block_external(*args, **kwargs):
+                  pytest.fail("original receipt tests do not contact any external system")
+          
+              monkeypatch.setattr("socket.socket.connect", block_external)
+              monkeypatch.setattr("subprocess.Popen", block_external)
+              app = FastAPI()
+              pack = Path(__file__).resolve().parents[2] / "mods" / "bridge" / MOD
+              import_mod_backend_py(str(pack), MOD, "blueprints").register_fastapi_routes(app, MOD)
+              with TestClient(app) as client:
+                  yield client
+          
+          
+          def test_finalize_records_only_one_local_delivery_and_preserves_concurrent_evidence(
+              submitted, tmp_path, monkeypatch
+          ):
+              uid = 7862
+              pipelines.save_pipeline(
+                  {
+                      "market_user_id": uid,
+                      "stage": "intake_done",
+                      "intake_submitted_at": "2026-01-10T08:00:00+00:00",
+                      "intake_form": {"name": "__local_fixture__", "company": "local-company"},
+                  }
+              )
+              mailbox = tmp_path / "local-receipts.txt"
+          
+              class LocalMailbox:
+                  def send_wechat_message(self, contact, message):
+                      assert contact == "__local_fixture__" and message
+                      doc = pipelines.load_pipeline(uid)
+                      doc["reconciliation"] = {"id": "original-while-delivering"}
+                      doc["stage"] = "quoted"
+                      pipelines.save_pipeline(doc)
+                      with mailbox.open("a", encoding="utf-8") as stream:
+                          stream.write("delivered\n")
+                      return {"success": True, "message_sent": True}
+          
+              monkeypatch.setattr(
+                  "app.desktop_automation.service.get_desktop_automation_service", LocalMailbox
+              )
+              results = []
+              for _ in range(2):
+                  response = submitted.post(FINALIZE, json={"market_user_id": uid})
+                  assert response.status_code == 200 and response.json()["success"], response.text
+                  results.append(response.json()["data"])
+              rows = mailbox.read_text(encoding="utf-8").splitlines()
+              source = pipelines.load_pipeline(uid)
+              evidence = {
+                  "deliveries": len(rows),
+                  "retained_reconciliation": source.get("reconciliation") == {"id": "original-while-delivering"},
+                  "retained_stage": source["stage"],
+                  "delivery_flag": source.get("intake_form_notice_sent"),
+                  "completion_flag": source.get("intake_done_notice_sent"),
+              }
+              assert rows == ["delivered"], evidence
+              assert evidence["retained_reconciliation"] and evidence["retained_stage"] == "quoted"
+              assert evidence["delivery_flag"] and evidence["completion_flag"]
+              assert results[0]["finalize"]["wechat_notice"]["sent"] is True
+              assert results[1]["finalize"]["wechat_notice"]["sent"] is False
+              assert results[1]["finalize"]["wechat_notice"]["reason"] == "already_sent"
+              assert results[1]["pipeline"] == source
+          
+          
+          def test_finalize_without_a_recipient_preserves_failure_and_archives_locally(submitted, tmp_path):
+              uid = 7863
+              pipelines.save_pipeline(
+                  {"market_user_id": uid, "stage": "intake_done", "intake_submitted_at": "original-date",
+                   "intake_form": {}, "reconciliation": {"id": "existing-receipt"}}
+              )
+              response = submitted.post(FINALIZE, json={"market_user_id": uid})
+              assert response.status_code == 200 and response.json()["success"], response.text
+              data = response.json()["data"]
+              assert data["finalize"]["wechat_notice"]["sent"] is False
+              assert "未找到" in data["finalize"]["wechat_notice"]["error"]
+              actual = pipelines.load_pipeline(uid)
+              assert actual["crm_funnel_synced_at"] and actual["crm_opportunity_id"] == uid
+              assert actual["stage"] == "intake_done" and actual["reconciliation"] == {"id": "existing-receipt"}
+              assert not actual.get("intake_done_notice_sent") and not actual.get("intake_form_notice_sent")
+          CONTROL
+          status=0
+          for module in test_mod_sdk/test_customer_service_finalize_delivery test_mod_sdk/test_customer_service_notice_delivery
+          do
+            uv run --no-sync pytest -q "tests/$module.py" --junitxml="$RUNNER_TEMP/finalize-notice/${module##*/}.xml" || status=1
+          done
+          exit "$status"
+      - name: Upload original JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: finalize-notice-e390d0b5
+          path: ${{ runner.temp }}/finalize-notice
+          if-no-files-found: error
+          retention-days: 14
