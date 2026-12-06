@@ -96,6 +96,37 @@ jobs:
           path: xc/templates/vue-dist
           retention-days: 7
 
+  server:
+    name: Linux amd64 production server
+    needs: [candidate-version, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - name: Build and verify the server archive locally
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: bash scripts/package/build-server-candidate.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-server-linux-amd64-receipt
+          path: ${{ runner.temp }}/xcagi-server-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
+          name: xcagi-server-linux-amd64
+          path: ${{ runner.temp }}/xcagi-server-package/
+          if-no-files-found: error
+          retention-days: 7
+
   admin-console:
     needs: candidate-version
     name: 管理端
