@@ -189,7 +189,7 @@ class TestPushOutbox:
         mock_db = MagicMock()
         mock_db.get_pending_outbox.return_value = []
         with patch("app.db.xcmax_sync.SyncDb", return_value=mock_db):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
         assert result == {"sent": 0, "failed": 0, "total_pending": 0}
 
     def test_push_marks_sent_on_success(self):
@@ -253,7 +253,7 @@ class TestPushOutbox:
             side_effect=urllib.error.HTTPError("url", 500, "Internal", {}, None)
         )
         with _shared_scope_push_0(opener, mock_db):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["failed"] == 1
         assert result["sent"] == 0
@@ -277,7 +277,7 @@ class TestPushOutbox:
             side_effect=urllib.error.HTTPError("url", 404, "Not Found", {}, None)
         )
         with _shared_scope_push_0(opener, mock_db):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["failed"] == 1
         # 4xx should NOT retry
@@ -296,7 +296,7 @@ class TestPushOutbox:
         ]
         opener = _mock_http_opener(side_effect=ConnectionError("refused"))
         with _shared_scope_push_0(opener, mock_db):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["failed"] == 1
         mock_db.mark_outbox_failed.assert_called_once()
@@ -326,7 +326,7 @@ class TestPushOutbox:
 
         opener = _mock_http_opener(mock_resp)
         with _shared_scope_push_0(opener, mock_db):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["sent"] == 2
         assert result["total_pending"] == 2
@@ -408,7 +408,7 @@ class TestPullFromRemote:
             ),
             patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
         ):
-            result = pull_from_remote()
+            result = pull_from_remote(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["pulled"] == 0
 
@@ -423,7 +423,7 @@ class TestPullFromRemote:
             ),
             patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
         ):
-            result = pull_from_remote()
+            result = pull_from_remote(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["pulled"] == 0
         assert "error" in result
@@ -444,7 +444,7 @@ class TestPullFromRemote:
             ),
             patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
         ):
-            result = pull_from_remote(since_cursor=42)
+            result = pull_from_remote(remote_host="127.0.0.1", remote_port=9999, since_cursor=42)
 
         assert result["since_cursor"] == 42
 
@@ -464,7 +464,7 @@ class TestPullFromRemote:
             ),
             patch("app.db.xcmax_sync.SyncDb", return_value=mock_db),
         ):
-            result = pull_from_remote()
+            result = pull_from_remote(remote_host="127.0.0.1", remote_port=9999)
 
         assert result["since_cursor"] == 100
 
@@ -693,7 +693,7 @@ def test_push_transient_http_status_keeps_original_outbox_pending(status):
     ]
     opener = _mock_http_opener(side_effect=urllib.error.HTTPError("url", status, "retry", {}, None))
     with _shared_scope_push_0(opener, db):
-        result = push_outbox()
+        result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
     assert result["sent"] == 0
     db.mark_outbox_failed.assert_called_once_with(1, f"HTTP {status}: retry", retry=True)
     db.mark_outbox_sent.assert_not_called()
@@ -710,7 +710,7 @@ def test_push_rejects_missing_durable_acknowledgement(body):
     response.__enter__ = lambda self: self
     response.__exit__ = MagicMock(return_value=False)
     with _shared_scope_push_0(_mock_http_opener(response), db):
-        result = push_outbox()
+        result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
     assert result["sent"] == 0 and result["failed"] == 1
     db.mark_outbox_sent.assert_not_called()
     assert db.mark_outbox_failed.call_args.kwargs["retry"] is True
