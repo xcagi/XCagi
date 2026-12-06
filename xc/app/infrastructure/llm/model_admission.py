@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 _MODEL_IDENTITY: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "xcagi_model_rate_limit_identity", default=None
 )
+_MODEL_OWNER: contextvars.ContextVar[str] = contextvars.ContextVar("xcagi_model_owner", default="")
+_MODEL_RUN: contextvars.ContextVar[str] = contextvars.ContextVar("xcagi_model_run", default="")
 _MODEL_TENANT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "xcagi_model_rate_limit_tenant", default=None
 )
@@ -86,6 +88,25 @@ def _limit_tenant(context: Mapping[str, Any] | None) -> str | None:
     return _SAFE_KEY.sub("_", f"tenant:{context['tenant_id']}")[:120]
 
 
+def current_model_owner_id() -> str:
+    """Original host identity used to attribute the provider's billing receipt."""
+    return _MODEL_OWNER.get()
+
+
+def current_model_run_id() -> str:
+    return _MODEL_RUN.get()
+
+
+@contextmanager
+def model_billing_run_scope(run_id: str) -> Iterator[None]:
+    """Bind only the server-dispatched run, including its worker handoff."""
+    token = _MODEL_RUN.set(run_id)
+    try:
+        yield
+    finally:
+        _MODEL_RUN.reset(token)
+
+
 @contextmanager
 def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
     """Bind the authenticated chat/tool actor across nested model calls."""
@@ -105,6 +126,8 @@ def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
     patch_token = _EMPLOYEE_PATCH_MODEL_LIMIT.set(
         _EMPLOYEE_PATCH_MODEL_LIMIT.get() or bool(patch_limit)
     )
+    owner = (context.get("local_user_id") or context.get("actor_id")) if context else None
+    owner_token = _MODEL_OWNER.set(str(owner) if bound_identity else _MODEL_OWNER.get())
     token = _MODEL_IDENTITY.set(identity)
     tenant_token = _MODEL_TENANT.set(tenant)
     concurrency_token = _MODEL_CONCURRENCY_IDENTITY.set(concurrency_identity)
@@ -114,6 +137,7 @@ def model_rate_limit_scope(context: Mapping[str, Any] | None) -> Iterator[None]:
         _MODEL_CONCURRENCY_IDENTITY.reset(concurrency_token)
         _MODEL_TENANT.reset(tenant_token)
         _MODEL_IDENTITY.reset(token)
+        _MODEL_OWNER.reset(owner_token)
         _EMPLOYEE_PATCH_MODEL_LIMIT.reset(patch_token)
 
 

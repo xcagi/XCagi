@@ -104,13 +104,17 @@ class InstrumentedProvider:
 
             # The provider has already performed the call, even if its output is withheld.
             try:
+                from app.infrastructure.llm.model_admission import (
+                    current_model_owner_id,
+                    current_model_run_id,
+                )
                 from app.infrastructure.llm.platform_billing_pass import record_platform_billing
 
                 record_platform_billing(
                     result,
                     source=f"instrumented:{self.provider_id}",
-                    user_id=str(kwargs.get("user_id") or ""),
-                    run_id=str(kwargs.get("run_id") or ""),
+                    user_id=current_model_owner_id() or str(kwargs.get("user_id") or ""),
+                    run_id=current_model_run_id() or str(kwargs.get("run_id") or ""),
                 )
             except RECOVERABLE_ERRORS:
                 pass
