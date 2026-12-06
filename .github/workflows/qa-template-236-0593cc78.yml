@@ -1,0 +1,108 @@
+name: Template SQL delete and rollback candidate 0593cc78
+on:
+  push:
+    branches: [qa/template-236-candidate-0593cc78]
+    paths: [.github/workflows/qa-template-236-0593cc78.yml]
+permissions:
+  contents: read
+jobs:
+  template-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0593cc7837e324d6b0c91a1bf8852d53a4219232
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Run the original template manager cases on the named source
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git rev-parse HEAD)" = 0593cc7837e324d6b0c91a1bf8852d53a4219232
+          rc=0
+          uv run --no-sync pytest -q tests/test_phase6_p21_backend.py --junitxml="$RUNNER_TEMP/proof/template.xml" || rc=$?
+          test "$rc" = 0
+          python - <<'PY'
+          import os, xml.etree.ElementTree as E
+          from pathlib import Path
+          root=E.parse(Path(os.environ['RUNNER_TEMP'])/'proof'/'template.xml')
+          suite=next(root.iter('testsuite'))
+          assert [int(suite.get(k)) for k in ('tests','failures','errors','skipped')]==[35,0,0,0],suite.attrib
+          assert not list(root.iter("failure"))
+          PY
+      - name: Use an independent SQLite file and read every committed change from new connections
+        working-directory: xc
+        run: |
+          cat > "$RUNNER_TEMP/replay.py" <<'PY'
+          import json
+          import sqlite3
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from unittest.mock import patch
+          
+          from sqlalchemy import create_engine
+          from sqlalchemy.exc import IntegrityError
+          from sqlalchemy.orm import sessionmaker
+          
+          from app.db.init_db import init_template_tables
+          from app.infrastructure.skills.template_manager import template_manager
+          from app.infrastructure.tenant_scope import tenant_scope
+          
+          def read(path):
+              with sqlite3.connect(path) as conn:
+                  return {
+                      "templates": conn.execute("select id, tenant_id, is_active, updated_at from templates order by id").fetchall(),
+                      "log": conn.execute("select template_id, action, result from template_usage_log order by id").fetchall(),
+                  }
+          
+          with TemporaryDirectory() as root:
+              path = Path(root) / "template.sqlite"
+              init_template_tables(str(path))
+              with sqlite3.connect(path) as conn:
+                  conn.executemany("insert into templates(id,tenant_id,template_name,is_active,updated_at) values(?,7,?,1,'2001-01-01 00:00:00')", [(42,"fixture-one"),(43,"fixture-two")])
+              engine = create_engine(f"sqlite:///{path}")
+              traces = {"before":read(path)}
+              with patch("app.db.session.SessionLocal",sessionmaker(bind=engine)), tenant_scope(7):
+                  missing = template_manager.delete_template(999)
+                  assert missing["success"] is False
+                  traces["missing"] = {"result": missing,"store":read(path)}
+                  result = template_manager.delete_template(42)
+                  assert result["success"]
+                  traces["first"] = {"result":result,"store":read(path)}
+                  result = template_manager.delete_template(42)
+                  assert result["success"]
+                  traces["repeat"] = {"result":result,"store":read(path)}
+                  with sqlite3.connect(path) as conn:
+                      conn.execute("CREATE TRIGGER fail_next_audit BEFORE INSERT ON template_usage_log BEGIN SELECT RAISE(ABORT, 'fixture audit storage unavailable'); END")
+                  try:
+                      template_manager.delete_template(43)
+                  except IntegrityError as exc:
+                      assert "fixture audit storage unavailable" in str(exc.orig)
+                      traces["failed_audit"] = {"error":type(exc).__name__,"store":read(path)}
+                  else:
+                      raise AssertionError("audit failure incorrectly reported as success")
+              engine.dispose()
+              assert traces["first"]["store"]["log"] == [(42,"delete","删除模板")]
+              assert traces["first"]["store"]["templates"][0][2]==0
+              assert traces["first"]["store"]["templates"][1][2]==1
+              assert traces["missing"]["store"]==traces["before"]
+              assert traces["first"]["store"]==traces["repeat"]["store"]==traces["failed_audit"]["store"]
+              Path(sys.argv[1]).write_text(json.dumps(traces,ensure_ascii=False,indent=2))
+          PY
+          PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/replay.py" "$RUNNER_TEMP/proof/template-sql.json"
+      - name: Preserve raw template states, audit rows, rollback and exact-source JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: template-delete-candidate-0593cc78
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
