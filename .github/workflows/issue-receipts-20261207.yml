@@ -1,86 +1,74 @@
-name: Pinned issue regression receipts
+name: Pinned mobile candidate readback
 on:
   push:
     branches: [verify/open-issue-receipts-20261207]
 permissions:
   contents: read
+  actions: read
 jobs:
-  targeted:
-    name: ${{ matrix.suite }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 28
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: main-ci-and-digest
-            source: b27508a27322253ef9ead9e947dcf11015f5a086
-            targets: tests/test_neuro_bus/test_dev_routing_policy_digest.py tests/test_ci/test_frontend_workflow_deduplication.py tests/test_application/test_employee_pack_http_admission.py tests/test_application/test_xiaox_plan_revision_development.py
-          - suite: main-version-and-harmony
-            source: e0a8687720630a80e1c4fb59201c09ae823dc13e
-            targets: tests/test_dev/test_build_all_candidate_version.py tests/test_dev/test_harmony_hap_candidate.py tests/test_ci/test_security_daily_evidence.py tests/test_utils/test_audit_logger_failure_paths.py tests/test_security/test_log_redaction.py
-          - suite: hosted-harmony-integration
-            source: a0b300922ea4dce07a75a93c9ba81f9337c9b955
-            targets: tests/test_dev/test_build_all_candidate_version.py tests/test_dev/test_harmony_hap_candidate.py
-          - suite: main-business-and-feedback
-            source: e0a8687720630a80e1c4fb59201c09ae823dc13e
-            targets: tests/test_routes/test_gdpr.py tests/test_security/test_gdpr_request_audit.py tests/test_neuro_bus/test_event_store_coverage.py tests/test_application/test_xiaox_running_feedback.py tests/test_application/test_xiaox_queued_feedback.py
+  ios-readback:
+    runs-on: macos-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Read the existing main build
+        uses: actions/download-artifact@v4
         with:
-          ref: ${{ matrix.source }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
-      - name: Install repository-locked test dependencies
-        working-directory: xc
-        run: uv sync --locked --python 3.12 --extra server-api --extra dev
-      - name: Run original tests from the selected commit
-        working-directory: xc
-        shell: bash
-        env:
-          SOURCE_SHA: ${{ matrix.source }}
-          TEST_FILES: ${{ matrix.targets }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          read -r -a tests <<< "$TEST_FILES"
-          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
-            --junitxml="$RUNNER_TEMP/pinned-results.xml" "${tests[@]}"
-      - name: Verify a disposable native CPU PyTorch weight receipt
-        if: matrix.suite == 'main-ci-and-digest'
-        working-directory: xc
+          name: xcagi-ios-ipa
+          path: frozen
+          github-token: ${{ github.token }}
+          run-id: '47689027402'
+      - name: Verify frozen IPA and original Apple bundle
         shell: bash
         run: |
           set -euo pipefail
-          torch_version="$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "torch"))')"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
-          .venv/bin/python - <<'PY'
-          import json, subprocess, tempfile
+          files=(frozen/*.ipa)
+          test "${#files[@]}" -eq 1
+          ipa="${files[0]}"
+          hash=$(shasum -a 256 "$ipa" | awk '{print $1}')
+          test "$hash" = '52b1a47be383b8e7de9484756767760ae3a1d2ba7ecfdfadc568f4f75e0aba92'
+          ditto -x -k "$ipa" "$RUNNER_TEMP/ipa"
+          apps=("$RUNNER_TEMP"/ipa/Payload/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          codesign --verify --deep --strict "$app"
+          /usr/bin/security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/embedded.plist"
+          /usr/bin/codesign --display --entitlements - -- "$app" > "$RUNNER_TEMP/entitlements.plist" 2>/dev/null
+          python3 - "$app/Info.plist" "$RUNNER_TEMP/embedded.plist" "$RUNNER_TEMP/entitlements.plist" <<'PY'
+          import plistlib, sys
           from pathlib import Path
-          import torch
-          from scripts.dev.train_routing_policy import save_policy
-
-          with tempfile.TemporaryDirectory() as root:
-              manifest = Path(root) / "manifest.json"
-              model = torch.nn.Linear(2, 1)
-              entry = save_policy(model, manifest, [], [], 0, 0, False)
-              artifact = manifest.parent / entry["path"]
-              digest = subprocess.check_output(["sha256sum", str(artifact)], text=True).split()[0]
-              saved = torch.load(artifact, map_location="cpu", weights_only=True)
-              assert set(saved) == set(model.state_dict())
-              assert all(torch.equal(t, saved[k]) for k, t in model.state_dict().items())
-              record = json.loads(manifest.read_text())
-              assert record["policies"] == [entry] and "active_version" not in record
-              assert entry["sha256"] == digest
-              print("Verified native CPU weights, exact SHA-256, reload, and inactive manifest")
+          app, profile, entitlements = [plistlib.loads(Path(f).read_bytes()) for f in sys.argv[1:]]
+          assert app['CFBundleIdentifier'] == 'com.xiuci.xcagi.mobile.enterprise'
+          assert str(app['CFBundleShortVersionString']) == '1.0.0' and str(app['CFBundleVersion']) == '10'
+          assert entitlements['application-identifier'] == profile['Entitlements']['application-identifier']
+          assert profile['TeamIdentifier'] == [entitlements['com.apple.developer.team-identifier']]
+          assert entitlements['application-identifier'].endswith('.'+app['CFBundleIdentifier'])
+          print('Verified original app signature, embedded profile, team and bundle identity, and IPA SHA-256 for main 81e5ba81. Mobile version 1.0.0 (10).')
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+  android-readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.suite }}-${{ matrix.source }}
-          path: ${{ runner.temp }}/pinned-results.xml
-          if-no-files-found: error
-          retention-days: 7
+          name: xcagi-android-apk
+          path: frozen
+          github-token: ${{ github.token }}
+          run-id: '47689027402'
+      - name: Verify actual APK and compare the frozen signing receipt
+        working-directory: frozen
+        run: |
+          set -euo pipefail
+          test "$(cat source-commit.txt)" = '81e5ba8198fa45d2b715eb31c9891fc106c52313'
+          test "$(sha256sum app-release.apk | cut -d' ' -f1)" = 'c580d3e0f4ff39c1bf5e017e1af82ff6cbcf7b122fd997f56783be2185a67a5a'
+          sha256sum -c SHA256SUMS
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --verbose --print-certs app-release.apk > "$RUNNER_TEMP/signer.txt"
+          python3 - "$RUNNER_TEMP/signer.txt" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          receipt = json.loads(Path('signing.json').read_text())
+          assert receipt['signing'] == 'release-signed'
+          matches = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9A-Fa-f]{64})$', Path(sys.argv[1]).read_text(), re.MULTILINE)
+          assert [d.lower() for d in matches] == [receipt['signer_sha256']]
+          print('Verified frozen APK integrity, single signer fingerprint, and original release signing receipt for 81e5ba81.')
+          PY
