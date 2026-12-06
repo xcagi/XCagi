@@ -317,6 +317,106 @@ def test_approval_runs_through_one_claim_and_replay_returns_the_body(tmp_path, m
         env["engine"].dispose()
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_completed_import_projects_the_original_workspace_receipt(tmp_path, monkeypatch, partial):
+    from copy import deepcopy
+
+    from app.fastapi_routes.mobile_api_extensions import extension_router
+
+    env = _client(tmp_path, monkeypatch)
+    client = env["client"]
+    client.app.include_router(extension_router, prefix="/api/mobile/v1")
+    paths = ["/api/agent/tasks/receipt", "/api/mobile/v1/workspace/agent/tasks/receipt"]
+
+    def summaries():
+        detail = client.get("/api/mobile/v1/tasks/receipt")
+        listing = client.get("/api/mobile/v1/tasks")
+        assert detail.status_code == listing.status_code == 200
+        return [detail.json()["data"], *listing.json()["data"]["items"]]
+
+    try:
+        rows = _models("RECEIPT")
+        created = _post_task(env, "receipt", rows if partial else rows[:2])
+        run_id = created["data"]["run_id"]
+        for path in paths:
+            pending = client.get(path).json()["data"]
+            assert pending["active_run_id"] == run_id
+            assert pending["approval_status"] == "pending"
+        assert all(task["approval_status"] == "pending" for task in summaries())
+        approved = client.post(f"/api/approval/requests/{_approval_id(created)}/approve", json={})
+        assert approved.status_code == 200, approved.text
+        phase = "partial" if partial else "completed"
+        for path in paths:
+            task = client.get(path).json()["data"]
+            assert task["approval_status"] == task["active_run"]["approval_status"] == "approved"
+            assert task["execution_status"] == task["active_run"]["execution_status"] == phase
+            assert task["attention_state"] == "result_unread"
+        for summary in summaries():
+            assert summary["active_run_id"] == run_id
+            assert (summary["approval_status"], summary["execution_status"]) == ("approved", phase)
+            assert summary["attention_state"] == "result_unread"
+            assert summary["approval_required"] is False
+        assert client.get(f"/api/agent/runs/{run_id}").json()["data"]["execution_status"] == phase
+        read = client.post(paths[1] + "/read", json={})
+        assert read.status_code == 200
+        assert read.json()["data"]["approval_status"] == "approved"
+        assert client.get(paths[0]).json()["data"]["attention_state"] == ""
+        assert all(task["attention_state"] == "" for task in summaries())
+        assert _product_models(env) == ["RECEIPT-1", "RECEIPT-2"]
+        assert env["queue"].get(run_id).execution_count == 1
+
+        from app.application.agent_orchestrator.cross_module_execution import settled_import_status
+
+        original = env["runs"].get(run_id)
+        changed = deepcopy(original)
+        changed.steps[0].params = {"different": True}
+        assert settled_import_status(changed) is None
+        changed = deepcopy(original)
+        changed.final_output = {}
+        assert settled_import_status(changed) is None
+        changed = deepcopy(original)
+        changed.metadata["approval_request_id"] = "different"
+        assert settled_import_status(changed) is None
+
+        # Historical inconsistent receipts in this private, rolled-back transaction.
+        from app.application.agent_orchestrator.cross_module_chain import _RESPONSE_MODULE
+        from app.domain.task_lifecycle.control import SessionBook
+
+        checkpoint = original.metadata["runtime_context"]["cross_module_checkpoint"]
+        key = (_RESPONSE_MODULE, checkpoint["tenant_id"], checkpoint["idempotency_key"])
+        other_phase = "completed" if partial else "partial"
+        with env["factory"]() as db:
+            book = SessionBook(db)
+            prior = book.get(*key)
+            for field, value in (
+                ("verification_status", other_phase),
+                ("source_unchanged", False),
+                ("employee_success", False),
+                ("result_sha256", "mismatched"),
+                ("stored_count", 0),
+            ):
+                inconsistent = deepcopy(prior)
+                inconsistent["body"]["workflow"][field] = value
+                book.put(*key, inconsistent)
+                assert settled_import_status(original, db) is None, field
+            inconsistent = deepcopy(prior)
+            changed = deepcopy(original)
+            changed.final_output["business_result"]["status"] = other_phase
+            inconsistent["body"]["data"]["final_output"] = changed.final_output
+            book.put(*key, inconsistent)
+            assert settled_import_status(changed, db) is None
+            db.rollback()
+        assert settled_import_status(original) == phase
+        archived = client.post(paths[int(partial)] + "/archive")
+        assert archived.status_code == 200
+        for row in [archived.json()["data"], client.get(paths[0]).json()["data"]]:
+            assert row["archived_at"]
+            assert (row["approval_status"], row["execution_status"]) == ("approved", phase)
+            assert row["attention_state"] == ""
+    finally:
+        env["engine"].dispose()
+
+
 def test_rejection_survives_reload_and_blocks_another_write(tmp_path, monkeypatch):
     from app.application.agent_orchestrator.cross_module_chain import (
         project_rejected_approval,
