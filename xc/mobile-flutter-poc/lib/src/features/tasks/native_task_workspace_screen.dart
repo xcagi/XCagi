@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../api/mobile_api.dart';
+import '../../api/mobile_models.dart';
 import '../../data/mobile_repository.dart';
 import '../../platform/workspace_file_export.dart';
 import '../../policy/mobile_error_policy.dart';
@@ -533,7 +534,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                               style: Theme.of(context).textTheme.headlineSmall),
                           const SizedBox(height: 12),
                           Text(
-                            '状态：${_status(task['status'])}',
+                            '状态：${_status(MobileTaskSummary.fromJson(task).presentationStatus)}',
                             semanticsIdentifier: _stale || _loading
                                 ? null
                                 : 'xc_status_${task['task_id']}:${task['active_run_id']}:${task['status']}',
@@ -568,7 +569,7 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                             for (final run in runs)
                               ExpansionTile(
                                   title: Text(
-                                      '${_status(run['status'])} · ${run['created_at'] ?? ''}'),
+                                      '${_status(MobileTaskSummary.fromJson(run).presentationStatus)} · ${run['created_at'] ?? ''}'),
                                   children: _runWidgets(run)),
                           ],
                         ],
@@ -659,6 +660,15 @@ String _status(Object? value) =>
       'failed': '失败',
       'blocked': '受阻',
       'waiting_user': '等待确认',
+      'waiting_approval': '等待审批',
+      'waiting_input': '等待补充信息',
+      'waiting_auth': '等待授权',
+      'unknown': '结果待核对',
+      'verifying': '核验中',
+      'waiting_verification': '等待核验',
+      'verification_failed': '核验未通过',
+      'waiting_delivery': '等待交付',
+      'delivery_failed': '交付失败',
       'paused': '已暂停',
       'cancelled': '已取消',
       'pending': '等待处理',

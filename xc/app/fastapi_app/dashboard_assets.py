@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import tarfile
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
 
 DEFAULT_DASHBOARD_ROOT = "/var/lib/xcagi-dashboard/current"
 
@@ -78,6 +80,31 @@ def dashboard_root() -> Path:
     return Path(configured or DEFAULT_DASHBOARD_ROOT).expanduser().resolve()
 
 
+class _PageResources(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.base_href = None
+        self.urls = []
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "base" and self.base_href is None and "href" in attrs:
+            self.base_href = attrs["href"] or ""
+        elif tag == "script" and attrs.get("src"):
+            self.urls.append(attrs["src"])
+        elif tag == "link" and "stylesheet" in (attrs.get("rel") or "").lower().split():
+            if attrs.get("href"):
+                self.urls.append(attrs["href"])
+
+    def local_paths(self, page):
+        mount = "/xcmax-dashboard/"
+        base = urljoin(mount + page, self.base_href or "")
+        for url in self.urls:
+            target = urlsplit(urljoin(base, url))
+            if not target.scheme and not target.netloc and target.path.startswith(mount):
+                yield unquote(target.path[len(mount):])
+
+
 def write_dashboard_archive(directory: Path, archive: Path) -> None:
     root = directory.resolve(strict=True)
     files = {}
@@ -89,6 +116,14 @@ def write_dashboard_archive(directory: Path, archive: Path) -> None:
     for required in ("XCAGI-Full-Pipeline.html", "docs/xcagi-dashboard/app.js"):
         if required not in files:
             raise ValueError(f"missing dashboard release file: {required}")
+    for page, path in files.items():
+        if page.endswith(".html"):
+            resources = _PageResources()
+            resources.feed(path.read_text(encoding="utf-8-sig"))
+            resources.close()
+            missing = sorted(set(resources.local_paths(page)).difference(files))
+            if missing:
+                raise ValueError(f"{page}: missing dashboard release files: {', '.join(missing)}")
     with tarfile.open(archive, "w:gz") as output:
         for relative, path in files.items():
             output.add(path, arcname=relative, recursive=False)

@@ -247,6 +247,130 @@ def execute(plan):
 """,
             False,
         ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent as native
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+import app.application.agent_runtime.xiaox_runtime as native
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime import xiaox_runtime as native
+""",
+            True,
+        ),
+        (
+            "application/agent_runtime/new_agent.py",
+            """
+from . import xiaox_runtime
+""",
+            True,
+        ),
+        (
+            "application/new_feature/worker.py",
+            """
+from ..agent_runtime.xiaox_runtime import run_xiaox_agent
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+import importlib
+native = importlib.import_module('app.application.agent_runtime.xiaox_runtime')
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+native = __import__('app.application.agent_runtime.xiaox_runtime')
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime.gateway import run_runtime_task as submit
+""",
+            False,
+        ),
+        (
+            "application/agent_runtime/gateway.py",
+            """
+from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
+""",
+            False,
+        ),
+        (
+            "application/agent_runtime/chat.py",
+            """
+from app.application.agent_runtime.gateway import run_runtime_task
+def _run_runtime_chat():
+    return run_runtime_task(task='original')
+""",
+            False,
+        ),
+        (
+            "application/aiopen/generated_tools.py",
+            """
+def execute_message():
+    return 'not admitted'
+""",
+            True,
+        ),
+        (
+            "fastapi_routes/domains/agent/agent_routes.py",
+            """
+from app.application.agent_runtime.gateway import run_runtime_task
+def create_agent_run():
+    run_runtime_task(task='original')
+    return run_runtime_task(task='original')
+""",
+            True,
+        ),
+        (
+            "infrastructure/xiaox/queued_runtime.py",
+            """
+from app.application.agent_runtime.gateway import run_runtime_task
+def _execute_queued_runtime(run_id):
+    return run_runtime_task(run_id=run_id, task='original')
+""",
+            False,
+        ),
+        (
+            "infrastructure/xiaox/queued_runtime.py",
+            """
+from app.application.private_runtime import run_runtime_task
+def _execute_queued_runtime(run_id):
+    return run_runtime_task(run_id=run_id, task='original')
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime.gateway import run_xiaox_agent as native
+""",
+            True,
+        ),
+        (
+            "application/new_agent.py",
+            """
+from app.application.agent_runtime import gateway
+native = gateway.run_xiaox_agent
+""",
+            True,
+        ),
     ],
     ids=[
         "delegated-helper",
@@ -266,6 +390,22 @@ def execute(plan):
         "fixed-preview",
         "vendor-stream",
         "fixed-workflow",
+        "new-producer-native-import",
+        "new-producer-module-import",
+        "package-import",
+        "relative-package-import",
+        "relative-native-import",
+        "literal-dynamic-native-import",
+        "literal-dunder-native-import",
+        "new-producer-formal-gateway",
+        "gateway-owns-native-import",
+        "chat-formal-gateway",
+        "aiopen-missing-admission",
+        "agent-route-double-admission",
+        "queued-recovery-formal-gateway",
+        "queued-recovery-wrong-gateway",
+        "gateway-private-reexport",
+        "gateway-private-attribute",
     ],
 )
 def test_agent_kernel_guard_rejects_real_bypasses(tmp_path, monkeypatch, relative, source, broken):

@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.domain.excel.ports import VectorStorePort
@@ -18,8 +18,14 @@ class PgVectorStore(VectorStorePort):
 
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
-        self._engine: Engine = create_engine(database_url, pool_pre_ping=True, echo=False)
         self._ensure_tables()
+
+    @property
+    def _engine(self) -> Engine:
+        # Resolve on use so an authoritative pool refresh cannot leave a stale borrower.
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(self._database_url)
 
     def _ensure_tables(self) -> None:
         with self._engine.begin() as conn:

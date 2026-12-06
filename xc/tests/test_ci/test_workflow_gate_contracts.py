@@ -449,7 +449,12 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
     assert not job.get("if") and not job.get("continue-on-error")
     steps = job["steps"]
     named = {step.get("name"): index for index, step in enumerate(steps) if step.get("name")}
-    checkout = named["Check out the pinned store and employee contracts"]
+    checkout = named["Verify the pinned local store contract"]
+    assert steps[checkout]["run"] == (
+        'python scripts/dev/modstore_contract.py --verify-repo "$GITHUB_WORKSPACE"'
+    )
+    assert not any(step.get("with", {}).get("repository") for step in steps)
+    assert "sibling-xcmax" not in str(steps)
     host = named["Verify host Mod lifecycle without external contracts"]
     dashboard = named["Verify the published dashboard HTML and script"]
     install = named["Install the locked employee frontend compiler"]
@@ -499,13 +504,36 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
         and host < index < checkout and step.get("if") == "always()"
         for index, step in enumerate(steps)
     )
-    for name in (
-        "Verify the four split employee blueprint contracts",
-        "Verify signed Mod lifecycle and store receipts",
-    ):
-        index = named[name]
-        assert checkout < index, name
-        assert not steps[index].get("if") and not steps[index].get("continue-on-error")
+    assert checkout < external
+    assert not steps[external].get("if") and not steps[external].get("continue-on-error")
+    assert steps[external]["env"]["XCAGI_MODSTORE_CONTRACT_ROOT"] == (
+        "${{ github.workspace }}/成都修茈科技有限公司/MODstore_deploy"
+    )
+    employee_job = root["jobs"]["workflow-employee-contracts"]
+    assert not employee_job.get("if") and not employee_job.get("continue-on-error")
+    assert not employee_job.get("needs")
+    employee_steps = employee_job["steps"]
+    employee_checkouts = [
+        step for step in employee_steps if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert len(employee_checkouts) == 1
+    assert not employee_checkouts[0].get("with", {}).get("repository")
+    assert not employee_checkouts[0].get("with", {}).get("ref")
+    target = "tests/test_workflow_employee_blueprint_log_redaction.py"
+    matches = [step for step in employee_steps if target in step.get("run", "").split()]
+    assert len(matches) == 1
+    verify = matches[0]
+    assert not verify.get("if") and not verify.get("continue-on-error")
+    assert verify["env"]["XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT"] == (
+        "${{ github.workspace }}/xc/mods/employees"
+    )
+    assert all(target not in step.get("run", "").split() for step in steps)
+    assert any(
+        step.get("with", {}).get("name") == "workflow-employee-blueprints-junit"
+        and step.get("with", {}).get("if-no-files-found") == "error"
+        and step.get("if") == "always()"
+        for step in employee_steps
+    )
     runtime = root["jobs"]["runtime-contracts"]["steps"]
     for target in (
         "tests/test_ci/test_security_daily_evidence.py",
@@ -514,3 +542,42 @@ def test_root_mod_host_regressions_do_not_depend_on_external_checkout():
         matches = [step for step in runtime if target in step.get("run", "")]
         assert len(matches) == 1 and not matches[0].get("continue-on-error")
         assert not matches[0].get("if")
+
+
+def test_pinned_local_store_contract_rejects_missing_drift_and_extra_files(tmp_path, monkeypatch):
+    from scripts.dev import modstore_contract as contract
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.name=Contract test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-qm", "empty")
+    with pytest.raises(ValueError, match="Missing or mismatched approved MODstore contract"):
+        contract.verify_pinned_repo_contract(tmp_path)
+
+    for name in contract.PINNED_STORE_TREES:
+        directory = tmp_path / contract.STORE_RELATIVE_ROOT / name
+        directory.mkdir(parents=True)
+        (directory / "fixture.py").write_text("test_fixture = True\n", encoding="utf-8")
+    git("add", "-f", ".")
+    git("-c", "user.name=Contract test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "fixture contract")
+    # Fixture identity is deliberately not the production pin.
+    with pytest.raises(ValueError, match="Missing or mismatched approved MODstore contract"):
+        contract.verify_pinned_repo_contract(tmp_path)
+    expected = {
+        name: git("rev-parse", f"HEAD:{(contract.STORE_RELATIVE_ROOT / name).as_posix()}")
+        for name in contract.PINNED_STORE_TREES
+    }
+    monkeypatch.setattr(contract, "PINNED_STORE_TREES", expected)
+    contract.verify_pinned_repo_contract(tmp_path)
+    directory = tmp_path / contract.STORE_RELATIVE_ROOT / "modstore_server"
+    fixture = directory / "fixture.py"
+    fixture.write_text("test_fixture = False\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="working tree is not pristine"):
+        contract.verify_pinned_repo_contract(tmp_path)
+    git("checkout", "--", str(fixture.relative_to(tmp_path)))
+    (directory / "untracked.py").write_text("unexpected = True\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="working tree is not pristine"):
+        contract.verify_pinned_repo_contract(tmp_path)
