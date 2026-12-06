@@ -242,12 +242,14 @@ def test_all_packages_uploads_exact_harmony_evidence():
     steps = harmony_upload_job()
     verify = next(i for i, step in enumerate(steps) if step.get("name") == "Verify HarmonyOS candidate evidence")
     upload = next(i for i, step in enumerate(steps) if step.get("uses") == "actions/upload-artifact@v4")
-    assert verify < upload
+    sign = next(i for i, step in enumerate(steps) if step.get("name") == "Sign HAP with AGC certificate")
+    assert sign < verify < upload
     config = steps[upload]["with"]
     assert config["path"].splitlines() == [
         "xc/dist/XCAGI-harmony-unsigned.hap",
         "xc/dist/XCAGI-harmony-unsigned.hap.sha256",
         "xc/dist/XCAGI-harmony-unsigned.hap.build-info.json",
+        "xc/dist/XCAGI-harmony-signed.hap",
     ]
     assert config["if-no-files-found"] == "error"
 
