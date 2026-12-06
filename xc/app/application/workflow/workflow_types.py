@@ -432,6 +432,9 @@ def plan_from_dict(data: dict[str, Any] | PlanGraph | None) -> PlanGraph | None:
         return None
     if isinstance(data, PlanGraph):
         return copy.deepcopy(data)
+    # A restored graph must not share nested approval, input or routing evidence
+    # with its persisted snapshot. All consumers use this same decoder.
+    data = copy.deepcopy(data)
     nodes: list[WorkflowNode] = []
     for n in data.get("nodes") or []:
         nodes.append(
@@ -440,7 +443,7 @@ def plan_from_dict(data: dict[str, Any] | PlanGraph | None) -> PlanGraph | None:
                 tool_id=str(n.get("tool_id") or ""),
                 action=str(n.get("action") or ""),
                 params=dict(n.get("params") or {}),
-                risk=n.get("risk", "low"),
+                risk=normalize_workflow_risk(n.get("risk")),
                 idempotent=bool(n.get("idempotent", False)),
                 description=str(n.get("description") or ""),
                 depends_on=list(n.get("depends_on") or []),
@@ -455,7 +458,7 @@ def plan_from_dict(data: dict[str, Any] | PlanGraph | None) -> PlanGraph | None:
         plan_id=str(data.get("plan_id") or ""),
         intent=str(data.get("intent") or ""),
         todo_steps=list(data.get("todo_steps") or []),
-        risk_level=data.get("risk_level", "low"),
+        risk_level=normalize_workflow_risk(data.get("risk_level")),
         metadata=dict(data.get("metadata") or {}),
         nodes=nodes,
     )
