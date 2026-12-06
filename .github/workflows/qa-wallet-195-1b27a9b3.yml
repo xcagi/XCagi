@@ -1,0 +1,62 @@
+name: Isolated wallet and equality negative controls candidate on 1b27a9b3
+on:
+  push:
+    branches: [qa/wallet-195-candidate-1b27a9b3]
+    paths: [.github/workflows/qa-wallet-195-1b27a9b3.yml]
+permissions:
+  contents: read
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1b27a9b3f64cce6683451427d64abdf7ab5d77b0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked standalone test host
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra dev --extra server-api
+      - name: Check out the existing exact store dependency from root CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          persist-credentials: false
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/modstore_server
+            成都修茈科技有限公司/MODstore_deploy/modman
+      - name: Execute real local store and balanced-duplicate controls
+        env:
+          XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
+        working-directory: xc
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          test "$(git rev-parse HEAD)" = 1b27a9b3f64cce6683451427d64abdf7ab5d77b0
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/tested-commit.txt"
+          test "$(git -C ../sibling-xcmax rev-parse HEAD)" = fe71b166845b80b6b13dd9f0fb9436925790167c
+          git -C ../sibling-xcmax rev-parse HEAD > "$RUNNER_TEMP/proof/store-commit.txt"
+          uv run --no-sync pytest -q tests/test_application/test_market_wallet_cross_process_eval.py --junitxml="$RUNNER_TEMP/proof/wallet.xml"
+          uv run --no-sync python - <<'PY'
+          import os,sys,json,xml.etree.ElementTree as E
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])/'proof'; cases=list(E.parse(root/'wallet.xml').iter('testcase'))
+          assert len(cases)==2 and not any(case.find(k) is not None for case in cases for k in ('failure','error','skipped'))
+          sys.path.insert(0,str(Path('assets').resolve()))
+          from evals.run_market_wallet_cross_process_eval import run_cross_process_eval
+          result=run_cross_process_eval(); summary={k:result[k] for k in ('execution_mode','suite','passed','checks','wallet_sql_readback','market_transaction_types','run_status')}
+          assert summary['passed'] is True and len(summary['checks'])==11 and all(summary['checks'].values()) and summary['wallet_sql_readback']['balance']=='10.00'
+          (root/'independent-money-readback.json').write_text(json.dumps(summary,indent=2));print(json.dumps(summary))
+          PY
+      - name: Preserve exact-source receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wallet-195-candidate-1b27a9b3
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
