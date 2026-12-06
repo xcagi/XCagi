@@ -1,0 +1,121 @@
+name: Verify existing session uniqueness with private disposable databases
+on:
+  push:
+    branches: [verification/scoped-session-identity-8647efb6]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TARGET_REVISION: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8647efb6536edf22a74c88d98a7c2fc9f4ae4439
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify source and install the locked runtime
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_REVISION"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify independent formal scopes against the existing physical key
+        working-directory: xc
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPASSWORD: local_ci_only
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          
+          from sqlalchemy import create_engine, func, inspect, select
+          from sqlalchemy.exc import IntegrityError
+          from sqlalchemy.orm import Session
+          
+          from app.application.agent_orchestrator.run_models import RunContextScope
+          from app.db import models
+          from app.db.db_base import Base
+          from app.db.models.ai import AIConversationSession
+          from app.db.models.user import User
+          
+          out = Path(os.environ["RUNNER_TEMP"]) / "scoped-identity"
+          out.mkdir(exist_ok=True)
+          cold_file = out / "disposable.db"
+          urls = {
+              "sqlite": "sqlite:///" + str(cold_file),
+              "postgresql": "postgresql+psycopg://xcagi_ci@127.0.0.1:"
+                            + os.environ["PGPORT"] + "/xcagi_agent_test",
+          }
+          result = {}
+          for dialect, url in urls.items():
+              engine = create_engine(url)
+              Base.metadata.create_all(engine)
+              with Session(engine) as db, db.begin():
+                  actor = User(username="own-schema-fixture", password="!", is_active=False)
+                  db.add(actor)
+                  db.flush()
+                  owner = actor.id
+              scopes = [
+                  RunContextScope(tenant_id="owned-test", mod_id="", session_id="same-public-id", revision=0),
+                  RunContextScope(tenant_id="owned-test", mod_id="fixture", session_id="same-public-id", revision=0),
+              ]
+              assert scopes[0] != scopes[1]
+              assert ["session_id"] in [u["column_names"] for u in inspect(engine).get_unique_constraints("ai_conversation_sessions")]
+              with Session(engine) as db, db.begin():
+                  db.add(AIConversationSession(user_id=owner, session_id=scopes[0].session_id))
+              try:
+                  with Session(engine) as db, db.begin():
+                      db.add(AIConversationSession(user_id=owner, session_id=scopes[1].session_id))
+              except IntegrityError as exc:
+                  if dialect == "sqlite":
+                      assert exc.orig.sqlite_errorname == "SQLITE_CONSTRAINT_UNIQUE"
+                  else:
+                      assert exc.orig.sqlstate == "23505"
+                  rejected = True
+              else:
+                  raise AssertionError("Two distinct scoped session identities were unexpectedly representable")
+              with Session(engine) as db:
+                  count = db.scalar(select(func.count()).select_from(AIConversationSession).where(
+                      AIConversationSession.user_id == owner,
+                      AIConversationSession.session_id == scopes[0].session_id,
+                  ))
+              assert count == 1
+              result[dialect] = {
+                  "distinct_formal_scopes": 2, "public_ids": 1,
+                  "stored_session_rows_for_disposable_owner": count,
+                  "second_identity_rejected_by_unique_constraint": rejected,
+                  "transcript_rows_created_or_read": 0,
+              }
+              engine.dispose()
+          cold_file.unlink()
+          (out / "tested-commit.txt").write_text(os.environ["TARGET_REVISION"] + "\n")
+          (out / "identity.json").write_text(json.dumps(result, indent=2) + "\n")
+          print(json.dumps(result))
+          PY
+      - name: Preserve database-specific constraint results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scoped-session-identities-8647efb6
+          path: |
+            ${{ runner.temp }}/scoped-identity/tested-commit.txt
+            ${{ runner.temp }}/scoped-identity/identity.json
+          if-no-files-found: error
+          retention-days: 14
