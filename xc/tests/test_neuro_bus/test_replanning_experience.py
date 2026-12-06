@@ -59,8 +59,33 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "policies"))
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     counter = 0
+    expected_event_id = None
+    withdrawn_event_id = None
 
     def script(binding, _text):
+        strategy = "direct"
+        reason = "Use the original frozen obligation and current read capability"
+        if expected_event_id or withdrawn_event_id:
+            plan_read = state.bridge.invoke(state.token, "task_plan_read", {})
+            history = plan_read["strategy_history"]
+            assert plan_read["planning_only"] and not plan_read["verified"]
+            if withdrawn_event_id:
+                assert plan_read["strategy_history_recall"]["status"] in {"RECALLED", "EMPTY"}
+                assert all(
+                    withdrawn_event_id not in item["supporting_source_ids"]
+                    for item in history
+                )
+            if expected_event_id:
+                assert plan_read["strategy_history_recall"]["status"] == "RECALLED"
+                advice = next(
+                    item for item in history
+                    if expected_event_id in item["supporting_source_ids"]
+                )
+                assert advice["source"] == "verified_replanning_sql_readback"
+                assert advice["root_outcome"]["success"] is True
+                assert not advice["permission_granted"]
+                strategy = advice["strategy"]
+                reason = "Apply independently verified prior experience within current scope"
         obligations = binding.run.metadata["runtime_goal_contract"]["obligations"]["goals"]
         capability = state.bridge.invoke(
             state.token, "capability_describe", {"tool_id": "products", "action": "query"}
@@ -71,8 +96,8 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             {
                 "expected_version": 0,
                 "parent_node_id": "root",
-                "reason": "Use the original frozen obligation and current read capability",
-                "strategy": "direct",
+                "reason": reason,
+                "strategy": strategy,
                 "requirements": [
                     {"requirement_id": goal["goal_id"], "source": goal["source"]}
                     for goal in obligations
@@ -109,8 +134,9 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
 
     state.script = script
 
-    def build(*, holdout: bool = False):
-        nonlocal counter
+    def build(*, holdout: bool = False, recall_event=None, exclude_event=None):
+        nonlocal counter, expected_event_id, withdrawn_event_id
+        expected_event_id, withdrawn_event_id = recall_event, exclude_event
         # Select request identities before admission. The host still creates and
         # binds every actual root; no stored root or evaluation gate is rewritten.
         while True:
@@ -158,6 +184,29 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
         return sample
 
     return SimpleNamespace(build=build, store=store, repository=state.repository, runtime=state)
+
+
+def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
+    local_replanning_sources,
+):
+    fixture = local_replanning_sources
+    first = fixture.build()
+    second = fixture.build(recall_event=first["event_id"])
+    assert first["extra"]["root_run_id"] != second["extra"]["root_run_id"]
+    assert second["action"] == first["action"] == "direct"
+    assert second["extra"]["replanning_experience"]["local_outcome"]["independent"] is True
+
+    assert service.revoke_learning_evidence(
+        identity=first["extra"],
+        event_id=first["event_id"],
+        reason="withdraw prior task experience",
+    )["ok"]
+    # The original completed hierarchy is still on disk. It must not bypass
+    # the withdrawn learning source when a later task reads planning advice.
+    assert fixture.repository.get(first["extra"]["run_id"]).status == "completed"
+    third = fixture.build(recall_event=second["event_id"], exclude_event=first["event_id"])
+    assert third["extra"]["root_run_id"] != second["extra"]["root_run_id"]
+    assert third["extra"]["replanning_experience"]["local_outcome"]["independent"] is True
 
 
 def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_credit(
