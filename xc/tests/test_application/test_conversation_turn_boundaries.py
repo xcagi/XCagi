@@ -720,3 +720,42 @@ async def test_failed_ack_stays_cached_until_explicit_save_only_repair(runtime, 
     assert replay["history_persistence"]["status"] == "saved"
     memory._path(memory.conversation_key(context)).unlink()
     assert memory.prepare_chat_turn(message, context)["data"]["replay"]
+
+
+@pytest.mark.parametrize("settlement_fails", [False, True])
+def test_runtime_error_keeps_original_failure_and_turn_observation(
+    runtime, monkeypatch, caplog, settlement_fails
+):
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    received, returned = Mock(), Mock()
+    monkeypatch.setattr(bridge, "neuro_notify_chat_received", received)
+    monkeypatch.setattr(bridge, "neuro_notify_chat_completed", returned)
+    monkeypatch.setattr("app.application.agent_runtime.chat.is_offline", lambda mode: False)
+    failure = TimeoutError("test runtime unavailable")
+    monkeypatch.setattr(
+        "app.application.agent_runtime.chat.run_runtime_chat", Mock(side_effect=failure)
+    )
+    storage_failure = OSError("test dialogue storage unavailable")
+    if settlement_fails:
+        monkeypatch.setattr(memory, "settle_chat_turn", Mock(side_effect=storage_failure))
+    message = "test turn"
+    context = compat._prepare_compat_chat_body(runtime.actor.request, _body(message=message)).context
+
+    with pytest.raises(TimeoutError) as error:
+        runtime.service.process_chat(str(runtime.actor.user_id), message, context)
+
+    assert error.value is failure
+    received.assert_called_once()
+    returned.assert_called_once()
+    start, end = received.call_args.args, returned.call_args.args
+    assert end[2] == {"success": False} and end[4] == "failed"
+    assert start[3]["turn_id"] == end[3]["turn_id"] == "boundary-turn"
+    assert start[3]["task_id"] == end[3]["task_id"]
+    diagnostics = [r for r in caplog.records if r.exc_info and r.exc_info[1] is storage_failure]
+    if settlement_fails:
+        assert len(diagnostics) == 1
+        assert diagnostics[0].turn_id == end[3]["turn_id"]
+        assert diagnostics[0].task_id == end[3]["task_id"]
+    else:
+        assert not diagnostics

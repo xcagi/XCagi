@@ -97,7 +97,14 @@ class AIChatApplicationService:
             try:
                 return self._process_chat_impl(user_id, message, context, source, file_context)
             except RECOVERABLE_ERRORS:
-                settle_chat_turn(message, context, None, "failed")
+                try:
+                    settle_chat_turn(message, context, None, "failed")
+                except RECOVERABLE_ERRORS:
+                    logger.warning(
+                        "Failed to persist the failed chat turn",
+                        extra={"turn_id": context.get("turn_id"), "task_id": context.get("task_id")},
+                        exc_info=True,
+                    )
                 try:
                     from app.neuro_bus.application_neuro_bridge import neuro_notify_chat_completed
 
