@@ -5,7 +5,6 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import logging
 import os
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -21,10 +20,8 @@ from app.db.models.local_file import CodeEditProposal
 from app.db.session import get_host_db
 from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
 from app.infrastructure.auth.dependencies import get_logged_in_user
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.path_utils import get_app_data_dir
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/code-editor", tags=["code-editor"])
 
 _TEXT_EXT_OK = frozenset(
@@ -75,11 +72,6 @@ def _safe_rel_path(rel: str) -> Path:
     return target
 
 
-def chat_completion_no_tools(messages: list, **kw: object) -> str:
-    """由 LLM 层实现；测试中 mock 此符号。"""
-    raise NotImplementedError("chat_completion_no_tools not configured")
-
-
 def _unified_diff(old: str, new: str, path: str) -> str:
     lines = list(
         difflib.unified_diff(
@@ -120,7 +112,7 @@ def code_editor_status() -> dict:
     return {
         "success": True,
         "phase": "edit_diff_apply",
-        "capabilities": ["analyze_readonly", "apply_p2", "propose_new_file", "draft_p2"],
+        "capabilities": ["analyze_readonly", "apply_p2", "propose_new_file"],
         "version": 4,
     }
 
@@ -395,25 +387,10 @@ def code_editor_draft(
         raise HTTPException(status_code=403, detail="p2 required")
     assert_p2_elevated_claim_or_raise(request)
 
-    rel = str(body.path or "").strip()
-    path = _safe_rel_path(rel)
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
-    current = path.read_text(encoding="utf-8", errors="replace")
-    messages = [
-        {"role": "system", "content": "Return only the full new file content."},
-        {
-            "role": "user",
-            "content": f"File {rel}:\n```\n{current}\n```\nInstruction: {body.instruction}",
+    raise HTTPException(
+        status_code=503,
+        detail={
+            "code": "CODE_DRAFT_UNAVAILABLE",
+            "message": "此部署尚未接入支持账号预算结算的代码草稿服务。",
         },
-    ]
-    try:
-        out = chat_completion_no_tools(messages)
-    except RECOVERABLE_ERRORS:
-        logger.exception("code editor draft failed")
-        return {"success": False, "message": "代码草稿服务暂时不可用", "is_new_file": False}
-
-    if isinstance(out, str) and out.strip().upper().startswith("ERROR:"):
-        return {"success": False, "message": out.strip(), "is_new_file": False}
-
-    return {"success": True, "proposed_new_content": out, "is_new_file": False}
+    )
