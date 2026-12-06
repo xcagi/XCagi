@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import stat
-import uuid
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +157,52 @@ def _read_pipeline_file(path: Path, *, strict: bool = False) -> dict[str, Any] |
     return None
 
 
+_LEGACY_TEMP = re.compile(r"([0-9]+\.json)\.[a-f0-9]{32}\.tmp")
+
+
+@lru_cache(maxsize=8)
+def _legacy_temporary_paths(directory: Path) -> dict[str, list[Path]]:
+    """Find old UUID staging files once per root; current writers use one fixed slot."""
+    result: dict[str, list[Path]] = {}
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            match = _LEGACY_TEMP.fullmatch(entry.name)
+            if match:
+                result.setdefault(match[1], []).append(Path(entry.path))
+    return result
+
+
+def _prepare_temporary_file(path: Path, original_mode: int | None) -> Path:
+    temporary = path.with_name(f"{path.name}.pending.tmp")
+    if original_mode is None:
+        # A missing primary can leave the only recoverable record behind, even
+        # if an old writer created it since this process indexed the directory.
+        with os.scandir(path.parent) as entries:
+            legacy = [
+                Path(entry.path)
+                for entry in entries
+                if entry.name.startswith(path.name + ".") and _LEGACY_TEMP.fullmatch(entry.name)
+            ]
+    else:
+        legacy = _legacy_temporary_paths(path.parent).get(path.name, [])
+    abandoned = []
+    for candidate in [temporary, *legacy]:
+        try:
+            mode = candidate.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(mode):
+            abandoned.append(candidate)
+        elif candidate == temporary:
+            raise PipelineStorageError("客户漏斗暂存位置不是普通文件")
+    if abandoned:
+        if original_mode is None or _read_pipeline_file(path, strict=True) is None:
+            raise PipelineStorageError("客户漏斗缺少已发布原档，请先核查保留的暂存文件")
+        for candidate in abandoned:
+            candidate.unlink(missing_ok=True)
+    return temporary
+
+
 def _write_pipeline_file(path: Path, doc: dict[str, Any]) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = dict(doc)
@@ -165,7 +212,7 @@ def _write_pipeline_file(path: Path, doc: dict[str, Any]) -> dict[str, Any]:
         original_mode = stat.S_IMODE(path.stat().st_mode) & 0o777
     except FileNotFoundError:
         original_mode = None
-    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = _prepare_temporary_file(path, original_mode)
     fd = os.open(
         temporary,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL,
