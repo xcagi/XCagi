@@ -226,3 +226,57 @@ def test_admin_header_defaults_to_its_tenant_for_query(tmp_path, trusted_actor) 
     assert {row["metadata"]["tenant_id"] for row in query.json()["chunks"]} == {"2"}
     assert {row["metadata"]["tenant_id"] for row in scoped_query.json()["chunks"]} == {"2"}
     assert {row["metadata"]["tenant_id"] for row in other_query.json()["chunks"]} == {"3"}
+
+def test_persy_recall_preserves_document_chunks_and_namespaces() -> None:
+    from types import SimpleNamespace
+
+    from app.fastapi_routes.knowledge.memory import MemoryReview
+
+    def chunk(index: int, *, version: int = 1, tenant: str = "2") -> dict:
+        return {
+            "text": f"chunk {index}", "source": "policy.md", "score": 0.8,
+            "chunk_index": index, "char_start": index * 10, "char_end": index * 10 + 7,
+            "metadata": {
+                "document_id": "shared-id", "document_version": version, "tenant_id": tenant,
+            },
+        }
+
+    original = [chunk(0), chunk(1), chunk(0, version=2), chunk(0, tenant="3")]
+    memory = {
+        "text": "memory", "score": 0.9,
+        "metadata": {"memory_id": "shared-id", "tenant_id": "2"},
+    }
+    reply = {"success": True, "chunks": []}
+    actor = object()
+    calls = []
+
+    def recall(**kwargs):
+        calls.append(kwargs)
+        return reply
+
+    review = MemoryReview(
+        service=lambda: SimpleNamespace(query=recall),
+        access=lambda request: actor,
+        dataset_error=lambda dataset: None,
+        response=lambda *args, **kwargs: None,
+        dataset_id="persy-knowledge",
+    )
+    payload = {
+        "success": True,
+        "chunks": [*original, dict(original[0])],
+        "citations": [{"index": i + 1, "text": row["text"]} for i, row in enumerate(original)],
+    }
+    params = {"dataset_id": "persy-knowledge", "query": "policy", "top_k": 5}
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == original
+    assert result["citations"] == payload["citations"]
+    assert calls[-1]["access_context"] is actor
+    reply["chunks"] = [memory, dict(memory)]
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == [memory, *original]
+    assert len(payload["chunks"]) == 5
+    reply.update(success=False, error_code="dataset_permission_denied")
+    result = review.merge_recall(payload, request=None, params=params)
+    assert result["chunks"] == payload["chunks"]
+    assert result["persy_memory"]["error_code"] == "dataset_permission_denied"
+    assert len(result["chunks"]) <= params["top_k"] * 2
