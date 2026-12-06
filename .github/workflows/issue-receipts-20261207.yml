@@ -13,12 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: unchanged-integration-base
-            source: 36851629027b1706db08e7cc1244d8adba588d4a
-            targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py
-          - suite: current-main-runtime
-            source: 1ff4e26a94ff6741f221bbb9b463e7a507c73396
-            targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py
+          - suite: runtime-interruption-original-causes
+            source: 614f711d9e2e1e15031afd3eff55d8b0f64bd826
+            targets: tests/test_application/test_skill_registry.py tests/test_application/test_xiaox_goal_admission.py tests/test_application/test_xiaox_runtime.py tests/test_application/test_xiaox_runtime_compensation.py tests/test_application/test_xiaox_runtime_completion.py tests/test_application/test_xiaox_runtime_lifecycle.py tests/test_application/test_xiaox_runtime_recovery.py tests/test_application/test_xiaox_lifecycle.py
     steps:
       - uses: actions/checkout@v4
         with:
