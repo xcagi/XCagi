@@ -100,6 +100,14 @@ def _revision_goals(run: Any, plan: dict, decision: dict) -> tuple[dict, dict]:
         not spans
         or len(by_text) != len(spans)
         or len(requirements) != len(spans)
+        or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("source"), str)
+            or not isinstance(row.get("requirement_id"), str)
+            or not row["requirement_id"]
+            for row in requirements
+        )
+        or len({row["requirement_id"] for row in requirements}) != len(requirements)
         or {row["source"] for row in requirements} != by_text.keys()
     ):
         return {}, {}
@@ -136,6 +144,22 @@ def _scope_nodes(plan: dict, parent: str) -> list[str]:
     raise ValueError("invalid local hierarchy scope")
 
 
+def _satisfied_before(review: dict, source_spans: dict | None) -> set[str]:
+    satisfied = [row for row in review["goals"] if row["status"] == "satisfied"]
+    if source_spans is None:
+        return {row["goal_id"] for row in satisfied}
+    # Reviewers assign their own goal IDs. Even a partially satisfied span
+    # cannot be counted as a new accomplishment of a later revision.
+    return {
+        key
+        for key, source in source_spans.items()
+        if any(
+            row["source_id"] == source["source_id"] and source["span_id"] in row["source_span_ids"]
+            for row in satisfied
+        )
+    }
+
+
 def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: dict) -> dict:
     """Freeze criteria in the original decision CAS; legacy plans remain executable."""
     base = {
@@ -167,11 +191,14 @@ def local_contract_for_revision(run: Any, plan: dict, proposal: dict, decision: 
     if isinstance(report, dict) and isinstance(job, dict):
         try:
             review, _, _ = _review_basis(run, _rows(run), report, job, current=False)
-            baseline.update(
-                row["goal_id"] for row in review["goals"] if row["status"] == "satisfied"
-            )
+            baseline.update(_satisfied_before(review, original.get("declared_source_spans")))
         except (KeyError, TypeError, ValueError):
-            pass  # An unavailable old report cannot supply a completed baseline.
+            if "declared_source_spans" in original:
+                return _finished(
+                    {**base, "status": "unavailable", "reason": "prior_review_unavailable"},
+                    "sha256",
+                )
+            # An unavailable historical report cannot supply a completed baseline.
     for old in run.metadata.get("replanning_decisions") or []:
         observed = validated_local_outcome(run, old)
         if observed["success"] is True:
@@ -278,7 +305,7 @@ def _contract(run: Any, decision: dict) -> dict:
     return value
 
 
-def _judgments(review: dict) -> dict:
+def _judgments(review: dict, *, source_spans: bool = False) -> dict:
     if (
         not isinstance(review, dict)
         or not isinstance(review.get("goals"), list)
@@ -286,21 +313,17 @@ def _judgments(review: dict) -> dict:
     ):
         raise ValueError("original reviewer supplied malformed judgments")
     keys = ("goal_id", "source_id", "source", "kind", "status", "evidence_ids")
+    disposition = review.get("feedback_disposition")
+    if source_spans:
+        keys += ("source_span_ids",)
+        # The delivery batch merger emits "none" for an empty feedback block.
+        if disposition is None and not review.get("feedback"):
+            disposition = "none"
     return {
-        "goals": [
-            {
-                **{key: row.get(key) for key in keys},
-                **(
-                    {"source_span_ids": row["source_span_ids"]}
-                    if row.get("source_span_ids")
-                    else {}
-                ),
-            }
-            for row in review["goals"]
-        ],
+        "goals": [{key: row.get(key) for key in keys} for row in review["goals"]],
         "violations": review.get("violations", []),
         "uncovered_sources": review.get("uncovered_sources", []),
-        "feedback_disposition": review.get("feedback_disposition"),
+        "feedback_disposition": disposition,
     }
 
 
@@ -370,7 +393,11 @@ def _model_source(
                 object_pairs_hook=unique_goal_json,
             )
             decoded = normalize_review_provenance(decoded, run.metadata["runtime_goal_contract"])
-            if _judgments(decoded) != _judgments(report["review"]):
+            contract = run.metadata["runtime_goal_contract"]
+            delivery = reviews_at_delivery(contract) and not contract.get("obligations")
+            if _judgments(decoded, source_spans=delivery) != _judgments(
+                report["review"], source_spans=delivery
+            ):
                 continue
         except (KeyError, TypeError, ValueError):
             continue
@@ -493,6 +520,30 @@ def _review_basis(
     return review, snapshot, _model_source(run, report, job, pinned_request_id=pinned_request_id)
 
 
+def _selected_judgments(contract: dict, review: dict) -> list[dict]:
+    if "declared_source_spans" in contract:
+        selected = []
+        for key in contract["goal_ids"]:
+            source = contract["declared_source_spans"][key]
+            matches = [
+                row for row in review["goals"] if source["span_id"] in row["source_span_ids"]
+            ]
+            if (
+                len(matches) != 1
+                or matches[0]["source_span_ids"] != [source["span_id"]]
+                or matches[0]["source_id"] != source["source_id"]
+                or matches[0]["source"] != source["source"]
+                or matches[0]["kind"] not in {"read", "write"}
+            ):
+                raise ValueError(
+                    "independent business judgment does not match the predeclared original source"
+                )
+            selected.append(matches[0])
+    else:
+        selected = [row for row in review["goals"] if row["goal_id"] in contract["goal_ids"]]
+    return selected
+
+
 def _label(
     run: Any,
     decision: dict,
@@ -527,25 +578,7 @@ def _label(
         run.metadata["runtime_goal_contract"], owned, job["output"], goal_answers(run)
     )
     allowed = {row["evidence_id"] for row in evidence["evidence"]}
-    if "declared_source_spans" in contract:
-        selected = []
-        for key in contract["goal_ids"]:
-            source = contract["declared_source_spans"][key]
-            matches = [
-                row for row in review["goals"] if source["span_id"] in row["source_span_ids"]
-            ]
-            if (
-                len(matches) != 1
-                or matches[0]["source_id"] != source["source_id"]
-                or matches[0]["source"] != source["source"]
-                or matches[0]["kind"] not in {"read", "write"}
-            ):
-                raise ValueError(
-                    "independent business judgment does not match the predeclared original source"
-                )
-            selected.append(matches[0])
-    else:
-        selected = [row for row in review["goals"] if row["goal_id"] in contract["goal_ids"]]
+    selected = _selected_judgments(contract, review)
     if not selected or any(
         not row["evidence_ids"]
         or not set(row["evidence_ids"]) <= allowed

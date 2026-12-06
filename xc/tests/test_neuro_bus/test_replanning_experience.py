@@ -223,6 +223,39 @@ def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_cred
     assert local["decision_id"] == sample["extra"]["decision_event_id"]
     assert local["action"] == sample["action"] == "direct"
     run = fixture.repository.get(sample["extra"]["run_id"])
+    # Re-read the original SQL decision and settled judgment. Neither missing
+    # declaration nor a mixed/cross-source judgment can acquire local credit.
+    from app.domain.task_lifecycle.replanning_outcomes import (
+        _judgments,
+        _revision_goals,
+        _selected_judgments,
+    )
+
+    decision = run.metadata["replanning_decisions"][0]
+    original = decision["local_contract"]
+    report = run.metadata["replanning_local_outcomes"][decision["decision_id"]]["report"]["review"]
+    (row,) = _selected_judgments(original, report)
+    assert row["goal_id"] != original["goal_ids"][0]
+    for key, replacement in (
+        ("source_span_ids", [*row["source_span_ids"], "objective@0:6"]),
+        ("source_id", "objective"),
+        ("source", "另一项用户请求"),
+    ):
+        foreign = {**report, "goals": [{**row, key: replacement}]}
+        with pytest.raises(ValueError, match="predeclared original source"):
+            _selected_judgments(original, foreign)
+    # A historical digest used precisely these original verdict keys, excluding
+    # span annotations even if an old model happened to return one.
+    historical = _judgments(report)
+    assert "source_span_ids" not in historical["goals"][0]
+    assert historical == _judgments({**report, "goals": [{**row, "source_span_ids": []}]})
+    assert _judgments(report, source_spans=True) != _judgments(
+        {**report, "goals": [{**row, "source_span_ids": []}]}, source_spans=True
+    )
+    assert _revision_goals(run, {"requirements": [{}]}, decision) == ({}, {})
+    assert _revision_goals(
+        run, run.metadata["runtime_hierarchy"], {**decision, "event_sequence": 1}
+    ) == ({}, {})
     repeated = service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
     assert repeated["replanning_inserted"] == 0
     original_result = copy.deepcopy(run.final_output)
@@ -235,6 +268,33 @@ def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_cred
         scope=sample["scope"], event_ids=[sample["event_id"]], store=fixture.store
     )
     assert fixture.repository.get(run.run_id).final_output == original_result
+
+
+def test_previous_review_credits_plan_sources_independently_of_reviewer_ids():
+    from app.domain.task_lifecycle.replanning_outcomes import _satisfied_before
+
+    request = {
+        "plan-A": {"source_id": "request", "span_id": "request@0:2"},
+        "plan-B": {"source_id": "request", "span_id": "request@2:4"},
+    }
+    report = {
+        "goals": [
+            {
+                "goal_id": "plan-B",
+                "source_id": "request",
+                "source_span_ids": ["request@0:2"],
+                "status": "satisfied",
+            },
+            {
+                "goal_id": "plan-A",
+                "source_id": "request",
+                "source_span_ids": ["request@2:4"],
+                "status": "unmet",
+            },
+        ]
+    }
+    assert _satisfied_before(report, request) == {"plan-A"}
+    assert _satisfied_before(report, None) == {"plan-B"}
 
 
 @pytest.mark.parametrize("missing", ["verification_model_request", "child_verification"])
