@@ -108,3 +108,19 @@ def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events
 
     assert result["ok"] is True and result["output"] == "哈哈"
     assert len(result["trajectory"]) == 2
+
+
+def test_missing_native_end_never_publishes_partial_message(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start = completed()[0]
+    message = event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
+    delta = event("item/agentMessage/delta", {"delta": "未核验的部分答复"}, item_id="message-one")
+    result = asyncio.run(invoke(store, Transport(store, [start, message, delta]), completion_mode="reply"))
+    assert not result["ok"] and not result["reply_completed"]
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]
+    assert "未核验的部分答复" not in result["output"]
+    assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
+    exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
+    assert exit_event.data["native_terminal_observed"] is False
