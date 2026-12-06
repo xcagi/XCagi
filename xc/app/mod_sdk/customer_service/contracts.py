@@ -39,18 +39,18 @@ class ContractsHandlers:
         }
 
     def user_cs_contract_save_fields(self, body: ContractFieldsBody) -> Payload:
-        apply_contract_snapshot_to_doc = self.services.apply_contract_snapshot_to_doc
-        build_merged_fields = self.services.build_merged_fields
-        load_pipeline = self.records.load_pipeline
-        save_field_overrides = self.services.save_field_overrides
-        save_pipeline = self.records.save_pipeline
         uid = int(body.market_user_id)
-        save_field_overrides(uid, body.values, username=body.username)
-        doc = apply_contract_snapshot_to_doc(
-            load_pipeline(uid, username=body.username), body.values
-        )
-        save_pipeline(doc)
-        return {"success": True, "data": build_merged_fields(uid, username=body.username)}
+
+        def apply_fields(current: Payload) -> bool:
+            current.update(self.services.apply_contract_snapshot_to_doc(current, body.values))
+            self.services.save_field_overrides(uid, body.values, username=body.username)
+            return True
+
+        self.records.mutate_pipeline(uid, apply_fields, username=body.username)
+        return {
+            "success": True,
+            "data": self.services.build_merged_fields(uid, username=body.username),
+        }
 
     async def user_cs_contract_generate(self, body: ContractGenerateBody) -> Payload:
         build_contract_wechat_hint = self.services.build_contract_wechat_hint

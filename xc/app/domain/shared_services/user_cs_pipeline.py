@@ -299,7 +299,9 @@ def _append_timeline(doc: dict[str, Any], stage: str, source: str, note: str = "
     doc["timeline"] = tl[-30:]
 
 
-def _apply_stage(doc: dict[str, Any], stage: str, source: str, note: str) -> bool:
+def apply_pipeline_stage(doc: dict[str, Any], stage: str, source: str, note: str) -> bool:
+    if stage not in _STAGE_ORDER:
+        raise ValueError(f"未知阶段: {stage}")
     if doc.get("stage") == stage:
         return False
     doc["stage"] = stage
@@ -322,7 +324,7 @@ def update_pipeline_progress(
 
     def change(doc: dict[str, Any]) -> bool:
         if normalized is not None:
-            _apply_stage(doc, normalized, source, note)
+            apply_pipeline_stage(doc, normalized, source, note)
         if intake_sent:
             doc["intake_sent"] = True
         return normalized is not None or intake_sent
@@ -449,7 +451,7 @@ def auto_advance_pipeline_if_ready(
             ("connected_welcome_sent", "connected", "建联欢迎语已发送"),
         ):
             if doc.get(field) and rank < _stage_rank(stage):
-                return _apply_stage(doc, stage, "auto", note)
+                return apply_pipeline_stage(doc, stage, "auto", note)
         return False
 
     return mutate_pipeline(market_user_id, advance, username=username)
@@ -471,9 +473,9 @@ def analyze_customer_pipeline(
         if intake_sent:
             doc["intake_sent"] = True
         if has_binding and _stage_rank(doc.get("stage")) <= _stage_rank("idle"):
-            _apply_stage(doc, "connected", "analyze", "检测到群绑定")
+            apply_pipeline_stage(doc, "connected", "analyze", "检测到群绑定")
         elif intake_sent and _stage_rank(doc.get("stage")) < _stage_rank("intake"):
-            _apply_stage(doc, "intake", "analyze", "已标记采集")
+            apply_pipeline_stage(doc, "intake", "analyze", "已标记采集")
         return True
 
     saved, _ = mutate_pipeline(market_user_id, change, username=username)
@@ -519,8 +521,8 @@ def record_reconciliation(
 
     def reconcile(doc: dict[str, Any]) -> bool:
         if _stage_rank(doc.get("stage")) < _stage_rank("delivered"):
-            _apply_stage(doc, "delivered", source, "交付完成待核销")
-        _apply_stage(doc, "reconciled", source, "回款核销")
+            apply_pipeline_stage(doc, "delivered", source, "交付完成待核销")
+        apply_pipeline_stage(doc, "reconciled", source, "回款核销")
         doc["reconciliation"] = {
             "status": "reconciled",
             "amount_yuan": amount,

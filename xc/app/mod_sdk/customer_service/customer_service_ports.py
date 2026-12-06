@@ -206,15 +206,7 @@ class DeliveryServices(Protocol):
     def notify_software_delivery(
         self, market_user_id: int, *, username: str = "", force: bool = False
     ) -> dict[str, Any]: ...
-    def set_pipeline_stage(
-        self,
-        market_user_id: int,
-        stage: str,
-        *,
-        username: str = "",
-        source: str = "manual",
-        note: str = "",
-    ) -> dict[str, Any]: ...
+    def apply_pipeline_stage(self, doc: Payload, stage: str, source: str, note: str) -> bool: ...
     def try_confirm_payment_and_invoice(
         self,
         market_user_id: int,
