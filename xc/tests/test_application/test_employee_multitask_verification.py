@@ -353,8 +353,16 @@ def test_employee_completion_after_safe_or_unresolved_supersession(actual_childr
     with data.env.repository.transaction() as db:
         row = db.get(AgentRunRecord, child.run_id)
         row.payload_json = json.dumps(child.to_dict())
+    stored_child = data.env.repository.get(data.child_id).to_dict()
     case = _host_case(data.env, "read", task_id=data.child_id)
     output = _execute_case(data.env, case)
     report = _verify(case, output)
     assert (report["status"] == "verified") is not attempted
-    assert data.env.calls == data.original_calls
+    # Only the host's explicit read is allowed. A second employee call or any
+    # replay of the retired business step during verification must fail this test.
+    assert data.env.calls[:len(data.original_calls)] == data.original_calls
+    [(tool, action, params)] = data.env.calls[len(data.original_calls):]
+    assert (tool, action, params["continuity_action"], params["task_id"]) == (
+        "employee", "execute", "read", data.child_id
+    )
+    assert data.env.repository.get(data.child_id).to_dict() == stored_child
