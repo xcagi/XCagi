@@ -6,6 +6,7 @@ import copy
 import hashlib
 import hmac
 import os
+import re
 import time
 import uuid
 from typing import Any
@@ -225,6 +226,35 @@ def submit(
         if previous is not None and len(previous.steps) == 1:
             # Delivery transport changes cannot replace the original external operation.
             params["transport"] = previous.steps[0].params.get("transport")
+            # Older mobile routes supplied these values even when the caller omitted them.
+            if raw.get("client_surface") == "mobile":
+                prior_options = previous.steps[0].params.get("options") or {}
+                for key, default in (("target_devices", ["all"]), ("device_scope", "all_devices")):
+                    if key not in params["options"] and prior_options.get(key) == default:
+                        params["options"][key] = default
+        elif previous is None and encrypted_relay is None and "PARA_MESHCENTRAL_URL" in os.environ:
+            # Pre-core native receipts must also resume through their original dispatcher.
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
+                return _failure("invalid_request_id", "请求编号不符合既有执行契约。")
+            original = service._messages.read_dispatch_request(user_id, request_id)
+            if original is not None:
+                params["transport"] = "dispatch"
+            else:
+                targets = raw.get("target_devices")
+                if (
+                    targets not in (None, [])
+                    or raw.get("device_scope") not in (None, "", "local_device")
+                    or service._resolve_para_tier(
+                        {"raw_context": raw, "target_devices": targets, "task": text}
+                    )
+                    == 2
+                ):
+                    return _failure(
+                        "remote_device_binding_required",
+                        "此工单指定了远端或多台设备，需要对应设备的执行绑定，尚未开始执行。",
+                    )
+                if not stream:
+                    params["transport"] = "host_cli"
         if previous is not None and (
             len(previous.steps) != 1 or previous.steps[0].params != params
         ):
@@ -339,15 +369,18 @@ def execute(action: str, params: dict[str, Any], context: dict[str, Any]):
     if params["scope"] == "factory":
         native = factory_context(workspace_id=params["workspace_id"], base=native)
     service = external_service(params["tool"])
-    result = _relay_receipt(service, int(run.user_id), params, native, context)
-    if result is not None:
-        pass
-    elif params["transport"] == "cli_stream":
-        result = _stream_receipt(service, int(run.user_id), params["message"], native)
-    else:
+    if params["transport"] == "host_cli":
         result = service._invoke_native(
-            user_id=int(run.user_id), message=params["message"], context=native
+            user_id=int(run.user_id), message=params["message"], context=native, host_only=True
         )
+    else:
+        result = _relay_receipt(service, int(run.user_id), params, native, context)
+        if result is None and params["transport"] == "cli_stream":
+            result = _stream_receipt(service, int(run.user_id), params["message"], native)
+        elif result is None:
+            result = service._invoke_native(
+                user_id=int(run.user_id), message=params["message"], context=native
+            )
     receipt = dict(result.get("dispatch") or {})
     state = str(receipt.get("status") or "unknown")
     completed = state == "completed" and result.get("success") is not False

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import subprocess
+import sys
 import time
 from threading import Lock
 from types import SimpleNamespace
@@ -130,6 +132,125 @@ def test_public_sync_and_stream_share_waiting_sql_run_without_native_execution(c
         user_id=core.actor.user_id, message="another task", context=context
     )
     assert changed["error_code"] == "execution_idempotency_conflict"
+
+
+def test_mesh_mode_admits_and_verifies_one_host_attempt(core, monkeypatch, tmp_path):
+    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    core.context.update(mode="task", force_cli_direct=False)
+    marker = tmp_path / "host-receipt"
+    monkeypatch.setattr(canonical, "_relay_receipt", lambda *args: pytest.fail("host redirected"))
+    monkeypatch.setattr(core.service, "_cli_path", lambda: sys.executable)
+    monkeypatch.setattr(core.service, "_cli_workspace", lambda ctx: str(tmp_path))
+    monkeypatch.setattr(core.service, "_dispatch", lambda request: pytest.fail("legacy dispatch"))
+    calls = []
+
+    def benign_cli(cmd, **kwargs):
+        assert not core.service._grant.is_factory and not core.service._relay_cli_trusted
+        calls.append(cmd)
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('host-receipt').write_text('ok'); print('host ok')",
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(core.service, "_cli_runner", benign_cli)
+    first = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert first["execution_state"] == "waiting_approval" and not marker.exists(), (
+        first.get("error_code"),
+        first.get("message"),
+        core.repo.get(first["run_id"]).error,
+    )
+    assert core.repo.get(first["run_id"]).steps[0].params["transport"] == "host_cli"
+    monkeypatch.delenv("PARA_MESHCENTRAL_URL")
+    run = approve(core, first)
+    assert run.status == "completed", run.error
+    assert marker.read_text() == "ok" and len(calls) == 1
+    repeated = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert repeated["success"] and repeated["run_id"] == first["run_id"] and len(calls) == 1
+
+
+@pytest.mark.parametrize("targets", [["node//remote"], "node//remote", ["all", "remote"], ["all"]])
+def test_mesh_mode_requires_execution_binding_for_explicit_devices(core, monkeypatch, targets):
+    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    core.context["target_devices"] = targets
+    response = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert response["error_code"] == "remote_device_binding_required"
+    assert response["execution_started"] is False and not core.repo.list_recent()
+
+
+def test_mesh_cutover_preserves_admitted_para_request(core, monkeypatch):
+    core.context.update(mode="task", force_cli_direct=False, target_devices=["original-device"])
+    first = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    replay = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert replay["run_id"] == first["run_id"] and replay["execution_state"] == "waiting_approval"
+    assert core.repo.get(first["run_id"]).steps[0].params["transport"] == "dispatch"
+
+
+def test_mesh_mode_rejects_explicit_fleet_scope_without_a_bound_transport(core, monkeypatch):
+    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    core.context["device_scope"] = "all_devices"
+    result = core.service.invoke(user_id=core.actor.user_id, message="task", context=core.context)
+    assert result["error_code"] == "remote_device_binding_required"
+    assert not core.repo.list_recent()
+
+
+def test_mesh_cutover_stream_observes_pre_sql_outbox(core, monkeypatch):
+    monkeypatch.setenv("PARA_MESHCENTRAL_URL", "https://pilot.example")
+    ctx = {**core.context, "mode": "task", "target_devices": ["node//existing-device"]}
+    request = core.service._build_dispatch_request(
+        request_id=ctx["request_id"],
+        created_at="2026-01-01T00:00:00Z",
+        user_id=core.actor.user_id,
+        message="task",
+        context=ctx,
+    )
+    core.service._dispatching._persist_receipt(
+        request,
+        {"dispatcher": "para_api", "status": "dispatch_unknown", "reconciliation_required": True},
+    )
+    admitted = canonical.submit(
+        core.service, user_id=core.actor.user_id, message="task", context=ctx, stream=True
+    )
+    assert core.repo.get(admitted["run_id"]).steps[0].params["transport"] == "dispatch"
+    monkeypatch.setattr(
+        core.service, "_compose_direct_chat_reply", lambda *args: pytest.fail("CLI replay")
+    )
+    monkeypatch.setattr(
+        core.service, "_dispatch_to_para", lambda *args: pytest.fail("duplicate dispatch")
+    )
+    approved = approve(core, admitted)
+    assert approved.status != "completed"
+    receipt = core.service._messages.read_dispatch_request(core.actor.user_id, ctx["request_id"])[
+        "dispatch_receipt"
+    ]
+    assert receipt["dispatcher"] == "para_api" and receipt["status"] == "dispatch_unknown"
+
+
+def test_reentering_uncertain_host_receipt_never_redispatches(core, monkeypatch):
+    ctx = {**core.context, "mode": "task", "force_cli_direct": False}
+    request = core.service._build_dispatch_request(
+        request_id=ctx["request_id"],
+        created_at="2026-01-01T00:00:00Z",
+        user_id=core.actor.user_id,
+        message="task",
+        context=ctx,
+    )
+    core.service._dispatching._persist_receipt(
+        request, {"dispatcher": "local_cli", "status": "dispatching", "safe_to_fallback": True}
+    )
+    monkeypatch.setattr(core.service, "_dispatch", lambda *args: pytest.fail("old Para dispatch"))
+    monkeypatch.setattr(
+        core.service, "_compose_direct_chat_reply", lambda *args: pytest.fail("CLI replay")
+    )
+    replay = core.service._invoke_native(
+        user_id=core.actor.user_id, message="task", context=ctx, host_only=True
+    )
+    assert replay["dispatch"]["status"] == "dispatch_unknown"
+    assert replay["dispatch"]["reconciliation_required"] is True
 
 
 def test_real_approval_dispatches_once_through_default_executor_and_verifies_outbox(
