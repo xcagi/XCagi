@@ -233,8 +233,14 @@ def test_pg_latest_is_selected_before_dense_top_k():
             sql = str(statement).replace("embedding <=> CAST(:query_vector AS vector)", "embedding")
             return Result(connection.execute(sql, params))
 
-    backend = object.__new__(DatasetVectorPgIndex)
-    backend._engine = Engine()
+    fake_engine = Engine()
+
+    class FakeBackend(DatasetVectorPgIndex):
+        @property
+        def _engine(self):
+            return fake_engine
+
+    backend = object.__new__(FakeBackend)
     try:
         assert backend.query("catalog", [1.0], top_k=1)[0].text.endswith("v1")
         latest = backend.query("catalog", [1.0], top_k=1, version="latest")
