@@ -80,4 +80,12 @@ def authorized_personal_memory_id(context: dict[str, Any]) -> str:
     """Resolve a namespace only after validating the server-bound live actor."""
     from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
-    return "" if validate_actor_context(context) is not None else scoped_personal_memory_id(context)
+    if validate_actor_context(context) is not None:
+        return ""
+    # The live session validator binds user_id and actor_id, not the legacy
+    # local_user_id alias. Never let that alias choose another memory owner.
+    authenticated_owner = str(context.get("user_id") or "")
+    selected_owner = str(context.get("local_user_id") or context.get("actor_id") or "")
+    if not authenticated_owner or selected_owner != authenticated_owner:
+        return ""
+    return scoped_personal_memory_id(context)
