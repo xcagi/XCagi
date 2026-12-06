@@ -19,15 +19,16 @@ jobs:
           - 127.0.0.1:5432:5432
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     env:
+      XCMAX_MIGRATION_TEST_ONLY: '1'
       XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://postgres@127.0.0.1:5432/xcagi_test
       XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://postgres@127.0.0.1:5432/xcagi_test
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: ledger-848-candidate
-            source: 85e5b29c2275c3537d4fa4a47374cf660aae2948
-            targets: tests/test_routes/test_finance_ledger_summary.py tests/test_application/test_finance_unified_archive.py tests/test_services/test_finance_unified_archive.py tests/test_phase6_p20_backend.py
+          - suite: ledger-848-main
+            source: f97cd8ceb2c8476322b73b8222f345235f2be537
+            targets: tests/test_routes/test_finance_ledger_summary.py tests/test_application/test_finance_unified_archive.py tests/test_services/test_finance_unified_archive.py tests/test_phase6_p20_backend.py tests/test_services/test_user_cs_pipeline.py tests/test_services/test_user_cs_pipeline_storage.py tests/test_services/test_user_cs_pipeline_transactions.py tests/test_routes/test_finance_invoices_api_ext2.py tests/test_db/test_finance_archive_postgres.py
     steps:
       - uses: actions/checkout@v4
         with:
