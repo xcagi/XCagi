@@ -38,3 +38,26 @@ it('does not convert missing gate decisions or invalid trend samples into a pass
   expect(wrapper.findAll('.kpi-value').at(-1)?.text()).toBe('待核实')
   wrapper.unmount()
 })
+
+it('renders deploy events and operating metrics from the same overview response', async () => {
+  vi.mocked(xcmaxAdminApi.fetchAutonomyOverview).mockResolvedValueOnce({
+    ...overview(),
+    deploy_events: { items: [{ deploy_id: 'release-203', head_branch: 'preview-203' }] },
+    operating_metrics: { windows: { '30': { action_count: 217, blocked_count: 12 } } },
+  })
+  const wrapper = mount(XCmaxAdminAutonomyTab)
+  await flushPromises()
+  const metricsTab = wrapper.findAll('button').find(button => button.text() === '运行与门禁')
+  expect(metricsTab).toBeDefined()
+  await metricsTab!.trigger('click')
+  expect(wrapper.get('.at-dashboard').isVisible()).toBe(true)
+  const totals = wrapper.findAll('.kpi').map(card => [
+    card.get('.kpi-label').text(), card.get('.kpi-value').text(),
+  ])
+  expect(totals).toContainEqual(['30 天动作', '217'])
+  expect(totals).toContainEqual(['30 天否决', '12'])
+  expect(wrapper.get('.at-dashboard').text()).toContain('release-203')
+  expect(wrapper.get('.at-dashboard').text()).toContain('preview-203')
+  expect(xcmaxAdminApi.fetchAutonomyOverview).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})

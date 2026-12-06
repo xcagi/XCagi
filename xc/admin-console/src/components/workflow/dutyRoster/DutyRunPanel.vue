@@ -5,6 +5,7 @@
  */
 <script setup lang="ts">
 import { computed } from 'vue'
+import { management_professions } from '../../../../../config/duty_roster.json'
 import { statusLabel } from '../../../utils/statusLabel'
 import type { Deref } from './dutyRosterTypes'
 import type { DutyRun } from './useDutyRun'
@@ -33,6 +34,23 @@ const props = defineProps<{
   employees: Deref<DutyRosterState['employees']>
   startGraphRun: Deref<DutyRun['startGraphRun']>
 }>()
+
+const professions = Object.entries(management_professions).map(([label, ids]) => ({
+  label,
+  ids: new Set(ids),
+}))
+const assignedIds = new Set(Object.values(management_professions).flat())
+
+const targetGroups = computed(() => [
+  ...professions.map(({ label, ids }) => ({
+    label,
+    employees: props.employees.filter(employee => ids.has(employee.id)),
+  })),
+  {
+    label: '其他员工',
+    employees: props.employees.filter(employee => !assignedIds.has(employee.id)),
+  },
+].filter(group => group.employees.length > 0))
 
 const runTargetId = computed({
   get: () => props.runTargetId,
@@ -74,9 +92,11 @@ const runAllowHighRisk = computed({
                     <span>目标员工</span>
                     <select v-model="runTargetId" class="dg-run-select">
                       <option value="">请选择</option>
-                      <option v-for="e in employees" :key="`run-${e.id}`" :value="e.id">
-                        {{ e.name || e.id }} ({{ e.id }})
-                      </option>
+                      <optgroup v-for="group in targetGroups" :key="group.label" :label="group.label">
+                        <option v-for="employee in group.employees" :key="employee.id" :value="employee.id">
+                          {{ employee.name || employee.id }} ({{ employee.id }})
+                        </option>
+                      </optgroup>
                     </select>
                   </label>
                   <label class="dg-run-label">
