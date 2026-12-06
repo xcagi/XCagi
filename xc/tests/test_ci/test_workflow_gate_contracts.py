@@ -683,6 +683,50 @@ def test_candidate_apk_archive_keeps_only_authorized_bytes(tmp_path, private, si
     assert (output / "build-info.txt").read_text() == "version=1.0.0.8\nrun_id=123456\nrun_attempt=2\n"
 
 
+@pytest.mark.parametrize("variant", ["valid", "wrong_product", "wrong_code", "wrong_package", "wrong_hash", "wrong_receipt"])
+def test_archived_android_identity_comes_from_the_original_apk(tmp_path, variant):
+    job = yaml.safe_load((ROOT / ".github/workflows/build-all-packages.yml").read_text())["jobs"]["mobile-android"]
+    steps = job["steps"]
+    build = next(s for s in steps if s.get("id") == "assemble")
+    stage = next(s for s in steps if s.get("name") == "Stage verified Android candidate for archival")
+    verify = next(s for s in steps if s.get("name") == "Verify the archived APK package and version")
+    upload = next(s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@"))
+    assert steps.index(build) < steps.index(stage) < steps.index(verify) < steps.index(upload)
+    assert build["env"]["XCAGI_ANDROID_VERSION_NAME"] == verify["env"]["EXPECTED_VERSION_NAME"]
+    assert verify["env"]["EXPECTED_VERSION_CODE"] == "${{ steps.assemble.outputs.version_code }}"
+    assert "export XCAGI_ANDROID_VERSION_CODE" in build["run"]
+    assert not verify.get("continue-on-error") and not upload.get("if")
+
+    apk = tmp_path / "build/app/outputs/flutter-apk/app-release.apk"
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"frozen apk fixture")
+    output = tmp_path / "android-candidate"
+    output.mkdir()
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    (output / "SHA256SUMS").write_text(f"{digest}  app-release.apk\n")
+    if variant == "wrong_hash":
+        apk.write_bytes(b"different apk")
+    old = "version=1.0.0.8\n" if variant == "wrong_receipt" else "version=1.0.0.9\n"
+    (output / "build-info.txt").write_text(old)
+    app_id = "com.xiuci.xcagi.mobile.enterprise" if variant != "wrong_package" else "other.application"
+    version = "1.0.0.8" if variant == "wrong_product" else "1.0.0.9"
+    code = "1235" if variant == "wrong_code" else "1234"
+    aapt = tmp_path / "build-tools/35.0.0/aapt"
+    aapt.parent.mkdir(parents=True)
+    aapt.write_text("#!/bin/sh\ncat <<'EOF'\n"
+                    f"package: name='{app_id}' versionCode='{code}' versionName='{version}'\nEOF\n")
+    aapt.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", verify["run"]], cwd=tmp_path, capture_output=True,
+        env={**os.environ, "ANDROID_HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
+             "EXPECTED_VERSION_NAME": "1.0.0.9", "EXPECTED_VERSION_CODE": "1234"},
+    )
+    assert (result.returncode == 0) == (variant == "valid")
+    expected = old + ("application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=1234\n"
+                      if variant == "valid" else "")
+    assert (output / "build-info.txt").read_text() == expected
+
+
 @pytest.mark.parametrize("arch", ["arm64", "x64"])
 @pytest.mark.parametrize("missing", ["", "dmg", "zip"])
 def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch, missing):
