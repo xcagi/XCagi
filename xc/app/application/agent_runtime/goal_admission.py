@@ -935,9 +935,12 @@ def _context_evidence(
 
         if entries := desktop_navigation_items(context.get("desktop_navigation")):
             evidence.append({"source": "desktop_navigation", "entries": entries})
-    from app.application.skills.skill_registry import skill_rules
+    from app.application.skills.skill_registry import SkillSelectionError, skill_rules
 
-    rules = skill_rules(run.message)
+    try:
+        rules = skill_rules(run.message)
+    except SkillSelectionError as exc:
+        raise AgentRuntimeContractError("goal_skill_unavailable", str(exc)) from exc
     if rules:
         evidence.append({"source": "host_skill", "rules": rules, "status": "completed"})
     return evidence
