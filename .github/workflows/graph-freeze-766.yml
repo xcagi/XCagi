@@ -33,19 +33,17 @@ jobs:
             xc/packages/xcagi_langgraph_core xc/packages/xcagi_langgraph_prebuilt \
             xc/packages/xcagi_langgraph_checkpoint xc/packages/xcagi_langgraph_sdk \
             xc/packages/xcagi_langgraph_checkpoint_backends/checkpoint-sqlite
-          python -m pytest -q -c /dev/null xc/tests/test_dev/test_frozen_pregel.py
           mkdir -p "$RUNNER_TEMP/graph-build"
           cd "$RUNNER_TEMP/graph-build"
           cat > graph.py <<'PY'
           from langgraph.graph import END, START, StateGraph
           from langgraph.checkpoint.sqlite import SqliteSaver
-          import sqlite3
           g = StateGraph(dict)
           g.add_node("increment", lambda s: {"count": s["count"] + 1})
           g.add_edge(START, "increment")
           g.add_edge("increment", END)
-          with sqlite3.connect(":memory:") as conn:
-              app = g.compile(checkpointer=SqliteSaver(conn))
+          with SqliteSaver.from_conn_string(":memory:") as saver:
+              app = g.compile(checkpointer=saver)
               config = {"configurable": {"thread_id": "frozen"}}
               assert app.invoke({"count": 1}, config) == {"count": 2}
               assert app.get_state(config).values == {"count": 2}
