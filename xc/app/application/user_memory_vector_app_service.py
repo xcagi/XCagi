@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.application.excel_vector_app_service import HashEmbedder
+from app.domain.employee.memory_scope import is_employee_memory_owner
 from app.domain.excel.ports import VectorStorePort
 from app.infrastructure.persistence.user_memory_vector_store import get_user_memory_vector_store
 from app.utils.deployment import env_float as _env_float
@@ -191,6 +192,11 @@ class UserMemoryRagApplicationService:
         if callable(prune):
             prune(index_id=user_id, older_than=cutoff, max_chunks=max_chunks)
         bounded = max(1, min(20, int(top_k)))
+        employee_recall = is_employee_memory_owner(user_id) and self._recall_validator is not None
+        governed_only = self._recall_validator is None or employee_recall
+        # Employee authority validation runs before the final result limit.
+        # Unlinked legacy vectors cannot crowd out current observations.
+        candidate_limit = max_chunks if employee_recall else bounded
         hits = None
         if self._use_semantic_projection:
             from app.infrastructure.memory.semantic_projection import query_semantic_projection
@@ -200,17 +206,17 @@ class UserMemoryRagApplicationService:
                 user_id,
                 query_text,
                 cutoff=cutoff,
-                governed_only=self._recall_validator is None,
+                governed_only=governed_only,
                 limit=max_chunks,
-                top_k=bounded,
+                top_k=candidate_limit,
             )
         embedding_space = "semantic" if hits is not None else "legacy_hash"
         if hits is None:
             hits = self._vector_store.query(
                 index_id=user_id,
                 query_vector=self._embedder.embed_query(query_text),
-                top_k=bounded,
-                filters={"created_after": cutoff, "governed_only": self._recall_validator is None},
+                top_k=candidate_limit,
+                filters={"created_after": cutoff, "governed_only": governed_only},
             )
         from app.application.ai_feature_isolation import allows_channel, current_ai_feature_channel
         from app.application.user_memory import retrieve

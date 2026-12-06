@@ -13,6 +13,25 @@ from dataclasses import dataclass
 from typing import Any
 
 _DISABLED_MEMORY_TYPES = frozenset({"none", "stateless", "off", ""})
+_EMPLOYEE_MEMORY_PREFIX = "emp:v2:"
+_RUN_SOURCE_KEYS = ("run_id", "agent_run_id", "employee_run_id")
+
+
+def is_employee_memory_owner(owner: str) -> bool:
+    """Recognize the existing employee namespace without opening generic recall."""
+    if not isinstance(owner, str) or not owner.startswith(_EMPLOYEE_MEMORY_PREFIX):
+        return False
+    digest = owner.removeprefix(_EMPLOYEE_MEMORY_PREFIX)
+    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+
+
+def has_employee_run_source(metadata: dict[str, Any]) -> bool:
+    return any(
+        isinstance(metadata.get(key), (str, int))
+        and not isinstance(metadata.get(key), bool)
+        and str(metadata.get(key)).strip() not in {"", "0"}
+        for key in _RUN_SOURCE_KEYS
+    )
 
 
 @dataclass(frozen=True)
@@ -39,7 +58,7 @@ class MemoryScope:
         if self.user_scoped:
             scope.append(owner)
         digest = hashlib.sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()
-        return f"emp:v2:{digest}"
+        return f"{_EMPLOYEE_MEMORY_PREFIX}{digest}"
 
     @classmethod
     def from_config(

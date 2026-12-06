@@ -24,7 +24,7 @@
 | release-changelog（用户更新记录） | [../CHANGELOG.md](../CHANGELOG.md) | 产品 PR 强制更新的用户修复记录 |
 | public-site（官网公开信息） | [../config/public_cases.json](../config/public_cases.json) | [官网 AI 摘要](../../成都修茈科技有限公司/llms.txt) 为人工编排的公开派生文档；案例、发布状态和价格分别沿用本域、`download_release.json` 和 `saas_plans.json`，摘要不得覆盖原始事实。 |
 | route（路由） | [reports/WAVE2_ROUTE_SSOT.md](reports/WAVE2_ROUTE_SSOT.md) | RouteRegistry + mounts/* 路由 SSOT |
-| git（Git 仓库） | [../.gitattributes](../.gitattributes) | 根仓 XCMAX/ 为 Git SSOT；行尾与归档策略见 `.gitattributes` / `ARCHIVE_POINTER.md` |
+| git（Git 仓库） | [../.gitattributes](../.gitattributes) | `xcagi/XCagi` 为唯一现行工程仓库，`xc/` 为主体工程；行尾策略见 `xc/.gitattributes`，历史仓库仅供追溯 |
 | mypy（类型检查） | [../pyproject.toml](../pyproject.toml) | [tool.mypy] 配置 |
 | deps（依赖锁定） | [guides/DEPENDENCY_LOCKS.md](guides/DEPENDENCY_LOCKS.md) | Python/Node 依赖锁定策略 |
 | auth（授权市场） | [guides/AUTH_MARKET_CONTRACT.md](guides/AUTH_MARKET_CONTRACT.md) | 授权与市场契约 |
