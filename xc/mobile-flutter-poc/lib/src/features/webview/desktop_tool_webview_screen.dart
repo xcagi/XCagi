@@ -6,10 +6,35 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../../api/mobile_api.dart';
+import '../../api/mobile_models.dart';
 import '../../api/mobile_session_store.dart';
 import '../../platform/external_url_launcher.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
+
+String mobileEcosystemPanelPath(
+  List<MobileNavMenuItem> menu, {
+  required bool analysis,
+}) {
+  const corePath = '/ai-ecosystem';
+  const modPath = '/mod/xcagi-planner-bridge/ai-ecosystem';
+  for (final item in menu) {
+    final path = item.path.trim();
+    if (item.key != 'ai-ecosystem' && path != modPath) continue;
+    final uri = Uri.tryParse(path.isEmpty ? corePath : path);
+    if (uri == null ||
+        uri.hasAuthority ||
+        uri.hasScheme ||
+        (uri.path != corePath && uri.path != modPath)) {
+      continue;
+    }
+    return uri.replace(queryParameters: {
+      ...uri.queryParameters,
+      'panel': analysis ? 'kitten' : 'aiopen',
+    }).toString();
+  }
+  throw StateError('当前账号没有可用的智能生态入口');
+}
 
 typedef MobileWebFilePicker = Future<List<XFile>> Function({
   required List<XTypeGroup> acceptedTypeGroups,
@@ -20,15 +45,17 @@ class DesktopToolWebViewScreen extends StatefulWidget {
   const DesktopToolWebViewScreen({
     super.key,
     required this.title,
-    required this.path,
+    this.path = '',
+    this.loadPath,
     this.config = const MobileApiConfig(),
     this.api,
     this.externalUrlLauncher = launchExternalUrl,
     this.filePicker = _openWebFiles,
-  });
+  }) : assert(path != '' || loadPath != null);
 
   final String title;
   final String path;
+  final Future<String> Function()? loadPath;
   final MobileApiConfig config;
   final MobileApiClient? api;
   final ExternalUrlLauncher externalUrlLauncher;
@@ -95,7 +122,8 @@ class _DesktopToolWebViewScreenState extends State<DesktopToolWebViewScreen> {
       final base = await _api.resolveSessionBaseUrl();
       final config = MobileApiConfig(
           baseUrl: base, modstoreBaseUrl: widget.config.modstoreBaseUrl);
-      final uri = _resolveDesktopUri(widget.path, config: config);
+      final path = await widget.loadPath?.call() ?? widget.path;
+      final uri = _resolveDesktopUri(path, config: config);
       final session = await _api.loadSession();
       if (!mounted || loadId != _loadId) return;
       if (generation != _api.authGeneration) throw StateError('账号已切换，请重新打开');

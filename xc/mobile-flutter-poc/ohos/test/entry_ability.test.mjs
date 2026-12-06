@@ -12,7 +12,7 @@ import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 
 const source = fs.readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
 
-async function runner(t, show = async () => {}) {
+async function runner(t, show = async () => {}, auth = {}) {
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-harmony-'));
   t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
   const channels = new Map();
@@ -47,6 +47,13 @@ async function runner(t, show = async () => {}) {
     '@kit.ArkData': { uniformTypeDescriptor: {
       UniformDataType: { FILE: 'general.file' },
       getUniformDataTypeByFilenameExtension: extension => `file${extension}`,
+    } },
+    '@kit.CryptoArchitectureKit': { cryptoFramework: { createRandom: () => ({
+      generateRandomSync: n => ({ data: new Uint8Array(n) }),
+    }) } },
+    '@kit.UserAuthenticationKit': { userAuth: {
+      UserAuthType: { PIN: 1, FACE: 2, FINGERPRINT: 4 }, AuthTrustLevel: { ATL3: 3 },
+      UserAuthResultCode: { SUCCESS: 12500000 }, ...auth,
     } },
     '@kit.ShareKit': { systemShare: {
       SharedData: class { constructor(record) { this.record = record; } },
@@ -184,4 +191,47 @@ test('the exported singleton ability accepts the payment-return scheme', () => {
   assert.equal(ability.launchType, 'singleton');
   assert.ok(ability.skills.some(skill => skill.actions.includes('ohos.want.action.viewData') &&
     skill.entities.includes('entity.system.browsable') && skill.uris?.some(uri => uri.scheme === 'xcagi')));
+});
+
+test('device unlock checks available credentials, waits for the system and rejects canceled prompts', async t => {
+  let complete;
+  const credentials = [];
+  const r = await runner(t, undefined, {
+    getAvailableStatus: (type, level) => {
+      assert.equal(level, 3);
+      if (type !== 1) throw new Error('not enrolled');
+    },
+    getUserAuthInstance: (options) => {
+      credentials.push(options);
+      return {
+        on: (_event, listener) => { complete = listener.onResult; },
+        off: () => {}, start: () => {}, cancel: () => {},
+      };
+    },
+  });
+  r.ability.onCreate({}, {});
+  const invoke = method => r.call('xcagi/biometric', method);
+  assert.equal(await invoke('canAuthenticate'), true);
+  const canceled = invoke('authenticate');
+  const stale = complete;
+  assert.equal(await invoke('authenticate'), false);
+  complete({ result: 12500003 });
+  assert.equal(await canceled, false);
+  const verified = invoke('authenticate');
+  stale({ result: 12500000 });
+  complete({ result: 12500000 });
+  assert.equal(await verified, true);
+  assert.deepEqual(Array.from(credentials[0].authType), [1]);
+  assert.equal(credentials[0].challenge.length, 32);
+  const detached = invoke('authenticate');
+  r.ability.cleanUpFlutterEngine(r.engine);
+  assert.equal(await detached, false);
+  assert.equal(r.channels.get('xcagi/biometric').handler, null);
+});
+
+test('unconfigured device cannot authenticate', async t => {
+  const r = await runner(t, undefined, { getAvailableStatus: () => { throw new Error('not enrolled'); } });
+  r.ability.onCreate({}, {});
+  assert.equal(await r.call('xcagi/biometric', 'canAuthenticate'), false);
+  assert.equal(await r.call('xcagi/biometric', 'authenticate'), false);
 });

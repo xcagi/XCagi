@@ -74,8 +74,9 @@ const PrivateModDeliveryPanel = defineAsyncComponent(
   () => import('@/components/privateMod/PrivateModDeliveryPanel.vue'),
 )
 
-const inAnalyzer = ref(false)
-const activeApp = ref('kitten')
+const requestedPanel = router.currentRoute.value.query.panel
+const inAnalyzer = ref(requestedPanel === 'kitten' || requestedPanel === 'aiopen')
+const activeApp = ref(requestedPanel === 'aiopen' ? 'aiopen' : 'kitten')
 
 const goShellPage = (name, query = {}) => {
   const modPath = resolvePlannerPageRedirectForRouteName(name)

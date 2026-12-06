@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 
 import '../../api/mobile_api.dart';
 import '../../api/mobile_session_store.dart';
 import '../../data/mobile_repository_scope.dart';
+import '../../platform/biometric_gate.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
 import '../update/package_update_installer.dart';
@@ -70,7 +70,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: ListView(
                 padding: EdgeInsets.zero,
                 children: [
-                  if (Platform.operatingSystem != 'ohos') ...[
                     const WeSectionCaption('安全'),
                     WeCellGroup(
                       children: [
@@ -90,7 +89,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                  ],
                   const WeSectionCaption('连接'),
                   WeCellGroup(
                     children: [
@@ -239,9 +237,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _api.saveLocalSettings(serverMode: enabled ? 'lan' : 'cloud');
   }
 
-  void _setBiometricEnabled(bool value) {
-    setState(() => _biometric = value);
-    unawaited(_api.saveLocalSettings(biometricEnabled: value));
+  Future<void> _setBiometricEnabled(bool value) async {
+    final generation = _api.authGeneration;
+    if (value && !await const PlatformBiometricGate().canAuthenticate().catchError((_) => false)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('请先在系统设置中启用设备密码或生物识别')),
+        );
+      }
+      return;
+    }
+    if (!mounted || generation != _api.authGeneration) return;
+    await _api.saveLocalSettings(biometricEnabled: value);
+    if (mounted && generation == _api.authGeneration) setState(() => _biometric = value);
   }
 
   void _setThemeMode(String mode) {

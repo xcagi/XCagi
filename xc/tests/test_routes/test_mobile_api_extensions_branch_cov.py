@@ -1094,7 +1094,9 @@ class TestMobileEmployeeSsot:
     async def test_user_none_returns_401(self, m):
         from fastapi import Request, Response
 
-        result = await m.mobile_employee_ssot(Request({"type": "http", "headers": []}), Response(), user=None)
+        result = await m.mobile_employee_ssot(
+            Request({"type": "http", "headers": []}), Response(), user=None
+        )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -1234,7 +1236,7 @@ class TestMobileAdminCursorSuperEmployeeInvoke:
             case_value_2="app.fastapi_routes.mobile_api_extensions._mobile_request_user_id",
         ):
             result = await m.mobile_admin_cursor_super_employee_invoke(
-                request=MagicMock(), body=self._body(), user=_user()
+                request=Request({"type": "http", "headers": []}), body=self._body(), user=_user()
             )
         assert result.status_code == 401
 
@@ -3042,7 +3044,12 @@ class TestMobileServiceBridgeRequestRespondHttpEx:
             "app.db.session.get_db", side_effect=HTTPException(status_code=409, detail="conflict")
         ):
             with pytest.raises(HTTPException):
-                await m.mobile_service_bridge_request_respond(request_id=1, body=body, user=_user())
+                await m.mobile_service_bridge_request_respond(
+                    request=Request({"type": "http", "headers": []}),
+                    request_id=1,
+                    body=body,
+                    user=_user(),
+                )
 
     @pytest.mark.asyncio
     async def test_generic_exception_returns_500(self, m):
@@ -3050,7 +3057,10 @@ class TestMobileServiceBridgeRequestRespondHttpEx:
         body = SimpleNamespace(status="resolved", response="ok", responded_by="admin")
         with patch("app.db.session.get_db", side_effect=RuntimeError("unexpected")):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=1, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=1,
+                body=body,
+                user=_user(),
             )
         assert result.status_code == 500
 
@@ -3064,7 +3074,10 @@ class TestMobileServiceBridgeRequestRespondHttpEx:
         mock_db.query.return_value.filter.return_value.first.return_value = mock_req
         with patch("app.db.session.get_db", return_value=mock_db):
             result = await m.mobile_service_bridge_request_respond(
-                request_id=1, body=body, user=_user()
+                request=Request({"type": "http", "headers": []}),
+                request_id=1,
+                body=body,
+                user=_user(),
             )
         assert result is not None
 

@@ -229,29 +229,37 @@ String? resolveMobileDeepLinkRoute({String? extraRoute, Uri? uri}) {
   if (route != null) return route;
   if (uri == null) return null;
 
-  if (uri.scheme.toLowerCase() == 'xcagi') {
-    final host = uri.host;
-    final path = uri.path;
-    final base = path.isNotEmpty ? '$host$path' : host;
-    final query = uri.query.trim();
-    if (base.isEmpty) return null;
-    return query.isEmpty ? base : '$base?$query';
+  if (uri.userInfo.isNotEmpty || uri.hasPort || uri.host.isEmpty) return null;
+  final scheme = uri.scheme.toLowerCase();
+  final String base;
+  if (scheme == 'xcagi') {
+    base = '${uri.host}${uri.path}';
+  } else if (scheme == 'https' &&
+      uri.host.toLowerCase() == 'xiu-ci.com' &&
+      (uri.path == '/app' || uri.path.startsWith('/app/'))) {
+    base = uri.path;
+  } else {
+    return null;
   }
-  if ((uri.host).toLowerCase().contains('xiu-ci.com')) {
-    return _blankToNull(uri.path) ?? 'chat';
-  }
-  return null;
+  return uri.query.isEmpty ? base : '$base?${uri.query}';
 }
 
 String? pairingPayloadFromDeepLinkRoute(String route) {
   final trimmed = route.trim();
   if (trimmed.isEmpty) return null;
   if (RegExp(r'^\d{6}$').hasMatch(trimmed)) return trimmed;
-  final head = trimmed.split('?').first.replaceFirst(RegExp(r'^/+'), '');
+  final head = _normalizeMobileRoute(trimmed.split('?').first);
   if (head != 'pairing') return null;
   final queryStart = trimmed.indexOf('?');
   if (queryStart < 0) return null;
-  final params = Uri.splitQueryString(trimmed.substring(queryStart + 1));
+  final Map<String, String> params;
+  try {
+    params = Uri.splitQueryString(trimmed.substring(queryStart + 1));
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
   final code =
       (params['code'] ?? params['shortCode'] ?? params['t'] ?? '').trim();
   if (RegExp(r'^\d{6}$').hasMatch(code)) return code;

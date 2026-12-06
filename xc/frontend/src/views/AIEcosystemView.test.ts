@@ -27,9 +27,9 @@ function makeRouter(includeDeliveryCenter = true) {
   })
 }
 
-async function mountView(includeDeliveryCenter = true) {
+async function mountView(includeDeliveryCenter = true, initialPath = '/ecosystem') {
   const router = makeRouter(includeDeliveryCenter)
-  await router.push('/ecosystem')
+  await router.push(initialPath)
   await router.isReady()
   const wrapper = mount(AIEcosystemView, {
     global: {
@@ -66,6 +66,14 @@ describe('AIEcosystemView.vue', () => {
     vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '')
     vi.mocked(resolvePlannerPageRedirectForRouteName).mockReturnValue(null)
   })
+
+  it.each([['kitten', '.kitten-analyzer-stub'], ['aiopen', '.aiopen-panel-stub']])(
+    'opens the linked %s enterprise panel', async (panel, selector) => {
+      const { wrapper } = await mountView(true, '/ecosystem?panel=' + panel)
+      await flushPromises()
+      expect(wrapper.find(selector).exists()).toBe(true)
+    },
+  )
 
   it('renders the ecosystem home by default', async () => {
     const { wrapper } = await mountView()
