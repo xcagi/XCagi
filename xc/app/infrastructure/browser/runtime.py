@@ -20,6 +20,11 @@ from uuid import uuid4
 from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.infrastructure.browser.locators import resolve_locator as _locator
+from app.infrastructure.browser.navigation import (
+    EMPTY_NAVIGATION_RESPONSE,
+    ExplicitGetNavigation,
+    UnconfirmedRedirect,
+)
 from app.infrastructure.browser.snapshot import SCREENSHOT_MASK_SELECTOR, redacted_page_snapshot
 
 if TYPE_CHECKING:
@@ -181,6 +186,7 @@ async def execute_browser_plan(
     tabs: dict[str, Page] = {}
     opening_tab: str | None = "main"
     crashed = False
+    navigation: ExplicitGetNavigation | None = None
 
     def require_allowed(url: str) -> None:
         if _origin(url) not in allowed:
@@ -241,14 +247,23 @@ async def execute_browser_plan(
                 if before_action is not None:
                     before_action()
                 attempted = True
-            # Playwright routing does not guarantee interception of redirect hops.
-            # Match the desktop adapter: reject redirects until a transport can
-            # enforce every destination before sending the request.
             response = await route.fetch(
                 max_redirects=0, max_retries=0, timeout=_timeout(deadline_monotonic)
             )
             if 300 <= response.status < 400 and response.headers.get("location"):
-                raise BrowserPolicyError("browser_redirect_blocked")
+                if (
+                    navigation is None
+                    or page is None
+                    or not navigation.intercept(
+                        route.request,
+                        page.main_frame,
+                        response.status,
+                        response.headers["location"],
+                    )
+                ):
+                    raise BrowserPolicyError("browser_redirect_blocked")
+                await route.fulfill(**EMPTY_NAVIGATION_RESPONSE)
+                return
             size = response.headers.get("content-length", "")
             if size.isdecimal() and int(size) > MAX_ARTIFACT_BYTES:
                 raise BrowserPolicyError("browser_response_size_limit")
@@ -322,12 +337,21 @@ async def execute_browser_plan(
                     page = await context.new_page()
                     if tabs.get("main") is not page:
                         raise RuntimeError("browser_main_tab_unavailable")
-                    response = await page.goto(
-                        plan["url"],
-                        wait_until="domcontentloaded",
-                        timeout=_timeout(deadline_monotonic),
-                    )
-                    check_network()
+                    navigation = ExplicitGetNavigation(plan["url"])
+                    try:
+                        while True:
+                            response = await page.goto(
+                                navigation.url,
+                                wait_until="domcontentloaded",
+                                timeout=_timeout(deadline_monotonic),
+                            )
+                            check_network()
+                            if not navigation.advance(response):
+                                break
+                    except UnconfirmedRedirect as exc:
+                        raise BrowserPolicyError("browser_redirect_blocked") from exc
+                    finally:
+                        navigation = None
                     if response is not None and response.status >= 400:
                         raise PlaywrightError("browser_navigation_http_error")
                     if plan.get("observe"):

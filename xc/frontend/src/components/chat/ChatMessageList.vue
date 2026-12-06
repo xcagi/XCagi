@@ -161,8 +161,8 @@
         </ul>
         <QueuedTaskFeedback
           v-if="sessionId && sessionKey && msg.role === 'ai' && !msg.streamingShell && msg.turnId
-            && msg.runtimeContinuation?.sessionId === sessionId && msg.runtimeContinuation.status === 'queued'
-            && msg.runtimeContinuation.runId && (!msg.workflowAction || msg.workflowAction === 'queued')"
+            && msg.runtimeContinuation?.sessionId === sessionId && ['queued', 'running'].includes(msg.runtimeContinuation.status)
+            && msg.runtimeContinuation.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))"
           :key="JSON.stringify([sessionKey, msg.turnId, msg.runtimeContinuation.runId])"
           :run-id="msg.runtimeContinuation.runId" :turn-id="msg.turnId" :scope-key="sessionKey"
         />

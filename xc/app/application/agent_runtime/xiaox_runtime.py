@@ -1868,6 +1868,10 @@ async def run_xiaox_agent(
                             generation=generation,
                         )
                         binding = store.get(run_id)
+                        feedback_window = binding.metadata.get("user_feedback_window") or {}
+                        received_feedback = feedback_window.get("received")
+                        if received_feedback:
+                            texts.clear()  # Never publish the superseded answer.
                         if (
                             _model_unsettled(binding.metadata)
                             or _budget_stop_reason(binding)
@@ -1878,6 +1882,17 @@ async def run_xiaox_agent(
                             )
                         ):
                             break
+                        if received_feedback:
+                            # Refresh this thread from durable answers after the native turn closes.
+                            goal_feedback = None
+                            text = _input_text(
+                                task,
+                                [],
+                                input_data,
+                                goal=binding.run.metadata["runtime_goal_contract"],
+                                answers=goal_answers(binding.run),
+                            )
+                            continue
                         if hierarchy_feedback := _hierarchy_feedback(binding, rows):
                             texts.clear()
                             goal_feedback = await recover_without_review(

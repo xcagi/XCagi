@@ -4,8 +4,8 @@ import { asRecord, asString } from '@/utils/typeGuards'
 
 const WAITING = new Set(['waiting_user', 'waiting_approval'])
 const RUNTIMES = new Set(['codex', 'xiaox'])
-/** Queued work keeps its run id for event following, but never blocks a new turn. */
-const FOLLOWING = new Set(['queued'])
+/** Active work keeps its run id for event following, but never blocks a new turn. */
+const FOLLOWING = new Set(['queued', 'running'])
 
 function keepsRunId(status: string): boolean {
   return WAITING.has(status) || FOLLOWING.has(status)
