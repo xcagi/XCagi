@@ -267,4 +267,5 @@ class MessagingServices(Protocol):
         contact_name: str = "",
         brief: str = "",
         force: bool = False,
+        finalizing_submission_at: str | None = None,
     ) -> dict[str, Any]: ...
