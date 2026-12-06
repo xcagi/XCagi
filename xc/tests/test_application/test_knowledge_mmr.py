@@ -64,6 +64,26 @@ def test_mmr_prefers_diverse_result_over_near_duplicate() -> None:
     assert [chunk.chunk_index for chunk in selected] == [0, 2]
 
 
+@pytest.mark.parametrize("stored_id", ["old", None])
+def test_mmr_uses_lexical_diversity_when_cached_vectors_have_another_identity(stored_id):
+    class Current:
+        embedding_fingerprint = "current"
+
+        def __call__(self, text):
+            raise AssertionError("committed stale vectors are rebuilt by the owned job")
+
+    chunks = _chunks()
+    for chunk, vector, identity in zip(
+        chunks,
+        ([1.0, 0.0], [0.0, 1.0], [1.0, 0.0]),
+        ("current", stored_id, "current"),
+        strict=True,
+    ):
+        chunk.metadata = {"_embedding": vector, "_embedding_fingerprint": identity}
+    selected = mmr_rerank("退款流程", chunks, lambda_=0.5, top_k=2, embedder=Current())
+    assert [chunk.chunk_index for chunk in selected] == [0, 2]
+
+
 def test_mmr_disabled_keeps_original_order() -> None:
     chunks = _chunks()
 

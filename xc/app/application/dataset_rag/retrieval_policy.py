@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.application.dataset_rag.models import _clean_key
+from app.domain.dataset_rag.vector_similarity import embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -274,10 +275,17 @@ def mmr_rerank(
         return chunks[:top_k]
     lambda_ = max(0.0, min(float(lambda_), 1.0))
     vectors: list[list[float]] = []
+    fingerprint = embedding_fingerprint(embedder)
     if embedder is not None:
         for chunk in chunks:
             cached = (chunk.metadata or {}).get("_embedding")
             if isinstance(cached, list) and cached:
+                if (
+                    fingerprint
+                    and (chunk.metadata or {}).get("_embedding_fingerprint") != fingerprint
+                ):
+                    vectors = []
+                    break
                 vectors.append([float(value) for value in cached])
                 continue
             try:

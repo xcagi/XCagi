@@ -101,28 +101,59 @@ def test_semantic_router_failure_has_safe_status_and_can_be_reloaded(monkeypatch
     assert router.semantic_router_status()["error"] is None
 
 
-@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    "disposition",
+    [pytest.param("success", id="False"), pytest.param("interrupted", id="True"), "declined"],
+)
 def test_approval_executor_outcome_and_ledger_do_not_store_exception_text(
-    tmp_path, monkeypatch, failed
+    tmp_path, monkeypatch, disposition
 ):
     from app.application.autonomy import approval_resume as approval
 
     ledger = tmp_path / "approvals.jsonl"
     monkeypatch.setenv("XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH", str(ledger))
-    monkeypatch.setattr(approval, "append_autonomy_audit", lambda _: None)
-    row = {"action_id": "fixture", "action": "fixture", "state": "approved", "approver": "owner"}
-    approval._append_ledger(row)
-    executor = _fail if failed else lambda _: {"ok": True, "receipt": "accepted"}
-    monkeypatch.setattr(approval, "_claim_action", lambda *a, **kw: (row, executor))
-    result = approval.resume_action("fixture", approver="owner")
-    assert result["state"] == ("execution_failed" if failed else "executed")
-    assert result["outcome"]["ok"] is (not failed)
-    if failed:
-        assert result["outcome"]["error"] == "action_execution_failed"
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("XCAGI_AUTONOMY_AUDIT_DB_PATH", str(tmp_path / "audit.sqlite"))
+    monkeypatch.setenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", "require_human")
+    effect = tmp_path / "effect.txt"
+
+    def execute(payload):
+        assert payload["_approval"] == {"approver": "owner", "approval_id": "local-test"}
+        if disposition == "declined":
+            return {"ok": False, "error": "fixture_declined"}
+        with effect.open("a", encoding="utf-8") as handle:
+            handle.write("original action\n")
+        if disposition == "interrupted":
+            raise OSError(PRIVATE)
+        return {"ok": True, "receipt": "accepted"}
+
+    decision, pending = approval.request_action(
+        "freeze_manifest", action_id="fixture", executor=execute
+    )
+    assert decision.requires_confirmation and pending["state"] == "pending_approval"
+    result = approval.resume_action("fixture", approver="owner", approval_id="local-test")
+    if disposition == "interrupted":
+        assert result["state"] == "approved" and result["execution_status"] == "outcome_unknown"
+        assert result["outcome"] == {
+            "ok": False,
+            "error": "executor_outcome_unverified",
+            "reconciliation_required": True,
+            "receipt": {"error": "action_execution_interrupted"},
+        }
+    elif disposition == "declined":
+        assert result["state"] == result["execution_status"] == "execution_failed"
+        assert result["outcome"] == {"ok": False, "error": "fixture_declined"}
     else:
-        assert result["outcome"]["receipt"] == "accepted"
+        assert result["state"] == result["execution_status"] == "executed"
+        assert result["outcome"] == {"ok": True, "receipt": "accepted"}
+    with pytest.raises(approval.ApprovalStateError, match="not pending"):
+        approval.resume_action("fixture", approver="owner", approval_id="local-test")
+    assert (effect.read_text().splitlines() if effect.exists() else []) == (
+        [] if disposition == "declined" else ["original action"]
+    )
+    assert PRIVATE not in json.dumps(result)
     assert PRIVATE not in ledger.read_text()
-    assert approval.get_action_state("fixture")["state"] == result["state"]
+    assert approval.get_action_state("fixture") == result
 
 
 def test_memory_filter_failure_has_code_and_does_not_leak_store_diagnostics():
