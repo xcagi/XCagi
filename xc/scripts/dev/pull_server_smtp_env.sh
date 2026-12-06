@@ -7,7 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DEPLOY_ENV="${DEPLOY_ENV_FILE:-}"
 OUT="${FHD_ROOT}/XCAGI/.env.smtp.local"
-MODSTORE_ROOT="${MODSTORE_API_ROOT:-/root/modstore-git/MODstore_deploy}"
 
 log() { printf '[pull-smtp] %s\n' "$*"; }
 fail() { log "ERROR: $*"; exit 1; }
@@ -17,6 +16,9 @@ if [[ -n "${DEPLOY_ENV}" ]]; then
   # shellcheck disable=SC1090
   source "${DEPLOY_ENV}"
 fi
+
+MODSTORE_ROOT="${MODSTORE_API_ROOT:?Set MODSTORE_API_ROOT to the remote MODstore installation}"
+[[ "$MODSTORE_ROOT" =~ ^/[[:alnum:]_./-]+$ ]] || fail "Invalid remote MODstore installation path"
 
 HOST="${DEPLOY_SSH_HOST:-119.27.178.147}"
 USER="${DEPLOY_SSH_USER:-root}"

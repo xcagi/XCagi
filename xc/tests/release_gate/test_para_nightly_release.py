@@ -368,3 +368,60 @@ def test_failed_candidate_is_retryable_and_does_not_invent_provenance(
         release.prepare_candidate(head, "2026-12-05")
         == json.loads(release.CATALOG.read_bytes())["release_history"][0]["version"]
     )
+
+
+@pytest.mark.parametrize(
+    "options",
+    ['["2.0.0.4", "2.0.0.2"]', '\n          - "2.0.0.4" # previous\n          - "2.0.0.2"'],
+)
+@pytest.mark.parametrize("current", ["2.0.0.4", "2.0.0.5"])
+def test_candidate_keeps_previous_dispatch_choices_and_other_gates(options, current):
+    workflow = f"""on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: choice
+        default: "2.0.0.4"
+        options: {options}
+      unrelated:
+        default: "2.0.0.4"
+jobs:
+  release:
+    if: github.ref_protected
+"""
+    result = release._candidate_workflow(workflow, current, "2.0.0.6")
+    before = yaml.load(workflow, Loader=yaml.BaseLoader)
+    after = yaml.load(result, Loader=yaml.BaseLoader)
+    expected = ["2.0.0.6"] + (["2.0.0.5"] if current == "2.0.0.5" else []) + ["2.0.0.4", "2.0.0.2"]
+    choice = before["on"]["workflow_dispatch"]["inputs"]["version"]
+    choice.update(default="2.0.0.6", options=expected)
+    assert before == after
+    assert result[result.index("      unrelated:") :] == workflow[workflow.index("      unrelated:") :]
+    if "# previous" in workflow:
+        assert '- "2.0.0.4" # previous' in result
+    with pytest.raises(ValueError, match="future"):
+        release._candidate_workflow(workflow, "2.0.0.3", "2.0.0.4")
+
+
+def test_candidate_rejects_malformed_version_choices_without_changing_checkout(candidate_checkout):
+    product, _, head = candidate_checkout
+    workflow = product / ".github/workflows/release-desktop.yml"
+    workflow.write_text(workflow.read_text().replace("type: choice", "type: string", 1))
+    before = {path: path.read_bytes() for path in (workflow, product / "VERSION.md", release.CATALOG)}
+    with pytest.raises(ValueError, match="version choice input"):
+        release.prepare_candidate(head, "2026-12-05")
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def test_candidate_rejects_shared_yaml_values():
+    workflow = """shared: &shared "2.0.0.4"
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: choice
+        default: *shared
+        options: ["2.0.0.4"]
+"""
+    with pytest.raises(ValueError, match="independent YAML values"):
+        release._candidate_workflow(workflow, "2.0.0.4", "2.0.0.5")

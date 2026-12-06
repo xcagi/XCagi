@@ -79,6 +79,66 @@ def _checkout_repository(source: str) -> str:
     return REPOSITORY
 
 
+def _candidate_workflow(source: str, current: str, candidate: str) -> str:
+    # Keep comments, other dispatch inputs and every release gate byte-for-byte.
+    # PyYAML is installed by the candidate preparation job, not the queue reader.
+    import yaml
+
+    node = yaml.compose(source, Loader=yaml.BaseLoader)
+    for key in ("on", "workflow_dispatch", "inputs", "version"):
+        if not isinstance(node, yaml.MappingNode) or source[node.start_mark.index] == "&":
+            raise ValueError("missing or aliased release workflow_dispatch version input")
+        children = [child for name, child in node.value if name.value == key]
+        if len(children) != 1:
+            raise ValueError("missing or ambiguous release workflow_dispatch version input")
+        node = children[0]
+    if not isinstance(node, yaml.MappingNode) or source[node.start_mark.index] == "&":
+        raise ValueError("invalid or aliased release version input")
+    fields = {key.value: value for key, value in node.value}
+    default, options = fields.get("default"), fields.get("options")
+    if (
+        len(fields) != len(node.value)
+        or getattr(fields.get("type"), "value", None) != "choice"
+        or not isinstance(default, yaml.ScalarNode)
+        or not isinstance(options, yaml.SequenceNode)
+        or not options.value
+    ):
+        raise ValueError("invalid release version choice input")
+
+    available = [option.value for option in options.value]
+    limit = tuple(map(int, current.split(".")))
+    if (
+        any(not isinstance(v, str) or not re.fullmatch(r"\d+(?:\.\d+){3}", v) for v in available)
+        or len(set(available)) != len(available)
+        or default.value not in available
+        or any(tuple(map(int, v.split("."))) > limit for v in available)
+    ):
+        raise ValueError("invalid or future release version choice")
+
+    if any(source[item.start_mark.index] == "&" for item in (default, options, *options.value)):
+        raise ValueError("release version choices must use independent YAML values")
+
+    first = options.value[0].start_mark
+    separator = ", "
+    if not options.flow_style:
+        line_start = source.rfind("\n", 0, first.index) + 1
+        prefix = source[line_start:first.index]
+        if not re.fullmatch(r" *- +", prefix):
+            raise ValueError("unsupported release version options indentation")
+        newline = "\r\n" if source[:line_start].endswith("\r\n") else "\n"
+        separator = newline + prefix
+
+    additions = [candidate] if current in available else [candidate, current]
+    insert = "".join(json.dumps(value) + separator for value in additions)
+    edits = [
+        (first.index, first.index, insert),
+        (default.start_mark.index, default.end_mark.index, json.dumps(candidate)),
+    ]
+    for start, end, value in sorted(edits, reverse=True):
+        source = source[:start] + value + source[end:]
+    return source
+
+
 def prepare_candidate(source: str, day: str) -> str:
     repository = _checkout_repository(source)
     current = canonical_version()
@@ -110,18 +170,8 @@ def prepare_candidate(source: str, day: str) -> str:
     updated[version_file] = "".join(lines)
 
     # Validate every dependent file before reserving a new candidate.
-    for path, option, replacement in (
-        (desktop, f'- "{current}"', f'- "{version}"\n          - "{current}"'),
-        (mac, f'options: ["{current}"', f'options: ["{version}", "{current}"'),
-    ):
-        default = f'default: "{current}"'
-        if default not in updated[path] or option not in updated[path]:
-            raise ValueError(f"missing current version choices in {path.name}")
-        updated[path] = (
-            updated[path]
-            .replace(default, f'default: "{version}"', 1)
-            .replace(option, replacement, 1)
-        )
+    for path in (desktop, mac):
+        updated[path] = _candidate_workflow(updated[path], current, version)
     updated[changelog], count = re.subn(
         r"(?m)^## Unreleased[ \t]*(\r?)$",
         lambda heading: f"{heading[0]}\n- Para 集成批次候选版本 {version}。{heading[1]}",
