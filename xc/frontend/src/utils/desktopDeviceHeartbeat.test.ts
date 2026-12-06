@@ -41,6 +41,24 @@ describe('installDesktopDeviceHeartbeat', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('sends the heartbeat through the configured host with the session CSRF header', async () => {
+    markSignedIn()
+    vi.stubGlobal('__XCMAX_API_BASE__', '/fhd-api')
+    document.cookie = 'csrf_token=heartbeat-test; path=/'
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    global.fetch = fetchMock as unknown as typeof fetch
+    try {
+      installDesktopDeviceHeartbeat()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledWith('/fhd-api/api/mobile/v1/devices/desktop/heartbeat', expect.objectContaining({
+        credentials: 'include', headers: expect.objectContaining({ 'X-CSRF-Token': 'heartbeat-test' }),
+      }))
+    } finally {
+      document.cookie = 'csrf_token=; Max-Age=0; path=/'
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reuses the persisted device id instead of generating a new one', async () => {
     markSignedIn()
     window.localStorage.setItem('xcagi.desktop.device_id', 'device-1')
