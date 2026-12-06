@@ -379,32 +379,45 @@ def test_docx_preview_reports_omitted_content_control():
     assert coverage["truncated"] is True
 
 
-def test_inline_docx_distinguishes_footnote_reference_from_package_template():
+@pytest.mark.parametrize("referenced", [False, True], ids=["template-only", "referenced-note"])
+def test_inline_docx_distinguishes_footnote_reference_from_package_template(referenced):
     from docx import Document
     from docx.opc.constants import CONTENT_TYPE, RELATIONSHIP_TYPE
     from docx.opc.packuri import PackURI
     from docx.opc.part import Part
     from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
 
     from app.application.agent_orchestrator.attachment_inputs import _decode
 
     document = Document()
     paragraph = document.add_paragraph("Relevant body")
+    note = b""
+    if referenced:
+        reference = OxmlElement("w:footnoteReference")
+        reference.set(qn("w:id"), "1")
+        paragraph.add_run()._r.append(reference)
+        note = (
+            b'<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>'
+            b'<w:r><w:t>Only in the cited note</w:t></w:r></w:p></w:footnote>'
+        )
     footnotes = Part(
         PackURI("/word/footnotes.xml"),
         CONTENT_TYPE.WML_FOOTNOTES,
-        b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+        b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        + note + b'</w:footnotes>',
         document.part.package,
     )
     document.part.relate_to(footnotes, RELATIONSHIP_TYPE.FOOTNOTES)
     raw = _docx_bytes(document)
-    before = _decode(raw, ".docx")
-    assert _decode(raw, ".docx", inline_context=True) == before
-
-    paragraph.add_run()._r.append(OxmlElement("w:footnoteReference"))
-    raw = _docx_bytes(document)
-    assert _decode(raw, ".docx") == before
-    assert _decode(raw, ".docx", inline_context=True)[1]["truncated"] is True
+    expected_status = "partial" if referenced else "complete"
+    for inline in (False, True):
+        text, coverage = _decode(raw, ".docx", inline_context=inline)
+        assert text == "Relevant body"
+        assert coverage["scope"] == "paragraphs_and_tables"
+        assert coverage["parser_status"] == coverage["status"] == expected_status
+        assert coverage["truncated"] is referenced
 
 
 def test_docx_preview_rejects_oversized_expanded_package():
