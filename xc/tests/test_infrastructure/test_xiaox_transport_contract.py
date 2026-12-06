@@ -395,6 +395,50 @@ def test_disconnect_never_replays_turn(config, fake_runtime):
     assert len([m for m in messages if m.get("method") == "turn/start"]) == 1
 
 
+@pytest.mark.parametrize("ending", ["stop_iteration", "eof_error", "none"])
+@pytest.mark.parametrize("readback", [False, True])
+def test_notification_eof_exits_without_replaying_turn(
+    config, fake_runtime, monkeypatch, ending, readback
+):
+    binary, log = fake_runtime
+
+    def exhausted(_client, *_args, **_kwargs):
+        if ending == "stop_iteration":
+            raise StopIteration
+        if ending == "eof_error":
+            raise EOFError
+        return None
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            monkeypatch.setattr(type(runtime._client), "next_turn_notification", exhausted)
+            if not readback:
+                async def unavailable(_turn_id):
+                    return None
+
+                monkeypatch.setattr(runtime, "_read_terminal_turn", unavailable)
+
+            async def collect():
+                return [event async for event in runtime.stream_turn("wait")]
+
+            if readback:
+                events = await asyncio.wait_for(collect(), timeout=5)
+                assert [event["method"] for event in events] == ["turn/started", "turn/completed"]
+                assert events[-1]["observation_source"] == "native_snapshot"
+            else:
+                with pytest.raises(XiaoxTransportError) as caught:
+                    await asyncio.wait_for(collect(), timeout=5)
+                assert caught.value.code == "xiaox_connection_lost"
+                assert caught.value.outcome_unknown is True
+                assert runtime._client is None
+            assert not runtime._streaming and runtime.turn_id == ""
+
+    asyncio.run(scenario())
+    messages = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len([m for m in messages if m.get("method") == "turn/start"]) == 1
+
+
 def test_timeout_closes_runtime_without_starting_another_turn(config, fake_runtime):
     binary, log = fake_runtime
 
@@ -801,7 +845,6 @@ def test_native_terminal_readback_recovers_missing_message(config, fake_runtime,
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([row for row in calls if row.get("method") == "turn/start"]) == 1
     assert len([row for row in calls if row.get("method") == "thread/read"]) == 1
-
 
 def test_readback_recovers_original_items_in_snapshot_order_without_inventing_status(config):
     runtime = XiaoxTransport(config)

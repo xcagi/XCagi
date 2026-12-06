@@ -538,6 +538,7 @@ async def run_xiaox_agent(
     cancelled: asyncio.CancelledError | None = None
     turn_deadline: asyncio.Timeout | None = None
     fatal_error: Exception | None = None
+    transport_outcome_unknown = False
     verification_only = False
 
     def mutate(
@@ -822,16 +823,22 @@ async def run_xiaox_agent(
                     error_code="runtime_event_reconciliation_required",
                 )
             if native_end_missing and runtime_status in {"running", "failed", "interrupted"} and (
-                not result.get("error_code")
+                transport_outcome_unknown
+                or not result.get("error_code")
                 or result.get("error_code") in {
                     "xiaox_connection_lost", "xiaox_timeout", "xiaox_request_failed",
                     "xiaox_native_stream_incomplete", "runtime_event_conflict",
                 }
             ):
-                result.update(
-                    native_failure_code=result.get("error_code") or "xiaox_native_stream_incomplete",
-                    error_code="runtime_event_reconciliation_required",
+                failure_code = result.get("error_code") or "xiaox_native_stream_incomplete"
+                withhold_runtime_output(
+                    result,
+                    status="blocked",
                     error="原生轮次结束回执缺失，已保留原任务及业务回执；不得重复执行未知效果。",
+                )
+                result.update(
+                    native_failure_code=failure_code,
+                    error_code="runtime_event_reconciliation_required",
                 )
             if result.get("error_code") == "runtime_event_reconciliation_required":
                 # A settled model HTTP request cannot prove that the original
@@ -1741,6 +1748,15 @@ async def run_xiaox_agent(
                                         "原生事件流结束但未收到轮次终态",
                                         outcome_unknown=True,
                                     ) from None
+                                except (OSError, EOFError) as exc:
+                                    # The dispatch intent is already durable. A lost
+                                    # transport cannot establish a failed business effect.
+                                    raise XiaoxTransportError(
+                                        "xiaox_timeout" if isinstance(exc, TimeoutError)
+                                        else "xiaox_connection_lost",
+                                        "原生事件传输中断，原业务效果待核对",
+                                        outcome_unknown=True,
+                                    ) from None
                                 if event.get("thread_id") != thread_id:
                                     raise XiaoxBindingError(
                                         "binding_conflict", "运行事件不属于当前会话"
@@ -1906,7 +1922,10 @@ async def run_xiaox_agent(
                         from app.infrastructure.xiaox.lifecycle import native_item_completion_missing
 
                         # A completed turn alone cannot authorize delta-only or unfinished items.
-                        if native_item_completion_missing(store.get(run_id).metadata) or pending_message_keys:
+                        if (
+                            native_item_completion_missing(store.get(run_id).metadata)
+                            or pending_message_keys
+                        ):
                             result["native_item_completion_missing"] = True
                             texts.clear()
                             break
@@ -2036,6 +2055,8 @@ async def run_xiaox_agent(
             if isinstance(exc, XiaoxBindingError) and exc.code.startswith("react_")
             else "Xiaox 运行未完成，原任务和执行回执已保留",
         )
+        if isinstance(exc, XiaoxTransportError):
+            transport_outcome_unknown = exc.outcome_unknown
         if isinstance(exc, XiaoxBindingError) and exc.code == "runtime_event_conflict":
             # Preserve the precise rejected native invariant, without accepting the event.
             result["native_event_error"] = str(exc)
