@@ -25,7 +25,11 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     validate_runtime_goal,
 )
 from app.domain.task_lifecycle.agent_runtime_results import hierarchy_review_state, model_unsettled
-from app.domain.task_lifecycle.goal_review_models import GOAL_REVIEW_BATCH_SIZE, goal_review_spans
+from app.domain.task_lifecycle.goal_review_models import (
+    GOAL_REVIEW_BATCH_SIZE,
+    goal_review_spans,
+    reviews_at_delivery,
+)
 
 if TYPE_CHECKING:
     from app.application.agent_runtime.plan_delivery import PlanVerdict
@@ -90,7 +94,7 @@ def verify_runtime_goal(
         "consume_format_retry": consume_format_retry,
         "plan_delivery": plan_delivery,
     }
-    if len(spans) <= GOAL_REVIEW_BATCH_SIZE:
+    if not reviews_at_delivery(contract) and len(spans) <= GOAL_REVIEW_BATCH_SIZE:
         return _verify_runtime_goal_batch(
             binding, config, **common, on_progress=on_progress, replay_response=replay_response
         )
@@ -100,7 +104,8 @@ def verify_runtime_goal(
     hierarchy = hierarchy_review_state(binding.run.metadata, rows)
     previous = binding.run.metadata.get("runtime_goal_verification")
     if (
-        isinstance(previous, dict)
+        not reviews_at_delivery(contract)
+        and isinstance(previous, dict)
         and previous.get("verifier_version") == VERIFIER_VERSION
         and previous.get("hierarchy_digest")
         == (hierarchy["hierarchy_digest"] if hierarchy is not None else None)
