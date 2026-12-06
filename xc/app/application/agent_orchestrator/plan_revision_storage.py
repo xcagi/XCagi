@@ -129,8 +129,7 @@ def prepare_plan_revision(
         freeze_revision_execution_contracts,
     )
     from app.application.agent_orchestrator.result_verification import verification_blocked
-    from app.application.agent_orchestrator.task_plan import UnifiedTaskPlanMixin
-    from app.application.workflow.workflow_types import plan_to_dict
+    from app.application.workflow.workflow_types import plan_from_dict, plan_to_dict
 
     if previous.status not in {"failed", "timed_out", "blocked"}:
         raise PlanRevisionError(
@@ -156,7 +155,12 @@ def prepare_plan_revision(
     version = revision_version(previous)
     if revision.base_version != version:
         raise ValueError("plan revision base is stale")
-    original_graph = UnifiedTaskPlanMixin.plan_from_snapshot(snapshot)
+    try:
+        original_graph = plan_from_dict(snapshot)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise PlanRevisionError("invalid_plan", "Original durable plan is malformed") from exc
+    if original_graph is None:
+        raise PlanRevisionError("invalid_plan", "Original durable plan is missing")
     graph = validate_and_apply_revision(original_graph, revision, previous)
     _validate_replacement_effects(previous, revision)
     freeze_revision_execution_contracts(previous, graph)
