@@ -7,6 +7,7 @@ import copy
 
 import pytest
 
+from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 from app.infrastructure.xiaox import XiaoxTransportError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_runtime import Store, Transport, completed, event
@@ -168,6 +169,7 @@ def test_completed_turn_with_open_message_requires_original_readback(setup_runti
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
 
+
 @pytest.mark.parametrize("started", [False, True])
 @pytest.mark.parametrize(
     "failure,expected_code",
@@ -211,7 +213,5 @@ def test_transport_interruption_has_durable_unknown_terminal(
     assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
     finished = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
     assert finished.data["native_terminal_observed"] is False
-
-    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 
     assert run_state_dimensions(store.run)["execution_status"] == "unknown"
