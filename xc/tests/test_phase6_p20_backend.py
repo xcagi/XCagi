@@ -1759,34 +1759,30 @@ class TestListLedger:
 
 
 class TestSummarizeLedger:
-    def test_empty_ledger(self):
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=[]
-        ):
-            result = fin_archive.summarize_ledger()
-        assert result == {}
+    def test_empty_ledger(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage
 
-    def test_summarizes_by_track(self):
-        items = [
-            {"track": "contract", "amount_cents": 100},
-            {"track": "contract", "amount_cents": 200},
-            {"track": "manual", "amount_cents": 50},
-        ]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = fin_archive.summarize_ledger()
-        assert result["contract"]["count"] == 2
-        assert result["contract"]["amount_cents"] == 300
-        assert result["manual"]["count"] == 1
+        with ledger_storage(tmp_path, monkeypatch):
+            assert fin_archive.summarize_ledger() == {}
 
-    def test_missing_track_defaults_to_manual(self):
-        items = [{"amount_cents": 100}]
-        with patch(
-            "app.domain.shared_services.finance_unified_archive.list_ledger", return_value=items
-        ):
-            result = fin_archive.summarize_ledger()
-        assert "manual" in result
+    def test_summarizes_by_track(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage, transactions
+
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(
+                engine, [("contract", 100, 1, 10), ("contract", 200, 1, 10), ("manual", 50, 1, 10)]
+            )
+            assert fin_archive.summarize_ledger() == {
+                "contract": {"count": 2, "amount_cents": 300},
+                "manual": {"count": 1, "amount_cents": 50},
+            }
+
+    def test_missing_track_defaults_to_manual(self, tmp_path, monkeypatch):
+        from tests.fixtures.finance_ledger import ledger_storage, transactions
+
+        with ledger_storage(tmp_path, monkeypatch) as engine:
+            transactions(engine, [("", 100, 1, 10)])
+            assert fin_archive.summarize_ledger() == {"manual": {"count": 1, "amount_cents": 100}}
 
 
 class TestArchiveFromCrmInvoice:
