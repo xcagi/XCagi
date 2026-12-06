@@ -71,6 +71,19 @@ describe('MarketOverviewPanel 运营台', () => {
     wrapper.unmount()
   })
 
+  it('shows only valid nonnegative integer counts and distinguishes zero from unknown', async () => {
+    listCatalog.mockResolvedValueOnce({ ...payload, counts: { total: -1, pending: '2', listed: 0, restricted: 1.5 } })
+    const wrapper = mountPanel()
+    await flushPromises()
+    const count = (key: string) => wrapper.get(`.mo-kpi.is-${key} .mo-kpi__value`).text()
+    expect(count('total')).toBe('—')
+    expect(count('pending')).toBe('—')
+    expect(count('listed')).toBe('0')
+    expect(count('restricted')).toBe('—')
+    expect(count('delisted')).toBe('—')
+    wrapper.unmount()
+  })
+
   it('searches and filters by audit status through the catalog endpoint', async () => {
     const wrapper = mountPanel()
     await flushPromises()
