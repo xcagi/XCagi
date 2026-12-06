@@ -10,13 +10,13 @@ import logging
 import os
 import threading
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.security.log_redaction import redact_log_text
 from app.security.secrets_redactor import redact_obj
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +32,7 @@ def _log_path() -> Path:
     return resolve_policy_file("plan_graphs.jsonl", for_write=True)
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+_utc_now = utc_now_iso
 
 
 def requires_plan_log(plan: Any) -> bool:

@@ -13,12 +13,12 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.process_lock import exclusive_file_lock
+from app.utils.time import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +77,7 @@ class ReflectionPatch:
         }
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+_utc_now = utc_now_iso
 
 
 def _ledger_path() -> Path:

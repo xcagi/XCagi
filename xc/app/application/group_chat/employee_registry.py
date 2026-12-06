@@ -7,7 +7,6 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,6 +17,7 @@ from app.application.group_chat.constants import (
 )
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import utc_now_iso
 
 _GROUP_TURN: ContextVar[dict[str, Any] | None] = ContextVar("group_runtime_turn", default=None)
 
@@ -51,8 +51,7 @@ def _group_runtime_context(runtime_context: dict[str, Any] | None, request: Any)
     return context
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+_utc_now = utc_now_iso
 
 
 async def _default_completion(

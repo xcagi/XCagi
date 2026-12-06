@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import UTC, datetime
 from typing import Any
+
+from app.utils.time import utc_now_iso
 
 # 主线状态机：candidate → routed → in_dev → merged → released → verifying → closed
 # reopened 从 verifying/closed 回到 in_dev（失败重开原单，不另起新单）
@@ -68,8 +69,7 @@ _OPS_REASONS: frozenset[str] = frozenset(
 )
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+_utc_now = utc_now_iso
 
 
 def classify_track(
