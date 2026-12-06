@@ -92,25 +92,25 @@ class TestUnpackResponse:
 
 
 class TestRunArchiveTemplateCreate:
-    @patch("app.application.document_template_operations._tpl")
-    def test_create_with_payload(self, mock_tpl):
+    @patch("app.application.document_template_operations.create_template_with_payload")
+    def test_create_with_payload(self, mock_create):
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True, "data": {"id": 1}}
         mock_resp.status_code = 201
-        mock_tpl.create_template_with_payload.return_value = (mock_resp, 201)
+        mock_create.return_value = (mock_resp, 201)
 
         data, code = run_archive_template_create({"name": "test"})
         assert code == 201
 
-    @patch("app.application.document_template_operations._tpl")
-    def test_create_with_none_payload(self, mock_tpl):
+    @patch("app.application.document_template_operations.create_template_with_payload")
+    def test_create_with_none_payload(self, mock_create):
         mock_resp = MagicMock()
         mock_resp.get_json.return_value = {"success": True}
         mock_resp.status_code = 200
-        mock_tpl.create_template_with_payload.return_value = (mock_resp, 200)
+        mock_create.return_value = (mock_resp, 200)
 
         data, code = run_archive_template_create(None)
-        mock_tpl.create_template_with_payload.assert_called_once_with({})
+        mock_create.assert_called_once_with({})
 
 
 class TestRunArchiveTemplateAnalyze:

@@ -374,10 +374,7 @@ class TestUpdateTemplate:
             result = tm.update_template(1, template_name=None, template_type=None)
         assert result["success"] is True
         assert result["message"] == "模板更新成功"
-        # Should have called commit twice (once for no-op, once for log)
-        # Actually: when db_updates empty, no UPDATE statement; but log INSERT
-        # still runs and commits. So commit is called once after log.
-        assert mock_db.commit.call_count >= 1
+        assert mock_db.commit.call_count == 1
 
     def test_update_with_dict_value_serializes_to_json(self) -> None:
         mock_db = MagicMock()
@@ -389,10 +386,10 @@ class TestUpdateTemplate:
             mock_get_db.return_value.__exit__.return_value = False
             result = tm.update_template(1, analyzed_data={"key": "value"}, template_name="新名")
         assert result["success"] is True
-        # First call is SELECT, second is UPDATE, third is INSERT log
-        assert mock_db.execute.call_count == 3
+        # The scoped UPDATE returns visibility, followed by the usage receipt.
+        assert mock_db.execute.call_count == 2
         # UPDATE call params should have JSON-serialized dict
-        update_call = mock_db.execute.call_args_list[1]
+        update_call = mock_db.execute.call_args_list[0]
         params = update_call.args[1]
         assert json.loads(params["analyzed_data"]) == {"key": "value"}
         assert params["template_name"] == "新名"
@@ -407,7 +404,7 @@ class TestUpdateTemplate:
             mock_get_db.return_value.__enter__.return_value = mock_db
             mock_get_db.return_value.__exit__.return_value = False
             tm.update_template(1, original_file_path="/tmp/new.xlsx")
-        update_call = mock_db.execute.call_args_list[1]
+        update_call = mock_db.execute.call_args_list[0]
         params = update_call.args[1]
         # Non-dict value should pass through as-is
         assert params["original_file_path"] == "/tmp/new.xlsx"

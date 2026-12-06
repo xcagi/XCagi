@@ -318,12 +318,9 @@ class TestCreateTemplateWithPayload:
     """Test create_template_with_payload function."""
 
     def test_none_payload_uses_empty_dict(self):
-        with patch(
-            "app.domain.shared_services.document_templates.crud._create_template_with_payload_inner"
-        ) as mock_inner:
-            mock_inner.return_value = MagicMock()
-            create_template_with_payload(None)
-            mock_inner.assert_called_once_with({})
+        result = create_template_with_payload(None)
+        assert result.status_code == 400
+        assert result.get_json()["message"] == "模板名称不能为空"
 
     def test_empty_name_returns_400(self):
         result = create_template_with_payload({"name": ""})
@@ -463,6 +460,31 @@ class TestCreateTemplateWithPayload:
 
         data = result.get_json()
         assert data["success"] is True
+
+        mock_db.rollback.assert_called_once_with()
+
+    @pytest.mark.parametrize("sqlstate", ["42P01", "42601"])
+    def test_postgres_optional_log_only_tolerates_missing_table(self, sqlstate):
+        from sqlalchemy.exc import ProgrammingError
+
+        class DriverError(Exception):
+            pass
+
+        original = DriverError("optional log")
+        original.sqlstate = sqlstate
+        log_error = ProgrammingError("INSERT INTO template_usage_log", {}, original)
+        with _shared_scope_case_0() as mock_get_db:
+            db = mock_get_db.return_value.__enter__.return_value
+            db.execute.side_effect = [MagicMock(lastrowid=1), log_error]
+            if sqlstate == "42601":
+                with pytest.raises(ProgrammingError):
+                    create_template_with_payload({"name": "语法错误"})
+            else:
+                result = create_template_with_payload({"name": "可选日志表不存在"})
+                assert result.status_code == 200
+                assert result.get_json()["template"]["db_id"] == 1
+                db.rollback.assert_called_once_with()
+            db.commit.assert_called_once_with()
 
 
 # ========================= update_template_with_payload =====================
