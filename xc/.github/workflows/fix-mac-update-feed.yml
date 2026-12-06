@@ -36,7 +36,6 @@ jobs:
           sparse-checkout: |
             xc/scripts/ci
             xc/scripts/security
-            scripts/ci
       - uses: actions/setup-python@v7
         with: {python-version: '3.12'}
       - name: Validate main identity and publication authorization
@@ -121,6 +120,8 @@ jobs:
       - name: Enforce original exact-SHA security clearance
         if: ${{ inputs.publish }}
         env:
+          XCAGI_RELEASE_APPROVAL_VERIFIER: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER }}
+          XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256: ${{ vars.XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256 }}
           GH_TOKEN: ${{ github.token }}
         run: python ../release-controller/xc/scripts/security/verify_security_scan_pair.py --previous-dir "$RUNNER_TEMP/security/previous" --current-dir "$RUNNER_TEMP/security/current" --release-sha "$BUILD_SHA" --repository "${{ github.repository }}" --current-run-id "${{ inputs.security_scan_run_id }}" --previous-run-id "${{ inputs.previous_security_scan_run_id }}"
       - name: Publish authorized original pair and read back both architectures

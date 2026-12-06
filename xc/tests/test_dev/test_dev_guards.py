@@ -277,7 +277,8 @@ def test_agent_kernel_guard_rejects_real_bypasses(tmp_path, monkeypatch, relativ
     path.write_text(source, encoding="utf-8")
     monkeypatch.setattr(guard, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(guard, "APP_DIR", app)
-    monkeypatch.setattr(guard, "MODSTORE_SERVER_DIR", tmp_path / "absent")
+    monkeypatch.delenv("XCAGI_MODSTORE_CONTRACT_ROOT", raising=False)
+    monkeypatch.delenv("MODSTORE_DEPLOY_ROOT", raising=False)
     monkeypatch.setattr(guard, "BASELINE_FILE", tmp_path / "baseline.txt")
     monkeypatch.setattr(guard, "VIOLATIONS", [])
     monkeypatch.setattr(guard, "WARNINGS", [])
@@ -287,3 +288,26 @@ def test_agent_kernel_guard_rejects_real_bypasses(tmp_path, monkeypatch, relativ
         guard.BASELINE_FILE.write_text("\n".join(map(guard._violation_key, guard.VIOLATIONS)))
         assert guard.main([]) == 1
         assert guard.main(["--update-baseline"]) == 1
+
+
+def test_architecture_scans_only_the_selected_external_store(tmp_path, monkeypatch, capsys):
+    from scripts import arch_fitness as guard
+
+    host = tmp_path / "checkout" / "xc"
+    old = host.parent / "成都修茈科技有限公司/MODstore_deploy/modstore_server"
+    old.mkdir(parents=True)
+    (old / "ignored.py").write_text("pass\n" * 801)
+    store = tmp_path / "separate" / "modstore_server"
+    store.mkdir(parents=True)
+    (store / "oversized.py").write_text("pass\n" * 801)
+    monkeypatch.setattr(guard, "REPO_ROOT", host)
+    monkeypatch.setattr(guard, "WARNINGS", [])
+    monkeypatch.delenv("XCAGI_MODSTORE_CONTRACT_ROOT", raising=False)
+    monkeypatch.delenv("MODSTORE_DEPLOY_ROOT", raising=False)
+    guard.check_no_giant_files_in_modstore_server()
+    assert "[skip]" in capsys.readouterr().out
+    assert guard.WARNINGS == []
+    monkeypatch.setenv("MODSTORE_DEPLOY_ROOT", str(store.parent))
+    guard.check_no_giant_files_in_modstore_server()
+    assert len(guard.WARNINGS) == 1
+    assert "modstore_server/oversized.py — 801 lines" in guard.WARNINGS[0]

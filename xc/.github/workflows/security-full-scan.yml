@@ -116,7 +116,7 @@ jobs:
       - name: Build and scan final FHD production image
         continue-on-error: true
         working-directory: .
-        run: docker build --target production -f xc/ops/docker/Dockerfile.fhd-api -t xcagi-release-scan:${{ steps.scan-source.outputs.sha }} FHD
+        run: docker build --target production -f xc/ops/docker/Dockerfile.fhd-api -t xcagi-release-scan:${{ steps.scan-source.outputs.sha }} xc
       - name: Scan final FHD production image
         continue-on-error: true
         uses: aquasecurity/trivy-action@v0.36.0
@@ -133,7 +133,7 @@ jobs:
         run: |
           set +e
           python -m pip install --quiet pip-audit uv
-          (cd FHD && uv export --frozen --all-extras --no-dev \
+          (cd xc && uv export --frozen --all-extras --no-dev \
             --no-emit-project --no-emit-local --no-hashes \
             --output-file "${RUNNER_TEMP}/fhd-production-requirements.txt")
           pip-audit -r "${RUNNER_TEMP}/fhd-production-requirements.txt" -f json \
@@ -142,14 +142,15 @@ jobs:
       - name: Audit every shipped Node lockfile
         continue-on-error: true
         run: |
-          set +e
-          for directory in xc/frontend xc/desktop xc/XCAGI \
-            "成都修茈科技有限公司/MODstore_deploy/desktop-shell" \
-            "成都修茈科技有限公司/MODstore_deploy/market"
-          do
+          set -euo pipefail
+          while IFS= read -r -d '' lockfile; do
+            directory="$(dirname "$lockfile")"
             safe="$(printf '%s' "$directory" | tr '/ ' '__')"
-            (cd "$directory" && npm audit --json) > "${RUNNER_TEMP}/security-native/npm-${safe}.json"
-          done
+            report="${RUNNER_TEMP}/security-native/npm-${safe}.json"
+            # npm returns a nonzero status for a valid report with findings.
+            (cd "$directory" && npm audit --json) > "$report" || true
+            jq -e 'type == "object" and (.metadata | type == "object") and (.error == null)' "$report" > /dev/null
+          done < <(git ls-files -z -- 'package-lock.json' ':(glob)**/package-lock.json')
           jq -s '.' "${RUNNER_TEMP}"/security-native/npm-*.json \
             > "${RUNNER_TEMP}/security-native/node-dependencies.json"
 

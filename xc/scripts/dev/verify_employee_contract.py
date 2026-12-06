@@ -11,17 +11,21 @@
 
 退出码：0 = 全通过，1 = 有 warning，2 = 有 ERROR
 
-运行：python xc/scripts/dev/verify_employee_contract.py [--strict]
+运行：MODSTORE_YUANGON_ROOT=/path/to/yuangon python xc/scripts/dev/verify_employee_contract.py [--strict]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parents[3]
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(REPO / "xc"))
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 try:
@@ -31,9 +35,7 @@ try:
 except ImportError:
     _HAS_YAML = False
 
-REPO = Path(__file__).resolve().parents[3]
 EMP_ROOTS = tuple(REPO / "xc" / name / "_employees" for name in ("mods", "mods_admin"))
-YUANGON_ROOT = REPO / "成都修茈科技有限公司" / "yuangon"
 
 WARN = "WARN"
 ERROR = "ERROR"
@@ -147,8 +149,12 @@ def check_employee(emp_dir: Path) -> tuple[str, list[tuple[str, str]]]:
 
     # Check 3: yuangon yaml exists
     if area:
-        yg_yaml = YUANGON_ROOT / area / pkg_id / "employee.yaml"
-        if not yg_yaml.exists():
+        configured = os.environ.get("MODSTORE_YUANGON_ROOT")
+        root = Path(configured).expanduser().resolve() if configured else None
+        yg_yaml = (root / area / pkg_id / "employee.yaml").resolve() if root else None
+        if yg_yaml is None or root is None:
+            issues.append((ERROR, "set MODSTORE_YUANGON_ROOT to the employee definitions package"))
+        elif not yg_yaml.is_relative_to(root) or not yg_yaml.is_file():
             issues.append((ERROR, f"yuangon/{area}/{pkg_id}/employee.yaml missing"))
         else:
             # Check 4: yuangon depends_on matches

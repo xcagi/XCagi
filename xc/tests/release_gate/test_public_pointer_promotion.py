@@ -164,3 +164,23 @@ def test_catalog_test_only_version_is_rejected_by_real_stable_preflight(tmp_path
             text=True,
         )
         assert (result.returncode != 0) is rejected, result.stderr
+
+
+def test_uncommitted_archive_cannot_restore_an_old_replacement(publication):
+    guard, target, _, archive, lock = publication
+    archive.mkdir()
+    (archive / "replacement").write_bytes(target.read_bytes())
+    with pytest.raises(ValueError, match="without its snapshot"):
+        guard.pointer_transaction(target, archive, lock, snapshot=True)
+    assert not (archive / "snapshot.json").exists()
+
+
+def test_non_regular_pointer_is_rejected_before_reading(publication):
+    import os
+
+    guard, target, _, archive, lock = publication
+    target.unlink()
+    os.mkfifo(target)
+    with pytest.raises(ValueError, match="expected regular file"):
+        guard.pointer_transaction(target, archive, lock, snapshot=True)
+    assert not archive.exists()

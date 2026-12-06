@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Request
 
 from app.fastapi_routes.mobile_extensions.constants import _MARKET_AI_EMPLOYEE_CACHE
-from app.utils.modstore_catalog import (
+from app.utils.path_io.modstore_catalog import (
     candidate_duty_registry_paths as _candidate_duty_registry_paths,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS

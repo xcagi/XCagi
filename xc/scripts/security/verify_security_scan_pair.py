@@ -16,13 +16,50 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 
 from security_release_gate import REQUIRED_SCANNERS, evaluate
+
+
+def _approval_verifier() -> ModuleType:
+    configured = os.environ.get("XCAGI_RELEASE_APPROVAL_VERIFIER", "")
+    digest = os.environ.get("XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256", "")
+    if configured or digest:
+        path = Path(configured)
+        if not path.is_absolute() or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("release approval verifier requires an absolute path and trusted SHA-256")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("release approval verifier SHA-256 mismatch")
+    else:
+        # Release workflows run this copy from their protected, SHA-checked controller.
+        path = Path(__file__).with_name("verify_modstore_release_approval.py")
+        if not path.is_file():
+            raise ValueError(
+                "Install the trusted release approval verifier or configure "
+                "XCAGI_RELEASE_APPROVAL_VERIFIER and XCAGI_RELEASE_APPROVAL_VERIFIER_SHA256"
+            )
+        data = path.read_bytes()
+    module = ModuleType("verify_modstore_release_approval")
+    module.__file__ = str(path)
+    # Load the same bytes checked above, even if the external installation rotates.
+    previous = sys.modules.get(module.__name__)
+    sys.modules[module.__name__] = module
+    try:
+        exec(compile(data, str(path), "exec"), module.__dict__)
+    except BaseException:
+        if previous is None:
+            del sys.modules[module.__name__]
+        else:
+            sys.modules[module.__name__] = previous
+        raise
+    return module
 
 
 def verify_source(directory, repository, run_id, release_sha, *, api=None, read_archive=None):
@@ -35,17 +72,9 @@ def verify_source(directory, repository, run_id, release_sha, *, api=None, read_
         raise ValueError("security source repository required")
     if not re.fullmatch(r"[1-9][0-9]*", run_id or ""):
         raise ValueError("security source run ID required")
-    root = Path(__file__).resolve().parents[3]
-    sys.path.insert(0, str(root / "scripts/ci"))
-    from verify_modstore_release_approval import (
-        _api,
-        _archive,
-        read_source_evidence,
-        verify_run_source,
-    )
-
-    api = api or _api
-    read_archive = read_archive or (lambda artifact: _archive(repository, artifact))
+    verifier = _approval_verifier()
+    api = api or verifier._api
+    read_archive = read_archive or (lambda artifact: verifier._archive(repository, artifact))
     route = f"/repos/{repository}/actions/runs/{run_id}"
     run = api(route)
     if (
@@ -55,7 +84,7 @@ def verify_source(directory, repository, run_id, release_sha, *, api=None, read_
         or run.get("head_repository", {}).get("full_name") != repository
     ):
         raise ValueError("security source must be a manual scan in the release repository")
-    proof = read_source_evidence(
+    proof = verifier.read_source_evidence(
         repository,
         "security_scan_run_id",
         run,
@@ -63,7 +92,7 @@ def verify_source(directory, repository, run_id, release_sha, *, api=None, read_
         api=api,
         read_archive=read_archive,
     )
-    verify_run_source(
+    verifier.verify_run_source(
         "security_scan_run_id",
         run,
         release_sha,
@@ -129,6 +158,10 @@ def main() -> int:
                 subprocess.SubprocessError,
             ) as exc:
                 blockers.append(f"{label}:source_provenance_invalid:{type(exc).__name__}")
+                if not os.environ.get("XCAGI_RELEASE_APPROVAL_VERIFIER") and not Path(
+                    __file__
+                ).with_name("verify_modstore_release_approval.py").is_file():
+                    print("Trusted release approval verifier unavailable; configure its path and SHA-256", file=sys.stderr)
     try:
         _scan_window(args.current_dir)
     except (KeyError, OSError, TypeError, ValueError) as exc:
