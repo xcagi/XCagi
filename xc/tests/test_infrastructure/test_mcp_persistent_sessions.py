@@ -663,3 +663,150 @@ def test_stateless_timeout_stops_write_without_replay_and_finishes_cleanup(monke
     assert finished.wait(timeout=2)
     assert stopped.is_set() and cleaned.is_set()
     assert dispatched == [("write", {"receipt_id": "original-effect"})]
+
+
+def test_retiring_mcp_session_retains_capacity_until_owner_exits(monkeypatch, caplog):
+    """Negative control: a deliberately shielded teardown must remain visible."""
+    import anyio
+
+    from app.infrastructure.mcp import persistent_sessions as persistent
+
+    release, cleanup_started = threading.Event(), threading.Event()
+    monkeypatch.setattr(persistent, "_CLOSE_TIMEOUT_SECONDS", 0.03)
+    monkeypatch.setattr(persistent, "_MAX_SESSIONS", 1)
+    config = McpServerConfig(
+        name="slow-cleanup",
+        command="unused",
+        session_mode="persistent",
+        session_start_tools=("start",),
+        max_sessions=1,
+        timeout_seconds=2,
+    )
+
+    async def operation(_session):
+        return "ok"
+
+    async def connection(_config, consume):
+        try:
+            return await consume(object())
+        finally:
+            with anyio.CancelScope(shield=True):
+                cleanup_started.set()
+                while not release.is_set():
+                    await anyio.sleep(0.01)
+
+    def call(scope, selected=config):
+        return persistent.call_persistent(selected, scope, "start", operation, connection)
+
+    try:
+        value, generation = call("run1")
+        assert value == "ok"
+        assert persistent.close_scope("run1") == 1
+        assert cleanup_started.wait(2)
+        snapshot = persistent.session_resource_snapshot()
+        assert snapshot["registered"] == 0
+        assert snapshot["retiring"] == snapshot["live_owner_threads"] == 1
+        assert snapshot["closing_owner_threads"] == 1
+        assert snapshot["pending_calls"] == 0
+        assert "cleanup deadline exceeded" in caplog.text
+
+        with pytest.raises(persistent.McpSessionError) as same_scope:
+            call("run1")
+        assert same_scope.value.code == "mcp_session_lost"
+        assert same_scope.value.session_id == generation
+
+        for selected in (config, replace(config, name="another-server")):
+            with pytest.raises(persistent.McpSessionError) as other_scope:
+                call("run2", selected)
+            assert other_scope.value.code == "mcp_session_limit"
+
+        release.set()
+        monkeypatch.setattr(persistent, "_CLOSE_TIMEOUT_SECONDS", 5.0)
+        persistent.close_all_sessions()
+        assert not any(persistent.session_resource_snapshot().values())
+        value, new_generation = call("run2")
+        assert value == "ok" and new_generation != generation
+    finally:
+        release.set()
+        monkeypatch.setattr(persistent, "_CLOSE_TIMEOUT_SECONDS", 5.0)
+        persistent.close_all_sessions()
+    assert not any(persistent.session_resource_snapshot().values())
+
+
+def test_closed_mcp_tombstone_releases_loop_queue_and_cancel_scope():
+    from app.infrastructure.mcp import persistent_sessions as persistent
+
+    config = McpServerConfig(
+        name="idle-tombstone",
+        command="unused",
+        session_mode="persistent",
+        session_start_tools=("start",),
+        session_idle_seconds=0.05,
+        timeout_seconds=2,
+    )
+
+    async def operation(_session):
+        return "ok"
+
+    async def connection(_config, consume):
+        return await consume(object())
+
+    _, generation = persistent.call_persistent(
+        config, "idle-run", "start", operation, connection
+    )
+    with persistent._LOCK:
+        owner = persistent._SESSIONS[(config.name, "idle-run")]
+    owner.wait_closed(2)
+    snapshot = persistent.session_resource_snapshot()
+    assert snapshot["registered"] == snapshot["closed_tombstones"] == 1
+    assert snapshot["live_owner_threads"] == snapshot["pending_calls"] == 0
+    assert owner._loop is owner._queue is owner._cancel_scope is None
+    with pytest.raises(persistent.McpSessionError) as lost:
+        persistent.call_persistent(
+            config, "idle-run", "start", operation, connection, expected_session_id=generation
+        )
+    assert lost.value.code == "mcp_session_lost"
+    assert lost.value.session_id == generation
+    assert persistent.close_scope("idle-run") == 1
+    assert not any(persistent.session_resource_snapshot().values())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-liveness check")
+def test_repeated_real_stdio_mcp_sessions_reclaim_resources(server):
+    """Six generations, 120 calls, and actual child-process/thread/FD reclamation."""
+    from app.infrastructure.mcp import persistent_sessions as persistent
+
+    config, log = server
+    initial_threads = {
+        thread.ident for thread in threading.enumerate() if thread.name == "mcp-session"
+    }
+    fd_baseline = None
+    generations = set()
+    for _ in range(6):
+        first = _call(config, "browser_snapshot")
+        generation = first["session_id"]
+        assert generation not in generations
+        generations.add(generation)
+        pid = _state(first)["pid"]
+        os.kill(pid, 0)
+        for _ in range(19):
+            result = _call(config, "browser_snapshot", expected_session_id=generation)
+            assert result["session_id"] == generation
+            assert _state(result)["pid"] == pid
+        assert persistent.session_resource_snapshot()["live_owner_threads"] == 1
+        assert persistent.close_scope("tenant1:user1:run1") == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        assert not any(persistent.session_resource_snapshot().values())
+        assert {
+            thread.ident for thread in threading.enumerate() if thread.name == "mcp-session"
+        } == initial_threads
+        # Linux exposes the parent process's real transport descriptors. Warm the
+        # SDK once before sampling; allow two unrelated transient runner FDs.
+        if os.path.isdir("/proc/self/fd"):
+            current_fds = len(os.listdir("/proc/self/fd"))
+            if fd_baseline is None:
+                fd_baseline = current_fds
+            else:
+                assert current_fds <= fd_baseline + 2
+    assert log.read_text().splitlines().count("opened") == 6
