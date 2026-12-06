@@ -605,6 +605,45 @@ def test_report_revalidation_rejects_tampered_verdict(verifier):
     assert not coverage["completed"]
 
 
+@pytest.mark.parametrize(
+    ("disposition", "feedback", "accepted"),
+    [
+        ("blocking", "业务结果未通过独立核验", False),
+        ("blocking", "", False),
+        ("advisory", "建议优化展示", True),
+    ],
+)
+def test_non_attachment_review_veto_blocks_completion_and_delivery(
+    verifier, disposition, feedback, accepted
+):
+    verifier.replies = [
+        response(
+            review(
+                goal(),
+                goal("再查询second", goal_id="second"),
+                feedback=feedback,
+                feedback_disposition=disposition,
+            )
+        )
+    ]
+    report = verifier.verify()
+    assert report["accepted"] is accepted
+    assert verifier.classify(report)[0] == ("completed" if accepted else "blocked")
+    if not accepted:
+        assert report["status"] == "needs_work"
+        assert (feedback or "独立核验未通过") in report["feedback"]
+
+        # Previously accepted reports must not bypass the same delivery fence.
+        report["status"], report["accepted"] = "verified", True
+        report["report_digest"] = canonical_digest(
+            {key: value for key, value in report.items() if key != "report_digest"}
+        )
+    coverage = goal_report_coverage(
+        verifier.run.metadata["runtime_goal_contract"], verifier.rows, verifier.output, [], report
+    )
+    assert coverage["completed"] is accepted
+
+
 def test_optional_reply_branches_are_one_goal_not_two_required_operations(verifier):
     verifier.run.message = "用英文解释库存；若用中文作答，可改为给出中文定义"
     verifier.run.metadata["runtime_goal_contract"] = build_goal_contract(verifier.run)
