@@ -147,20 +147,23 @@ class TaskRoutes:
             from app.application.agent_orchestrator.task_models import AgentTask
             from app.request_active_mod_ctx import normalize_active_mod_id
 
-            if not isinstance(task, AgentTask) or not task.active_run_id or ports.get_run is None:
+            if not isinstance(task, AgentTask):
                 return task_summary(task)
-            run = ports.get_run(task.active_run_id)
+            run = (
+                ports.get_run(task.active_run_id) if task.active_run_id and ports.get_run else None
+            )
             if (
-                run is None
-                or task.user_id != user_id
+                task.user_id != user_id
                 or task.tenant_id != tenant_id
                 or not task_routes.matches_current_task_run(task, run, viewer=None)
             ):
-                return task_summary(task)
+                run = None
             projected = task_routes.project_task_dimensions(task, lambda _: run, viewer=None)
             summary = task_summary(projected)
-            runtime = run.metadata.get("runtime_context") or {}
-            binding = runtime.get("_mod_authorization") or {}
+            if run is None:
+                return summary
+            runtime = run.metadata.get("runtime_context")
+            binding = runtime.get("_mod_authorization") if isinstance(runtime, dict) else None
             mod_id = binding.get("mod_id") if isinstance(binding, dict) else None
             if isinstance(mod_id, str) and normalize_active_mod_id(mod_id) == mod_id:
                 summary["active_mod_id"] = mod_id
