@@ -47,5 +47,5 @@ docker-compose ps
 echo.
 echo Deployment complete.
 echo Frontend: http://localhost
-echo Backend health: http://localhost:5000/health
+echo Backend health: http://localhost:5000/api/health
 echo.

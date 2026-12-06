@@ -223,3 +223,44 @@ def test_plugin_type_error_during_init_never_registers_a_working_plugin(runtime)
     calls = []
     get_hook_manager().trigger("change", calls)
     assert calls == []
+
+
+def test_http_mount_follows_entitlement_and_dependency_admission(runtime, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    root, manager = runtime
+    allowed = set()
+    monkeypatch.setattr(
+        "app.enterprise.mod_entitlements.is_mod_visible_for_enterprise", allowed.__contains__
+    )
+    directory = _package(root, "report", dependencies=["provider"], backend={"entry": "entry"})
+    backend = directory / "backend"
+    backend.mkdir()
+    (backend / "entry.py").write_text(
+        'def register_fastapi_routes(app, mod_id):\n'
+        '    app.add_api_route("/reports/ready", lambda: {"provider": mod_id})\n'
+    )
+    _package(root, "provider")
+    app = FastAPI()
+    client = TestClient(app)
+
+    def mount():
+        return mod_manager._register_single_mod_http_routes(app, manager, "report")
+
+    assert not manager.load_mod("report")
+    allowed.add("report")
+    assert not mount()
+    assert manager.get_mod("report") is None
+    assert client.get("/reports/ready").status_code == 404
+    allowed.add("provider")
+    assert manager.load_mod("provider")
+    assert mount()
+    assert client.get("/reports/ready").json() == {"provider": "report"}
+    allowed.remove("report")
+    assert not mount()
+    assert not manager.load_mod("report")
+    assert manager.unload_mod("report")
+    assert not mount()
+    assert manager.get_mod("report") is None
+    assert client.get("/reports/ready").status_code == 404

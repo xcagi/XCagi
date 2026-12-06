@@ -228,6 +228,16 @@ class RiskPolicyCatalog:
                 raise ValueError(f"Duplicate capability definition: {identity}.{name}")
         existing.update(incoming)
 
+    def replace_mcp_tools(self, snapshot: dict[str, Any]) -> None:
+        """Publish the complete discovered provider set, including removals."""
+        if any(not name.startswith("mcp__") for name in snapshot):
+            raise ValueError("MCP discovery cannot replace a host tool")
+        tools = self.registry["tools"]
+        self.registry["tools"] = {
+            **{name: tool for name, tool in tools.items() if not name.startswith("mcp__")},
+            **copy.deepcopy(snapshot),
+        }
+
     def get_action_spec(self, tool_id: str, operation: str) -> dict[str, Any] | None:
         tool = (self.registry.get("tools") or {}).get(str(tool_id))
         if not isinstance(tool, dict):
