@@ -8,10 +8,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FHD_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-HOST="${XCMAX_REMOTE_HOST:-119.27.178.147}"
-USER="${DEPLOY_SSH_USER:-root}"
+HOST="${XCMAX_REMOTE_HOST:?Set XCMAX_REMOTE_HOST explicitly}"
+USER="${DEPLOY_SSH_USER:?Set DEPLOY_SSH_USER explicitly}"
 PORT="${DEPLOY_SSH_PORT:-22}"
-FHD_REMOTE="${FHD_REMOTE_ROOT:-/opt/fhd-full}"
+FHD_REMOTE="${FHD_REMOTE_ROOT:?Set FHD_REMOTE_ROOT explicitly}"
+REMOTE_ENV_FILE="${FHD_REMOTE_ENV_FILE:?Set FHD_REMOTE_ENV_FILE explicitly}"
+[[ "$FHD_REMOTE" =~ ^/[a-zA-Z0-9_./-]+$ && "$REMOTE_ENV_FILE" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo "Invalid remote configuration path" >&2; exit 1; }
 TAR_CODE="/tmp/aibiz-code-deploy_$$.tar.gz"
 TAR_DATA="/tmp/aibiz-surface-deploy_$$.tar.gz"
 
@@ -39,6 +41,12 @@ trap 'rm -f "${TAR_CODE}" "${TAR_DATA}"' EXIT
 REMOTE_SCRIPT=$(cat <<'REMOTE_EOF'
 set -e
 FHD="__FHD_REMOTE__"
+ENV="__FHD_REMOTE_ENV__"
+# Existing credentials and paths must be provisioned by the deployment owner.
+test -f "${ENV}"
+grep -qE '^XCAGI_AIBIZ_MARKET_USER=.+$' "${ENV}" || { echo "Market account configuration missing" >&2; exit 1; }
+grep -qE '^XCAGI_AIBIZ_MARKET_PASSWORD=.+$' "${ENV}" || { echo "Market credential configuration missing" >&2; exit 1; }
+grep -qE '^XCMAX_MONOREPO_ROOT=.+$' "${ENV}" || { echo "Monorepo root configuration missing" >&2; exit 1; }
 mkdir -p "${FHD}/app/fastapi_routes" "${FHD}/app/application" "${FHD}/app/services" "${FHD}/config" "${FHD}/data"
 tar -xzf /tmp/aibiz-code-deploy.tar.gz -C "${FHD}"
 tar -xzf /tmp/aibiz-surface-deploy.tar.gz -C "${FHD}"
@@ -68,8 +76,6 @@ else:
     print("[skip] aibiz already in __init__.py")
 PY
 
-ENV=/root/fhd-full.env
-touch "${ENV}"
 upsert() {
   local k="$1" v="$2"
   if grep -q "^${k}=" "${ENV}" 2>/dev/null; then
@@ -78,10 +84,7 @@ upsert() {
     echo "${k}=${v}" >> "${ENV}"
   fi
 }
-upsert XCAGI_AIBIZ_MARKET_USER admin
-upsert XCAGI_AIBIZ_MARKET_PASSWORD admin123
 upsert XCAGI_MARKET_BASE_URL https://xiu-ci.com
-upsert XCMAX_MONOREPO_ROOT /root/XCMAX
 upsert XCAGI_SURFACE_AUDIT_LOCAL 1
 
 # nginx: aibiz API -> fhd-full :5100（须在 /api/xcmax/ -> 5099 之前）
@@ -134,6 +137,7 @@ print('nginx success', d.get('success'), 'sandbox', d.get('sandbox'), 'pages', l
 REMOTE_EOF
 )
 REMOTE_SCRIPT="${REMOTE_SCRIPT//__FHD_REMOTE__/${FHD_REMOTE}}"
+REMOTE_SCRIPT="${REMOTE_SCRIPT//__FHD_REMOTE_ENV__/${REMOTE_ENV_FILE}}"
 
 /usr/bin/expect <<EXPECT_EOF
 set timeout 600

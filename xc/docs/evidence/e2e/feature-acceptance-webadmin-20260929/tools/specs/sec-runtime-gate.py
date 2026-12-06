@@ -94,11 +94,12 @@ def case_logout_invalidates(page, env):
     pg2.goto(env["base"] + "/admin/login", wait_until="domcontentloaded", timeout=45000)
     pg2.wait_for_timeout(1200)
     login = pg2.evaluate(
-        "async () => { const r = await fetch('/api/auth/login',{method:'POST',credentials:'include',"
+        "async ([username, password]) => { const r = await fetch('/api/auth/login',{method:'POST',credentials:'include',"
         "headers:{'Content-Type':'application/json'},"
-        "body:JSON.stringify({username:'admin',password:'admin123',account_kind:'admin'})});"
+        "body:JSON.stringify({username,password,account_kind:'admin'})});"
         " const t = await r.text(); let j=null; try{j=JSON.parse(t)}catch(e){};"
-        " return {status:r.status, success:(j||{}).success}; }")
+        " return {status:r.status, success:(j||{}).success}; }",
+        [env["admin_user"], env["admin_password"]])
     before = _api(pg2, "/api/auth/session/validate")
     out = _api(pg2, "/api/auth/logout", "POST", {})
     after = _api(pg2, "/api/auth/me")

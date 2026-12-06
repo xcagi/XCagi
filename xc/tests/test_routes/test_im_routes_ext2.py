@@ -13,6 +13,11 @@ from app.fastapi_routes.im_routes import (
     _uid,
     router,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.employee_test_identity import admin_employee_client as admin_employee_client
+from tests.fixtures.employee_test_identity import (
+    assert_admin_employee_call as _assert_admin_employee_call,
+)
 
 # ---------------------------------------------------------------------------
 # _uid
@@ -362,7 +367,7 @@ class TestImRoutes:
             )
         assert resp.status_code == 403
 
-    def test_codex_super_employee_invokes_service_for_admin(self, client):
+    def test_codex_super_employee_invokes_service_for_admin(self, admin_employee_client):
         service_result = {
             "employee": {"id": "codex-super-employee", "name": "超级员工-Codex"},
             "dispatch": {"request_id": "req-1", "status": "queued", "queued": True},
@@ -370,19 +375,10 @@ class TestImRoutes:
             "assistant_message": {"id": "m2", "role": "assistant", "body": "已入队"},
             "messages": [],
         }
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session", return_value=True
-            ),
-            patch("app.fastapi_routes.im_routes.CodexSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
-            mock_svc = MagicMock()
+        with patch("app.fastapi_routes.im_routes.CodexSuperEmployeeService") as service:
+            mock_svc = service.return_value
             mock_svc.invoke.return_value = service_result
-            mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/codex-super-employee/messages",
                 json={"message": "修复登录问题"},
             )
@@ -390,11 +386,7 @@ class TestImRoutes:
         data = resp.json()
         assert data["success"] is True
         assert data["dispatch"]["status"] == "queued"
-        mock_svc.invoke.assert_called_once_with(
-            user_id=1,
-            message="修复登录问题",
-            context={},
-        )
+        _assert_admin_employee_call(mock_svc, "修复登录问题")
 
     def test_codex_super_employee_lists_messages_for_admin(self, client):
         with (
@@ -416,27 +408,19 @@ class TestImRoutes:
         assert resp.json()["messages"][0]["body"] == "ready"
         mock_svc.list_messages.assert_called_once_with(user_id=1, limit=80)
 
-    def test_trae_super_employee_invokes_with_factory_context(self, client, monkeypatch):
+    def test_trae_super_employee_invokes_with_factory_context(
+        self, admin_employee_client, monkeypatch
+    ):
         monkeypatch.setenv("XCMAX_FACTORY_CAPABILITY_TOKEN", "factory-token")
-        with (
-            patch("app.fastapi_routes.im_routes.HostSessionLocal") as mock_db_cls,
-            patch(
-                "app.fastapi_routes.im_routes._is_admin_customer_service_session", return_value=True
-            ),
-            patch("app.fastapi_routes.im_routes.TraeSuperEmployeeService") as mock_svc_cls,
-        ):
-            mock_db = MagicMock()
-            mock_db_cls.return_value = mock_db
-            mock_svc = MagicMock()
+        with patch("app.fastapi_routes.im_routes.TraeSuperEmployeeService") as service:
+            mock_svc = service.return_value
             mock_svc.invoke.return_value = {"dispatch": {"status": "queued"}}
-            mock_svc_cls.return_value = mock_svc
-            resp = client.post(
+            resp = admin_employee_client.post(
                 "/api/admin/trae-super-employee/messages",
                 json={"message": "修复构建", "workspace_id": "xcmax"},
             )
         assert resp.status_code == 200
-        mock_svc.invoke.assert_called_once()
-        kwargs = mock_svc.invoke.call_args.kwargs
-        assert kwargs["message"] == "修复构建"
-        assert kwargs["context"]["_factory_token"] == "factory-token"
-        assert kwargs["context"]["workspace_id"] == "xcmax"
+        assert resp.json()["dispatch"]["status"] == "queued"
+        _assert_admin_employee_call(
+            mock_svc, "修复构建", _factory_token="factory-token", workspace_id="xcmax"
+        )
