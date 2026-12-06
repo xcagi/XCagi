@@ -162,6 +162,24 @@ def test_failed_or_rule_only_gate_cannot_pass_verification(holdout, success, res
         verifier.write_task_evidence(minimum=1.0)
 
 
+def test_holdout_cannot_borrow_other_trials_model_responses(holdout):
+    directory, write = holdout
+    report = write(mode="gate")
+    # Keep all business checks, the total model responses and the checksums coherent.
+    # Only one of the three task trials actually received a model response.
+    for number, count in enumerate((3, 0, 0)):
+        path = directory / f"task_benchmark_trial_{number}.jsonl"
+        row = json.loads(path.read_text())
+        row["model_responses"] = count
+        path.write_text(json.dumps(row) + "\n")
+        report["trial_artifacts"][number] = evidence.trial_artifact(path)
+    (directory / "task_holdout_report.json").write_text(json.dumps(report))
+
+    with pytest.raises(ValueError, match="each task trial"):
+        verifier.write_task_evidence(minimum=1.0)
+    assert not (directory / "task_holdout_run_mode.json").exists()
+
+
 def test_original_trial_is_required_even_when_summary_claims_success(holdout):
     directory, write = holdout
     write()

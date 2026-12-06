@@ -882,11 +882,13 @@ it('offers explicit feedback only on an identified queued receipt in the current
       row,
       { ...row, turnId: 'turn-2', runtimeContinuation: { ...row.runtimeContinuation!, sessionId: 'other' } },
       { ...row, turnId: 'turn-3', workflowAction: 'reply_completed' },
+      { ...row, turnId: 'active', workflowAction: 'running', runtimeContinuation: { ...row.runtimeContinuation!, status: 'running' } },
       { ...row, turnId: undefined },
       { role: 'user', content: '一条普通消息', time: '' },
     ],
   } })
-  const controls = wrapper.findAll('button').filter(button => button.text() === '补充排队任务')
-  expect(controls).toHaveLength(1)
+  const controls = wrapper.findAll('button').filter(button => button.text() === '补充原任务')
+  expect(controls).toHaveLength(2)
+  expect(controls[1].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('3')
   expect(controls[0].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('0')
 })

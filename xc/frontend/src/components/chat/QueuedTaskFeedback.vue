@@ -1,7 +1,7 @@
 <template>
   <div class="queued-task-feedback">
     <button v-if="!open && available" type="button" class="btn btn-secondary btn-sm" @click="open = true">
-      补充排队任务
+      补充原任务
     </button>
     <form v-if="open && available" @submit.prevent="submit">
       <label>补充要求
@@ -57,6 +57,7 @@ async function submit() {
   submittedText.value = text
   busy.value = true
   let acknowledged = false
+  let retryOnActiveRun = false
   try {
     const result = await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
     if (!current()) return
@@ -69,12 +70,13 @@ async function submit() {
     remember('')
     open.value = false
     message.value = submittedText.value = ''
-    notice.value = '原任务已收到补充。'
+    notice.value = '原任务已收到补充，将在安全检查点读取。'
   } catch (error) {
     if (!current()) return
     const code = (error as { status?: number })?.status
     if (code === 409 || code === 401 || code === 403 || code === 404) {
       available.value = false
+      retryOnActiveRun = code === 409
       notice.value = '此次提交未取得反馈回执。'
     } else {
       notice.value = '未读到反馈回执，可用原内容重试。'
@@ -86,7 +88,7 @@ async function submit() {
         if (current() && latest?.success && latest.data?.run_id === props.runId) {
           const status = latest.data.status
           if (acknowledged || !requestId.value || !available.value) {
-            available.value = available.value && status === 'queued' && !latest.execution?.execution_count
+            available.value = (available.value || retryOnActiveRun) && ['queued', 'running'].includes(status)
           }
           notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
         }

@@ -649,6 +649,28 @@ def test_negative_cases_block_level_upgrade(tmp_path, change, blocked):
     assert report["levels"]["L6"] == "BLOCKED"
 
 
+@pytest.mark.parametrize(
+    "revenue,cost,profit,expected",
+    [
+        ("10000000000000000000000000001", "0", "10000000000000000000000000000", "BLOCKED"),
+        ("10000000000000000000000000001", "0", "10000000000000000000000000001", "PASS"),
+        ("1E+1000000", "0.01", "1E+1000000", "BLOCKED"),
+        ("1E+1000000", "1E+1000000", "0.00", "PASS"),
+        ("1E-1000000", "3E-1000000", "-2E-1000000", "PASS"),
+    ],
+)
+def test_signed_ledger_requires_exact_decimal_reconciliation(
+    tmp_path, revenue, cost, profit, expected
+):
+    def mutate(data):
+        data["ledger"]["days"][0].update(revenue=revenue, cost=cost, profit=profit)
+
+    report = verify(write_fixture(tmp_path, mutate))
+    for gate in ("L07_30d", "L07_90d", "L07"):
+        assert report["checks"][gate] == expected
+    assert report["levels"]["L6"] == expected
+
+
 @pytest.mark.parametrize("index,sequence", [(0, False), (1, True), (1, 1.0), (0, 0.0)])
 def test_heartbeat_sequence_requires_json_integer(tmp_path, index, sequence):
     def mutate(data):

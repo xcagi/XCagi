@@ -125,6 +125,7 @@ def validate_task_artifacts(
 ) -> list[list[dict[str, Any]]]:
     from scripts.dev.task_benchmark_report import (
         finalize_task_statistics,
+        missing_model_trials,
         passes_gate,
         startup_blocked_task_ids,
         summarize_trials,
@@ -169,6 +170,8 @@ def validate_task_artifacts(
         raise ValueError("task evidence has no valid acceptance threshold")
     if require_gate and (mode != "gate" or not passes_gate(measured, minimum)):
         raise ValueError("task artifacts did not pass acceptance")
+    if require_gate and dataset.name == "task_holdout_set.json" and missing_model_trials(rows):
+        raise ValueError("real-model holdout requires a model response in each task trial")
     return rows
 
 

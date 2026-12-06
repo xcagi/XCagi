@@ -375,9 +375,14 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       if (!isCurrent() || typeof agentRunsApi.getRun !== 'function') return
       const sequence = ++artifactReadSequence
       try {
-        const snapshot = (await agentRunsApi.getRun(turn.runId, controller.signal))?.data
+        const response = await agentRunsApi.getRun(turn.runId, controller.signal)
+        const snapshot = response?.data
         if (!isCurrent() || controller.signal.aborted || sequence !== artifactReadSequence
           || snapshot?.run_id !== turn.runId) return
+        if (response.feedback_target?.turn_id === turn.turnId && response.feedback_target.session_id === scope.sessionId
+          && (snapshot.status === 'queued' || snapshot.status === 'running')) {
+          message.runtimeContinuation = { runId: turn.runId, sessionId: scope.sessionId, status: snapshot.status }
+        }
         message.intermediateArtifacts = readIntermediateArtifactDownloads(snapshot.intermediate_artifacts)
       } catch (error) {
         if (isCurrent() && sequence === artifactReadSequence && error instanceof ApiError

@@ -4,9 +4,10 @@ import type { ChatPlannerPayload } from '@/types/chat'
 import type { UiChatMessage } from '@/types/chat-ui'
 
 describe('queued runtime continuation', () => {
-  it('keeps the run pointer so events can be followed', () => {
-    const continuation = restoreRuntimeContinuation({ runId: 'run-1', status: 'queued', sessionId: 's1' })
-    expect(continuation).toEqual({ runId: 'run-1', status: 'queued', sessionId: 's1' })
+  it.each(['queued', 'running'])('keeps a %s run accessible for explicitly targeted feedback', status => {
+    const continuation = restoreRuntimeContinuation({ runId: 'run-1', status, sessionId: 's1' })
+    expect(continuation).toEqual({ runId: 'run-1', status, sessionId: 's1' })
+    expect(pendingRuntimeRunId([{ role: 'ai', runtimeContinuation: continuation }] as UiChatMessage[], 's1')).toBeUndefined()
   })
 
   it('never treats a queued run as a user-input wait to resubmit', () => {

@@ -31,7 +31,7 @@ describe('explicit feedback for the original queued turn', () => {
     expect(read).toHaveBeenCalledExactlyOnceWith('parent')
     expect(wrapper.text()).toContain('原任务已收到补充')
     expect(wrapper.find('form').exists()).toBe(false)
-    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.get('button').text()).toBe('补充原任务')
   })
 
   it('shows a 409 without starting another turn, then rereads the current state', async () => {

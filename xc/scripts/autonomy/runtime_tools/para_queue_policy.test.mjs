@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import { requestedToolName, pausedByOpenCodePolicy } from './e2e_agent_runtime_policy.mjs';
+import { controlExecutorDecision, requestedToolName, pausedByOpenCodePolicy } from './e2e_agent_runtime_policy.mjs';
 
 import {
   activeTaskId,
@@ -70,19 +70,44 @@ test('active task claim survives queued work and advances to the next task', () 
 test('GitHub worker rejects recovery of a different dispatch on the same Para device', () => {
   const source = readFileSync(new URL('./para_e2e_agent.mjs', import.meta.url), 'utf8');
   const queue = [];
+  const controlBindings = [];
+  const reportBindings = [];
+  const refusals = [];
   const context = vm.createContext({ process: { env: { GITHUB_ACTIONS: 'true', PARA_GITHUB_REQUEST_ID: 'current' } },
+    controlExecutorDecision, isReportOnlyTask: () => false,
+    controlReceipts: { bind: task => controlBindings.push(task) },
+    paraReports: { bind: task => reportBindings.push(task) },
+    failTask: (_ws, task, reason) => refusals.push([task, reason]),
     agentShutdown: new AbortController(), AbortController, AbortSignal, requestedToolName, pausedByOpenCodePolicy,
     createHash, console: { error: () => {} }, knownSubtasks: new Set(), taskToolName: () => 'codex',
     executionKey: task => task.subtask_id, taskRuns: new Map(), pendingCancellations: new Map(),
     taskQueuesByTool: new Map([['codex', queue]]), enqueueByPriority, publishToolStatus: () => {}, drainToolQueue: () => {},
   });
-  vm.runInContext(source.slice(source.indexOf('function enqueueTask('), source.indexOf('async function recoverPendingTask(')), context);
+  vm.runInContext(source.slice(source.indexOf('function acceptTask('), source.indexOf('async function recoverPendingTask(')), context);
   const title = `[xcmax:${createHash('sha256').update('current').digest('hex').slice(0, 32)}:${'a'.repeat(32)}] employee`;
-  assert.equal(context.enqueueTask(null, { subtask_id: 'stale', title: 'old task' }), false);
+  const stale = { task_id: 'old', subtask_id: 'current', title: CONTROL + ' another dispatch' };
+  assert.equal(context.acceptTask(null, stale), false);
+  assert.deepEqual(controlBindings, []);
+  assert.deepEqual(reportBindings, []);
   const task = { task_id: 'original', subtask_id: 'current', title, tool: 'codex' };
-  assert.equal(context.enqueueTask(null, task), true);
-  assert.equal(context.enqueueTask(null, task), false);
+  assert.equal(context.acceptTask(null, task), true);
+  assert.equal(context.acceptTask(null, task), false);
   assert.equal(queue.length, 1);
   assert.equal(context.taskRuns.get('current').task, task);
   assert.equal(context.taskRuns.get('current').signal.aborted, false);
+  assert.deepEqual(controlBindings, [task]);
+  assert.deepEqual(reportBindings, [task]);
+
+  context.process.env.PARA_GITHUB_STAGE = 'resume';
+  const refused = { ...task, subtask_id: 'resume' };
+  assert.equal(context.acceptTask(null, refused), false);
+  assert.deepEqual(refusals, [[refused, 'isolated_resume_requires_read_only_verification']]);
+  assert.deepEqual(controlBindings, [task, refused]);
+  assert.deepEqual(reportBindings, [task, refused]);
+  assert.equal(queue.length, 1);
+
+  context.agentShutdown.abort();
+  assert.equal(context.acceptTask(null, { ...task, subtask_id: 'shutdown' }), false);
+  assert.deepEqual(controlBindings, [task, refused]);
+  assert.deepEqual(reportBindings, [task, refused]);
 });
