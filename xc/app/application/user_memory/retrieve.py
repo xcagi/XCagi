@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +14,7 @@ from app.domain.user_memory.policy import (
     memory_statement,
 )
 
+logger = logging.getLogger(__name__)
 CONTEXT_HEADER = "【相关记忆】"
 
 
@@ -44,28 +46,19 @@ def search(
     authority = get_user_memory_service()
     if store is not None and store is not authority._store:
         return []
-    records = authority.list_memories(owner, status="active")
-    hits = []
-    eligible, _, _ = select_effective_records(records)
-    for record in eligible:
-        # Owner hashes do not identify a trusted actor with current ERP RBAC.
-        # ERP-backed memories can only be read through the scoped Persy path.
-        if is_erp_bound_memory(record):
-            continue
-        text = memory_statement(record)
-        score = score_memory(query, {"text": text})
-        if score <= 0 or score < float(min_score):
-            continue
-        hits.append(
-            {
-                "id": record["memory_id"],
-                "text": text,
-                "score": score,
-                "revision": int(record.get("revision") or 1),
-                "updated_at": str(record.get("updated_at") or ""),
-            }
-        )
-    return sorted(hits, key=lambda item: -item["score"])[: max(0, int(limit))]
+    ranked = _direct_authoritative_hits(owner, query, authority)
+    ranked = filter_recalled_memories(owner, ranked, memory_service=authority)
+    return [
+        {
+            "id": hit["metadata"]["source_memory_id"],
+            "text": hit["content"],
+            "score": hit["score"],
+            "revision": hit["metadata"]["source_revision"],
+            "updated_at": hit["updated_at"],
+        }
+        for hit in ranked
+        if hit["score"] >= float(min_score)
+    ][: max(0, int(limit))]
 
 
 def build_memory_context(
@@ -165,17 +158,15 @@ def filter_recalled_memories(
     return accepted
 
 
-def recall_authoritative_memories(
-    user_id: str, query: str, limit: int = 5, *, min_score: float = 0.0
+def _direct_authoritative_hits(
+    user_id: str, query: str, authority: Any
 ) -> list[dict[str, Any]]:
-    """Reuse Persy's bounded lexical fallback when a projection needs rebuilding."""
+    """Single lexical candidate implementation for compatibility and RAG recovery."""
     from app.application.persy_memory_utils import _lexical_score, _search_tokens
-    from app.domain.shared_services.user_memory_service import get_user_memory_service
 
     if not is_scoped_memory_owner(user_id):
         return []
     tokens = _search_tokens(query)
-    authority = get_user_memory_service()
     hits: list[dict[str, Any]] = []
     eligible, _, _ = select_effective_records(authority.list_memories(user_id, status="active"))
     for record in eligible:
@@ -191,6 +182,7 @@ def recall_authoritative_memories(
                 "memory": text,
                 "score": score,
                 "chunk_id": str(record["memory_id"]),
+                "updated_at": str(record.get("updated_at") or ""),
                 "metadata": {
                     "source": "memory_v2",
                     "source_memory_id": record["memory_id"],
@@ -199,13 +191,60 @@ def recall_authoritative_memories(
                 },
             }
         )
-    ranked = sorted(hits, key=lambda hit: hit["score"], reverse=True)
+    return sorted(hits, key=lambda hit: hit["score"], reverse=True)
+
+
+def recall_authoritative_memories(
+    user_id: str, query: str, limit: int = 5, *, min_score: float = 0.0
+) -> list[dict[str, Any]]:
+    """Reuse Persy's bounded lexical fallback when a projection needs rebuilding."""
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+
+    if not is_scoped_memory_owner(user_id):
+        return []
+    authority = get_user_memory_service()
+    ranked = _direct_authoritative_hits(user_id, query, authority)
     related = relation_recall_hits(user_id, query, memory_service=authority)
     # Re-read current revisions before selecting top-k: a concurrent correction
     # while computing relation paths must not return the old direct fact.
     ranked = filter_recalled_memories(user_id, ranked, memory_service=authority)
     related = filter_recalled_memories(user_id, related, memory_service=authority)
     return merge_relation_hits(ranked, related, limit=limit, min_score=min_score)
+
+
+def recall_scoped_memories(
+    user_id: str, query: str, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Recall through the existing governed RAG service, not a surface-owned index.
+
+    The caller must resolve the authorized owner before invoking this function.
+    The authority fallback is also used when the projection cannot initialize.
+    """
+    from app.application.ai_feature_isolation import allows_channel, current_ai_feature_channel
+    from app.application.user_memory_vector_app_service import get_user_memory_rag_app_service
+    from app.utils.deployment import env_float
+    from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+    if not is_scoped_memory_owner(user_id) or not str(query or "").strip():
+        return []
+    bounded = max(1, min(20, int(limit)))
+    try:
+        result = get_user_memory_rag_app_service().query(
+            user_id=user_id, query_text=query, top_k=bounded
+        )
+        hits = result.get("hits") or [] if result.get("success") else []
+    except PermissionError:
+        raise
+    except RECOVERABLE_ERRORS:
+        logger.warning("Memory projection unavailable; using the original authority", exc_info=True)
+        hits = recall_authoritative_memories(
+            user_id, query, bounded, min_score=env_float("XCAGI_MEMORY_RAG_MIN_SCORE", 0.0)
+        )
+    channel = current_ai_feature_channel()
+    hits = filter_recalled_memories(user_id, hits)
+    return [
+        hit for hit in hits if allows_channel(hit.get("metadata"), channel)
+    ][:bounded]
 
 
 def relation_recall_hits(
