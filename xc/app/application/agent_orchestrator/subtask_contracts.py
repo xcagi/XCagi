@@ -84,28 +84,9 @@ def _scope(run: Any) -> tuple[str, str, str]:
 
 
 def platform_engineering_child(run: Any, parent: Any) -> bool:
-    """Match one tenantless management action to the original Xiaox call already reserved in SQL."""
-    from app.application.super_employee.engineering_action import engineering_denial
+    from app.application.super_employee.engineering_action import matches_reserved_engineering_child
 
-    context = run.metadata.get("runtime_context") or {}
-    if (
-        context.get("source") != "xiaox_runtime"
-        or parent.metadata.get("runtime_type") != "xiaox"
-        or len(run.steps) != 1
-        or (run.steps[0].tool_id, run.steps[0].action) != ("super_employee", "develop")
-    ):
-        return False
-    calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
-    return any(
-        row.get("child_task_id") == context.get("task_id")
-        and row.get("child_run_id") in (None, "", run.run_id)
-        and (row.get("tool_id"), row.get("action"), row.get("params"))
-        == ("super_employee", "develop", run.steps[0].params)
-        for row in calls.values()
-    ) and all(
-        engineering_denial(candidate) is None
-        for candidate in (context, parent.metadata.get("runtime_context") or {})
-    )
+    return matches_reserved_engineering_child(run, parent)
 
 
 def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
