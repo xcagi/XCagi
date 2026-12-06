@@ -271,3 +271,21 @@ def test_delivery_projection_does_not_rewrite_the_goal_evidence_digest(review_ta
     assert goal_evidence_snapshot(contract, [row], "original") == before
     row["receipt"]["status"] = "unknown"
     assert goal_evidence_snapshot(contract, [row], "original")["digest"] != before["digest"]
+
+
+@pytest.mark.parametrize("flag", ["ok", "success"])
+def test_nested_executor_failure_cannot_be_hidden_by_transport_success(flag):
+    from app.application.agent_orchestrator.run_state_dimensions import _raw_execution
+
+    assert _raw_execution({"success": True, "result": {flag: False}}) == "failed"
+    assert _raw_execution({"status": "completed", "output": {flag: False}}) == "failed"
+
+
+def test_admission_without_completion_cannot_be_projected_as_completed_execution():
+    from app.application.agent_orchestrator.run_state_dimensions import _raw_execution
+
+    assert _raw_execution({"success": True, "execution_accepted": True}) == "queued"
+    assert (
+        _raw_execution({"success": True, "execution_accepted": True, "status": "completed"})
+        == "completed"
+    )
