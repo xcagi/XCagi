@@ -21,12 +21,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import Table
+from sqlalchemy import Table, exists, literal, select
 
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
 from app.neuro_bus.events.events_base import NeuroEvent
@@ -105,6 +106,47 @@ def _audit_payload(event: NeuroEvent) -> str:
     return json.dumps(projection, ensure_ascii=False, default=str)
 
 
+def _write_audit_once(db, model, values: dict[str, Any]) -> int:
+    """Use the original event identity, with the host database as the arbiter."""
+    event_id = values["event_id"]
+    if not isinstance(event_id, str) or not event_id.strip():
+        raise ValueError("missing audit event identity")
+    values = {**values, "audit_key": hashlib.sha256(event_id.encode("utf-8")).hexdigest()}
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    elif dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        raise ValueError("event audit requires the host SQLite or PostgreSQL database")
+
+    # The single write statement also checks pre-migration rows. New writes
+    # contend on the unique derived key, not on an in-process cache or a
+    # read-then-insert race. Historical duplicate rows are never deleted.
+    source = select(
+        *(literal(value, type_=model.__table__.c[key].type) for key, value in values.items())
+    ).where(~exists().where(model.event_id == event_id))
+    statement = (
+        insert(model)
+        .from_select(list(values), source)
+        .on_conflict_do_nothing(index_elements=["audit_key"])
+    )
+    db.execute(statement)
+    rows = db.scalars(select(model).where(model.event_id == event_id).order_by(model.id)).all()
+    if not rows:
+        raise ValueError("audit identity conflict: original event not found")
+    # Retry-time trace spans and cache effects may change; do not rewrite the
+    # original observation. Different business content must not get its ACK.
+    fields = ("event_type", "domain", "source", "correlation_id", "causation_id")
+    expected_payload = json.dumps(json.loads(values["payload"]), sort_keys=True, ensure_ascii=False)
+    for row in rows:
+        if any(getattr(row, field) != values[field] for field in fields) or json.dumps(
+            json.loads(row.payload), sort_keys=True, ensure_ascii=False
+        ) != expected_payload:
+            raise ValueError("audit identity conflict: original projection differs")
+    return int(rows[0].id)
+
+
 def _persist_event_log(
     event: NeuroEvent, *, side_effect: str = "", raise_on_failure: bool = False
 ) -> int | None:
@@ -124,23 +166,24 @@ def _persist_event_log(
                 cast("Table", NeuroEventLog.__table__).create(bind=bind, checkfirst=True)
                 _ensured_binds.add(id(bind))
 
-            row = NeuroEventLog(
-                created_at=datetime.now(),
-                event_type=event.event_type,
-                domain=(getattr(meta, "domain", "") or ""),
-                source=(getattr(meta, "source", "") or ""),
-                correlation_id=(getattr(meta, "correlation_id", "") or ""),
-                event_id=meta.event_id,
-                causation_id=meta.causation_id,
-                trace_id=meta.trace_id,
-                span_id=meta.span_id,
-                parent_span_id=meta.parent_span_id,
-                payload=_audit_payload(event),
-                side_effect=side_effect,
+            row_id = _write_audit_once(
+                db,
+                NeuroEventLog,
+                {
+                    "created_at": datetime.now(),
+                    "event_type": event.event_type,
+                    "domain": getattr(meta, "domain", "") or "",
+                    "source": getattr(meta, "source", "") or "",
+                    "correlation_id": getattr(meta, "correlation_id", "") or "",
+                    "event_id": meta.event_id,
+                    "causation_id": meta.causation_id,
+                    "trace_id": meta.trace_id,
+                    "span_id": meta.span_id,
+                    "parent_span_id": meta.parent_span_id,
+                    "payload": _audit_payload(event),
+                    "side_effect": side_effect,
+                },
             )
-            db.add(row)
-            db.flush()
-            row_id = int(row.id)
             db.commit()
             logger.debug(
                 "[ApplicationConsumers] 持久化事件 %s -> neuro_event_log#%s",

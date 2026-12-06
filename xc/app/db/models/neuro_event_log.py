@@ -28,7 +28,10 @@ class NeuroEventLog(Base):
     source: Mapped[str] = mapped_column(String(120), default="")
     correlation_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     # Historical and non-bus business receipts may have no event envelope.
-    event_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    event_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    # Only new consumer writes use this derived uniqueness key. Other receipts
+    # and historical duplicates remain intact; event_id is still authoritative.
+    audit_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
     causation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     trace_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     span_id: Mapped[str | None] = mapped_column(Text, nullable=True)
