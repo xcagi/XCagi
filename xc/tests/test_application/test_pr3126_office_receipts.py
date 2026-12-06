@@ -243,6 +243,7 @@ def test_direct_generator_file_is_readable_and_failed_receipt_stays_failed(
         ("fake.pptx", b"not zip"),
         ("fake.exe", b"payload"),
     ],
+    ids=["invalid-pdf", "presentation-as-docx", "invalid-pptx", "unsupported-exe"],
 )
 def test_reject_mislabeled_office_content(tmp_path, monkeypatch, name, content):
     from app.application.agent_orchestrator.artifact_files import store_run_file

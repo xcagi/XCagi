@@ -389,7 +389,19 @@ def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monk
         monkeypatch.setenv("EMPLOYEE_WORKSPACE_ROOT", str(historical))
     else:
         monkeypatch.delenv("EMPLOYEE_WORKSPACE_ROOT", raising=False)
-    historical.mkdir(parents=True)
+    assert not historical.exists()
+    provision = {"action": "convert", "user_request": "开通工作区验收"}
+    assert entry.client.post(entry.write, json=provision).status_code == 401
+    assert not historical.exists()
+    created = entry.client.post(entry.write, headers=platform.headers, json=provision)
+    assert created.status_code == 200, created.text
+    first = created.json()
+    assert first["success"] and first["data"]["ok"], first
+    assert historical.is_dir()
+    generated = historical / "outputs" / "output.csv"
+    assert first["data"]["items"][0]["output_path"] == str(generated)
+    assert "开通工作区验收" in generated.read_text(encoding="utf-8-sig")
+
     source = historical / "existing-order.json"
     source.write_text(json.dumps({"columns": ["order"], "rows": [{"order": "old-470"}]}))
     payload = {"action": "convert", "file_path": source.name, "output_relpath": "saved.csv"}

@@ -72,7 +72,7 @@ def development_runtime(trusted_actor, monkeypatch, tmp_path, request, isolated_
     (root / "xc/tests").mkdir(parents=True)
     (root / _SOURCE).write_text(_ORIGINAL)
     (root / _TEST).write_text(
-        "from FHD.app.total import total\n\n"
+        "from app.total import total\n\n"
         "def test_total_sum():\n    assert total([1, 2, 3]) == 6\n\n"
         "def test_total_identity():\n    assert total([]) == 0\n"
     )

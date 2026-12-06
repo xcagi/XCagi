@@ -32,23 +32,34 @@ def test_catalog_listing_skips_per_tool_denial_audit(monkeypatch):
 def test_static_tool_catalog_avoids_authorization_and_is_cached(monkeypatch):
     from app.application.agent_orchestrator import tool_spec
     from app.infrastructure.xiaox import tools as xi
+    from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 
-    builds: list[int] = []
-    original = tool_spec.build_tool_specs_v2
+    catalog = dict(tool_spec.build_tool_specs_v2())
+    original_pairs = tuple(sorted(catalog))
+    builds = []
+    render = xi.mcp_tool_definitions
 
-    def counted():
-        builds.append(1)
-        return original()
+    def counted(pairs):
+        builds.append(pairs)
+        return render(pairs)
 
-    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", counted)
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda: catalog)
+    monkeypatch.setattr(xi, "mcp_tool_definitions", counted)
     monkeypatch.setattr(xi, "_STATIC_TOOL_DEFINITIONS", ((), []))
 
     first = xi._static_tool_definitions()
-    second = xi._static_tool_definitions()
+    assert first is xi._static_tool_definitions()
+    assert sorted(tool.name for tool in first) == sorted(XIAOX_TOOL_NAMES)
+    assert builds == [original_pairs]
 
-    assert first is second
-    assert len(first) == 11
-    assert builds
+    del catalog[("excel_analysis", "read")]
+    changed = xi._static_tool_definitions()
+    assert changed is not first
+    assert changed is xi._static_tool_definitions()
+    assert sorted(tool.name for tool in changed) == sorted(
+        name for name in XIAOX_TOOL_NAMES if name != "execute_excel_read"
+    )
+    assert builds == [original_pairs, tuple(sorted(catalog))]
 
 
 def test_unknown_result_keeps_interrupted_reply_visible():
