@@ -3,6 +3,8 @@
 import json
 import sqlite3
 
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
 import pytest
 from sqlalchemy import create_engine, event, func, inspect, select
 from sqlalchemy.orm import Session
@@ -278,3 +280,66 @@ def test_postgresql_source_receipt_and_stock_share_the_outer_commit(observer):
         with admin.begin() as db:
             db.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         admin.dispose()
+
+
+def test_registered_review_reads_committed_movement_and_current_cross_warehouse_stock(
+    trusted_actor, observer
+):
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+
+    actor = trusted_actor(role="admin")
+    other = trusted_actor(role="admin", tenant_id=8)
+    tenant = actor.tenant_id
+    with tenant_scope(tenant), actor.factory.begin() as db:
+        db.add(Product(id=21, name="review", min_stock=7, max_stock=20, is_active=1))
+        db.add(Product(id=22, name="other shortage", min_stock=7, max_stock=20, is_active=1))
+        db.add_all([Warehouse(id=i, code=f"W-{i}", name="warehouse") for i in (21, 22)])
+    service = InventoryService()
+
+    def movement(method, warehouse, quantity):
+        with tenant_scope(tenant):
+            result = method(21, warehouse, quantity)
+            assert result["success"], result
+        with tenant_scope(tenant), actor.factory() as db:
+            row = receipts(db)[-1]
+            return row.id, int(row.correlation_id)
+
+    def review(receipt_id, context=actor.context, **extra):
+        with tenant_scope(int(context["tenant_id"]) if context else tenant):
+            return execute_registered_workflow_tool(
+                "inventory",
+                "replenishment_suggest",
+                {"source_event_log_id": receipt_id, "_runtime_context": context, **extra},
+            )
+
+    movement(service.inventory_in, 21, 10)
+    movement(service.inventory_in, 22, 4)
+    above, _ = movement(service.inventory_out, 21, 5)
+    positive = review(above)
+    assert positive["success"], positive
+    assert positive["data"] == []
+    low, transaction_id = movement(service.inventory_out, 22, 4)
+    first = review(low)
+    assert first["success"], first
+    assert first["source"] == {"event_log_id": low, "transaction_id": transaction_id}
+    assert [
+        (r["product_id"], r["current_quantity"], r["suggest_quantity"]) for r in first["data"]
+    ] == [(21, 5, 15)]
+    assert review(low) == first
+    assert not review(low, other.context)["success"]
+    assert not review(low, {})["success"]
+    assert not review(low, threshold=500)["success"]
+    assert not review(low + 10000)["success"]
+    with tenant_scope(tenant), actor.factory() as db:
+        assert service.inventory_in(21, 21, 10, session=db)["success"]
+        db.rollback()
+        assert len(receipts(db)) == 4
+        assert all(
+            db.scalar(select(func.count()).select_from(model)) == 0
+            for model in (AgentTaskRecord, AgentRunRecord, PurchaseOrder)
+        )
+    movement(service.inventory_in, 21, 2)
+    assert review(low)["data"] == []
+    with tenant_scope(tenant), actor.factory.begin() as db:
+        db.get(InventoryTransaction, transaction_id).product_id = 22
+    assert review(low) == {"success": False, "error_code": "inventory_source_unavailable"}

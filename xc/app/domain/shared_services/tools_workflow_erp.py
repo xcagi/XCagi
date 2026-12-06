@@ -309,6 +309,41 @@ def _registered_router_inventory(
     if action == "replenishment_suggest":
         from app.domain.shared_services.replenishment_service import suggest_replenishment
 
+        if "source_event_log_id" in params:
+            from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+            from app.infrastructure.auth.agent_mod_scope import (
+                AgentModAuthorizationError,
+                _bound_actor,
+                agent_mod_execution_scope,
+            )
+            from app.infrastructure.auth.enterprise_scope import SourceScope
+            from app.infrastructure.tenant_scope import owned_tenant_scope
+
+            if type(params["source_event_log_id"]) is not int or set(params) != {
+                "source_event_log_id"
+            }:
+                return {"success": False, "error_code": "invalid_inventory_source_request"}
+            try:
+                actor = _bound_actor(runtime_context)
+                if not actor.tenant_id or str(actor.tenant_id) != str(
+                    runtime_context.get("tenant_id")
+                ):
+                    raise PermissionError("inventory_source_requires_owned_tenant")
+                for read_action in ("query_transactions", "replenishment_suggest"):
+                    denial = actor_tool_denial(
+                        "inventory", read_action, runtime_context, resolved_actor=actor
+                    )
+                    if denial:
+                        return denial
+                mod_id = (runtime_context.get("_mod_authorization") or {}).get("mod_id", "")
+                with agent_mod_execution_scope(runtime_context.get("_mod_authorization")):
+                    SourceScope(actor.tenant_id, str(actor.id), mod_id).validate()
+                    with owned_tenant_scope(actor.tenant_id):
+                        return suggest_replenishment(
+                            source_event_log_id=params["source_event_log_id"]
+                        )
+            except (PermissionError, AgentModAuthorizationError):
+                return {"success": False, "error_code": "inventory_source_access_denied"}
         return suggest_replenishment(
             threshold=params.get("threshold"), per_page=int(params.get("per_page") or 50)
         )

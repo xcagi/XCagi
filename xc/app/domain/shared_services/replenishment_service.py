@@ -40,6 +40,8 @@ def _dec(value: Any) -> Decimal:
 def suggest_replenishment(
     threshold: float | Decimal | None = None,
     per_page: int = 50,
+    *,
+    source_event_log_id: int | None = None,
 ) -> dict[str, Any]:
     """返回需要补货的产品与建议采购量。
 
@@ -58,8 +60,17 @@ def suggest_replenishment(
             .filter(Product.is_active == 1)
             .group_by(Product.id)
             .order_by(Product.name.asc())
-            .all()
         )
+        source_ref = None
+        if source_event_log_id is not None:
+            from app.infrastructure.enterprise_cognition_events import verified_inventory_source
+
+            movement = verified_inventory_source(db, source_event_log_id)
+            if movement is None:
+                return {"success": False, "error_code": "inventory_source_unavailable"}
+            products = products.filter(Product.id == movement["product_id"])
+            source_ref = {"event_log_id": source_event_log_id, "transaction_id": movement["id"]}
+        products = products.all()
 
         suggestions = []
         for p, available in products:
@@ -100,6 +111,7 @@ def suggest_replenishment(
 
         return {
             "success": True,
+            **({"source": source_ref} if source_ref is not None else {}),
             "data": suggestions,
             "count": len(suggestions),
             "summary": {

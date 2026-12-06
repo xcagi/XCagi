@@ -188,6 +188,75 @@ def _capture(session, flush_context) -> None:
                 identity["_file_observation_log"] = receipt
 
 
+def _inventory_source_columns():
+    # Fixed version-one fields. Never hash ORM input (its numeric and time types
+    # can differ from the stored, rounded movement), or log the raw values.
+    table = InventoryTransaction.__table__.c
+    return (
+        table.tenant_id,
+        table.id,
+        table.product_id,
+        table.warehouse_id,
+        table.ledger_id,
+        table.transaction_type,
+        table.transaction_date,
+        table.quantity,
+        table.before_quantity,
+        table.after_quantity,
+        table.reference_type,
+        table.reference_id,
+    )
+
+
+def verified_inventory_source(db, receipt_id: int):
+    from app.domain.context.current_request import owned_tenant_id
+    from app.request_active_mod_ctx import get_request_active_mod_id
+
+    tenant = owned_tenant_id()
+    if type(receipt_id) is not int or not 0 < receipt_id <= 2**63 - 1 or tenant is None:
+        return None
+    receipt = db.scalar(
+        select(NeuroEventLog).where(
+            NeuroEventLog.id == receipt_id,
+            NeuroEventLog.event_type == "enterprise.entity_changed",
+            NeuroEventLog.domain == "enterprise",
+            NeuroEventLog.source == "inventory_transactions",
+            NeuroEventLog.side_effect == "source_transaction_recorded",
+        )
+    )
+    if receipt is None or not isinstance(receipt.correlation_id, str):
+        return None
+    key = receipt.correlation_id
+    if not key.isascii() or not key.isdigit() or len(key) > 19 or int(key) > 2**63 - 1:
+        return None
+    try:
+        source = json.loads(receipt.payload)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(source, dict) or (
+        type(source.get("tenant_id")) is not int
+        or source["tenant_id"] != tenant
+        or source.get("mod_id") != get_request_active_mod_id()
+        or source.get("source_table") != "inventory_transactions"
+        or source.get("entity_type") != "inventory"
+        or source.get("entity_id") != receipt.correlation_id
+    ):
+        return None
+    movement = (
+        db.execute(
+            select(*_inventory_source_columns()).where(
+                InventoryTransaction.id == int(receipt.correlation_id),
+                InventoryTransaction.tenant_id == tenant,
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if movement is None or source.get("movement_sha256") != _change_digest(dict(movement)):
+        return None
+    return movement
+
+
 def _inventory_receipt(connection, item, *, present):
     """A vetoed outer commit can be retried, including after deleting the new movement."""
     table = NeuroEventLog.__table__
@@ -248,21 +317,25 @@ def _record_inventory_sources(session) -> None:
     candidates = [(item["tenant_id"], int(item["entity_id"])) for item in identities]
     key = tuple_(InventoryTransaction.tenant_id, InventoryTransaction.id)
     # Bound the two-column predicate on older SQLite builds with 999 bind slots.
-    existing = set()
+    versions = {}
     for start in range(0, len(candidates), 400):
-        existing.update(
-            connection.execute(
-                select(InventoryTransaction.tenant_id, InventoryTransaction.id).where(
-                    key.in_(candidates[start : start + 400])
-                )
-            )
+        statement = select(*_inventory_source_columns()).where(
+            key.in_(candidates[start : start + 400])
         )
+        for movement in connection.execute(statement).mappings():
+            versions[(movement["tenant_id"], movement["id"])] = _change_digest(dict(movement))
     staged = []
     try:
         with connection.begin_nested():
             for item in identities:
-                present = (item["tenant_id"], int(item["entity_id"])) in existing
-                staged.append((item, _inventory_receipt(connection, item, present=present)))
+                version = versions.get((item["tenant_id"], int(item["entity_id"])))
+                if version:
+                    item["movement_sha256"] = version
+                else:
+                    item.pop("movement_sha256", None)
+                staged.append(
+                    (item, _inventory_receipt(connection, item, present=version is not None))
+                )
     except DBAPIError as error:
         # ERP posting privileges do not imply permission to write the optional
         # local observation archive. Isolate a denied insert from the posting.
