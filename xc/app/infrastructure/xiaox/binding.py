@@ -18,7 +18,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
-from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
+from app.application.agent_orchestrator.run_models import AgentRun, RunEvent, utc_now_iso
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime.verification_budget import (
     fold_runtime_time,
@@ -741,19 +741,26 @@ class XiaoxBindingStore:
         *,
         generation: int,
         host_attempt: int,
-    ) -> bool:
+    ) -> RunEvent | None:
+        """Return the committed original event, never a second feedback identity."""
         from app.infrastructure.xiaox.lifecycle import RuntimeEventUnchanged, reduce_runtime_event
 
+        event_id = ""
+
         def record(run: AgentRun, metadata: dict[str, Any]) -> None:
-            reduce_runtime_event(
+            nonlocal event_id
+            event_id = reduce_runtime_event(
                 run, metadata, event, generation=generation, host_attempt=host_attempt
-            )
+            ).event_id
 
         try:
-            self.update(run_id, record, generation=generation)
+            committed = self.update(run_id, record, generation=generation)
         except RuntimeEventUnchanged:
-            return False
-        return True
+            return None
+        for row in reversed(committed.run.events):
+            if row.event_id == event_id:
+                return row
+        raise XiaoxBindingError("runtime_persistence_uncertain", "运行事件提交后无法读回原件")
 
     def begin_runtime_attempt(
         self,

@@ -140,3 +140,37 @@ async def test_document_completion_preserves_the_callers_route_on_an_active_loop
         5,
         "audit",
     )
+
+
+def test_host_and_mod_callers_use_the_model_gateway_or_provider():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    transports = {
+        # The SDK provider owns the physical request. Both goal review clients
+        # point back to the run-bound gateway and require settled SQL evidence.
+        "app/infrastructure/llm/providers/openai_sdk_provider.py",
+        "app/application/agent_runtime/goal_verifier.py",
+        "app/application/agent_runtime/goal_verification_task.py",
+    }
+    raw_endpoints = (
+        ".chat.completions.create",
+        ".chat.completions.with_streaming_response.create",
+        ".responses.create",
+    )
+    bypasses = []
+    for tree in ("app", "mods", "mods_admin"):
+        source_root = root / tree
+        assert source_root.is_dir(), f"Missing production source directory: {tree}"
+        for path in source_root.rglob("*.py"):
+            relative = path.relative_to(root)
+            if relative.as_posix() in transports or "tests" in relative.parts:
+                continue
+            source = path.read_text(encoding="utf-8-sig")
+            if "create" not in source or not ("completions" in source or "responses" in source):
+                continue
+            for node in ast.walk(ast.parse(source, filename=str(relative))):
+                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(raw_endpoints):
+                    bypasses.append(f"{relative}:{node.lineno}")
+    assert not bypasses, bypasses

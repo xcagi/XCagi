@@ -834,3 +834,21 @@ def test_legacy_source_cannot_skip_parent_receipt_validation():
 
     with pytest.raises(PermissionError, match="来源校验"):
         action_parent({"source": "codex_runtime", "parent_run_id": "old"})
+
+
+def test_explicit_correction_without_question_stays_on_original_queue(runtime_entry):
+    state = runtime_entry
+    run_id = create(state)
+    assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
+    request = {"request_id": "feedback-before-start", "message": "剩余报表按客户分类"}
+    resumed = state.client.post(f"/api/agent/runs/{run_id}/resume", json=request)
+    assert resumed.status_code == 202, resumed.text
+    pending = state.repository.get(run_id).metadata["_xiaox_queued_request"]
+    assert pending["task"] == request["message"]
+    assert pending["answer_to_waiting_input"] is True
+    assert state.calls == state.servers == []
+    state.drain(run_id)
+    assert len(state.calls) == 1
+    assert state.calls[-1]["answer_to_waiting_input"] is True
+    assert state.calls[-1]["task"] == request["message"]
+    assert len(state.repository.list_recent()) == 1

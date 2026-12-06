@@ -78,12 +78,15 @@ def _run(state, task):
 def test_three_level_refinement_executes_original_sql_children_once(
     dynamic_chat_runtime, local_tools, monkeypatch, tmp_path
 ):
+    from app.application import neuro_learning
     from app.application.agent_orchestrator.approval_consumption_repository import (
         SQLAlchemyApprovalConsumptionRepository,
     )
     from app.application.agent_orchestrator.business_action_ledger import canonical_hash
     from app.application.agent_task_context import scoped_personal_memory_id
+    from app.db.models.neuro_event_log import NeuroEventLog
     from app.db.models.purchase_unit import PurchaseUnit
+    from app.infrastructure.neuro_learning import LearningStore
     from app.infrastructure.tenant_scope import tenant_scope
     from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
     from tests.test_application.test_terminal_memory_recall import _open_memory_stores
@@ -105,6 +108,9 @@ def test_three_level_refinement_executes_original_sql_children_once(
     )
     with state.actor.factory.begin() as db:
         PurchaseUnit.__table__.create(db.get_bind(), checkfirst=True)
+        NeuroEventLog.__table__.create(db.get_bind(), checkfirst=True)
+    learning_store = LearningStore(state.actor.factory)
+    monkeypatch.setattr(neuro_learning, "get_learning_store", lambda: learning_store)
     turns, receipts, replays = [], [], []
     names = ("hierarchy-east", "hierarchy-south")
     task = f"创建客户 {names[0]}，然后创建客户 {names[1]}"
@@ -296,20 +302,18 @@ def test_three_level_refinement_executes_original_sql_children_once(
         lambda _run, metadata: metadata.update(deadline_at=time.time() + 900),
     )
     querying = state.bridge.store.get(querying_run.run_id)
-    history, _status = _hierarchy_strategy_history(state.bridge, querying)
-    assert len(history) == 1 and history[0]["outcome"] == "verified"
-    assert history[0]["plan_digest"] == snapshot["digest"]
-    assert all(key not in history[0] for key in ("goal", "nodes", "original_goal", "requirements"))
-    assert all(name not in json.dumps(history) for name in names)
-    stale_review = copy.deepcopy(parent)
-    report = stale_review.metadata["runtime_goal_verification"]
-    report["hierarchy_digest"] = "0" * 64
-    report["report_digest"] = canonical_digest(
-        {key: value for key, value in report.items() if key != "report_digest"}
-    )
+    # Both writes were independently verified and their memory candidates are
+    # pending. This run refined a tree without repairing a failed action, so
+    # it supplied no independently checked replanning observation.
     with monkeypatch.context() as isolated:
-        isolated.setattr(state.bridge.store.repository, "list_recent", lambda **_: [stale_review])
-        assert _hierarchy_strategy_history(state.bridge, querying)[0][0]["outcome"] == "unverified"
+        isolated.setattr(
+            state.bridge.store.repository,
+            "list_recent",
+            lambda **_: pytest.fail("a terminal run cannot publish its own learning evidence"),
+        )
+        history, recall = _hierarchy_strategy_history(state.bridge, querying)
+    assert history == []
+    assert recall["status"] == "EMPTY" and recall["count"] == 0
     # A consumer holding an old success projection must recheck the current tree.
     from app.application.enterprise_cognition.outcomes import _xiaox_execution_evidence
     from app.domain.enterprise_cognition.outcome_evidence import OutcomeEvidenceError

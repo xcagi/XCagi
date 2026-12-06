@@ -23,9 +23,10 @@ from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycle
 from app.infrastructure import neuro_learning as storage
 from app.neuro_bus.routing import learning_consumer as consumer
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_agent_task_admission import (
     admission_sessions as admission_sessions,
@@ -57,14 +58,16 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     for module in (service, storage, consumer):
         monkeypatch.setattr(module, "get_learning_store", lambda: store)
     monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "policies"))
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    state.review = lambda prompt: cite_review_sources(
+        fixture_goal_review(prompt, kind="read"), prompt["source_batch"]
+    )
     counter = 0
     expected_event_id = None
     withdrawn_event_id = None
 
     def script(binding, _text):
         strategy = "direct"
-        reason = "Use the original frozen obligation and current read capability"
+        reason = "Use the original request span and current read capability"
         if expected_event_id or withdrawn_event_id:
             plan_read = state.bridge.invoke(state.token, "task_plan_read", {})
             history = plan_read["strategy_history"]
@@ -72,21 +75,26 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             if withdrawn_event_id:
                 assert plan_read["strategy_history_recall"]["status"] in {"RECALLED", "EMPTY"}
                 assert all(
-                    withdrawn_event_id not in item["supporting_source_ids"]
-                    for item in history
+                    withdrawn_event_id not in item["supporting_source_ids"] for item in history
                 )
             if expected_event_id:
                 assert plan_read["strategy_history_recall"]["status"] == "RECALLED"
                 advice = next(
-                    item for item in history
-                    if expected_event_id in item["supporting_source_ids"]
+                    item for item in history if expected_event_id in item["supporting_source_ids"]
                 )
                 assert advice["source"] == "verified_replanning_sql_readback"
-                assert advice["root_outcome"]["success"] is True
+                assert advice["root_outcome"]["status"] == "unknown"
+                assert advice["root_outcome"]["success"] is None
+                assert advice["conflict_outcome_scope"] == "local_outcome"
+                assert advice["local_outcome"]["success"] is True
+                assert advice["local_outcome"]["independent"] is True
+                assert not advice["training_eligible"] and not advice["applicability_verified"]
                 assert not advice["permission_granted"]
                 strategy = advice["strategy"]
                 reason = "Apply independently verified prior experience within current scope"
-        obligations = binding.run.metadata["runtime_goal_contract"]["obligations"]["goals"]
+        source = binding.run.metadata["runtime_goal_contract"]["request"]["text"]
+        assessed = state.assess(fixture_task_complexity(source=source, tools=["products.query"]))
+        assert assessed["success"], assessed
         capability = state.bridge.invoke(
             state.token, "capability_describe", {"tool_id": "products", "action": "query"}
         )["capability"]
@@ -98,16 +106,13 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
                 "parent_node_id": "root",
                 "reason": reason,
                 "strategy": strategy,
-                "requirements": [
-                    {"requirement_id": goal["goal_id"], "source": goal["source"]}
-                    for goal in obligations
-                ],
+                "requirements": [{"requirement_id": "query-request", "source": source}],
                 "nodes": [
                     {
                         "node_id": "inspect",
                         "goal": "Read the current product query result",
                         "kind": "atomic",
-                        "covers": [goal["goal_id"] for goal in obligations],
+                        "covers": ["query-request"],
                         "capability": {
                             key: capability[key] for key in ("tool_id", "action", "schema_digest")
                         },
@@ -134,7 +139,9 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
 
     state.script = script
 
-    def build(*, holdout: bool = False, recall_event=None, exclude_event=None):
+    def build(
+        *, holdout: bool = False, recall_event=None, exclude_event=None, defer_feedback=False
+    ):
         nonlocal counter, expected_event_id, withdrawn_event_id
         expected_event_id, withdrawn_event_id = recall_event, exclude_event
         # Select request identities before admission. The host still creates and
@@ -160,24 +167,42 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             )
             if consumer._holdout({"extra": {"root_run_id": expected_root}}) is holdout:
                 break
-        result = asyncio.run(
-            gateway.run_runtime_task_async(
-                task="查询产品库存",
-                system_prompt="依据原始目标与当前权限执行，并独立核对业务结果。",
-                runtime_context=context,
-                allowed_actions=["products.query"],
-                completion_mode="business",
-                settings=state.settings,
-                _repository=state.repository,
+        with monkeypatch.context() as outage:
+            if defer_feedback:
+                original = service.record_verified_run_feedback
+
+                def unavailable(*, run_id, user_id):
+                    if run_id == expected_root:
+                        raise OSError("learning store temporarily unavailable")
+                    return original(run_id=run_id, user_id=user_id)
+
+                outage.setattr(service, "record_verified_run_feedback", unavailable)
+            result = asyncio.run(
+                gateway.run_runtime_task_async(
+                    task="查询产品库存",
+                    system_prompt="依据原始目标与当前权限执行，并独立核对业务结果。",
+                    runtime_context=context,
+                    allowed_actions=["products.query"],
+                    completion_mode="business",
+                    settings=state.settings,
+                    _repository=state.repository,
+                )
             )
-        )
         assert result.get("business_completed") is True, result
         run = state.repository.get(result["run_id"])
         assert run.run_id == run.metadata["task_context"]["root_run_id"] == expected_root
         assert run.metadata.get("replanning_local_outcomes")
-        feedback = service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
-        rows = store.replanning_samples(feedback["scope"], limit=500)
-        sample = next(row for row in rows if row["extra"]["run_id"] == run.run_id)
+        scope = storage.scope_for(run.metadata["replanning_decisions"][0])
+        rows = store.replanning_samples(scope, limit=500)
+        samples = [row for row in rows if row["extra"]["run_id"] == run.run_id]
+        if defer_feedback:
+            assert not samples
+            # Recover the original durable source; do not invoke the writer
+            # manually or execute the original business task again.
+            service.reconcile_verified_run_feedback()
+            rows = store.replanning_samples(scope, limit=500)
+            samples = [row for row in rows if row["extra"]["run_id"] == run.run_id]
+        (sample,) = samples
         assert service.verify_replanning_sources(
             scope=sample["scope"], event_ids=[sample["event_id"]], store=store
         ) == [sample]
@@ -186,11 +211,12 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     return SimpleNamespace(build=build, store=store, repository=state.repository, runtime=state)
 
 
+@pytest.mark.parametrize("defer_feedback", [False, True])
 def test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected(
-    local_replanning_sources,
+    local_replanning_sources, defer_feedback,
 ):
     fixture = local_replanning_sources
-    first = fixture.build()
+    first = fixture.build(defer_feedback=defer_feedback)
     second = fixture.build(recall_event=first["event_id"])
     assert first["extra"]["root_run_id"] != second["extra"]["root_run_id"]
     assert second["action"] == first["action"] == "direct"
@@ -223,6 +249,39 @@ def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_cred
     assert local["decision_id"] == sample["extra"]["decision_event_id"]
     assert local["action"] == sample["action"] == "direct"
     run = fixture.repository.get(sample["extra"]["run_id"])
+    # Re-read the original SQL decision and settled judgment. Neither missing
+    # declaration nor a mixed/cross-source judgment can acquire local credit.
+    from app.domain.task_lifecycle.replanning_outcomes import (
+        _judgments,
+        _revision_goals,
+        _selected_judgments,
+    )
+
+    decision = run.metadata["replanning_decisions"][0]
+    original = decision["local_contract"]
+    report = run.metadata["replanning_local_outcomes"][decision["decision_id"]]["report"]["review"]
+    (row,) = _selected_judgments(original, report)
+    assert row["goal_id"] != original["goal_ids"][0]
+    for key, replacement in (
+        ("source_span_ids", [*row["source_span_ids"], "objective@0:6"]),
+        ("source_id", "objective"),
+        ("source", "另一项用户请求"),
+    ):
+        foreign = {**report, "goals": [{**row, key: replacement}]}
+        with pytest.raises(ValueError, match="predeclared original source"):
+            _selected_judgments(original, foreign)
+    # A historical digest used precisely these original verdict keys, excluding
+    # span annotations even if an old model happened to return one.
+    historical = _judgments(report)
+    assert "source_span_ids" not in historical["goals"][0]
+    assert historical == _judgments({**report, "goals": [{**row, "source_span_ids": []}]})
+    assert _judgments(report, source_spans=True) != _judgments(
+        {**report, "goals": [{**row, "source_span_ids": []}]}, source_spans=True
+    )
+    assert _revision_goals(run, {"requirements": [{}]}, decision) == ({}, {})
+    assert _revision_goals(
+        run, run.metadata["runtime_hierarchy"], {**decision, "event_sequence": 1}
+    ) == ({}, {})
     repeated = service.record_verified_run_feedback(run_id=run.run_id, user_id=run.user_id)
     assert repeated["replanning_inserted"] == 0
     original_result = copy.deepcopy(run.final_output)
@@ -235,6 +294,33 @@ def test_original_local_outcome_writer_reaches_sql_feedback_without_routing_cred
         scope=sample["scope"], event_ids=[sample["event_id"]], store=fixture.store
     )
     assert fixture.repository.get(run.run_id).final_output == original_result
+
+
+def test_previous_review_credits_plan_sources_independently_of_reviewer_ids():
+    from app.domain.task_lifecycle.replanning_outcomes import _satisfied_before
+
+    request = {
+        "plan-A": {"source_id": "request", "span_id": "request@0:2"},
+        "plan-B": {"source_id": "request", "span_id": "request@2:4"},
+    }
+    report = {
+        "goals": [
+            {
+                "goal_id": "plan-B",
+                "source_id": "request",
+                "source_span_ids": ["request@0:2"],
+                "status": "satisfied",
+            },
+            {
+                "goal_id": "plan-A",
+                "source_id": "request",
+                "source_span_ids": ["request@2:4"],
+                "status": "unmet",
+            },
+        ]
+    }
+    assert _satisfied_before(report, request) == {"plan-A"}
+    assert _satisfied_before(report, None) == {"plan-B"}
 
 
 @pytest.mark.parametrize("missing", ["verification_model_request", "child_verification"])
@@ -398,6 +484,7 @@ def test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocabl
     advice = service.recall_replanning_experiences(**kwargs)
     assert len(advice) == 1 and advice[0]["root_outcome"]["success"] is True
     assert advice[0]["local_outcome"]["success"] is None
+    assert advice[0]["conflict_outcome_scope"] == "root_outcome"
     assert not advice[0]["permission_granted"] and not advice[0]["training_eligible"]
     assert not service.recall_replanning_experiences(**{**kwargs, "allowed_actions": set()})
     assert not service.recall_replanning_experiences(**{**kwargs, "tenant_id": "other"})

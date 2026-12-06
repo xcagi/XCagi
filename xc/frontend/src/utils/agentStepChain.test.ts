@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { actionDisplayName, executionActivityLabel, executionProgressDisplayText, executionToolTitle, toolDisplayName, toolIconClass } from './toolLabels'
 import {
   chainDurationMs,
   chainState,
   hasStepDetails,
   isDocumentTemplateChange,
   stepsFromNodeResults,
+  stepStateIcon,
 } from './agentStepChain'
 
 describe('stepsFromNodeResults', () => {
@@ -102,4 +104,37 @@ describe('isDocumentTemplateChange', () => {
     expect(isDocumentTemplateChange({ phase: 'finished', tool_id: 'elt_import' })).toBe(false)
     expect(isDocumentTemplateChange(undefined)).toBe(false)
   })
+})
+
+describe('执行链中文展示', () => {
+  it.each(['execute_action', 'execute action', 'Execute Action', 'mcp__xiaox__execute_action'])('localizes %s without changing its tool identity', (raw) => {
+    expect(toolDisplayName(raw)).toBe('执行任务')
+    expect(toolIconClass(raw)).toBe('fa-wrench')
+    expect(actionDisplayName(raw)).toBe('执行任务')
+    expect(executionActivityLabel(raw)).toBe('小C正在执行…')
+    expect(executionToolTitle(raw, '', 'running', '工具')).toBe('小C正在执行…')
+    expect(executionToolTitle(raw, '', 'unknown', '工具')).toBe('小C等待结果核对')
+    expect(executionProgressDisplayText(raw)).toBe('执行任务')
+    const [step] = stepsFromNodeResults([{ node_id: 'n', tool_id: raw, action: raw, success: false, error: 'TimeoutError' }])
+    expect(step).toMatchObject({ toolId: raw, action: raw, title: '执行任务', state: 'failed', error: 'TimeoutError' })
+  })
+  it('keeps useful Chinese progress, avoids raw unknown identifiers, and does not invent completion', () => {
+    expect(executionActivityLabel('正在读取附件')).toBe('小C正在读取附件')
+    expect(executionActivityLabel('unexpected_status')).toBe('小C正在执行…')
+    expect(executionProgressDisplayText('unexpected_status')).toBe('执行记录')
+    expect(executionProgressDisplayText('A 已处理 100 行')).toBe('A 已处理 100 行')
+    expect(toolDisplayName('custom_tool')).toBe('工具')
+    expect(executionToolTitle('execute_action', '', 'success', '工具')).toBe('执行任务')
+  })
+})
+
+it('retains the existing tool state glyphs and actual terminal icon', () => {
+  expect(toolIconClass('shell', 'execute')).toBe('fa-terminal')
+  expect(toolIconClass('excel', 'read')).toBe('fa-table')
+  expect(toolIconClass('browser', 'search')).toBe('fa-globe')
+  expect(stepStateIcon('running')).toBe('fa-circle-o-notch fa-spin')
+  expect(stepStateIcon('success')).toBe('fa-check-circle')
+  expect(stepStateIcon('failed')).toBe('fa-times-circle')
+  expect(stepStateIcon('waiting')).toBe('fa-pause-circle')
+  expect(stepStateIcon('unknown')).toBe('fa-question-circle')
 })

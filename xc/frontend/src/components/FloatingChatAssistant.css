@@ -259,6 +259,14 @@
   border-color: transparent;
 }
 
+.floating-chat-tool {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .floating-chat-time {
   margin-top: 3px;
   padding: 0 4px;

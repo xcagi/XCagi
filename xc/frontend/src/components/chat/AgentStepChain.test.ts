@@ -57,6 +57,25 @@ describe('AgentStepChain', () => {
     expect(wrapper.find('button.asc-summary').attributes('aria-expanded')).toBe('false')
   })
 
+  it('收起工具步骤后仍显示运行状态，收到结果时停止旋转', async () => {
+    const running = step({ toolId: 'execute_action', action: '', state: 'running', live: true })
+    const wrapper = mount(AgentStepChain, { props: { steps: [running] } })
+    const summary = wrapper.get('button.asc-summary')
+    const row = wrapper.get('.asc-step-row')
+    expect(row.find('.fa-wrench').exists()).toBe(true)
+    expect(row.findAll('.fa-spin')).toHaveLength(1)
+    await summary.trigger('click')
+    expect(summary.attributes('aria-expanded')).toBe('false')
+    expect(summary.find('.fa-wrench').exists()).toBe(true)
+    expect(summary.get('.asc-pill .tool-status-icon').classes()).toContain('fa-spin')
+    await wrapper.setProps({ steps: [{ ...running, state: 'success' }] })
+    expect(summary.get('.asc-pill .tool-status-icon').classes()).toContain('fa-check-circle')
+    expect(summary.find('.fa-spin').exists()).toBe(false)
+    await wrapper.setProps({ steps: [{ ...running, state: 'pending' }] })
+    expect(summary.get('.asc-pill').text()).toBe('待执行')
+    expect(summary.find('.fa-spin').exists()).toBe(false)
+  })
+
   it('带详情的步骤可展开查看输出与错误', async () => {
     const wrapper = mount(AgentStepChain, {
       props: {

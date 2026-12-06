@@ -63,7 +63,7 @@ def bound_lifetime(lifetime):
         life.current_lifetime.reset(token)
 
 
-def bridge(factory, *, facade=False):
+def bridge(factory, *, facade=False, context=None):
     entrypoint = extract(
         "app/fastapi_routes/xcagi_compat_chat_helpers.py",
         "_xcagi_planner_stream_bytes_async",
@@ -77,7 +77,7 @@ def bridge(factory, *, facade=False):
 
         _entrypoint_patches.setattr(helpers, "_xcagi_planner_stream_bytes", factory)
         entrypoint = helpers._xcagi_planner_stream_bytes_async
-    return entrypoint(None, NS(context={}), ai_tier="synthetic")
+    return entrypoint(None, NS(context=context or {}), ai_tier="synthetic")
 
 
 async def wait(event):
@@ -109,6 +109,56 @@ async def test_timeout_does_not_cancel_consumer_between_stream_pieces(monkeypatc
     await asyncio.sleep(0.15)
     assert json.loads(await anext(stream))["status_code"] == 504
     await stream.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["admitted", "not_admitted", "wrong_turn"])
+async def test_only_original_admitted_run_survives_observation_deadline(monkeypatch, case):
+    from app.application.agent_task_context import observed_chat_run, publish_admitted_chat_run
+
+    helper = _entrypoint_modules["app.fastapi_routes.xcagi_compat_chat_helpers"]
+    monkeypatch.setattr(helper, "_xcagi_chat_timeout_seconds", lambda: 0.03)
+    monkeypatch.setattr(helper, "_xcagi_stream_first_token_timeout_seconds", lambda: 0.03)
+    monkeypatch.setattr(helper, "_CHAT_TIMEOUT_CEILING_SECONDS", 0.06)
+    monkeypatch.setattr(helper, "_observe_original_batch", lambda *args: None)
+    started, release, finished = (threading.Event() for _ in range(3))
+    effects = []
+
+    def producer(*args, **kwargs):
+        try:
+            if case != "not_admitted":
+                publish_admitted_chat_run("original-run", "original-turn")
+            started.set()
+            assert release.wait(2)
+            life.check_stream_active()
+            effects.append("completed-once")
+            yield b"final-result"
+        finally:
+            finished.set()
+
+    token = observed_chat_run.set({"turn_id": "original-turn"})
+    turn_id = "other-turn" if case == "wrong_turn" else "original-turn"
+    task = asyncio.create_task(_collect(bridge(producer, context={"turn_id": turn_id})))
+    observed_chat_run.reset(token)
+    try:
+        await wait(started)
+        if case == "admitted":
+            await asyncio.sleep(0.15)
+            assert not task.done()
+            release.set()
+            assert await asyncio.wait_for(task, 1) == [b"final-result"]
+            assert effects == ["completed-once"]
+        else:
+            chunks = await asyncio.wait_for(task, 1)
+            assert json.loads(chunks[-1])["status_code"] == 504
+            assert not effects
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        await wait(finished)
 
 
 @pytest.mark.parametrize("same_id", [False, True])

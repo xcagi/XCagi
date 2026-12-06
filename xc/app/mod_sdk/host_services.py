@@ -124,6 +124,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.fastapi_routes.ai_assistant",
         "compat_purchase_units_by_name",
     ),
+    "complete_mod_json": ("app.application.modstore_conversation_app", "complete_mod_json"),
     "confirm_signoff": ("app.domain.shared_services.user_cs_delivery_signoff", "confirm_signoff"),
     "contract_assets_dir": (
         "app.domain.shared_services.service_contract_fill",
