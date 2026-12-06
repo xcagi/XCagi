@@ -38,9 +38,9 @@ def test_ci_workflows_adapter_run_check():
 
 @pytest.mark.parametrize("content", [None, "jobs: {}", "on: [push]"])
 def test_ci_workflow_rejects_missing_entry_trigger_or_jobs(tmp_path, monkeypatch, content):
-    from scripts.dev.ssot_plugins import ci_workflows
-
     import shutil
+
+    from scripts.dev.ssot_plugins import ci_workflows
 
     shutil.copytree(ci_workflows.WORKFLOWS, tmp_path, dirs_exist_ok=True)
     monkeypatch.setattr(ci_workflows, "WORKFLOWS", tmp_path)

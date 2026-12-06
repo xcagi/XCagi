@@ -7,7 +7,11 @@ import runpy
 from pathlib import Path
 
 from scripts.release.public_site_pointer_targets import pointer_targets
-from tests.public_site_contract import market_contract_root, site_contract_root, site_deploy_workflow
+from tests.public_site_contract import (
+    market_contract_root,
+    site_contract_root,
+    site_deploy_workflow,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

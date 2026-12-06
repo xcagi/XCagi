@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+
 from tests.public_site_contract import site_contract_root
 
 

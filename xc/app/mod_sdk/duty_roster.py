@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from app.mod_sdk.host_profile import resolve_fhd_config_dir
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.modstore_catalog import (
     candidate_duty_registry_paths as _candidate_duty_registry_paths,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 def _collect_ids_from_blocks(blocks: dict[str, Any]) -> list[str]:
