@@ -33,7 +33,9 @@ def publish_domain_event(
             source=source,
             priority=priority,
         )
-        bus.publish(event)
+        if not bus.publish(event):
+            event_logger.warning("事件未入队 %s", event_type)
+            return ""
         return event.metadata.event_id
     except RECOVERABLE_ERRORS as exc:
         event_logger.warning("发布事件失败 %s: %s", event_type, exc)
