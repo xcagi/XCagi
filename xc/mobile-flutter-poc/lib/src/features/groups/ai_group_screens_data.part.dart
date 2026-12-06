@@ -2,10 +2,10 @@ part of 'ai_group_screens.dart';
 
 // 群组成员候选数据与 AiEmployeeProfile 转换。
 
-const _xiaocGroupCandidate = AiGroupCandidate(
+AiGroupCandidate _coreGroupCandidate(bool adminMode) => AiGroupCandidate(
   employeeId: AiGroupMemberIds.xiaocAssistant,
   modId: 'xcagi-core-assistant',
-  name: '小C助理',
+  name: MobileConversationRuntimePolicy.assistantDisplayName(adminMode),
   summary: '负责群内上下文、任务拆解和工作汇报串联。',
   departmentKey: '通用',
   isSuper: false,
@@ -46,11 +46,16 @@ const _fixedSuperGroupCandidates = <AiGroupCandidate>[
   ),
 ];
 
-List<AiGroupCandidate> _mobileGroupMemberCatalog(
-  List<AiEmployeeProfile> employees,
-) {
+Future<List<AiGroupCandidate>> _mobileGroupMemberCatalog(
+  MobileRepository repository,
+) async {
+  final accountKind = await repository.client.loadSession()
+      .then((session) => session.accountKind)
+      .catchError((_) => '');
+  final adminMode = MobileConversationRuntimePolicy.isAdminAccountKind(accountKind);
+  final employees = await repository.loadAiEmployees();
   final catalog = <AiGroupCandidate>[
-    _xiaocGroupCandidate,
+    _coreGroupCandidate(adminMode),
     ..._fixedSuperGroupCandidates,
     for (final employee in employees) _candidateFromEmployee(employee),
   ];

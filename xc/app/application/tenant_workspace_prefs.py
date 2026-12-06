@@ -18,6 +18,7 @@ WORKSPACE_PREFS_KEY = "workspace_prefs"
 WORKSPACE_PREFS_REVISION_KEY = "_revision"
 ENTERPRISE_LEVEL_KEY = "enterprise_intelligence_level"
 ENTERPRISE_MODEL_KEY = "enterprise_model"
+PERSONAL_LEVEL_KEY = "personal_intelligence_level"
 
 
 @contextmanager
@@ -68,6 +69,7 @@ ALLOWED_TOP_LEVEL_KEYS = frozenset(
         "onboarding_ai_demo_done",
         ENTERPRISE_LEVEL_KEY,
         ENTERPRISE_MODEL_KEY,
+        PERSONAL_LEVEL_KEY,
     }
 )
 
@@ -157,6 +159,7 @@ def enterprise_intelligence_scope(user: Any) -> tuple[str, bool] | None:
                 User.is_active.is_(True),
                 User.tenant_id == tid,
                 User.tier == "enterprise",
+                User.account_tier.is_(None) | (User.account_tier != "personal"),
             )
             .one_or_none()
         )
@@ -196,6 +199,17 @@ def _life_principal(db, actor_id: int, *, lock: bool = False):
     ):
         raise ValueError("life_enterprise_owner_unavailable")
     return owner, tenant
+
+
+def personal_intelligence_owner(owner, actor_id: int) -> bool:
+    return (
+        owner is not None
+        and owner.id == actor_id
+        and (owner.tier == "personal" or owner.account_tier == "personal")
+        and owner.role not in {"admin", "superadmin"}
+        and owner.tier != "admin"
+        and owner.created_by is None
+    )
 
 
 def workspace_life_identity(actor_id: int) -> dict[str, Any] | None:
@@ -369,13 +383,21 @@ def workspace_membership_binding(
         owner, tenant = _life_principal(db, actor_id)
         if snapshot is not None:
             identity = snapshot.get("life_identity") or {}
+            scope = snapshot.get("owner_id")
+            if scope == f"session:{actor_id}":
+                valid_scope = personal_intelligence_owner(owner, actor_id)
+            else:
+                valid_scope = (
+                    owner is not None
+                    and owner.tier == "enterprise"
+                    and tenant is not None
+                    and scope == f"tenant:{tenant.id}"
+                    and owner.account_tier != "personal"
+                )
             if (
-                owner is None
-                or tenant is None
-                or owner.tier != "enterprise"
-                or snapshot.get("owner_id") != f"tenant:{tenant.id}"
+                not valid_scope
                 or identity.get("owner_user_id") != owner.id
-                or identity.get("tenant_id") != tenant.id
+                or identity.get("tenant_id") != (tenant.id if tenant else None)
                 or snapshot.get("editable") != (owner.id == actor_id)
             ):
                 raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
@@ -435,10 +457,10 @@ def enforce_autonomy_for_actor(
         raise ValueError("independent_certification_insufficient")
 
 
-def workspace_intelligence_level(prefs: dict[str, Any]) -> int | None:
-    level = prefs.get(ENTERPRISE_LEVEL_KEY)
+def workspace_intelligence_level(prefs: dict[str, Any], *, personal: bool = False) -> int | None:
+    level = prefs.get(PERSONAL_LEVEL_KEY, 1) if personal else prefs.get(ENTERPRISE_LEVEL_KEY)
     if level is not None and (type(level) is not int or not 1 <= level <= 6):
-        raise ValueError("Invalid persisted enterprise intelligence level")
+        raise ValueError("Invalid persisted workspace intelligence level")
     return level
 
 
@@ -556,6 +578,7 @@ def patch_workspace_prefs(
     *,
     expected_revision: int | None = None,
     enterprise_actor_id: int | None = None,
+    personal_actor_id: int | None = None,
 ) -> dict[str, Any]:
     """Merge fields atomically; optional revision token fences stale clients."""
     if expected_revision is not None and (
@@ -577,15 +600,25 @@ def patch_workspace_prefs(
 
         # Share the life binding's account lock before locking the actor/tenant.
         # SQLite already holds the original preference writer reservation.
+        actor_id = personal_actor_id if personal_actor_id is not None else enterprise_actor_id
         if db.get_bind().dialect.name == "postgresql":
-            _lock_preference_write(
-                db, f"{LIFE_IDENTITY_OWNER_PREFIX}{enterprise_actor_id}", LIFE_IDENTITY_KEY
-            )
+            _lock_preference_write(db, f"{LIFE_IDENTITY_OWNER_PREFIX}{actor_id}", LIFE_IDENTITY_KEY)
+        if personal_actor_id is not None:
+            try:
+                principal, _ = _life_principal(db, personal_actor_id, lock=True)
+            except ValueError as exc:
+                raise WorkspacePrefsScopeConflict("workspace_prefs_actor_changed") from exc
+            if owner != f"session:{personal_actor_id}" or not personal_intelligence_owner(
+                principal, personal_actor_id
+            ):
+                raise WorkspacePrefsScopeConflict("workspace_prefs_owner_changed")
+            return
         actor = db.scalar(select(User).where(User.id == enterprise_actor_id).with_for_update())
         if (
             actor is None
             or not actor.is_active
             or actor.tier != "enterprise"
+            or actor.account_tier == "personal"
             or actor.role in {"admin", "superadmin"}
             or actor.tenant_id is None
             or owner != f"tenant:{actor.tenant_id}"
@@ -623,7 +656,7 @@ def patch_workspace_prefs(
         return json.dumps(merged, ensure_ascii=False)
 
     with _workspace_base_db_scope():
-        validation = {"validate": authorize} if enterprise_actor_id is not None else {}
+        validation = {"validate": authorize} if enterprise_actor_id or personal_actor_id else {}
         saved = get_user_preference_service().mutate_preference(
             owner, WORKSPACE_PREFS_KEY, merge, **validation
         )

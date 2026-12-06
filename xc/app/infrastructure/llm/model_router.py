@@ -11,7 +11,7 @@
     2. profile="fast"       → 强制 small
     3. 宿主核对的 C0–C5 评估 → C0/C1 small，其余或未知 large
     4. 无统一评估时保留关键词、长度、工具数和历史轮数兜底
-    5. 默认                  → small（成本优先）
+    5. 默认                  → small（未触发更高档规则）
 
 环境变量（优先级高于配置文件）：
     - ``FHD_MODEL_ROUTING_ENABLED``：总开关（默认自动启用，显式 ``0`` 关闭）
@@ -434,7 +434,7 @@ class ModelRouter:
             2. ``profile="fast"`` → 强制 small
             3. 宿主统一评估：C0/C1 → small，其余及未知 → large
             4. 无统一评估时，保留关键词、长度、工具数量与历史轮数兜底
-            5. 默认 → small（成本优先）
+            5. 默认 → small（未触发更高档规则）
 
         Args:
             request: 路由请求。
@@ -513,11 +513,11 @@ class ModelRouter:
                 ),
             )
 
-        # 6) 默认 → small（成本优先）
+        # 6) 默认 → small（未触发更高档规则）
         return RoutingDecision(
             model_tier="small",
             model_name=cfg.small_model,
-            reason="default to small (cost optimized)",
+            reason="default to small: no large-tier rule matched",
         )
 
     def _match_large_keyword(self, intent: str | None, message: str) -> str | None:

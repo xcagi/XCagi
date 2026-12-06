@@ -99,10 +99,7 @@ abstract class _RepoSessionBase extends _RepoRootBase {
             ),
           );
     final fixed = _fixedConversationItems(
-      showCodex: adminMode,
-      showCursor: adminMode,
-      showClaude: adminMode,
-      showTrae: adminMode,
+      adminMode: adminMode,
       showCustomerService: enterpriseMode && !adminMode,
       states: conversationStates,
     );
@@ -130,10 +127,7 @@ abstract class _RepoSessionBase extends _RepoRootBase {
       openStore: openOfflineStore,
     );
     final fixed = _fixedConversationItems(
-      showCodex: adminMode,
-      showCursor: adminMode,
-      showClaude: adminMode,
-      showTrae: adminMode,
+      adminMode: adminMode,
       showCustomerService: enterpriseMode && !adminMode,
       states: conversationStates,
     );

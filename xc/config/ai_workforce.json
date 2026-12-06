@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "_doc": "AI 员工编制单一真相源（SSOT）：三阶级模型 + 人格共享规则 + 调用链 + 小C助理身份。平台员工岗位明细仍以 config/duty_roster.json 为源；超级员工 Profile 暂以代码为源（见各 tier 的 source_of_record）。本文件由 app/mod_sdk/assistant_ssot.py 加载，禁止在各端硬编码小C身份字段。",
+  "_doc": "AI 员工编制单一真相源（SSOT）：数字生命体与员工的调用层级、人格共享规则及两端展示身份。平台员工岗位明细仍以 config/duty_roster.json 为源；超级员工 Profile 暂以代码为源（见各 tier 的 source_of_record）。本文件由 app/mod_sdk/assistant_ssot.py 加载，禁止在各端硬编码小C身份字段。",
   "tiers": [
     {
       "id": "assistant",
       "rank": 1,
-      "label": "小C助理",
+      "label": "数字生命体",
       "summary": "电脑端智能对话入口，用户统一的 AI 助手",
       "persona_shared": true,
       "can_call": ["super"],
@@ -44,10 +44,11 @@
     "xiaoc": {
       "id": "xiaoc",
       "tier": "assistant",
-      "display_name": "小C助理",
+      "display_name": "小C",
       "short_name": "小C",
       "avatar_letter": "C",
-      "brief": "企业 AI 助手，处理搜索、问答和跨工具操作",
+      "brief": "企业数字生命体，提供智能对话与员工协作入口",
+      "management_display": {"display_name": "小X", "avatar_letter": "X", "brief": "修茈科技内部数字生命体"},
       "consult_title_suffix": "咨询",
       "persona": {
         "shared_engine": true,
@@ -146,9 +147,9 @@
   "contact_kinds": {
     "_doc": "桌面端/手机端联系人页里可出现的条目种类。surfaces 块按(端×设备)引用这些 id。",
     "assistant": {
-      "label": "小C助理",
+      "label": "数字生命体",
       "ref": "assistants.xiaoc",
-      "is_employee_tier": true,
+      "is_employee_tier": false,
       "tier": "assistant",
       "backend": "智能对话(Persona引擎)"
     },

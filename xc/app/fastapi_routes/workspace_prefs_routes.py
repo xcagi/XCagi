@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.application.tenant_workspace_prefs import (
     ENTERPRISE_LEVEL_KEY,
     ENTERPRISE_MODEL_KEY,
+    PERSONAL_LEVEL_KEY,
     WorkspacePrefsScopeConflict,
     WorkspacePrefsVersionConflict,
     bind_selected_industry_for_user,
@@ -23,6 +24,7 @@ from app.application.tenant_workspace_prefs import (
     enterprise_intelligence_scope,
     get_workspace_prefs,
     patch_workspace_prefs,
+    personal_intelligence_owner,
     resolve_workspace_owner_id,
     workspace_intelligence_level,
     workspace_life_identity,
@@ -30,6 +32,7 @@ from app.application.tenant_workspace_prefs import (
     workspace_model_choice,
     workspace_prefs_revision,
 )
+from app.domain.identity import autonomy_facts
 from app.infrastructure.auth.dependencies import (
     get_logged_in_user,
     resolve_session_user,
@@ -86,18 +89,27 @@ def _enterprise_scope(request: Request) -> tuple[Any, str, bool]:
 def _intelligence_snapshot(
     actor_id: int, owner: str, editable: bool, prefs: dict[str, Any]
 ) -> dict[str, Any]:
+    personal = owner == f"session:{actor_id}"
+    level = workspace_intelligence_level(prefs, personal=personal)
+    facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs)
     return {
         "owner_id": owner,
         "editable": editable,
-        "level": workspace_intelligence_level(prefs),
+        "level": level,
         "revision": workspace_prefs_revision(prefs),
         "life_identity": workspace_life_identity(actor_id),
-        **enterprise_autonomy_facts(actor_id, prefs),
+        **facts,
     }
 
 
-def _get_enterprise_intelligence(request: Request):
-    actor, owner, editable = _enterprise_scope(request)
+def _get_intelligence(request: Request):
+    actor = get_logged_in_user(request)
+    scope = enterprise_intelligence_scope(actor)
+    if personal_intelligence_owner(actor, actor.id) and (scope is None or scope[1]):
+        scope = f"session:{actor.id}", True
+    if scope is None:
+        raise HTTPException(403, "缺少有效的个人或企业身份")
+    owner, editable = scope
     return actor.id, _intelligence_snapshot(
         actor.id, owner, editable, get_workspace_prefs(owner, strict=True)
     )
@@ -108,47 +120,63 @@ async def _with_subscription(actor_id: int, snapshot: dict[str, Any]) -> dict[st
 
     try:
         binding = await run_sync(workspace_membership_binding, actor_id, snapshot)
-        if binding is not None:
-            snapshot["subscription_level"] = await fetch_market_subscription_level(*binding)
+        membership = await fetch_market_subscription_level(*binding) if binding else None
+        snapshot["subscription_level"] = membership
         if await run_sync(workspace_membership_binding, actor_id, snapshot) != binding:
             raise WorkspacePrefsScopeConflict("workspace_membership_binding_changed")
     except ValueError as exc:
-        raise HTTPException(409, "企业登录或会员归属已变化，请重新读取智能等级") from exc
+        raise HTTPException(409, "账号或会员归属已变化，请重新读取智能等级") from exc
+    if snapshot["owner_id"] == f"session:{actor_id}":
+        snapshot.update(
+            autonomy_facts(
+                membership=membership,
+                enterprise_active=False,
+                execution_level=snapshot["level"],
+                personal=True,
+            )
+        )
     return snapshot
 
 
 @router.get("/intelligence")
 async def get_enterprise_intelligence(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
-    return await _with_subscription(*(await run_sync(_get_enterprise_intelligence, request)))
+    return await _with_subscription(*(await run_sync(_get_intelligence, request)))
 
 
-def _set_enterprise_intelligence(body: IntelligenceUpdate, request: Request):
-    actor, owner, editable = _enterprise_scope(request)
-    if not editable:
+def _save_intelligence(
+    body: IntelligenceUpdate, actor_id: int, snapshot: dict[str, Any]
+) -> dict[str, Any]:
+    owner = snapshot["owner_id"]
+    personal = owner == f"session:{actor_id}"
+    if not snapshot["editable"]:
         raise HTTPException(status_code=403, detail="仅本企业主账号可修改智能等级")
     if body.expected_owner_id != owner:
-        raise HTTPException(status_code=409, detail="企业登录范围已变化，请重新读取智能等级")
-    levels = enterprise_autonomy_facts(actor.id, get_workspace_prefs(owner, strict=True))
-    if body.level > levels["entitled_autonomy_level"]:
-        raise HTTPException(status_code=403, detail="企业软件授权已失效，保留原身份及任务")
+        raise HTTPException(status_code=409, detail="账号归属已变化，请重新读取智能等级")
+    if body.level > snapshot["entitled_autonomy_level"]:
+        raise HTTPException(status_code=403, detail="所选等级超出当前授权范围")
     try:
         prefs = patch_workspace_prefs(
             owner,
-            {ENTERPRISE_LEVEL_KEY: body.level},
+            {PERSONAL_LEVEL_KEY if personal else ENTERPRISE_LEVEL_KEY: body.level},
             expected_revision=body.expected_revision,
-            enterprise_actor_id=actor.id,
+            personal_actor_id=actor_id if personal else None,
+            enterprise_actor_id=None if personal else actor_id,
         )
     except WorkspacePrefsScopeConflict as exc:
-        raise HTTPException(409, "企业登录范围已变化，请重新读取智能等级") from exc
+        raise HTTPException(409, "账号归属已变化，请重新读取智能等级") from exc
     except WorkspacePrefsVersionConflict as exc:
-        raise HTTPException(status_code=409, detail="企业设置已变化，请重新读取智能等级") from exc
-    return actor.id, _intelligence_snapshot(actor.id, owner, editable, prefs)
+        raise HTTPException(409, "智能等级设置已变化，请重新读取") from exc
+    return _intelligence_snapshot(actor_id, owner, True, prefs)
 
 
 @router.put("/intelligence")
 async def set_enterprise_intelligence(body: IntelligenceUpdate, request: Request):
-    return await _with_subscription(*(await run_sync(_set_enterprise_intelligence, body, request)))
+    actor_id, snapshot = await run_sync(_get_intelligence, request)
+    if snapshot["owner_id"] == f"session:{actor_id}":
+        snapshot = await _with_subscription(actor_id, snapshot)
+    saved = await run_sync(_save_intelligence, body, actor_id, snapshot)
+    return await _with_subscription(actor_id, saved)
 
 
 def _model_snapshot(owner: str, editable: bool, prefs: dict[str, Any]) -> dict[str, Any]:

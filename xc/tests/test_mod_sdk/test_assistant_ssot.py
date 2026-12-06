@@ -32,6 +32,8 @@ def test_ssot_file_structure_intact():
     for field in ("id", "tier", "display_name", "short_name", "avatar_letter", "brief"):
         assert xiaoc.get(field), f"小C缺字段 {field}"
     assert xiaoc["tier"] == "assistant"
+    assert doc["contact_kinds"]["assistant"]["is_employee_tier"] is False
+    assert doc["contact_kinds"]["platform"]["is_employee_tier"] is True
 
 
 def test_loader_matches_file():
@@ -70,8 +72,8 @@ def test_call_chain_top_down():
 
 
 def test_xiaoc_identity_helpers():
-    assert assistant_ssot.xiaoc_display_name() == "小C助理"
-    assert assistant_ssot.xiaoc_consult_title() == "小C助理咨询"
+    assert assistant_ssot.xiaoc_display_name() == "小C"
+    assert assistant_ssot.xiaoc_consult_title() == "小C咨询"
     assert assistant_ssot.xiaoc().get("avatar_letter") == "C"
 
 
@@ -79,7 +81,7 @@ def test_persona_identity_fixed_name():
     """小C以固定名字接入 Persona 人格引擎（不被行业派生名覆盖）。"""
     ident = assistant_ssot.persona_identity_for_assistant("xiaoc")
     assert ident is not None
-    assert ident.name == "小C助理"
+    assert ident.name == "小C"
     assert ident.business_domain == "assistant"
 
 
