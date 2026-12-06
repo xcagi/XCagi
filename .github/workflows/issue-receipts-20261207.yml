@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 0a125d61f8d3ed49a30f92389f7a3400f92c5267
+          ref: 3b8aeb01bf46064ee69d42939f14a95b20e59cbb
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -36,7 +36,7 @@ jobs:
           EXPECTED_VERSION_CODE: "1796583944"
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 0a125d61f8d3ed49a30f92389f7a3400f92c5267
+          test "$(git rev-parse HEAD)" = 3b8aeb01bf46064ee69d42939f14a95b20e59cbb
           python -m pip install --disable-pip-version-check PyYAML==6.0.3
           git show 47681d4018e45441c931d97fca795792d2781a34:.github/workflows/build-all-packages.yml > "$RUNNER_TEMP/old.yml"
           python - <<'PY'
@@ -53,6 +53,8 @@ jobs:
           PRODUCT_VERSION=1.0.0.9 PRIVATE_REPOSITORY=false bash "$RUNNER_TEMP/old-stage"
           grep -Fx "version=1.0.0.9" "$RUNNER_TEMP/android-candidate/build-info.txt"
           if EXPECTED_VERSION_NAME=1.0.0.9 bash "$RUNNER_TEMP/verify"; then exit 1; fi
+          mv "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/invalid-older-stage"
+          PRODUCT_VERSION=1.0.0.8 PRIVATE_REPOSITORY=false bash "$RUNNER_TEMP/old-stage"
           if EXPECTED_VERSION_CODE=1796583945 bash "$RUNNER_TEMP/verify"; then exit 1; fi
           bash "$RUNNER_TEMP/verify"
           grep -Fx "version_code=1796583944" "$RUNNER_TEMP/android-candidate/build-info.txt"
