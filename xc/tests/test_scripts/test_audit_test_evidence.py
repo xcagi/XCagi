@@ -175,3 +175,22 @@ def test_supported_execution_attributes_preserve_valid_junit(tmp_path, attribute
         "</testcase></testsuite></testsuites>",
     )
     assert _REPORTS.inspect_reports([path], ("a::one",))["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        '<system-out><testcase classname="a" name="hidden"/></system-out>',
+        '<properties><testsuite><testcase classname="a" name="hidden"/></testsuite></properties>',
+        '<testcase classname="a" name="outer"><testcase classname="a" name="hidden"/></testcase>',
+    ],
+)
+def test_nested_non_suite_cases_cannot_satisfy_required_test(tmp_path, hidden):
+    path = report(
+        tmp_path,
+        '<testsuite><testcase classname="a" name="real"/>' + hidden + "</testsuite>",
+    )
+    result = _REPORTS.inspect_reports([path], ("a::hidden",))
+    assert result["status"] == "FAIL"
+    assert all(case["id"] != "a::hidden" for case in result["cases"])
+    assert "required case did not pass: a::hidden" in result["problems"]
