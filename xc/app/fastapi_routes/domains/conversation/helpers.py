@@ -6,7 +6,6 @@ XCAGI 前端兼容 API — AI 聊天辅助函数与数据模型。
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Any
@@ -37,6 +36,18 @@ from app.fastapi_routes.xcagi_compat_chat_helpers import (
     _chat_read_token_required_payload,
     _chat_request_subject,
     _message_requires_db_read_token,
+)
+from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    _xcagi_chat_timeout_error_payload as _xcagi_chat_timeout_error_payload,
+)
+from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    _xcagi_chat_timeout_seconds as _xcagi_chat_timeout_seconds,
+)
+from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    _xcagi_stream_first_token_timeout_seconds as _xcagi_stream_first_token_timeout_seconds,
+)
+from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    _xcagi_stream_idle_notice_seconds as _xcagi_stream_idle_notice_seconds,
 )
 from app.fastapi_routes.xcagi_compat_chat_models import (
     XcagiCompatChatBatchBody as XcagiCompatChatBatchBody,
@@ -104,43 +115,6 @@ _extract_excel_paths_from_context = session_excel_context.extract_excel_paths_fr
 _merge_runtime_context_with_message_paths = (
     session_excel_context.merge_runtime_context_with_message_paths
 )
-
-
-def _xcagi_chat_timeout_seconds() -> float:
-    raw = os.environ.get("XCAGI_CHAT_TIMEOUT_SEC", "120").strip()
-    try:
-        v = float(raw)
-        return max(5.0, min(v, 600.0))
-    except ValueError:
-        return 120.0
-
-
-def _xcagi_stream_first_token_timeout_seconds() -> float:
-    raw = os.environ.get("XCAGI_CHAT_STREAM_FIRST_TOKEN_TIMEOUT_SEC", "20").strip()
-    try:
-        value = float(raw)
-    except ValueError:
-        value = 20.0
-    return max(3.0, min(value, 120.0))
-
-
-def _xcagi_stream_idle_notice_seconds() -> float:
-    raw = os.environ.get("XCAGI_CHAT_STREAM_IDLE_NOTICE_SEC", "5").strip()
-    try:
-        value = float(raw)
-    except ValueError:
-        value = 5.0
-    return max(3.0, min(value, 60.0))
-
-
-def _xcagi_chat_timeout_error_payload(timeout: float) -> dict:
-    msg = f"对话处理超时（>{int(timeout)} 秒）。可缩短问题后重试，或由管理员调大环境变量 XCAGI_CHAT_TIMEOUT_SEC。"
-    return {
-        "success": False,
-        "message": msg,
-        "response": msg,
-        "data": {"text": msg, "response": msg},
-    }
 
 
 from app.fastapi_routes.domains.conversation.stream_helpers import (
