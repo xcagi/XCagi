@@ -6,20 +6,31 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
     super.imWebSocket,
   });
 
-  Future<List<BusinessListItem>> loadCustomers() async {
-    final response = await _client.customers();
+  Stream<void> get worklistScopeChanges => _client.sessionChanges
+      .map((session) => (_client.authGeneration, session.userId, session.serverMode,
+          session.fhdHost, session.localBaseUrl))
+      .distinct()
+      .skip(1)
+      .map((_) {});
+
+  Future<List<BusinessListItem>> loadCustomers() async => (await loadCustomersPage()).items;
+
+  Future<BusinessListPage> loadCustomersPage({int page = 1}) async {
+    final response = await _client.customers(page: page);
     if (!response.success) {
       throw MobileRepositoryException(response.message.ifEmpty('客户加载失败'));
     }
-    return _businessItemsFromData(response.data);
+    return BusinessListPage.fromData(response.data, _businessItemsFromData(response.data));
   }
 
-  Future<List<BusinessListItem>> loadShipments() async {
-    final response = await _client.shipments();
+  Future<List<BusinessListItem>> loadShipments() async => (await loadShipmentsPage()).items;
+
+  Future<BusinessListPage> loadShipmentsPage({int page = 1}) async {
+    final response = await _client.shipments(page: page);
     if (!response.success) {
       throw MobileRepositoryException(response.message.ifEmpty('发货加载失败'));
     }
-    return _businessItemsFromData(response.data);
+    return BusinessListPage.fromData(response.data, _businessItemsFromData(response.data));
   }
 
   Future<List<BusinessListItem>> loadInventory() async {
@@ -49,10 +60,16 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
   }
 
   Future<List<BusinessListItem>> loadBridgeRequests({
+    String? status, String? requestType,
+  }) async => (await loadBridgeRequestsPage(status: status, requestType: requestType)).items;
+
+  Future<BusinessListPage> loadBridgeRequestsPage({
+    int page = 1,
     String? status,
     String? requestType,
   }) async {
     final response = await _client.bridgeRequests(
+      page: page,
       status: status,
       requestType: requestType,
     );
@@ -61,7 +78,7 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
         response.message.ifEmpty('移动端服务桥接请求列表加载失败'),
       );
     }
-    return _bridgeItemsFromData(response.data);
+    return BusinessListPage.fromData(response.data, _bridgeItemsFromData(response.data));
   }
 
   Future<void> respondBridgeRequest({

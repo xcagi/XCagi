@@ -5863,7 +5863,8 @@ class _SlowBusinessRepository extends MobileRepository {
   final shipments = Completer<List<BusinessListItem>>();
 
   @override
-  Future<List<BusinessListItem>> loadShipments() => shipments.future;
+  Future<BusinessListPage> loadShipmentsPage({int page = 1}) async =>
+      BusinessListPage(await shipments.future);
 }
 
 class _FakeBridgeRepository extends MobileRepository {
@@ -5874,12 +5875,13 @@ class _FakeBridgeRepository extends MobileRepository {
   final List<Map<String, Object?>> replies = [];
 
   @override
-  Future<List<BusinessListItem>> loadBridgeRequests({
+  Future<BusinessListPage> loadBridgeRequestsPage({
+    int page = 1,
     String? status,
     String? requestType,
   }) async {
     bridgeRequestTypes.add(requestType);
-    return items;
+    return BusinessListPage(items);
   }
 
   @override
@@ -6084,12 +6086,13 @@ class _FakeHomeShellRepository extends MobileRepository {
   }
 
   @override
-  Future<List<BusinessListItem>> loadBridgeRequests({
+  Future<BusinessListPage> loadBridgeRequestsPage({
+    int page = 1,
     String? status,
     String? requestType,
   }) async {
     bridgeRequestTypes.add(requestType);
-    return const [
+    return const BusinessListPage([
       BusinessListItem(
         id: '11',
         title: '需要客服跟进',
@@ -6100,7 +6103,7 @@ class _FakeHomeShellRepository extends MobileRepository {
           'status': 'pending',
         },
       ),
-    ];
+    ]);
   }
 
   @override
