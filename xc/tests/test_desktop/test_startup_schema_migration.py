@@ -24,6 +24,7 @@ def _make_stamped_db(database: Path, revision: str) -> None:
 
 
 def _patch_migrate_env(monkeypatch: pytest.MonkeyPatch, database: Path) -> None:
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + database.as_posix())
     # migrate.py 以 ``from .paths import`` 绑定，须 patch migrate 命名空间内的绑定
     monkeypatch.setattr(migrate, "configure_desktop_environment", lambda _path: None)
     monkeypatch.setattr(migrate, "ensure_desktop_dirs", lambda _path: {"data": database.parent})
@@ -40,7 +41,7 @@ def test_ensure_startup_migration_skips_when_schema_at_head(
     monkeypatch.setattr(
         migrate, "_known_alembic_revisions", lambda: {"2026_07_05_employee_run_logs"}
     )
-    monkeypatch.setattr(migrate, "_current_head_revision", lambda: "2026_07_05_employee_run_logs")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_07_05_employee_run_logs"])
 
     result = migrate.ensure_startup_migration(str(tmp_path))
 
@@ -57,7 +58,7 @@ def test_ensure_startup_migration_backs_up_then_upgrades_when_pending(
     _patch_migrate_env(monkeypatch, database)
     known = {"2026_07_05_employee_run_logs", "2026_08_20_repair_products_uom"}
     monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: known)
-    monkeypatch.setattr(migrate, "_current_head_revision", lambda: "2026_08_20_repair_products_uom")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_08_20_repair_products_uom"])
     migrate.backup_database.return_value = tmp_path / "backups" / "xcagi-test.db"
 
     result = migrate.ensure_startup_migration(str(tmp_path))
@@ -81,7 +82,7 @@ def test_ensure_startup_migration_refuses_without_backup(
     monkeypatch.setattr(
         migrate, "_known_alembic_revisions", lambda: {"2026_07_05_employee_run_logs"}
     )
-    monkeypatch.setattr(migrate, "_current_head_revision", lambda: "2026_08_20_head")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_08_20_head"])
 
     with pytest.raises(RuntimeError, match="migration backup failed"):
         migrate.ensure_startup_migration(str(tmp_path))
@@ -109,7 +110,7 @@ def test_is_schema_current_reports_pending_and_current(
     _patch_migrate_env(monkeypatch, database)
     known = {"2026_07_05_employee_run_logs", "2026_08_20_repair_products_uom"}
     monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: known)
-    monkeypatch.setattr(migrate, "_current_head_revision", lambda: "2026_08_20_repair_products_uom")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_08_20_repair_products_uom"])
 
     assert migrate.is_schema_current(str(tmp_path)) is False
     assert migrate.is_schema_current(str(tmp_path / "missing-root")) is False
@@ -146,7 +147,7 @@ def test_ensure_startup_migration_serializes_on_data_dir_lock(
     _patch_migrate_env(monkeypatch, database)
     known = {"2026_07_05_employee_run_logs", "2026_08_20_repair_products_uom"}
     monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: known)
-    monkeypatch.setattr(migrate, "_current_head_revision", lambda: "2026_08_20_repair_products_uom")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_08_20_repair_products_uom"])
     migrate.backup_database.return_value = tmp_path / "backups" / "xcagi-test.db"
 
     seen: dict[str, object] = {}
@@ -168,3 +169,39 @@ def test_ensure_startup_migration_serializes_on_data_dir_lock(
     assert isinstance(kwargs, dict)
     assert kwargs["blocking"] is True
     assert kwargs["reject_symlink"] is True
+
+
+def test_all_heads_must_be_present_in_real_sqlite(monkeypatch, tmp_path):
+    database = tmp_path / "data" / "xcagi.db"
+    _make_stamped_db(database, "head_a")
+    _patch_migrate_env(monkeypatch, database)
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["head_a", "head_b"])
+    assert migrate.is_schema_current(tmp_path) is False
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO alembic_version VALUES ('head_b')")
+    assert migrate.is_schema_current(tmp_path) is True
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO alembic_version VALUES ('unknown')")
+    assert migrate.is_schema_current(tmp_path) is False
+    monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: {"head_a", "head_b"})
+    with pytest.raises(RuntimeError, match="multiple stamps"):
+        migrate.repair_unknown_stamped_revision(tmp_path)
+    with sqlite3.connect(database) as conn:
+        assert {row[0] for row in conn.execute("SELECT version_num FROM alembic_version")} == {
+            "head_a", "head_b", "unknown"
+        }
+
+
+def test_postgresql_startup_does_not_use_local_sqlite_stamp(monkeypatch, tmp_path):
+    database = tmp_path / "data" / "xcagi.db"
+    _make_stamped_db(database, "head")
+    _patch_migrate_env(monkeypatch, database)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/test")
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["head"])
+    monkeypatch.setattr(migrate, "_postgresql_stamped_revisions", lambda: ("old",))
+    with pytest.raises(RuntimeError, match="back up PostgreSQL"):
+        migrate.ensure_startup_migration(tmp_path)
+    migrate.backup_database.assert_not_called()
+    migrate.run_alembic_upgrade.assert_not_called()
+    monkeypatch.setattr(migrate, "_postgresql_stamped_revisions", lambda: ("head",))
+    assert migrate.ensure_startup_migration(tmp_path)["action"] == "skipped"
