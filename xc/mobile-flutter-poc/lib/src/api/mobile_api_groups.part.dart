@@ -150,7 +150,7 @@ abstract class _ApiGroupsBase extends _ApiNavBase {
         _config.marketAccessToken.isEmpty &&
         _config.sessionId.isEmpty) {
       // An unsigned client can still show its built-in directory and previews.
-      return const MobileEnvelope(success: true, message: '', raw: {}, data: []);
+      return const MobileEnvelope(success: true, message: '', raw: {}, data: null);
     }
     final json = await getJson(XcagiMobileEndpoints.conversationStates);
     return MobileEnvelope.fromJson(json, (value) {
