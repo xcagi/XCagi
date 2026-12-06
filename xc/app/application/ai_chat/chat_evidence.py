@@ -290,15 +290,9 @@ def prepare_chat_evidence(
         if authorized_memory is not None:
             memory_user_id, _memory_access = authorized_memory
             result["_chat_memory_evidence_authorized"] = True
-            from app.application.user_memory.retrieve import filter_recalled_memories
-            from app.application.user_memory_vector_app_service import (
-                get_user_memory_rag_app_service,
-            )
+            from app.application.user_memory.retrieve import recall_scoped_memories
             from app.domain.shared_services.user_memory_service import get_user_memory_service
-            from app.infrastructure.memory.mem0_backend import (
-                format_recalled_memories,
-                get_long_term_memory,
-            )
+            from app.infrastructure.memory.mem0_backend import format_recalled_memories
 
             summaries = []
             confirmed = get_user_memory_service().format_memory_v2_for_prompt(
@@ -307,27 +301,10 @@ def prepare_chat_evidence(
             if confirmed and "无已确认记忆" not in confirmed:
                 summaries.append(confirmed)
             result["chat_memory_evidence"] = "\n".join(summaries)[:3000]
-            long_term = get_long_term_memory()
-            long_term_hits = filter_recalled_memories(
-                memory_user_id,
-                long_term.recall(user_id=memory_user_id, query=message, limit=3)
-                if long_term.enabled
-                else [],
-            )
-            long_term_summary = format_recalled_memories(long_term_hits)
-            if long_term_summary:
-                summaries.append(long_term_summary)
-            if not long_term_hits:
-                rag = get_user_memory_rag_app_service()
-                hits = (
-                    rag.query(user_id=memory_user_id, query_text=message, top_k=3).get("hits") or []
-                )
-                if hits:
-                    summaries.append(
-                        rag.format_for_prompt(
-                            user_id=memory_user_id, query_text=message, hits=hits, max_hits=3
-                        )
-                    )
+            hits = recall_scoped_memories(memory_user_id, message, limit=3)
+            recalled = format_recalled_memories(hits)
+            if recalled:
+                summaries.append(recalled)
             result["chat_memory_evidence"] = "\n".join(summaries)[:3000]
     except RECOVERABLE_ERRORS:
         logger.warning("chat personal memory recall unavailable", exc_info=True)
