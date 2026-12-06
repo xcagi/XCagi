@@ -175,7 +175,7 @@ PY
   if [ -n "${XCAGI_DMG_VOLUME_SUFFIX:-}" ]; then
     dmg_volume_name="${dmg_volume_name}-${XCAGI_DMG_VOLUME_SUFFIX}"
   fi
-  scripts/package/create-mac-dmg.sh \
+  APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64="${mac_notary_private_key}" scripts/package/create-mac-dmg.sh \
     "${app_path}" \
     "${package_stage}/XCAGI-${label}-${VERSION}-mac-${artifact_arch}.dmg" \
     "${dmg_volume_name}"

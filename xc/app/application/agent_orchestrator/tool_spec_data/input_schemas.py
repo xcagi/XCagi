@@ -9,6 +9,7 @@ from app.application.excel_export_limits import (
 )
 from app.domain.browser_contract import BROWSER_INPUT_SCHEMAS
 from app.domain.enterprise_cognition.contracts import ENTERPRISE_INPUT_SCHEMAS
+from app.domain.office_draft import DRAFT, DRAFT_SCHEMA
 from app.domain.excel import EXCEL_HEADER_ROW
 from app.domain.shared_services.kellai_tool_contract import KELLAI_INPUT_SCHEMAS
 from app.domain.task_lifecycle.subtask_contract import EmployeeAssignment
@@ -1089,6 +1090,7 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
     ("generate_office_document", "execute"): _object_schema(
         [],
         {
+            DRAFT: DRAFT_SCHEMA,
             "user_request": {"type": "string"},
             "prompt": {"type": "string"},
             "request": {"type": "string"},

@@ -62,7 +62,7 @@ import { activeChatTurnMessage, activeChatTurnStatus, droppedRoundFromHistory, r
 import { useAiSdkChatRound } from './chat-orchestration/useAiSdkChatRound'
 import { stepsFromAiParts } from '@/utils/agentStepChain'
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
-import { readIntermediateArtifactDownloads, readRuntimeOutputDownloads } from '@/utils/agentArtifactDownloads'
+import { readDraftArtifactDownloads, readIntermediateArtifactDownloads, readRuntimeOutputDownloads } from '@/utils/agentArtifactDownloads'
 import { plannerExecutionState, requiresTurnReconciliation } from './chat-orchestration/chatOrchestrationShared'
 
 function durableRecallMessageId(message: ChatMessage): number | undefined {
@@ -384,10 +384,12 @@ export function useChatOrchestration(options: UseChatViewOptions) {
           message.runtimeContinuation = { runId: turn.runId, sessionId: scope.sessionId, status: snapshot.status }
         }
         message.intermediateArtifacts = readIntermediateArtifactDownloads(snapshot.intermediate_artifacts)
+        message.draftArtifacts = readDraftArtifactDownloads(snapshot.draft_artifacts)
       } catch (error) {
         if (isCurrent() && sequence === artifactReadSequence && error instanceof ApiError
-          && [401, 403].includes(error.status)) {
+          && [401, 403, 404].includes(error.status)) {
           delete message.intermediateArtifacts
+          delete message.draftArtifacts
           stopTurnObservation()
         }
       }
@@ -482,6 +484,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       stream.addEventListener('stream.unauthorized', () => {
         if (isCurrent()) {
           delete message.intermediateArtifacts
+          delete message.draftArtifacts
           stopTurnObservation()
         }
       })

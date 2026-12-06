@@ -51,13 +51,17 @@ def lock_conversation_session(
     expected_revision: int | None = None,
     create: bool = False,
     employee_memory: bool = False,
+    read_only: bool = False,
 ) -> AIConversationSession:
+    # A display-only read can share a read-only task snapshot; mutations still lock the row.
+    if read_only and create:
+        raise ValueError("a read-only conversation check cannot create history")
     if type(user_id) is not int or user_id <= 0:
         raise PermissionError("A durable conversation owner is required")
     if session_id.startswith(EMPLOYEE_MEMORY_PREFIX) != employee_memory:
         raise PermissionError("conversation session is reserved for employee memory")
     query = db.query(AIConversationSession).filter(AIConversationSession.session_id == session_id)
-    session = query.with_for_update().first()
+    session = (query if read_only else query.with_for_update()).first()
     if session is None:
         if not create or expected_revision not in (None, 0):
             raise ConversationRevisionError("conversation no longer exists")
