@@ -435,6 +435,51 @@ def test_non_request_original_source_requires_exact_complete_inventory_mapping(c
         assert exc.value.code == "hierarchy_requirement_invalid"
 
 
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("mode", ["partial", "renamed", "whole_request"])
+def test_frozen_obligations_cannot_fall_back_to_partial_request_fragments(external, mode):
+    request = "Inspect inventory and deliver the report."
+    obligations = [
+        {"goal_id": "inventory", "source_id": "request", "source": "Inspect inventory"},
+        {
+            "goal_id": "delivery",
+            "source_id": "objective" if external else "request",
+            "source": "deliver the report",
+        },
+    ]
+    requirements = [{"requirement_id": "inventory", "source": "Inspect inventory"}]
+    if mode == "renamed":
+        requirements.append({"requirement_id": "other", "source": "deliver the report"})
+    elif mode == "whole_request":
+        requirements = [{"requirement_id": "original", "source": request}]
+    proposal = {
+        "expected_version": 0,
+        "reason": "Use only the proposed obligations",
+        "requirements": requirements,
+        "nodes": [
+            {
+                "node_id": "business",
+                "goal": "Perform business work",
+                "kind": "atomic",
+                "covers": [row["requirement_id"] for row in requirements],
+                "blocked_on": "Await authorized capability",
+            }
+        ],
+    }
+    if mode == "whole_request" and not external:
+        plan = revise_hierarchy(
+            None, proposal, original_goal=request, calls={}, original_obligations=obligations
+        )
+        assert plan["requirements_status"] == "model_proposed_not_independently_verified"
+    else:
+        with pytest.raises(HierarchyError) as exc:
+            revise_hierarchy(
+                None, proposal, original_goal=request, calls={}, original_obligations=obligations
+            )
+        assert exc.value.code == "hierarchy_requirement_invalid"
+
+
 def test_later_verifier_response_does_not_replace_the_sealed_source():
     run = _run()
     decision = _revise(run)
