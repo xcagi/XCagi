@@ -336,6 +336,21 @@ def _raw_execution(output: dict[str, Any], *, running: bool = False) -> str:
         return "cancelled"
     if states & {"failed", "blocked"}:
         return "failed" if "failed" in states else "unknown"
+    # A successful transport wrapper must not hide an explicitly failed
+    # nested execution. Keep a genuine completed executor envelope distinct
+    # from a later verifier failure (verification is a separate dimension).
+    if any(
+        (item.get("success") is False or item.get("ok") is False)
+        and "completed" not in execution_result_states(item)
+        for item in envelopes[1:]
+    ):
+        return "failed"
+    if any(
+        (item.get("execution_accepted") is True or item.get("accepted") is True)
+        and "completed" not in execution_result_states(item)
+        for item in envelopes
+    ):
+        return "queued"
     if "completed" in states or output.get("success") is True or output.get("ok") is True:
         return "completed"
     if output.get("success") is False or output.get("ok") is False:
