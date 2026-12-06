@@ -6,8 +6,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -33,8 +35,9 @@ def _kill_fixture(process):
 
 
 @pytest.mark.parametrize("inherit_pipes", [True, False])
+@pytest.mark.parametrize("close_path", ["group", "sdk"])
 def test_launcher_reclaims_owned_descendant_and_preserves_unrelated_process(
-    tmp_path: Path, inherit_pipes: bool
+    tmp_path: Path, inherit_pipes: bool, close_path: str
 ):
     marker = tmp_path / "descendant.json"
     binary = tmp_path / "runtime"
@@ -98,8 +101,24 @@ def test_launcher_reclaims_owned_descendant_and_preserves_unrelated_process(
         assert unrelated.poll() is None
         assert not stop_owned_posix_group(unrelated), "never signal an unowned host group"
         assert unrelated.poll() is None
-        assert stop_owned_posix_group(runtime)
-        runtime.communicate(timeout=5)  # Inherited output pipes must also reach EOF.
+        if close_path == "sdk":
+            from app.infrastructure.xiaox.transport import _close_sdk_client
+
+            released = []
+            client = SimpleNamespace(
+                _proc=runtime,
+                _router=SimpleNamespace(fail_all=released.append),
+                _reader_thread=None,
+                _stderr_thread=None,
+                _lock=threading.Lock(),
+                close=lambda: None,
+            )
+            _close_sdk_client(client)
+            assert client._proc is None and len(released) == 1
+            assert all(stream.closed for stream in (runtime.stdin, runtime.stdout, runtime.stderr))
+        else:
+            assert stop_owned_posix_group(runtime)
+            runtime.communicate(timeout=5)  # Inherited output pipes must also reach EOF.
         assert runtime.returncode is not None
         deadline = time.monotonic() + 3
         while _alive(owned) and time.monotonic() < deadline:
@@ -114,4 +133,7 @@ def test_launcher_reclaims_owned_descendant_and_preserves_unrelated_process(
         for process in (runtime, unrelated):
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=5)
+            if process.stdin is not None and process.stdin.closed:
+                process.wait(timeout=5)
+            else:
+                process.communicate(timeout=5)
