@@ -64,6 +64,27 @@ jobs:
           src/router/registerModRoutes.test.ts src/router/registerModRoutes.runtime.test.ts
           src/utils/modRoutesSharedFetch.test.ts src/utils/modLoadingStatusShared.test.ts
         working-directory: xc/frontend
+      - name: Verify host Mod lifecycle without external contracts
+        run: >-
+          uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/host-mod-ecosystem.xml"
+          tests/release_gate/test_wave2_scaffold.py
+          tests/test_dev/test_build_mod.py
+          tests/test_infrastructure/test_mod_install_receipts.py
+          tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
+          tests/test_infrastructure/test_mod_runtime_lifecycle.py
+          tests/test_infrastructure/test_mod_bundle_lifecycle.py
+          tests/test_deep_mods/test_mod_http_uninstall.py
+          tests/test_deep_mods/test_mod_rollback.py
+          tests/test_deep_mods/test_mod_uninstall_authorization.py
+          tests/test_application/test_mod_update_discovery.py
+          tests/test_application/test_mod_delivery_receipt_outbox.py
+          tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-mod-ecosystem-junit
+          path: ${{ runner.temp }}/host-mod-ecosystem.xml
+          if-no-files-found: warn
       - name: Verify the published dashboard HTML and script
         working-directory: xc/frontend
         env:
@@ -108,18 +129,6 @@ jobs:
           XCAGI_MODSTORE_CONTRACT_ROOT: ${{ github.workspace }}/sibling-xcmax/成都修茈科技有限公司/MODstore_deploy
         run: >-
           uv run --no-sync pytest -q --junitxml="${{ runner.temp }}/mod-ecosystem.xml"
-          tests/release_gate/test_wave2_scaffold.py
-          tests/test_dev/test_build_mod.py
-          tests/test_infrastructure/test_mod_install_receipts.py
-          tests/test_infrastructure/test_template_store_impl.py::TestSaveTemplateFile
-          tests/test_infrastructure/test_mod_runtime_lifecycle.py
-          tests/test_infrastructure/test_mod_bundle_lifecycle.py
-          tests/test_deep_mods/test_mod_http_uninstall.py
-          tests/test_deep_mods/test_mod_rollback.py
-          tests/test_deep_mods/test_mod_uninstall_authorization.py
-          tests/test_application/test_mod_update_discovery.py
-          tests/test_application/test_mod_delivery_receipt_outbox.py
-          tests/test_application/test_private_mod_delivery_artifacts_branch_cov.py
           tests/test_application/test_mod_store_sibling_contract.py
           tests/test_application/test_market_wallet_cross_process_eval.py
           tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence
