@@ -9,6 +9,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var deepLinkChannel: FlutterMethodChannel?
   private var pendingDeepLinkRoute: String?
+  private var deepLinkReady = false
 
   private static let backgroundSyncTaskId = "com.xcagi.mobile.sync"
 
@@ -26,7 +27,7 @@ import UIKit
     }
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundSyncTaskId)
     if let url = launchOptions?[.url] as? URL {
-      pendingDeepLinkRoute = parseDeepLinkRoute(url)
+      pendingDeepLinkRoute = Self.deepLinkRoute(for: url)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -37,10 +38,10 @@ import UIKit
   }
 
   func handleDeepLink(_ url: URL) {
-    guard let route = parseDeepLinkRoute(url) else {
+    guard let route = Self.deepLinkRoute(for: url) else {
       return
     }
-    if let channel = deepLinkChannel {
+    if deepLinkReady, let channel = deepLinkChannel {
       channel.invokeMethod("onRoute", arguments: route)
     } else {
       pendingDeepLinkRoute = route
@@ -66,6 +67,7 @@ import UIKit
         sheet.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
         controller.present(sheet, animated: true) { result(nil) }
       }
+    deepLinkReady = false
     deepLinkChannel = FlutterMethodChannel(
       name: "xcagi/deep_link",
       binaryMessenger: messenger
@@ -75,6 +77,7 @@ import UIKit
         result(FlutterMethodNotImplemented)
         return
       }
+      self?.deepLinkReady = true
       result(self?.consumePendingDeepLinkRoute())
     }
 
@@ -164,18 +167,22 @@ import UIKit
     return directory.appendingPathComponent("xcagi_session.json").path
   }
 
-  private func parseDeepLinkRoute(_ url: URL) -> String? {
-    if url.scheme?.lowercased() == "xcagi" {
-      let host = url.host ?? ""
-      let path = url.path
-      let route = "\(host)\(path)".trimmingCharacters(in: .whitespacesAndNewlines)
-      return route.isEmpty ? nil : route
+  static func deepLinkRoute(for url: URL) -> String? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          parts.user == nil, parts.password == nil, parts.port == nil,
+          let host = parts.host, !host.isEmpty else { return nil }
+    let path = parts.percentEncodedPath
+    let route: String
+    switch parts.scheme?.lowercased() {
+    case "xcagi":
+      route = host + path
+    case "https" where host.lowercased() == "xiu-ci.com" && (path == "/app" || path.hasPrefix("/app/")):
+      route = path
+    default:
+      return nil
     }
-    if url.host?.contains("xiu-ci.com") == true {
-      let route = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-      return route.isEmpty ? "chat" : route
-    }
-    return nil
+    guard let query = parts.percentEncodedQuery, !query.isEmpty else { return route }
+    return route + "?" + query
   }
 
   private static func canAuthenticate() -> Bool {

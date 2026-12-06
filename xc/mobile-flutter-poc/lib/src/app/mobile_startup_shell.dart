@@ -21,7 +21,6 @@ import '../features/contacts/employee_questions_screen.dart';
 import '../features/contacts/fixed_partner_profile_screen.dart';
 import '../features/cs/admin_cs_console_screen.dart';
 import '../features/cs/cs_chat_screen.dart';
-import '../features/enterprise/enterprise_module_screen.dart';
 import '../features/finance/longtail_screen.dart';
 import '../features/groups/ai_group_screens.dart';
 import '../features/im/im_messenger_screen.dart';
@@ -167,6 +166,13 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),
         themeMode: mobileThemeModeFromSession(_session.themeMode),
+        builder: (context, child) {
+          if (!_needsDeviceUnlock) return child!;
+          return _BiometricLockScreen(
+            checking: _biometricPromptInFlight,
+            retry: () => _continueAfterDeviceUnlock(retry: true),
+          );
+        },
         home: _buildHome(),
       ),
     );
@@ -174,7 +180,6 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
 
   Widget _buildHome() {
     if (_route == null) return const _StartupLoadingScreen();
-    if (_checkingBiometric) return const _BiometricLockScreen();
 
     switch (_route!) {
       case MobileStartupRoute.legal:
@@ -235,11 +240,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
       _autoLoginStarted = false;
     });
     if (_route == MobileStartupRoute.legal) return;
-    await _runBiometricGateIfNeeded(session);
-    if (!mounted) return;
-    unawaited(_reconcileBackgroundWork(session));
-    _startAutoLoginIfNeeded();
-    _tryHandlePendingDeepLink();
+    await _continueAfterDeviceUnlock();
   }
 
   void _handleSessionChanged(MobileSessionData session) {
@@ -261,38 +262,35 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
       }
     });
     if (_route == MobileStartupRoute.legal) return;
-    unawaited(_reconcileBackgroundWork(session));
-    unawaited(_runBiometricGateIfNeeded(session));
-    _tryHandlePendingDeepLink();
+    unawaited(_continueAfterDeviceUnlock());
   }
 
-  Future<void> _runBiometricGateIfNeeded(MobileSessionData session) async {
-    if (!widget.enableBiometricGate ||
-        _unlocked ||
-        _biometricPromptInFlight ||
-        !session.biometricEnabled) {
-      return;
-    }
-    _biometricPromptInFlight = true;
-    final canAuthenticate =
-        await widget.biometricGate.canAuthenticate().catchError((_) => false);
-    if (!canAuthenticate) {
-      _biometricPromptInFlight = false;
-      return;
-    }
-    if (mounted) setState(() => _checkingBiometric = true);
-    final ok = await widget.biometricGate.prompt().catchError((_) => false);
-    if (!mounted) return;
-    if (ok) {
+  Future<void> _continueAfterDeviceUnlock({bool retry = false}) async {
+    if (_needsDeviceUnlock) {
+      final generation = _client.authGeneration;
+      if (_biometricPromptInFlight || (!retry && _attemptedUnlockGeneration == generation)) return;
       setState(() {
-        _unlocked = true;
-        _checkingBiometric = false;
+        _biometricPromptInFlight = true;
+        _attemptedUnlockGeneration = generation;
       });
-    } else {
-      setState(() => _checkingBiometric = false);
-      unawaited(widget.biometricGate.finishApp().catchError((_) {}));
+      final available = await widget.biometricGate.canAuthenticate().catchError((_) => false);
+      if (!mounted) return;
+      final ok = available && generation == _client.authGeneration &&
+          await widget.biometricGate.prompt().catchError((_) => false);
+      if (!mounted) return;
+      setState(() {
+        _biometricPromptInFlight = false;
+        if (ok && generation == _client.authGeneration) _unlockedGeneration = generation;
+      });
+      if (generation != _client.authGeneration) {
+        await _continueAfterDeviceUnlock();
+        return;
+      }
+      if (_needsDeviceUnlock) return;
     }
-    _biometricPromptInFlight = false;
+    unawaited(_reconcileBackgroundWork(_session));
+    _startAutoLoginIfNeeded();
+    _tryHandlePendingDeepLink();
   }
 
   Future<void> _acceptLegalAndRefresh() async {
@@ -372,7 +370,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
   }
 
   void _tryHandlePendingDeepLink() {
-    if (_handlingDeepLink || _pendingDeepLinkRoute == null || !mounted) {
+    if (_needsDeviceUnlock || _handlingDeepLink || _pendingDeepLinkRoute == null || !mounted) {
       return;
     }
     final route = _pendingDeepLinkRoute!;
@@ -407,7 +405,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
         _handlingDeepLink = false;
         return;
       }
-      final handled = _openMobileDeepLink(route);
+      final handled = !_needsDeviceUnlock && _openMobileDeepLink(route);
       if (!handled) _pendingDeepLinkRoute = route;
       _handlingDeepLink = false;
       _tryHandlePendingDeepLink();

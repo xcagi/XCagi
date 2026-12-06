@@ -11,8 +11,11 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
   final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   final _homeController = HomeShellController();
-  var _unlocked = false;
-  var _checkingBiometric = false;
+  int? _unlockedGeneration;
+  int? _attemptedUnlockGeneration;
+  bool get _needsDeviceUnlock => widget.enableBiometricGate &&
+      _route != null && _route != MobileStartupRoute.legal &&
+      _session.biometricEnabled && _unlockedGeneration != _client.authGeneration;
   var _biometricPromptInFlight = false;
   var _autoLoginStarted = false;
   var _handlingDeepLink = false;
@@ -25,6 +28,7 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
     if (navigator == null) return false;
     final destination = resolveMobileDeepLinkDestination(route);
     switch (destination.target) {
+      case MobileDeepLinkTarget.brain:
       case MobileDeepLinkTarget.chat:
         _homeController.selectTab(0);
         navigator.popUntil((route) => route.isFirst);
@@ -115,6 +119,7 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
           MarketListScreen(repository: widget.repository),
         );
         return true;
+      case MobileDeepLinkTarget.modStore:
       case MobileDeepLinkTarget.mods:
         _pushMobileDeepLinkPage(
           navigator,
@@ -297,47 +302,17 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
         unawaited(_openRegistration());
         return true;
       case MobileDeepLinkTarget.smartAnalysis:
-        _pushMobileDeepLinkPage(
-          navigator,
-          EnterpriseModuleScreen.smartAnalysis(
-            onAction: () {
-              navigator.maybePop();
-              _homeController.selectTab(0);
-            },
-          ),
-        );
-        return true;
       case MobileDeepLinkTarget.aiOpen:
+        final analysis = destination.target == MobileDeepLinkTarget.smartAnalysis;
         _pushMobileDeepLinkPage(
           navigator,
-          EnterpriseModuleScreen.aiOpen(onAction: () => navigator.maybePop()),
-        );
-        return true;
-      case MobileDeepLinkTarget.brain:
-        _pushMobileDeepLinkPage(
-          navigator,
-          EnterpriseModuleScreen.brain(
-            onAction: () {
-              navigator.maybePop();
-              _pushMobileDeepLinkPage(
-                navigator,
-                MarketListScreen(repository: widget.repository),
-              );
-            },
-          ),
-        );
-        return true;
-      case MobileDeepLinkTarget.modStore:
-        _pushMobileDeepLinkPage(
-          navigator,
-          EnterpriseModuleScreen.modStore(
-            onAction: () {
-              navigator.maybePop();
-              _pushMobileDeepLinkPage(
-                navigator,
-                MarketListScreen(repository: widget.repository),
-              );
-            },
+          DesktopToolWebViewScreen(
+            title: analysis ? '智慧分析' : '开放智控',
+            api: _client,
+            loadPath: () async => mobileEcosystemPanelPath(
+              await widget.repository.loadNavMenu(),
+              analysis: analysis,
+            ),
           ),
         );
         return true;

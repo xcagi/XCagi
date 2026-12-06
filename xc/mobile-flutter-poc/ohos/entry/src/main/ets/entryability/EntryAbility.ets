@@ -2,11 +2,85 @@ import { AbilityConstant, Want, common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { url } from '@kit.ArkTS';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { userAuth } from '@kit.UserAuthenticationKit';
 import { systemShare } from '@kit.ShareKit';
 import { FlutterAbility, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import XcagiPlatformPlugin from '../plugins/XcagiPlatformPlugin';
 import XcagiScanPlugin from '../plugins/XcagiScanPlugin';
+
+class DeviceAuthentication implements MethodCallHandler {
+  private context: common.UIAbilityContext;
+  private prompt?: userAuth.UserAuthInstance;
+  private reply?: MethodResult;
+
+  constructor(context: common.UIAbilityContext) {
+    this.context = context;
+  }
+
+  private available(): userAuth.UserAuthType[] {
+    const types: userAuth.UserAuthType[] = [];
+    for (const type of [userAuth.UserAuthType.PIN, userAuth.UserAuthType.FINGERPRINT, userAuth.UserAuthType.FACE]) {
+      try {
+        userAuth.getAvailableStatus(type, userAuth.AuthTrustLevel.ATL3);
+        types.push(type);
+      } catch (_) {
+        // No sufficiently strong enrolled credential of this type.
+      }
+    }
+    return types;
+  }
+
+  onMethodCall(call: MethodCall, result: MethodResult): void {
+    if (call.method === 'canAuthenticate') {
+      result.success(this.available().length > 0);
+    } else if (call.method === 'authenticate') {
+      const types = this.available();
+      if (this.prompt !== undefined || types.length === 0) {
+        result.success(false);
+        return;
+      }
+      this.reply = result;
+      try {
+        const prompt = userAuth.getUserAuthInstance({
+          challenge: cryptoFramework.createRandom().generateRandomSync(32).data,
+          authType: types,
+          authTrustLevel: userAuth.AuthTrustLevel.ATL3,
+        }, { title: '验证身份以解锁 XCAGI' });
+        this.prompt = prompt;
+        prompt.on('result', {
+          onResult: (event: userAuth.UserAuthResult) => {
+            if (this.prompt === prompt) this.complete(event.result === userAuth.UserAuthResultCode.SUCCESS);
+          },
+        });
+        prompt.start();
+      } catch (_) {
+        this.complete(false);
+      }
+    } else if (call.method === 'finishApp') {
+      this.context.terminateSelf().then(() => result.success(null))
+        .catch(() => result.error('biometric', '无法关闭应用', null));
+    } else {
+      result.notImplemented();
+    }
+  }
+
+  private complete(ok: boolean): void {
+    const prompt = this.prompt;
+    const reply = this.reply;
+    this.prompt = undefined;
+    this.reply = undefined;
+    try { prompt?.off('result'); } catch (_) { /* Already released by the system. */ }
+    reply?.success(ok);
+  }
+
+  close(): void {
+    const prompt = this.prompt;
+    this.complete(false);
+    try { prompt?.cancel(); } catch (_) { /* No active system prompt. */ }
+  }
+}
 
 class WorkspaceFiles implements MethodCallHandler {
   private readonly context: common.UIAbilityContext;
@@ -68,6 +142,8 @@ class WorkspaceFiles implements MethodCallHandler {
 export default class EntryAbility extends FlutterAbility implements MethodCallHandler {
   private deepLinkChannel?: MethodChannel;
   private workspaceChannel?: MethodChannel;
+  private biometricChannel?: MethodChannel;
+  private deviceAuth?: DeviceAuthentication;
   private pendingRoute?: string;
   private routesReady = false;
 
@@ -93,6 +169,9 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     flutterEngine.getPlugins()?.add(new XcagiPlatformPlugin())
     flutterEngine.getPlugins()?.add(new XcagiScanPlugin(this.context))
     const messenger = flutterEngine.getDartExecutor().getBinaryMessenger();
+    this.deviceAuth = new DeviceAuthentication(this.context);
+    this.biometricChannel = new MethodChannel(messenger, 'xcagi/biometric');
+    this.biometricChannel.setMethodCallHandler(this.deviceAuth);
     this.workspaceChannel = new MethodChannel(messenger, 'xcagi/workspace_files');
     this.workspaceChannel.setMethodCallHandler(new WorkspaceFiles(this.context));
     this.deepLinkChannel = new MethodChannel(messenger, 'xcagi/deep_link');
@@ -100,6 +179,10 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   cleanUpFlutterEngine(flutterEngine: FlutterEngine): void {
+    this.deviceAuth?.close();
+    this.deviceAuth = undefined;
+    this.biometricChannel?.setMethodCallHandler(null);
+    this.biometricChannel = undefined;
     this.workspaceChannel?.setMethodCallHandler(null);
     this.deepLinkChannel?.setMethodCallHandler(null);
     this.workspaceChannel = undefined;
