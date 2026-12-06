@@ -328,6 +328,9 @@ def _save_entry(db, entry, *, previous=None, state="complete", storage_key=None)
             state,
         ),
     )
+    from app.infrastructure.billing.tenant_budget import apply_receipt
+
+    apply_receipt(db, entry, state)
     before = _usage_summary([previous] if previous else [])
     after = _usage_summary([entry] if state == "complete" else [])
     db.executemany(
@@ -372,7 +375,7 @@ def _usage_db(*, write: bool = False):
     db = sqlite3.connect(path, timeout=30)
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise RuntimeError(f"Unsupported usage ledger schema: {version}")
         if version == 0:
             _enable_usage_wal(db)
@@ -488,6 +491,15 @@ def export_model_usage_ledger(path: Path, *, retire_database: bool = False) -> N
             "wallets": {uid: json.loads(body) for uid, body in db.execute("SELECT * FROM wallets")},
             "summary": dict(db.execute("SELECT * FROM summary")),
         }
+        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            if retire_database:
+                raise RuntimeError("A tenant budget ledger requires the budget-aware runtime")
+            payload["tenant_budget_revisions"] = list(
+                db.execute("SELECT * FROM tenant_budget_revisions")
+            )
+            payload["tenant_budget_admissions"] = list(
+                db.execute("SELECT * FROM tenant_budget_admissions")
+            )
     if any(
         (entry.get("refund") or {}).get("status") == "refund_pending"
         for entry in payload["entries"]
@@ -593,6 +605,10 @@ def _record_usage_entry(
                 return dict(existing)
             # A crash-recovered market request must reuse the persisted owner,
             # amount and idempotency key, even if a retry supplies different data.
+            if existing is None:
+                from app.infrastructure.billing.tenant_budget import reserve_entry
+
+                reserve_entry(db, entry)
             entry = existing or entry
             backend = entry.get("wallet_backend") or model_usage_wallet_backend()
             entry["wallet_backend"] = backend

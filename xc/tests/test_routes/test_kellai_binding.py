@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.fastapi_routes import kellai_binding
 from app.services import kellai_binding_store
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 
 PAIRING_HEADERS = {"X-Kellai-Local-Pairing": "1"}
 XCMAX_HEADERS = {**PAIRING_HEADERS, "X-XCMAX-Client-Shell": "enterprise"}
@@ -53,11 +54,12 @@ def app(trusted_actor) -> FastAPI:
     application.include_router(kellai_binding.router)
     application.state.test_session_headers = actor.headers
     application.state.test_actor_id = actor.user_id
+    application.state.test_actor_context = actor.context
     return application
 
 
 @pytest.fixture(autouse=True)
-def isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path):
+def isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path, kellai_keyring):
     from app.services import kellai_customer_copilot
 
     store_path = tmp_path / "kellai-binding.json"
@@ -77,6 +79,7 @@ def local_client(app: FastAPI) -> TestClient:
 
 
 def test_kellai_loopback_requests_bypass_environment_proxies(
+    app,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from io import BytesIO
@@ -97,7 +100,11 @@ def test_kellai_loopback_requests_bypass_environment_proxies(
         lambda *_args, **_kwargs: pytest.fail("fixed loopback traffic must not use global urlopen"),
     )
 
-    assert kellai_client.request_kellai("channels", {"access_token": "test-token"}) == {
+    approve_module(local_client(app))
+    grant = kellai_binding.kellai_binding_app.scoped_connection(
+        context=app.state.test_actor_context, scope="channels.read"
+    )
+    assert kellai_client.request_kellai("channels", grant) == {
         "success": True,
         "data": {},
     }
@@ -499,7 +506,7 @@ def test_pairing_secrets_never_appear_in_public_status(app: FastAPI) -> None:
 
     credentials = kellai_binding_store.connection_credentials()
     assert credentials is not None
-    assert credentials["access_token"].startswith("local-token-")
+    assert "access_token" not in credentials
 
     disconnected = client.post("/api/kellai/binding/disconnect", headers=XCMAX_HEADERS)
     assert disconnected.status_code == 200
@@ -805,3 +812,116 @@ def test_follow_up_task_routes_stay_in_client_plane(
             "outcome_result": "success",
         }
     ]
+
+
+def test_v1_grant_migrates_without_changing_original_provider_bearer(
+    app, tmp_path, monkeypatch, kellai_keyring
+):
+    from io import BytesIO
+
+    from sqlalchemy import text
+
+    from app.db.session import get_db
+    from app.domain.shared_services import kellai_credentials
+    from app.infrastructure.kellai_client import KellaiRequestError, request_kellai
+
+    client = local_client(app)
+    approve_module(client)
+    ticket = kellai_binding.kellai_binding_app.scoped_connection(
+        context=app.state.test_actor_context, scope="channels.read"
+    )
+    path = tmp_path / "kellai-binding.json"
+    metadata = json.loads(path.read_text())
+    bearer = "legacy-client-" + "x" * 48
+    metadata["version"] = 1
+    metadata["connection"].pop("credential_ref")
+    metadata["connection"]["access_token"] = bearer
+    path.write_text(json.dumps(metadata))
+    assert "access_token" not in ticket
+
+    def unavailable():
+        raise RuntimeError("unavailable")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(kellai_credentials, "_backend", unavailable)
+        with pytest.raises(KellaiRequestError):
+            request_kellai("channels", ticket, opener=lambda *a, **kw: pytest.fail("dispatched"))
+        assert json.loads(path.read_text()) == metadata
+
+    seen = []
+
+    def receive(request, *, timeout):
+        seen.append(request.get_header("Authorization"))
+        return BytesIO(b'{"success":true,"data":{}}')
+
+    assert request_kellai("channels", ticket, opener=receive)["success"]
+    assert seen == ["Bearer " + bearer]
+    assert bearer not in path.read_text()
+    assert (
+        json.loads(path.read_text())["connection"]["connection_id"]
+        == metadata["connection"]["connection_id"]
+    )
+    assert path.stat().st_mode & 0o077 == 0 or __import__("os").name == "nt"
+    with get_db() as db:
+        audits = list(
+            db.execute(
+                text(
+                    "SELECT action, payload FROM ai_action_audit WHERE action LIKE 'kellai_credential_%'"
+                )
+            )
+        )
+    assert {"kellai_credential_migration", "kellai_credential_use"} <= {
+        row.action for row in audits
+    }
+    assert bearer not in str(audits)
+
+
+def test_local_disconnect_blocks_old_ticket_during_retryable_keyring_failure(
+    app, monkeypatch, kellai_keyring
+):
+    from app.infrastructure.kellai_client import KellaiRequestError, request_kellai
+
+    client = local_client(app)
+    approve_module(client)
+    ticket = kellai_binding.kellai_binding_app.scoped_connection(
+        context=app.state.test_actor_context, scope="messages.send"
+    )
+    with monkeypatch.context() as scoped:
+
+        def locked(*_args):
+            raise OSError("system vault locked")
+
+        scoped.setattr(kellai_keyring, "delete_password", locked)
+        result = client.post("/api/kellai/binding/disconnect", headers=XCMAX_HEADERS)
+        assert result.status_code == 503
+        assert result.json()["detail"] == {
+            "local_disabled": True,
+            "system_credential": "cleanup_pending",
+            "upstream_revocation": "unverified",
+            "audit_persisted": True,
+        }
+        assert kellai_binding_store.connection_credentials() is None
+        with pytest.raises(KellaiRequestError):
+            request_kellai(
+                "messages/send",
+                ticket,
+                {"client_request_id": "original-send-123"},
+                opener=lambda *a, **kw: pytest.fail("dispatched"),
+            )
+    retry = client.post("/api/kellai/binding/disconnect", headers=XCMAX_HEADERS)
+    assert retry.status_code == 200
+    assert retry.json()["data"]["system_credential"] == "deleted"
+    assert retry.json()["data"]["upstream_revocation"] == "unverified"
+    assert not kellai_keyring.records
+
+
+def test_scoped_call_fails_closed_when_credential_audit_cannot_commit(app, monkeypatch):
+    from app.infrastructure.kellai_client import KellaiRequestError, request_kellai
+
+    approve_module(local_client(app))
+    ticket = kellai_binding.kellai_binding_app.scoped_connection(
+        context=app.state.test_actor_context, scope="channels.read"
+    )
+    monkeypatch.setattr(kellai_binding_store, "write_audit_event", lambda *a, **kw: False)
+    with pytest.raises(KellaiRequestError):
+        request_kellai("channels", ticket, opener=lambda *a, **kw: pytest.fail("dispatched"))

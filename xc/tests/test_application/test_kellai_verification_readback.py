@@ -19,11 +19,12 @@ from app.application.tools.kellai import delivery_request_id
 from app.domain.shared_services import kellai_binding_store as binding
 from app.domain.task_lifecycle.results import normalize_execution_result
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 from tests.test_application.test_verification_readback import invocation
 
 
 @pytest.fixture
-def delivery(trusted_actor, monkeypatch, tmp_path):
+def delivery(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
     actor = trusted_actor(role="admin")
     params = {
         "customer_id": 17,

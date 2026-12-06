@@ -8,6 +8,7 @@ import logging
 import os
 from typing import Any
 
+from app.domain.aiopen.principal import ScreenPrincipal
 from app.domain.neuro.neuro_uow import NeuroUnitOfWork
 from app.neuro_bus import bus as neuro_bus
 from app.neuro_bus.bus_subscriptions import subscribe_domain_consumer
@@ -58,6 +59,23 @@ def _resolve_purchase_service_cls():
     return _PurchaseService
 
 
+def _purchase_issuing_principal() -> ScreenPrincipal | None:
+    from app.domain.context.current_request import get_current_request
+    from app.infrastructure.aiopen.principal_context import current_screen_principal
+    from app.infrastructure.auth.dependencies import resolve_session_user
+
+    principal = current_screen_principal()
+    if principal is not None:
+        return principal
+    request = get_current_request()
+    if request is None:
+        return None
+    try:
+        return ScreenPrincipal.from_user(resolve_session_user(request))
+    except RECOVERABLE_ERRORS:
+        return None
+
+
 async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[str, Any]:
     """处理 ``inventory.auto_inbound_requested`` 事件并创建入库单。"""
     payload = dict(event.payload or {})
@@ -76,7 +94,12 @@ async def handle_auto_inbound_requested(event: NeuroEvent, *, bus=None) -> dict[
     try:
         service_cls = _resolve_purchase_service_cls()
         svc = service_cls()
-        result = svc.create_purchase_inbound(inbound_data, parent_event=event, event_bus=bus)
+        result = svc.create_purchase_inbound(
+            inbound_data,
+            parent_event=event,
+            event_bus=bus,
+            issuing_principal=_purchase_issuing_principal(),
+        )
     except RECOVERABLE_ERRORS as exc:
         logger.exception("[InventoryServiceDomain] create_purchase_inbound 失败: %s", exc)
         _publish_event(

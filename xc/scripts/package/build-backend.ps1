@@ -76,7 +76,7 @@ python scripts/dev/provision_memory_model.py
 if ($LASTEXITCODE -ne 0) { throw "offline semantic memory model provisioning failed" }
 python -m pip check
 if ($LASTEXITCODE -ne 0) { throw "server-api runtime dependencies are inconsistent" }
-python -m pip install "pyinstaller>=6.0" appdirs
+python -m pip install "pyinstaller>=6.0" appdirs "keyring==25.6.0"
 if ($LASTEXITCODE -ne 0) { throw "pip install pyinstaller/appdirs failed" }
 Write-Host "[backend-build] $(Get-Date -Format o) runtime dependency installation completed"
 

@@ -1092,3 +1092,24 @@ def test_employee_tool_charge_is_scoped_to_the_original_task(tmp_path, monkeypat
         "employee_id": "buyer",
     }
     assert model_usage.get_model_wallet("u1")["balance_units"] == 8
+
+
+def test_employee_tool_denial_creates_no_wallet_debit_or_new_usage(tmp_path, monkeypatch):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.infrastructure.billing import model_usage, tenant_budget
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "local")
+    model_usage.set_model_wallet_balance("u1", 20)
+    tenant_budget.configure_budget("42", "owner", 1, 0)
+    run = AgentRun(user_id="u1", message="purchase")
+    run.metadata["runtime_context"] = {"tenant_id": 42, "employee_id": "buyer"}
+    run.metadata["task_context"] = {"task_id": "purchase-order"}
+    call = ToolCall(step_id="s", node_id="n", tool_id="erp", action="read", cost_units=2)
+    usage = AgentOrchestrator(repository=InMemoryAgentRunRepository())._usage
+    assert not usage.record_tool_usage_entry(run, call)
+    assert call.metadata["billing_status"] == "tenant_budget_exceeded"
+    assert model_usage.get_model_wallet("u1")["balance_units"] == 20
+    assert model_usage.list_model_usage_entries(run_id=run.run_id) == []

@@ -1057,6 +1057,7 @@ async def forward_responses(request: Request):
         ModelReservationError,
         reserve_model_usage,
     )
+    from app.infrastructure.billing.tenant_budget import TenantBudgetExceeded, reserve_market_model
     from app.infrastructure.llm.model_admission import model_call_slot, model_rate_limit_scope
     from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.utils.operational_errors import BOUNDARY_ERRORS
@@ -1549,7 +1550,19 @@ async def forward_responses(request: Request):
             claimed = True
             observed_requests.add(request_id)
             expected_active_route = route.identity
-            if route.gateway_kind != "market":
+            if route.gateway_kind == "market":
+                await anyio.to_thread.run_sync(
+                    lambda: reserve_market_model(
+                        key=usage_key,
+                        scope=usage_scope_of_run(binding.run),
+                        run_id=binding.run_id,
+                        user_id=binding.run.user_id,
+                        provider_id=route.provider_id,
+                        model=route.model,
+                        token_ceiling=route.context_window,
+                    )
+                )
+            else:
                 await anyio.to_thread.run_sync(
                     lambda: reserve_model_usage(
                         usage_key=usage_key,
@@ -1983,8 +1996,9 @@ async def forward_responses(request: Request):
         return ModelStreamingResponse(
             event_stream, media_type="text/event-stream", headers={"Cache-Control": "no-store"}
         )
-    except ModelReservationError as exc:
-        if claimed and not reserved and not exc.reconciliation_required:
+    except (ModelReservationError, TenantBudgetExceeded) as exc:
+        tenant_denied = isinstance(exc, TenantBudgetExceeded)
+        if claimed and not reserved and (tenant_denied or not exc.reconciliation_required):
 
             def rejected(run: Any, metadata: dict[str, Any]) -> None:
                 call = metadata["model_requests"][request_id]
@@ -1993,10 +2007,18 @@ async def forward_responses(request: Request):
                         0,
                         int(run.metadata.get("reserved_cost_units") or 0) - call["reserved_units"],
                     )
-                    call.update(state="failed", error_code="insufficient_balance", cost_units=0)
+                    call.update(
+                        state="failed",
+                        error_code="tenant_budget_exceeded"
+                        if tenant_denied
+                        else "insufficient_balance",
+                        cost_units=0,
+                    )
 
             await anyio.to_thread.run_sync(lambda: store.update(binding.run_id, rejected))
             finished = True
+            if tenant_denied:
+                raise HTTPException(429, "Tenant usage budget exceeded") from exc
             raise HTTPException(402, "Model wallet balance is insufficient") from exc
         raise HTTPException(409, "Model admission or settlement requires reconciliation") from exc
     except XiaoxBindingError as exc:

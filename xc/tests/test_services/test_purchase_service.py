@@ -909,14 +909,17 @@ class TestGenerateInboundNo:
         assert result.startswith("PI")
 
 
-def _crash_before_inbound_publication(url, envelope, point):
+def _crash_before_inbound_publication(url, envelope, point, *, signed=False):
     import asyncio
     import os
+    import time
 
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
+    from app.domain.aiopen.principal import ScreenPrincipal
     from app.domain.context.current_request import tenant_scope
+    from app.infrastructure.aiopen.principal_context import screen_principal_scope
     from app.neuro_bus.domains.inventory_domain_handlers import handle_auto_inbound_requested
     from app.neuro_bus.events.events_base import NeuroEvent
 
@@ -931,11 +934,21 @@ def _crash_before_inbound_publication(url, envelope, point):
         is_running = True
 
         def publish(self, event, *, _preserve_queue_identity):
+            if point == "during_approval":
+                if event.event_type == "inventory.inbound_created":
+                    return True
+                assert event.event_type == "finance.approval_requested"
+                os._exit(48)
             assert event.event_type == "inventory.inbound_created"
             os._exit(47)
 
+    # Recreate recovery after a long outage without sleeping or editing the stored original.
+    issuing_clock = MagicMock(wraps=time)
+    issuing_clock.time.return_value = time.time() - 86400
     with (
+        patch("app.neuro_bus.events.events_base.time", issuing_clock),
         tenant_scope(1),
+        screen_principal_scope(ScreenPrincipal.from_ids(11, 1) if signed else None),
         patch("app.domain.shared_services.purchase_service.get_db", database),
         patch("app.domain.shared_services.inventory_service.get_db", database),
     ):
@@ -1024,11 +1037,7 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
         conflict = await handle_auto_inbound_requested(reopened, bus=bus)
         assert conflict["reason"] == "event_receipt_conflict"
         events = [call.args[0] for call in bus.publish.call_args_list]
-        expected = (
-            []
-            if crash_before_publish
-            else ["inventory.inbound_created", "finance.approval_requested"]
-        )
+        expected = [] if crash_before_publish else ["inventory.inbound_created"]
         assert [item.event_type for item in events] == expected
         assert all(item.metadata.causation_id == root.metadata.event_id for item in events)
         assert all(item.payload["task_id"] == "task-stock-9" for item in events)
@@ -1064,7 +1073,7 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
             assert original["metadata"]["event_id"] == notice.event_id
             assert original["metadata"]["causation_id"] == root.metadata.event_id
             approval = by_type["finance.approval_requested"]
-            assert approval.state == ("pending" if crash_before_publish else "queued")
+            assert approval.state == ("pending" if crash_before_publish else "review_required")
             assert json.loads(approval.envelope)["payload"]["business_id"] == notice.inbound_id
 
         if crash_before_publish == "before_claim":
@@ -1108,8 +1117,9 @@ async def test_neurobus_auto_inbound_replay_posts_stock_and_creation_once(
             )
         finally:
             await recovery_bus.stop()
-        if crash_before_publish == "before_claim":
-            with database() as db:
+        with database() as db:
+            assert db.get(PurchaseInboundEvent, approval.event_id).state == "review_required"
+            if crash_before_publish == "before_claim":
                 assert db.get(PurchaseInboundEvent, "!damaged").state == "invalid"
         with tenant_scope(2):
             with Session(engine) as db:
@@ -1203,6 +1213,7 @@ def test_purchase_approval_envelope_only_binds_verified_host_applicant(host_user
         verified_purchase_applicant,
     )
     from app.infrastructure.aiopen.principal_context import screen_principal_scope
+    from app.neuro_bus.domains.inventory_domain_handlers import _purchase_issuing_principal
     from app.neuro_bus.events.events_base import NeuroEvent
 
     parent = NeuroEvent(
@@ -1212,10 +1223,196 @@ def test_purchase_approval_envelope_only_binds_verified_host_applicant(host_user
     receipt = SimpleNamespace(id=3, inbound_no="NBPI-3", supplier_id=1)
     db = MagicMock()
     with screen_principal_scope(ScreenPrincipal.from_ids(host_user, host_tenant)):
-        verified = verified_purchase_applicant(parent)
+        verified = verified_purchase_applicant(parent, _purchase_issuing_principal())
         stage_purchase_events(db, receipt, {"total_amount": 0}, parent, verified)
     approval = db.add.call_args_list[-1].args[0]
     payload = json.loads(approval.envelope)["payload"]
     assert payload["verified_applicant_id"] == expected
     assert payload["tenant_id"] == 1
     assert payload["business_id"] == receipt.id
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def purchase_restart_engine(request, tmp_path):
+    import os
+    from uuid import uuid4
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    with contextlib.ExitStack() as resources:
+        if request.param == "sqlite":
+            url = f"sqlite:///{tmp_path / 'signed-restart.db'}"
+        else:
+            raw = os.environ.get("XCAGI_TEST_POSTGRES_URL")
+            if not raw:
+                pytest.skip("XCAGI_TEST_POSTGRES_URL is required for the PostgreSQL crash test")
+            url = make_url(raw)
+            if url.get_backend_name() != "postgresql" or not (url.database or "").endswith("_test"):
+                pytest.fail("Purchase recovery requires a dedicated PostgreSQL database ending in _test")
+            admin = create_engine(url)
+            resources.callback(admin.dispose)
+            schema = "purchase_restart_" + uuid4().hex
+            with admin.begin() as connection:
+                connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+
+            def drop_schema():
+                with admin.begin() as connection:
+                    connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+
+            resources.callback(drop_schema)
+            # Embed the schema in the URL so the crash subprocess opens the same receipt database.
+            options = str(url.query.get("options", ""))
+            url = url.update_query_dict({"options": f"{options} -csearch_path={schema}".strip()})
+        engine = create_engine(url)
+        resources.callback(engine.dispose)
+        yield engine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "condition, expected_approval_state",
+    [
+        ("active", "queued"),
+        ("disabled_user", "review_required"),
+        ("disabled_tenant", "review_required"),
+        ("during_approval", "dispatching"),
+    ],
+)
+async def test_restart_recovers_only_unattempted_authorized_purchase_approval(
+    purchase_restart_engine, monkeypatch, condition, expected_approval_state
+):
+    import asyncio
+    import json
+    import multiprocessing
+
+    from sqlalchemy.orm import Session
+
+    from app.application import approval_workspace_app_service as workspace
+    from app.application.agent_orchestrator.purchase_recovery import (
+        reconcile_purchase_notifications,
+    )
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.workflow.approval_service import ApprovalService
+    from app.db.db_base import Base
+    from app.db.models import InventoryLedger, InventoryTransaction, Product, Supplier, Warehouse
+    from app.db.models.approval import ApprovalRequest
+    from app.db.models.purchase import PurchaseInbound, PurchaseInboundEvent
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import User
+    from app.neuro_bus.bus import NeuroBus
+    from app.neuro_bus.domains import finance_domain_handlers as finance
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    engine = purchase_restart_engine
+
+    @contextlib.contextmanager
+    def database():
+        with Session(engine) as db:
+            yield db
+            db.commit()
+
+    Base.metadata.create_all(engine)
+    with database() as db:
+        db.add_all(
+            [
+                Tenant(id=1, code="T1"),
+                User(id=11, tenant_id=1, username="buyer", password="test"),
+                Product(id=1, name="product", unit="ea"),
+                Warehouse(id=1, code="W", name="warehouse", status="active"),
+                Supplier(id=1, code="S", name="supplier"),
+            ]
+        )
+    command = NeuroEvent(
+        "inventory.auto_inbound_requested",
+        {
+            "applicant_id": 11,
+            "supplier_id": 1,
+            "warehouse_id": 1,
+            "task_id": "task-restart",
+            "items": [{"product_id": 1, "quantity": 3, "unit_price": 2}],
+        },
+    )
+    command.metadata.source = "OCRServiceDomain"
+    command.metadata.causation_id = "completed-ocr"
+    point = "during_approval" if condition == "during_approval" else "before_claim"
+    writer = multiprocessing.get_context("spawn").Process(
+        target=_crash_before_inbound_publication,
+        args=(engine.url, command.to_dict(), point),
+        kwargs={"signed": True},
+    )
+    writer.start()
+    try:
+        writer.join(90)
+        assert writer.exitcode == (48 if point == "during_approval" else 46)
+    finally:
+        if writer.is_alive():
+            writer.kill()
+            writer.join(5)
+
+    with database() as db:
+        docs = {r.event_type: r for r in db.query(PurchaseInboundEvent)}
+        assert len(docs) == 2
+        stock_id = docs["inventory.inbound_created"].event_id
+        approval = docs["finance.approval_requested"]
+        approval_id = approval.event_id
+        original = json.loads(approval.envelope)
+        assert NeuroEvent.from_dict(original, preserve_queue_identity=True).is_expired()
+        assert original["payload"]["verified_applicant_id"] == 11
+        assert original["metadata"]["causation_id"] == command.metadata.event_id
+        assert approval.state == ("dispatching" if point == "during_approval" else "pending")
+        if condition == "disabled_user":
+            db.get(User, 11).is_active = False
+        elif condition == "disabled_tenant":
+            db.get(Tenant, 1).is_active = False
+
+    monkeypatch.setattr("app.db.session.get_db", database)
+    monkeypatch.setattr(workspace, "get_db", database)
+    monkeypatch.setattr(finance, "get_approval_service", ApprovalService)
+    monkeypatch.setattr(
+        "app.neuro_bus.application_neuro_bridge.neuro_notify_approval_changed", lambda *a, **k: None
+    )
+    recovery_bus = NeuroBus(enable_metrics=False)
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: recovery_bus)
+    stocks, approvals = [], []
+
+    async def inventory(event):
+        stocks.append(event.metadata.event_id)
+
+    async def approve(event):
+        receipt = await finance.handle_approval_requested(event, bus=recovery_bus)
+        approvals.append((event.metadata.event_id, receipt))
+
+    recovery_bus.subscribe("inventory.inbound_created", inventory)
+    recovery_bus.subscribe("finance.approval_requested", approve)
+    repo = SQLAlchemyAgentRunRepository()
+    await recovery_bus.start()
+    try:
+        queued = reconcile_purchase_notifications(repository=repo, stopped=lambda: False, cursor={})
+        assert queued == int(point == "before_claim") + int(condition == "active")
+        assert (
+            reconcile_purchase_notifications(repository=repo, stopped=lambda: False, cursor={}) == 0
+        )
+        async with asyncio.timeout(10):
+            while len(stocks) + len(approvals) < queued:
+                await asyncio.sleep(0.01)
+        assert stocks == ([stock_id] if point == "before_claim" else [])
+        if condition == "active":
+            event_id, receipt = approvals[0]
+            assert event_id == approval_id
+            assert receipt["success"], receipt
+            # A duplicate delivery, including one after the workbench commit, reads the same request.
+            event = NeuroEvent.from_dict(original, preserve_queue_identity=True)
+            duplicate = await finance.handle_approval_requested(event, bus=recovery_bus)
+            assert duplicate["replayed"] and duplicate["approval_id"] == receipt["approval_id"]
+        else:
+            assert approvals == []
+        with database() as db:
+            assert db.query(PurchaseInbound).count() == 1
+            assert db.query(InventoryTransaction).count() == 1
+            assert db.query(InventoryLedger).one().quantity == 3
+            assert db.get(PurchaseInboundEvent, approval_id).state == expected_approval_state
+            assert db.query(ApprovalRequest).count() == int(condition == "active")
+    finally:
+        await recovery_bus.stop()
+        engine.dispose()

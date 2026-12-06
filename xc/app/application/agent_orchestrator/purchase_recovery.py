@@ -6,7 +6,10 @@ from sqlalchemy import select
 
 from app.db.models.purchase import PurchaseInboundEvent
 from app.domain.context.current_request import current_tenant_id
-from app.domain.shared_services.purchase_event_delivery import submit_purchase_event
+from app.domain.shared_services.purchase_event_delivery import (
+    PURCHASE_EVENT_TYPES,
+    submit_purchase_event,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -23,10 +26,10 @@ def reconcile_purchase_notifications(*, repository, stopped, cursor):
     if not bus.is_running:
         return 0
     # Only host discovery reads unscoped row identities. Publication reloads
-    # the original envelope under the recorded tenant. Approval requires review.
+    # the original envelope under the recorded tenant, then revalidates approvals.
     table = PurchaseInboundEvent.__table__
     query = select(table.c.tenant_id, table.c.event_id).where(
-        table.c.event_type == "inventory.inbound_created", table.c.state == "pending"
+        table.c.event_type.in_(PURCHASE_EVENT_TYPES), table.c.state == "pending"
     )
     if (tenant := current_tenant_id()) is not None:
         query = query.where(table.c.tenant_id == tenant)

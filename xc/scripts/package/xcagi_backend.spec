@@ -340,6 +340,10 @@ if BUNDLE_COMPUTER_USE:
         "darwin": ["pyautogui._pyautogui_osx", "pygetwindow._pygetwindow_macos", "Quartz", "AppKit", "rubicon.objc"],
     }.get(sys.platform, ["pyautogui._pyautogui_x11", "Xlib"]))
 
+# Local loopback grants must use the platform credential manager in the frozen backend.
+hiddenimports.append({"darwin": "keyring.backends.macOS", "win32": "keyring.backends.Windows"}.get(
+    sys.platform, "keyring.backends.SecretService"))
+
 # de-dupe while preserving order
 _seen = set()
 _deduped = []
@@ -363,7 +367,6 @@ desktop_excludes = [
     "grpc",
     "h5py",
     "jedi",
-    "keyring",
     "langchain",
     "librosa",
     "lightgbm",

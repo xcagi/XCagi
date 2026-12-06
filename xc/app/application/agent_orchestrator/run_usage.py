@@ -13,6 +13,7 @@ from typing import Any
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.runtime_dependencies import RuntimeDependencies
 from app.application.agent_orchestrator.task_models import usage_scope_of_run
+from app.infrastructure.billing.tenant_budget import TenantBudgetExceeded
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -56,6 +57,18 @@ class RunUsageLedger:
                     "idempotent": tool_call.metadata.get("idempotent"),
                 },
             )
+        except TenantBudgetExceeded as exc:
+            tool_call.metadata.update(
+                billing_status="tenant_budget_exceeded",
+                usage_ledger={"status": "denied", "usage_key": usage_key},
+            )
+            run.status = "failed"
+            run.error = str(exc)
+            run.metadata["non_retryable"] = True
+            run.add_event(
+                "billing.tenant_budget_exceeded", run.error, {"call_id": tool_call.call_id}
+            )
+            return False
         except RECOVERABLE_ERRORS as exc:
             tool_call.metadata["usage_ledger"] = {
                 "status": "failed",

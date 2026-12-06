@@ -44,6 +44,7 @@ from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
+    from app.domain.aiopen.principal import ScreenPrincipal
     from app.neuro_bus.bus import NeuroBus
     from app.neuro_bus.events.events_base import NeuroEvent
 
@@ -479,10 +480,11 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
         *,
         event_bus: "NeuroBus | None" = None,
         parent_event: "NeuroEvent | None" = None,
+        issuing_principal: "ScreenPrincipal | None" = None,
     ) -> dict[str, Any]:
         if invalid := items_without_product(data.get("items") or []):
             return invalid
-        verified_applicant = verified_purchase_applicant(parent_event)
+        verified_applicant = verified_purchase_applicant(parent_event, issuing_principal)
         event_numbers = ()
         with get_db() as db:
             try:

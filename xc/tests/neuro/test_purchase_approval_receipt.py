@@ -19,7 +19,7 @@ from app.db.models.inventory import Warehouse
 from app.db.models.purchase import PurchaseInbound, PurchaseInboundEvent, Supplier
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
-from app.domain.context.current_request import owned_tenant_scope
+from app.domain.context.current_request import owned_tenant_scope, tenant_scope
 from app.domain.shared_services.purchase_event_delivery import stage_purchase_events
 from app.neuro_bus.domains import finance_domain_handlers as finance
 from app.neuro_bus.events.events_base import NeuroEvent
@@ -68,7 +68,8 @@ def approval_case(tmp_path, monkeypatch):
         row = db.get(PurchaseInboundEvent, event_id)
         row.state = "dispatching"
         event = NeuroEvent.from_dict(json.loads(row.envelope), preserve_queue_identity=True)
-    yield event, database
+    with tenant_scope(None):
+        yield event, database
     engine.dispose()
 
 
@@ -192,3 +193,13 @@ async def test_concurrent_receivers_share_one_persistent_workbench_request(appro
         assert row.request_no == confirmed["approval_id"]
         assert workspace.get_request_detail(row.id)["data"]["request_no"] == row.request_no
     assert bus.publish.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_foreign_worker_scope_cannot_accept_the_original_request(approval_case):
+    event, database = approval_case
+    with owned_tenant_scope(8):
+        result = await finance.handle_approval_requested(event, bus=Mock())
+    assert result["reconciliation_required"] and not result["success"]
+    with owned_tenant_scope(7), database() as db:
+        assert db.query(ApprovalRequest).count() == 0
