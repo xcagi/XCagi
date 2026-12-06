@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,7 +32,6 @@ from app.db.bootstrap.runtime import RuntimeBootstrap
 from app.db.db_base import Base
 from app.db.elt_bootstrap import ensure_sqlite_elt_bootstrap as ensure_sqlite_elt_bootstrap
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.path_io.external_sqlite import sqlite_conn
 from app.utils.path_io.path_utils import get_app_data_dir, get_base_dir, get_resource_path
 
 logger = logging.getLogger(__name__)
@@ -66,15 +66,20 @@ def _column_repairs() -> LegacyColumnRepairs:
     return LegacyColumnRepairs(inspect, logger)
 
 
+def _bootstrap_sqlite_conn(path: str):
+    """Explicit writable schema/bootstrap connection, never an external source reader."""
+    return closing(sqlite3.connect(path))
+
+
 def _template_tables() -> TemplateTables:
     from sqlalchemy import inspect
 
-    return TemplateTables(sqlite_conn, inspect)
+    return TemplateTables(_bootstrap_sqlite_conn, inspect)
 
 
 def _database_files() -> locations.DatabaseFiles:
     return locations.DatabaseFiles(
-        get_app_data_dir, _iter_seed_dirs, sqlite_conn, shutil.copy2, logger
+        get_app_data_dir, _iter_seed_dirs, _bootstrap_sqlite_conn, shutil.copy2, logger
     )
 
 
