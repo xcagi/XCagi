@@ -218,8 +218,19 @@ def _verify_frozen_critical_runtime() -> None:
     """Exercise the fixed executor, office and voice runtime in the executable."""
     import tempfile
 
+    from jsonschema import Draft202012Validator
+
     from app.infrastructure.xiaox.transport import verify_packaged_runtime
 
+    # An absent optional validator accepts every IRI. Exercise both outcomes.
+    iri = Draft202012Validator(
+        {"format": "iri"}, format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
+    if not iri.is_valid("https://example.org/发货单") or iri.is_valid(
+        "https://example.org/有 空格"
+    ):
+        raise RuntimeError("frozen JSON Schema IRI validation failed")
+    print("[frozen-runtime-probe] JSON Schema IRI validation passed", flush=True)
     verify_packaged_runtime()
     if sys.platform == "win32" and os.environ.get("XCAGI_BUNDLE_COMPUTER_USE") == "1":
         from importlib import import_module
