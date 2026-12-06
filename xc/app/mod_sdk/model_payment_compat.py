@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import mod_source_dir
@@ -18,10 +18,6 @@ logger = logging.getLogger(__name__)
 
 HOST_PREFIX = "/api/model-payment"
 FACADE_PREFIX = f"/api/mod/{MODEL_PAYMENT_BRIDGE_MOD_ID}/model-payment"
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_mod_dir() -> Path | None:
@@ -62,9 +58,9 @@ def is_model_payment_mod_installed() -> bool:
 
 
 def is_model_payment_via_mod_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_MODEL_PAYMENT_MOD"):
+    if env_flag("XCAGI_DISABLE_MODEL_PAYMENT_MOD"):
         return False
-    if _truthy_env("XCAGI_MODEL_PAYMENT_VIA_MOD"):
+    if env_flag("XCAGI_MODEL_PAYMENT_VIA_MOD"):
         return True
     if not is_model_payment_mod_installed():
         return False

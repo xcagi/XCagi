@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from app.utils.deployment import env_flag
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .mod_source_paths import mod_source_dir
@@ -15,10 +15,6 @@ PLANNER_BRIDGE_MOD_ID = "xcagi-planner-bridge"
 MOD_PAGE_PREFIX = f"/mod/{PLANNER_BRIDGE_MOD_ID}"
 
 HOST_PAGES = ["/", "/ai-ecosystem", "/chat-debug"]
-
-
-def _truthy_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_mod_dir() -> Path | None:
@@ -34,9 +30,9 @@ def _resolve_mod_dir() -> Path | None:
 
 
 def is_planner_pages_via_mod_enabled() -> bool:
-    if _truthy_env("XCAGI_DISABLE_PLANNER_PAGES_MOD"):
+    if env_flag("XCAGI_DISABLE_PLANNER_PAGES_MOD"):
         return False
-    if _truthy_env("XCAGI_PLANNER_PAGES_VIA_MOD"):
+    if env_flag("XCAGI_PLANNER_PAGES_VIA_MOD"):
         return True
     mod_dir = _resolve_mod_dir()
     if not mod_dir:
