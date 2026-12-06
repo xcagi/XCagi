@@ -8,18 +8,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from app.infrastructure.payment import alipay_diagnostics, alipay_operations
+from app.utils.deployment import load_project_dotenv
 from app.utils.operational_errors import INFRA_TRANSIENT
 
-# 兜底加载 .env（如果尚未加载）
-try:
-    from dotenv import load_dotenv
-
-    _dotenv_repo_root = Path(__file__).resolve().parents[3]
-    for _env_file in (_dotenv_repo_root / ".env", _dotenv_repo_root / "XCAGI" / ".env"):
-        if _env_file.is_file():
-            load_dotenv(_env_file, override=False)
-except ImportError:
-    pass
+load_project_dotenv()
 
 logger = logging.getLogger(__name__)
 

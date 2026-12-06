@@ -123,7 +123,7 @@ class TestLocalDutyGraphRoutes:
         monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
         with (
             patch(
-                "app.domain.app_pure.auth_permission_resolver.require_allowed",
+                "app.application.auth_permission_resolver.require_allowed",
                 return_value=None,
             ) as permission,
             patch(

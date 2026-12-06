@@ -14,11 +14,9 @@ from app.application.elt.targets.batch import (
     ExportXlsxAdapter,
     WebhookAdapter,
 )
-from app.application.elt.targets.customers_products import (
-    CustomerAdapter,
-    CustomerProductsAdapter,
-    ProductAdapter,
-)
+from app.application.elt.targets.customer_products import CustomerProductsAdapter
+from app.application.elt.targets.customers import CustomerAdapter
+from app.application.elt.targets.products import ProductAdapter
 from app.application.elt.targets.dynamic import DynamicTableAdapter
 from app.application.elt.targets.knowledge import KnowledgeAdapter
 from app.application.elt.targets.helpers import assert_safe_webhook_url as _assert_safe_webhook_url

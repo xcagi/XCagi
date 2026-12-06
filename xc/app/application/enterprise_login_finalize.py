@@ -9,8 +9,8 @@ from typing import Any, NoReturn, cast
 
 from fastapi import BackgroundTasks, HTTPException
 
-from app.application.session_account_meta import AccountKind
 from app.application.tenant_rbac_app_service import TenantIdentityError
+from app.domain.auth import AccountKind
 from app.infrastructure.billing.saas_plans import PERSONAL_PLAN_ID
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

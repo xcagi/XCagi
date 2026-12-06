@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from app.domain.app_pure import auth_permission_resolver as permissions
+from app.application import auth_permission_resolver as permissions
 
 
 @pytest.mark.parametrize(
@@ -19,7 +19,7 @@ from app.domain.app_pure import auth_permission_resolver as permissions
     ],
 )
 def test_normalize_account_kind_is_closed_to_known_values(raw: object, expected: str) -> None:
-    assert permissions._normalize_account_kind(raw) == expected
+    assert permissions.resolve_permissions(user=SimpleNamespace(account_kind=raw))["account_kind"] == expected
 
 
 @pytest.mark.parametrize(

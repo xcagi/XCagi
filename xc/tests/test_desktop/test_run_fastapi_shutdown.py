@@ -44,7 +44,8 @@ module = types.ModuleType('app.fastapi_app')
 module.create_fastapi_app = factory
 sys.modules['app.fastapi_app'] = module
 run_fastapi._is_frozen = lambda: True
-run_fastapi._load_dotenv_if_present = lambda path: None
+from app.utils import deployment
+deployment.load_project_dotenv = lambda path=None: None
 run_fastapi._persist_runtime_port = lambda *args: None
 run_fastapi.main(['--host', '127.0.0.1', '--port', sys.argv[2]])
 """

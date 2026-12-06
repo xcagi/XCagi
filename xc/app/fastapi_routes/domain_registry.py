@@ -36,17 +36,15 @@ DOMAIN_TO_DIR: dict[str, str] = {
     "system": "app/fastapi_routes/domains/system/",
     "template": "app/fastapi_routes/domains/template/",
     "workflow": "app/fastapi_routes/",
-    "db": "app/fastapi_routes/domains/db/",
+    "db": "app/infrastructure/persistence/compat_db/",
 }
 
 # 顶层允许保留的 legacy/compat 文件白名单。
-# - xcagi_compat.py：compat 聚合入口（misc 域文档指向它）。
 # - xcagi_compat_chat_helpers.py：仍被 mod_sdk / application /
 #   mods-admin-runtime 桥接实时引用的 compat 辅助模块，已在 arch_fitness/layer_ratchet
 #   baseline 中登记为已知债，待后续迁入 domains/conversation、domains/product 后移除。
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
-        "xcagi_compat.py",
         "xcagi_compat_chat_helpers.py",
     }
 )
@@ -100,7 +98,7 @@ LEGACY_ROUTE_REGISTRY: tuple[LegacyRoute, ...] = (
     _doc(
         "misc",
         "app.fastapi_routes.domains.misc.helpers",
-        "杂项 helpers；compat 聚合见 xcagi_compat.py",
+        "杂项 helpers；compat 聚合见 app.legacy.routes.xcagi_compat",
     ),
     _doc("product", "app.fastapi_routes.domains.product.product_routes", "产品/商品"),
     _doc("shipment", "app.fastapi_routes.domains.shipment.shipment_routes", "发货/物流"),
@@ -108,7 +106,7 @@ LEGACY_ROUTE_REGISTRY: tuple[LegacyRoute, ...] = (
     _doc("system", "app.fastapi_routes.domains.system.system_routes", "系统/管理"),
     _doc("template", "app.fastapi_routes.domains.template.template_routes", "模板"),
     _doc("workflow", "app.fastapi_routes.approval", "审批请求、审批流与工具规则"),
-    _doc("db", "app.fastapi_routes.domains.db.db_base", "DB 查询/写入（base 入口）"),
+    _doc("db", "app.infrastructure.persistence.compat_db.compat_db_base", "DB 查询/写入（base 入口）"),
 )
 
 
@@ -157,7 +155,8 @@ def verify_registry_integrity() -> list[str]:
     for r in LEGACY_ROUTE_REGISTRY:
         if r.target_domain not in BUSINESS_DOMAINS:
             errors.append(f"{r.filename} → 未知业务域: {r.target_domain}")
-        if not r.target_module.startswith("app.fastapi_routes."):
+        expected_dir = DOMAIN_TO_DIR.get(r.target_domain)
+        if not expected_dir or not r.target_module.startswith(expected_dir.replace("/", ".")):
             errors.append(f"{r.target_domain} target_module 格式错误: {r.target_module}")
         elif not (project_root / (r.target_module.replace(".", "/") + ".py")).is_file():
             errors.append(f"{r.target_domain} target_module 不存在: {r.target_module}")

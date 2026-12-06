@@ -10,12 +10,6 @@ if exist "%FHD_SCRIPTS%\docker-postgres-for-fhd.cmd" (
   echo [WARN] Missing script: %FHD_SCRIPTS%\docker-postgres-for-fhd.cmd
 )
 
-if exist "%FHD_SCRIPTS%\fhd-set-database-url.cmd" (
-  call "%FHD_SCRIPTS%\fhd-set-database-url.cmd"
-) else (
-  echo [WARN] Missing script: %FHD_SCRIPTS%\fhd-set-database-url.cmd
-)
-
 REM Per-Mod database creation and migration are retired. Preserve existing stores.
 echo [INFO] Starting the shared host; database selection follows its explicit configuration.
 

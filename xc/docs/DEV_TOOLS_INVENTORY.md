@@ -56,7 +56,6 @@
 | verify_employee_contract.py | `scripts/dev/verify_employee_contract.py` | verify | no | stdlib |
 | verify_handoff_smoke.py | `scripts/dev/verify_handoff_smoke.py` | verify | no | stdlib |
 | verify_neuro_bus_prod.py | `scripts/dev/verify_neuro_bus_prod.py` | verify | no | stdlib |
-| verify_no_legacy_shims.py | `scripts/dev/verify_no_legacy_shims.py` | verify | no | stdlib |
 | verify_shipment_excel_elt_closed_loop.py | `scripts/dev/verify_shipment_excel_elt_closed_loop.py` | verify | no | stdlib |
 | verify_surface_audit_demo_market.py | `scripts/dev/verify_surface_audit_demo_market.py` | verify | no | stdlib |
 | verify_tabular_migration_evidence.py | `scripts/dev/verify_tabular_migration_evidence.py` | verify（手动提供证据目录、候选/基线 SHA 及清单摘要） | no | stdlib |
@@ -79,4 +78,4 @@
 | verify_sales_contract_template_env.py | `scripts/verify_sales_contract_template_env.py` | verify | no | stdlib |
 | verify_six_line_event_rail.py | `scripts/verify_six_line_event_rail.py` | verify | no | stdlib |
 
-合计：19 已纳入 ssot / 55 已登记清单 / 0 新游离
+合计：19 已纳入 ssot / 54 已登记清单 / 0 新游离

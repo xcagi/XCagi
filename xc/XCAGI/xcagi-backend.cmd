@@ -1,4 +1,9 @@
 @echo off
+if /i "%~1"=="--resolved-database-env" goto :start
+call "%~dp0..\scripts\fhd-set-database-url.cmd" --launch xcagi-backend.cmd
+exit /b %errorlevel%
+
+:start
 setlocal EnableExtensions EnableDelayedExpansion
 
 REM =============================================================================
@@ -39,19 +44,7 @@ if not defined FHD_BUSINESS_DATA_REQUIRES_EXTENSION_MOD (
 )
 
 if exist "%FHD_ROOT%\scripts\fhd-set-database-url.cmd" (
-  call "%FHD_ROOT%\scripts\fhd-set-database-url.cmd"
-)
-
-REM Prefer XCAGI/.env DATABASE_URL when shell env is not preset.
-if not defined DATABASE_URL if exist "%XCAGI_ROOT%\.env" (
-  for /f "usebackq tokens=1* delims==" %%A in (`findstr /R /C:"^[ ]*DATABASE_URL[ ]*=" "%XCAGI_ROOT%\.env"`) do (
-    set "DATABASE_URL=%%B"
-  )
-)
-if not defined VECTOR_DB_URL if exist "%XCAGI_ROOT%\.env" (
-  for /f "usebackq tokens=1* delims==" %%A in (`findstr /R /C:"^[ ]*VECTOR_DB_URL[ ]*=" "%XCAGI_ROOT%\.env"`) do (
-    set "VECTOR_DB_URL=%%B"
-  )
+  call "%FHD_ROOT%\scripts\fhd-set-database-url.cmd" --resolved
 )
 
 set "PG_PORT="
@@ -101,7 +94,7 @@ if exist "%XCAGI_ROOT%\.venv\Scripts\python.exe" (
 set "PYTHONUTF8=1"
 
 echo [INFO] Python: %PY_EXE%
-echo [INFO] DATABASE_URL=%DATABASE_URL%
+echo [INFO] Database connection configured.
 
 REM ---------------------------------------------------------------------------
 REM API stack mode (Updated 2026-04-17):
@@ -115,14 +108,8 @@ goto :run_stack_select
 
 :derive_fhd_test_db
 set "FHD_TEST_DATABASE_URL=!DATABASE_URL!"
-echo "!DATABASE_URL!" | findstr /i /r "^postgresql" >nul
-if errorlevel 1 goto :derive_fhd_sqlite_8k
-for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command "$u=$env:DATABASE_URL; $u -creplace '/xcagi$','/xcagi_test'"`) do set "FHD_TEST_DATABASE_URL=%%U"
-exit /b 0
-:derive_fhd_sqlite_8k
-echo "!DATABASE_URL!" | findstr /i /r "^sqlite" >nul
-if errorlevel 1 exit /b 0
-set "FHD_TEST_DATABASE_URL=!DATABASE_URL:products.db=products_test.db!"
+if /i "!DATABASE_URL:~0,10!"=="postgresql" if "!DATABASE_URL:~-6!"=="/xcagi" set "FHD_TEST_DATABASE_URL=!DATABASE_URL:~0,-6!/xcagi_test"
+if /i "!DATABASE_URL:~0,6!"=="sqlite" set "FHD_TEST_DATABASE_URL=!DATABASE_URL:products.db=products_test.db!"
 exit /b 0
 
 :run_stack_select

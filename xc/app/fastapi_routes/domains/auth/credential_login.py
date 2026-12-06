@@ -10,7 +10,7 @@ from fastapi import BackgroundTasks, Request
 from fastapi.responses import JSONResponse
 
 from app.application.market_auth_payloads import sms_auth_unavailable
-from app.application.session_account_meta import AccountKind
+from app.domain.auth import AccountKind
 from app.domain.auth.ports import (
     AttachCookie,
     ErrorTypes,

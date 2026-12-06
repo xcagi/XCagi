@@ -22,7 +22,7 @@ from openpyxl import Workbook, load_workbook
 
 from app.application.elt.errors import EltError
 from app.application.elt.parser_types import ParsedDataset, ParsedRow
-from app.application.elt.transforms import neutralize_spreadsheet_formula
+from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 
 _DATE_RE = re.compile(r"(20\d{2}|\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})")
 _MONTH_TITLE_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月.*考勤")

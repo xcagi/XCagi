@@ -1,7 +1,7 @@
 """部署环境探测工具（v10 线内迭代 · §6 测试燃尽）。
 
 集中环境判定逻辑，供限流/缓存/启动等按部署形态（桌面/测试/staging/生产）做分支。
-纯读环境变量 + 对 ``app.desktop_runtime`` 的软依赖（缺失时回退到环境变量），无副作用。
+部署探针读取环境变量；显式加载项目配置时读取 dotenv 文件。对 ``app.desktop_runtime`` 的软依赖（缺失时回退到环境变量），无副作用。
 
 契约见 ``tests/test_utils/test_deployment_env_probe.py``。
 """
@@ -9,8 +9,23 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 _TRUTHY = {"1", "true", "yes", "on"}
+
+
+def load_project_dotenv(root: Path | None = None) -> None:
+    """Fill unset process keys from the project .env, then from the old launcher file."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+
+    if root is None:
+        root = Path(__file__).resolve().parents[2]
+    for path in (root / ".env", root / "XCAGI" / ".env"):
+        if path.is_file():
+            load_dotenv(path, override=False)
 
 
 def env_flag(name: str, default: bool = False) -> bool:

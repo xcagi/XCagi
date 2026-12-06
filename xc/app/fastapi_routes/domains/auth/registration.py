@@ -11,8 +11,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from app.application.session_account_meta import AccountKind
 from app.db.models.user import User
+from app.domain.auth import AccountKind
 from app.domain.auth.ports import (
     AttachCookie,
     Database,
