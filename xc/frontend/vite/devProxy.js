@@ -73,7 +73,7 @@ export function proxyUpstreamErrorPayload(apiBase, err) {
  */
 export function buildDevProxy(apiBase) {
   return {
-    // 开发时统一把业务 API 代理到完整后端 run.py（5000）。材料拆分进程见 run_warehouse.py（默认 5002），勿占用 5001（Vite）。
+    // 开发时全部业务 API 代理到统一 FastAPI 后端 run.py（地址由 apiBase 指定）。
     // 规则：尽量使用"更具体的前缀 -> 5000"，最后用 '/api' 兜底到 5000。
 
     // compat：/orders/*（不带 /api 前缀）。注意 Vue 路由也有页面 /orders，浏览器刷新须走 SPA。
