@@ -1,0 +1,149 @@
+name: Build and test repaired Windows installer
+on:
+  push:
+    branches: [verify/766-windows-native-graph-repair]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: xc
+jobs:
+  candidate-version:
+    name: Verify source candidate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          persist-credentials: false
+      - id: candidate
+        shell: bash
+        env:
+          REQUESTED_VERSION: ''
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f2864b611f4cd32f9ced1b95fd0ff5a4ed092723"
+          python3 scripts/dev/verify_version_anchors.py
+          . scripts/deploy/lib/version.sh
+          version="$(product_version)"
+          requested="${REQUESTED_VERSION:-}"
+          requested="${requested#[vV]}"
+          if [[ -n "${REQUESTED_VERSION:-}" && "$requested" != "$version" ]]; then
+            echo "::error::Requested version does not match this source revision"
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+
+  frontend:
+    needs: candidate-version
+    name: 共享前端
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Build shared vue-dist
+        run: bash scripts/package/build-frontend.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+          retention-days: 7
+
+
+  desktop-windows:
+    name: Windows x64
+    needs: [frontend, candidate-version]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: xc
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build Windows installer
+        run: >-
+          scripts/package/build-installer.ps1
+          -Version '${{ needs.candidate-version.outputs.version }}'
+          -ProductSku enterprise
+          -SkipFrontend
+      - name: Verify original Windows handoff under the recorded manual acceptance
+        env:
+          SOURCE_SHA: f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA) { throw "Unexpected source" }
+          if ((git rev-parse HEAD:xc/config/windows_signing_acceptance.json).Trim() -cne '8e0439a8285dcdeabadef6c6f98dfa2f87f47a03') { throw "Changed risk acceptance" }
+          @'
+          import datetime, pathlib, runpy
+          helper=runpy.run_path("scripts/package/generate-windows-hotfix-pointer.py")
+          p=helper["load_acceptance"](pathlib.Path("config/windows_signing_acceptance.json"),datetime.datetime.now(datetime.timezone.utc))
+          assert p["id"]=="WSA-2026-09-17-01" and p["scope"]=="public_download" and p["windows_stable_feed"]=="closed"
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "Manual candidate approval is invalid" }
+          $exe=Resolve-Path "release/xcagi-v$env:PRODUCT_VERSION/enterprise/XCAGI-Enterprise-Setup-$env:PRODUCT_VERSION-x64.exe"
+          $sig=Get-AuthenticodeSignature -LiteralPath $exe
+          if ($sig.Status -ne 'NotSigned') { throw "Unexpected candidate signing state" }
+          $file=Get-Item -LiteralPath $exe
+          if ($file.VersionInfo.ProductVersion -ne "$env:PRODUCT_VERSION+$env:SOURCE_SHA") { throw "Original setup version/source mismatch" }
+          $receipt=[ordered]@{source_sha=$env:SOURCE_SHA;product_version=$env:PRODUCT_VERSION;sha256=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant();bytes=$file.Length;signature=$sig.Status.ToString();smoke='pending'}
+          $json=Join-Path $env:RUNNER_TEMP 'windows-repair.json'
+          $receipt | ConvertTo-Json | Set-Content $json
+          try {
+            & ./scripts/package/verify-windows-installed-runtime.ps1 -InstallerPath $exe -ExpectedBuildSha $env:SOURCE_SHA -ExpectedProductVersion $env:PRODUCT_VERSION -AllowUnsigned *>&1 | ForEach-Object { "$_" -replace '(?i)pairingCode=[^;\s]+','pairingCode=[redacted]' }
+            $receipt.smoke='passed'
+          } catch {
+            $receipt.smoke='failed'
+            throw
+          } finally {
+            $receipt | ConvertTo-Json | Tee-Object -FilePath $json
+          }
+      - name: Inspect safe backend failure markers
+        if: failure()
+        run: |
+          @'
+          import os, pathlib, re
+          p=pathlib.Path(os.environ["APPDATA"])/"XCAGI/logs/electron-backend.log"
+          if p.is_file():
+              src=p.read_text(encoding="utf-8",errors="ignore")
+              for pat in [r"(?:Cannot find module|No module named)\s*['\"]([.@\w/-]{1,120})",r"\b([A-Za-z][A-Za-z0-9_]*(?:Exception|Error))\b",r"([.A-Za-z0-9_-]{1,100}\.(?:c?js|py|dll|pyd))(?=[:'\"(,])"]:
+                  print(sorted(set(re.findall(pat,src)))[:70])
+          '@ | python -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-repair-receipt-f2864b611f4cd32f9ced1b95fd0ff5a4ed092723
+          path: ${{ runner.temp }}/windows-repair.json
+          if-no-files-found: warn
+          retention-days: 7
