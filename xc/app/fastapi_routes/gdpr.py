@@ -56,6 +56,7 @@ class GdprTaskReceipt(BaseModel):
     error_code: str
     message: str
     audit_id: str | None = None
+    audit_persisted: bool | None = None
 
 
 class GdprEraseRequest(BaseModel):
@@ -102,7 +103,8 @@ class GdprRectifyResponse(BaseModel):
     user_id: int
     rectified_at: datetime
     fields: list[str]
-    audit_id: int
+    audit_id: int | None = None
+    audit_persisted: bool = False
 
 
 # =============================================================================
@@ -161,7 +163,8 @@ def _record_unaccepted_request(
         status="not_accepted",
         error_code="gdpr_task_executor_unavailable",
         message="当前服务尚未提供此操作的执行器，请求未加入处理队列。",
-        audit_id=str(audit_id),
+        audit_id=str(audit_id) if audit_id is not None else None,
+        audit_persisted=audit_id is not None,
     )
 
 
@@ -276,6 +279,7 @@ async def gdpr_rectify(
         rectified_at=datetime.now(UTC),
         fields=sorted(body.fields.keys()),
         audit_id=audit_id,
+        audit_persisted=audit_id is not None,
     )
 
 

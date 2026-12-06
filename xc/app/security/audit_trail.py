@@ -1,15 +1,14 @@
-"""Security audit trail append helpers."""
+"""Security audit trail append helper, using the common durable writer."""
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from typing import Any
 
+from app.utils.logging.audit_events import append_audit_record
+
 
 def append_audit_event(path: Path, event: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"ts": time.time(), **event}
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    if not append_audit_record(path, {"ts": time.time(), **event}):
+        raise OSError("security audit persistence unconfirmed")

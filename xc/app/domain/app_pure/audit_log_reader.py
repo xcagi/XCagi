@@ -1,59 +1,69 @@
-"""读取 AUDIT_LOG_PATH JSON Lines 审计日志（分页）。"""
+"""Read the configured JSONL audit source without presenting gaps as empty history."""
 
 from __future__ import annotations
 
 import csv
 import io
 import json
-import os
+import stat
+from pathlib import Path
 from typing import Any
 
 from app.utils.logging.audit_events import audit_log_path
 
 
-def _load_all_records() -> list[dict[str, Any]]:
-    path = audit_log_path()
-    if not path or not os.path.isfile(path):
-        return []
-    try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.readlines()
-    except OSError:
-        return []
+class AuditSourceUnavailable(RuntimeError):
+    """The selected audit source cannot provide a complete export."""
 
+
+def _load_records() -> tuple[list[dict[str, Any]], str]:
+    path = audit_log_path()
+    if not path:
+        return [], "not_configured"
     records: list[dict[str, Any]] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-            if isinstance(obj, dict):
-                records.append(obj)
-        except json.JSONDecodeError:
-            continue
+    incomplete = False
+    try:
+        target = Path(path)
+        if not stat.S_ISREG(target.stat().st_mode):
+            return [], "unavailable"
+        with target.open("rb") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if not isinstance(obj, dict) or not line.endswith(b"\n"):
+                        incomplete = True
+                        continue
+                    records.append(obj)
+                except (ValueError, UnicodeError):
+                    incomplete = True
+    except FileNotFoundError:
+        return [], "not_found"
+    except OSError:
+        return [], "unavailable"
     records.reverse()
-    return records
+    return records, "partial" if incomplete else "ready"
 
 
 def list_audit_log_entries(*, limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    path = audit_log_path()
-    if not path or not os.path.isfile(path):
-        return {"items": [], "total": 0, "path_configured": bool(path)}
-
+    records, source_status = _load_records()
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
-
-    records = _load_all_records()
-    total = len(records)
-    page = records[offset : offset + limit]
-    return {"items": page, "total": total, "path_configured": True}
+    return {
+        "items": records[offset : offset + limit],
+        "total": len(records),
+        "path_configured": source_status != "not_configured",
+        "source_status": source_status,
+    }
 
 
 def export_audit_log_csv(*, limit: int = 500) -> str:
-    """导出最近 N 条审计记录为 CSV 文本（管理员下载用）。"""
-    limit = max(1, min(int(limit), 2000))
-    records = _load_all_records()[:limit]
+    """Export only from a readable, complete source."""
+    records, source_status = _load_records()
+    if source_status != "ready":
+        raise AuditSourceUnavailable(source_status)
+    records = records[: max(1, min(int(limit), 2000))]
     if not records:
         return "action,timestamp,success,user_id,ip\n"
 

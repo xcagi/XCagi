@@ -8,6 +8,7 @@ Neither API exposes update/delete operations and SQLite triggers reject them.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -16,10 +17,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from app.utils.process_lock import exclusive_file_lock
+
 _FHD_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DB_PATH = _FHD_ROOT / "metrics" / "autonomy-audit.sqlite3"
 _DEFAULT_JSONL_PATH = _FHD_ROOT / "metrics" / "autonomy-audit-log.jsonl"
 _LOCK = threading.RLock()
+logger = logging.getLogger(__name__)
 UTC = timezone.utc  # noqa: UP017 - shared module must import on Python 3.10
 
 _SCHEMA = """
@@ -123,7 +127,7 @@ def _iso_now() -> str:
 
 
 def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
-    """Append one immutable audit event to SQLite and its JSONL mirror."""
+    """Commit to SQLite; mirror failure must not invalidate a committed decision."""
 
     row: dict[str, Any] = {
         "action_id": str(record.get("action_id") or "system"),
@@ -139,38 +143,119 @@ def append_autonomy_audit(record: dict[str, Any]) -> dict[str, Any]:
         "source": str(record.get("source") or "") or None,
         "metadata": record.get("metadata") if isinstance(record.get("metadata"), dict) else {},
     }
-    with _LOCK:
-        with _connect() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO autonomy_audit_log
-                (action_id, action, risk_level, decision, approver, timestamp, outcome,
-                 event_type, policy, rollback_path, source, metadata_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    row["action_id"],
-                    row["action"],
-                    row["risk_level"],
-                    row["decision"],
-                    row["approver"],
-                    row["timestamp"],
-                    row["outcome"],
-                    row["event_type"],
-                    row["policy"],
-                    row["rollback_path"],
-                    row["source"],
-                    json.dumps(row["metadata"], ensure_ascii=False, default=str),
-                ),
-            )
-            row["id"] = int(cur.lastrowid or 0)
+    committed = False
+    try:
+        with _LOCK, _projection_lock():
+            with _connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO autonomy_audit_log
+                    (action_id, action, risk_level, decision, approver, timestamp, outcome,
+                     event_type, policy, rollback_path, source, metadata_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["action_id"],
+                        row["action"],
+                        row["risk_level"],
+                        row["decision"],
+                        row["approver"],
+                        row["timestamp"],
+                        row["outcome"],
+                        row["event_type"],
+                        row["policy"],
+                        row["rollback_path"],
+                        row["source"],
+                        json.dumps(row["metadata"], ensure_ascii=False, default=str),
+                    ),
+                )
+                row["id"] = int(cur.lastrowid or 0)
 
-        mirror = _jsonl_path()
-        mirror.parent.mkdir(parents=True, exist_ok=True)
-        with mirror.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+            committed = True
+            try:
+                _append_mirror_row(row)
+                row["mirror_persisted"] = True
+            except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                logger.warning("Autonomy audit mirror unconfirmed: %s", type(exc).__name__)
+                row["mirror_persisted"] = False
+    except OSError as exc:
+        if not committed:
+            raise
+        logger.warning("Autonomy audit projection lock release unconfirmed: %s", type(exc).__name__)
+        row["mirror_persisted"] = False
     row["highlighted"] = row["decision"] in _VETO_DECISIONS
     return row
+
+
+def _projection_lock():
+    # Hold the existing cross-platform process lock across the SQL commit and
+    # mirror append/repair. Ordinary writes never scan the entire audit log.
+    db = _db_path().resolve()
+    return exclusive_file_lock(
+        db.with_name(db.name + ".mirror.lock"),
+        blocking=True,
+        timeout=10,
+        reject_symlink=True,
+    )
+
+
+def _append_mirror_row(row: dict[str, Any]) -> None:
+    mirror = _jsonl_path()
+    db = _db_path().resolve()
+    if mirror.resolve() in {db, db.with_name(db.name + ".mirror.lock")}:
+        raise ValueError("autonomy mirror overlaps its authority or lock")
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+    with mirror.open("a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                raise ValueError("incomplete autonomy audit mirror")
+        stream.write(encoded)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def reconcile_autonomy_audit_mirror() -> int:
+    """Append missing SQL records without rewriting historical mirror evidence.
+
+    Refuse damaged or conflicting originals. Run with the existing DB and mirror
+    configuration; the same process lock serializes normal append and recovery.
+    """
+    if not _db_path().is_file():
+        raise FileNotFoundError("autonomy audit authority is absent")
+    if _jsonl_path().resolve() == _db_path().resolve():
+        raise ValueError("autonomy mirror overlaps its authority")
+    with _LOCK, _projection_lock(), _connect() as conn:
+        rows = {}
+        for raw in conn.execute("SELECT * FROM autonomy_audit_log ORDER BY id"):
+            item = dict(raw)
+            item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+            rows[item["id"]] = item
+        seen = set()
+        try:
+            with _jsonl_path().open("r", encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    if not line.endswith("\n"):
+                        raise ValueError("incomplete autonomy audit mirror")
+                    item = json.loads(line)
+                    if not isinstance(item, dict):
+                        raise ValueError("invalid autonomy audit mirror record")
+                    row_id = item.get("id")
+                    if type(row_id) is not int or row_id not in rows:
+                        continue  # historical evidence outside this SQL ledger
+                    if any(item.get(key) != value for key, value in rows[row_id].items()):
+                        raise ValueError("conflicting autonomy audit mirror identity")
+                    seen.add(row_id)
+        except FileNotFoundError:
+            pass
+        missing = [row for row_id, row in rows.items() if row_id not in seen]
+        for row in missing:
+            _append_mirror_row(row)
+        return len(missing)
 
 
 def list_autonomy_audit(
