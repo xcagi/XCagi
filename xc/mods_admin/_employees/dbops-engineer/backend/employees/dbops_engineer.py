@@ -13,10 +13,13 @@ def run(payload: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
             {"code": "missing_database_snapshot", "detail": "database_snapshot is required"}
         )
         snapshot = {}
+    age_hours = snapshot.get("backup_age_hours")
+    if not isinstance(age_hours, (int, float)) or isinstance(age_hours, bool):
+        age_hours = int(age_hours or -1)
     checks = {
         "connection_unreachable": snapshot.get("connection_ok") is not True,
         "migration_drift": bool(snapshot.get("migration_drift")),
-        "backup_stale": int(snapshot.get("backup_age_hours") or 999999) > 24,
+        "backup_stale": not 0 <= age_hours <= 24,
         "slow_queries_present": int(snapshot.get("slow_query_count") or 0) > 0,
         "write_capability_present": snapshot.get("read_only") is not True,
     }
