@@ -167,17 +167,26 @@ def _progress(encode: Callable[[dict[str, Any]], bytes], phase: str, label: str)
 
 
 class _ToolRecordQueue:
-    """收集工具执行线程推来的记录，由 SSE 生产者按心跳节奏取出。"""
+    """收集工具执行线程推来的记录，唤醒 SSE 生产者即时取出。"""
 
     def __init__(self) -> None:
         self._items: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self._wakeup: threading.Event | None = None
+
+    def bind_wakeup(self, wakeup: threading.Event) -> None:
+        with self._lock:
+            self._wakeup = wakeup
+            if self._items:
+                wakeup.set()
 
     def push(self, *, sequence: int, record: dict[str, Any]) -> None:
         if not isinstance(record, dict):
             return
         with self._lock:
             self._items.append(record)
+            if self._wakeup is not None:
+                self._wakeup.set()
 
     def drain(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -191,6 +200,13 @@ class _StreamNoteQueue:
     def __init__(self) -> None:
         self._items: list[str] = []
         self._lock = threading.Lock()
+        self._wakeup: threading.Event | None = None
+
+    def bind_wakeup(self, wakeup: threading.Event) -> None:
+        with self._lock:
+            self._wakeup = wakeup
+            if self._items:
+                wakeup.set()
 
     def push(self, note: str) -> None:
         text = str(note or "")
@@ -198,6 +214,8 @@ class _StreamNoteQueue:
             return
         with self._lock:
             self._items.append(text)
+            if self._wakeup is not None:
+                self._wakeup.set()
 
     def drain(self) -> list[str]:
         with self._lock:
@@ -220,6 +238,11 @@ def _heartbeats(
     box: dict = {}
     note_sequence = 0
     delivered = streamed if streamed is not None else []
+    wakeup = threading.Event()
+    finished = threading.Event()
+    for queue in (tool_records, notes, deltas, model_activity):
+        if queue is not None:
+            queue.bind_wakeup(wakeup)
 
     def run() -> None:
         from app.utils.operational_errors import BOUNDARY_ERRORS
@@ -228,6 +251,9 @@ def _heartbeats(
             box["value"] = fn()
         except BOUNDARY_ERRORS as exc:
             box["error"] = exc
+        finally:
+            finished.set()
+            wakeup.set()
 
     def tool_lines() -> Iterator[bytes]:
         if tool_records is None:
@@ -258,19 +284,22 @@ def _heartbeats(
     thread = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
     thread.start()
     interval = _tool_heartbeat_seconds()
-    slice_seconds = 0.2
-    waited = 0.0
-    while thread.is_alive():
-        # 0.2s 切片：工具起止、思考说明与正文增量接近实时到达，不必等 8s 心跳。
-        thread.join(slice_seconds)
+    next_heartbeat = time.monotonic() + interval
+    while not finished.is_set():
+        # Clear before draining: a concurrent push during or after a drain
+        # leaves the wakeup set, so no event waits for the heartbeat deadline.
+        wakeup.clear()
         yield from tool_lines()
         yield from note_lines()
         yield from model_lines()
         yield from delta_lines()
-        waited += slice_seconds
-        if thread.is_alive() and waited >= interval:
-            waited = 0.0
+        if finished.is_set():
+            break
+        now = time.monotonic()
+        if now >= next_heartbeat:
+            next_heartbeat = now + interval
             yield _progress(encode, "running", label)
+        wakeup.wait(max(0.0, next_heartbeat - time.monotonic()))
     yield from tool_lines()
     yield from note_lines()
     yield from model_lines()
