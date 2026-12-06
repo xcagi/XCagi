@@ -1,0 +1,65 @@
+name: Pinned reflection-ledger-completeness regression
+on:
+  push:
+    branches: [verification/reflection-ledger-completeness-1ba8a56c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1ba8a56c87ae95ffc010e38366aafe0a9fedd598
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1ba8a56c87ae95ffc010e38366aafe0a9fedd598
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_neuro_bus/test_cognitive_full_stack.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cat > "$RUNNER_TEMP/receipt/readback.py" <<'PY'
+          import hashlib, json, os, tempfile
+          from pathlib import Path
+          from app.domain.neuro.evolution.self_reflection import SelfReflectionEngine
+          from app.domain.neuro.cognition.plan_constraints import SoftConstraints, save_soft_constraints
+          def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+          for label, kind in [("valid","valid"),("truncated","partial"),("blank-line","blank"),("whitespace-identity","whitespace")]:
+              with tempfile.TemporaryDirectory() as root:
+                  ledger,policy=Path(root)/"reflection.jsonl",Path(root)/"soft.json"
+                  os.environ.update(XCAGI_REFLECTION_LEDGER=str(ledger),XCAGI_SOFT_CONSTRAINTS_PATH=str(policy))
+                  engine=SelfReflectionEngine()
+                  patch=engine.critique_and_propose(target="soft_constraints",critique="receipt",proposal={"w_cost":0.6})
+                  for stage in ["shadow","canary"]: assert engine.advance(patch.patch_id,to_stage=stage)
+                  save_soft_constraints(SoftConstraints(w_cost=0.9),path=policy)
+                  if kind=="partial": suffix=b'{"patch_id":'
+                  elif kind=="blank": suffix=b"\n"
+                  elif kind=="whitespace": suffix=(json.dumps({**patch.to_dict(),"patch_id":"   ","stage":"rejected"})+"\n").encode()
+                  else: suffix=b""
+                  with ledger.open("ab") as stream: stream.write(suffix)
+                  before=(digest(ledger),digest(policy))
+                  reopened=SelfReflectionEngine()
+                  observed=reopened.get_patch(patch.patch_id)
+                  result=reopened.advance(patch.patch_id,to_stage="promoted")
+                  after=(digest(ledger),digest(policy))
+                  value=json.loads(policy.read_bytes())["w_cost"]
+                  print(json.dumps(dict(label=label,previous=getattr(observed,"stage",None),promoted=result is not None,bytes_preserved=before==after,value=value)))
+                  if kind=="partial": assert result is None and before==after
+                  if kind in ("blank","valid"): assert result is not None and abs(value-0.6)<1e-9
+          PY
+          PYTHONPATH="$PWD" uv run --no-sync python "$RUNNER_TEMP/receipt/readback.py" | tee "$RUNNER_TEMP/receipt/readback.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: reflection-ledger-completeness-1ba8a56c
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
