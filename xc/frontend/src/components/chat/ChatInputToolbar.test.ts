@@ -55,13 +55,19 @@ describe('ChatInputToolbar', () => {
     }
   })
 
-  it('shows manual/auto/full choices when approval toggled on', async () => {
-    const wrapper = mountToolbar()
+  it('shows owner-scoped export for an eligible owner', async () => {
+    const wrapper = mountToolbar({ ownerPlansAvailable: true })
     await wrapper.find('#approvalModeBtn').trigger('click')
     expect(wrapper.findAll('.approval-mode__choice').map(choice => choice.text())).toEqual([
       'chat.approvalManual', 'chat.approvalAuto', 'chat.approvalFull',
     ])
     expect(wrapper.find('#approvalModeBtn').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('keeps the owner flow unavailable when the current profile is ineligible', async () => {
+    const wrapper = mountToolbar()
+    await wrapper.get('#approvalModeBtn').trigger('click')
+    expect(wrapper.find('.approval-mode__choice--full').exists()).toBe(false)
   })
 
   it('selects auto mode when auto choice clicked', async () => {

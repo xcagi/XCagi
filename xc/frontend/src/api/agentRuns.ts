@@ -323,7 +323,38 @@ export interface CreateAgentTaskPayload {
   runtime_context?: Record<string, unknown>
 }
 
+export type WorkbookExportRow = Record<string, string | number | boolean>
+export type OwnerWorkbook = { name: string; rows: WorkbookExportRow[] }
+export interface OwnerWorkbookPreview {
+  scope_id: string
+  preview: string
+  expires_at: number
+  max_cost_units: number
+  steps: { tool_id: string; action: string; params: { file_path: string; rows: WorkbookExportRow[] } }[]
+}
+
 export const agentRunsApi = {
+  previewOwnerWorkbooks(conversationId: string, workbooks: OwnerWorkbook[]) {
+    const url = '/api/agent/owner-plans/preview'
+    return api.post<ApiResponse<OwnerWorkbookPreview>>(url, {
+      conversation_id: conversationId, workbooks,
+    }, { headers: getActiveExtensionModHeaders(url) })
+  },
+
+  confirmOwnerWorkbooks(conversationId: string, preview: string) {
+    const url = '/api/agent/owner-plans'
+    return api.post<AgentRunResponse>(url, {
+      conversation_id: conversationId, preview, confirmed: true,
+    }, { headers: getActiveExtensionModHeaders(url) })
+  },
+
+  revokeOwnerWorkbooks(scopeId: string) {
+    const url = `/api/agent/owner-plans/${encodeURIComponent(scopeId)}/revoke`
+    return api.post<ApiResponse<{ scope_id: string; state: string }>>(url, {}, {
+      headers: getActiveExtensionModHeaders(url),
+    })
+  },
+
   downloadArtifact(runId: string, artifactId: string): Promise<Response> {
     return api.download(`/api/agent/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`)
   },

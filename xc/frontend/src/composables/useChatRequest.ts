@@ -122,7 +122,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
         .trim()
         .slice(0, 80),
       ...(approvalModeState.enabled &&
-      (approvalModeState.mode === 'auto' || approvalModeState.mode === 'full')
+      approvalModeState.mode === 'auto'
         ? { chat_approval_mode: approvalModeState.mode }
         : {}),
       ...(plannerOpts?.expectedWorkflowPlanId ? { expected_workflow_plan_id: plannerOpts.expectedWorkflowPlanId } : {}),

@@ -66,6 +66,7 @@
         </button>
         <button
           type="button"
+          v-if="ownerPlansAvailable"
           class="approval-mode__choice approval-mode__choice--full"
           :class="{ 'is-active': approvalMode.state.mode === 'full' }"
           :aria-pressed="approvalMode.state.mode === 'full'"
@@ -88,16 +89,15 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElIcon, ElMessageBox } from 'element-plus'
+import { ElIcon } from 'element-plus'
 import { CircleCheck, Document, Loading, Paperclip } from '@element-plus/icons-vue'
-import { useI18n } from 'vue-i18n'
 import { useApprovalMode } from '@/composables/useApprovalMode'
 import { CHAT_WORD_ATTACHMENT_SUFFIX, intakeAcceptAttribute } from '@/utils/documentIntake'
 
-const { t } = useI18n()
 const approvalMode = useApprovalMode()
 
 defineProps<{
+  ownerPlansAvailable?: boolean
   attachmentUploading: boolean
   multimodalPendingCount: number
   /** @deprecated kept optional for older callers; chat toolbar no longer binds WeChat star refresh */
@@ -106,6 +106,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  'open-owner-plan': []
   'trigger-office-docking': []
   'attachment-file-change': [event: Event]
 }>()
@@ -116,20 +117,9 @@ function toggleApproval() {
   approvalMode.setEnabled(!approvalMode.state.enabled)
 }
 
-/** 全权限自动：选择前弹窗二次确认，确认后高危写入也自动审批。 */
-async function selectFullAuto() {
-  if (approvalMode.state.enabled && approvalMode.state.mode === 'full') return
-  try {
-    await ElMessageBox.confirm(t('chat.approvalFullConfirm'), t('chat.approvalMode'), {
-      confirmButtonText: t('chat.approvalFull'),
-      cancelButtonText: t('chat.approvalFullCancel'),
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
+function selectFullAuto() {
   approvalMode.setMode('full')
-  approvalMode.setEnabled(true)
+  emit('open-owner-plan')
 }
 
 function triggerUpload() {

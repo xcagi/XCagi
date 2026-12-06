@@ -14,6 +14,19 @@ import agentRunsApi from './agentRuns'
 import { writeActiveExtensionModIdToStorage } from '@/utils/xcagiStorageKeys'
 
 describe('agentRunsApi', () => {
+  it('uses the original signed-in client for owner preview, confirmation and revocation', async () => {
+    writeActiveExtensionModIdToStorage('business-mod')
+    const options = { headers: { 'X-XCAGI-Active-Mod-Id': 'business-mod' } }
+    const books = [{ name: 'sale', rows: [{ revenue: 6 }] }]
+    await agentRunsApi.previewOwnerWorkbooks('current-chat', books)
+    await agentRunsApi.confirmOwnerWorkbooks('current-chat', 'preview-token')
+    await agentRunsApi.revokeOwnerWorkbooks('scope/X')
+    expect(apiMock.post.mock.calls).toEqual([
+      ['/api/agent/owner-plans/preview', { conversation_id: 'current-chat', workbooks: books }, options],
+      ['/api/agent/owner-plans', { conversation_id: 'current-chat', preview: 'preview-token', confirmed: true }, options],
+      ['/api/agent/owner-plans/scope%2FX/revoke', {}, options],
+    ])
+  })
   it('downloads artifacts through the authenticated client with encoded identities', async () => {
     await agentRunsApi.downloadArtifact('run/1', 'file/2')
     expect(apiMock.download).toHaveBeenCalledWith('/api/agent/runs/run%2F1/artifacts/file%2F2')

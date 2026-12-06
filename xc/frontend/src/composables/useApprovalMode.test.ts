@@ -31,8 +31,8 @@ describe('useApprovalMode', () => {
   })
 
   it.each([
-    [true, 'full', true, 'full'],
-    [false, 'full', false, 'full'],
+    [true, 'full', false, 'manual'],
+    [false, 'full', false, 'manual'],
     [true, 'unknown', false, 'manual'],
     [true, 'auto', true, 'auto'],
     [false, 'auto', false, 'auto'],

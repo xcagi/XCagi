@@ -224,6 +224,14 @@
           </button>
         </div>
       </div>
+      <ChatWorkbookAuthorization
+        v-if="ownerPanelOpen && ownerPlansAvailable && approvalMode.state.enabled && approvalMode.state.mode === 'full'"
+        :conversation-id="currentSessionId"
+        :scope-key="ownerPlanScope"
+        :selection="ownerBookSelection"
+        @close="closeOwnerPlan"
+        @created="refreshTasks(true)"
+      />
       <div class="chat-speech-controls">
         <ChatSpeechToggle :enabled="ttsEnabled" @update:enabled="setTtsEnabled" />
       </div>
@@ -244,6 +252,8 @@
       >
         <template #prefix>
           <ChatInputToolbar
+            :owner-plans-available="ownerPlansAvailable"
+            @open-owner-plan="ownerPanelOpen = true"
             :attachment-uploading="attachmentUploading"
             :multimodal-pending-count="multimodalPendingCount"
             :office-docking-processing="officeDockingProcessing"
@@ -370,6 +380,11 @@ import ChatMessageList from '@/components/chat/ChatMessageList.vue'
 import ChatModelRecovery from '@/components/chat/ChatModelRecovery.vue'
 import ChatSidePanel from '@/components/chat/ChatSidePanel.vue'
 import ChatInputToolbar from '@/components/chat/ChatInputToolbar.vue'
+import ChatWorkbookAuthorization from '@/components/chat/ChatWorkbookAuthorization.vue'
+import { useAccountProfileStore } from '@/stores/accountProfile'
+import { useApprovalMode } from '@/composables/useApprovalMode'
+import { selectedWorkbookRows } from '@/composables/ownerWorkbookSelection'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
 import ChatSpeechToggle from '@/components/chat/ChatSpeechToggle.vue'
 import EnterpriseIntelligencePicker from '@/components/chat/EnterpriseIntelligencePicker.vue'
 import { XSender } from 'vue-element-plus-x'
@@ -1064,6 +1079,28 @@ const {
     await sendMessage()
   },
 })
+
+const accountProfile = useAccountProfileStore()
+const approvalMode = useApprovalMode()
+const ownerPanelOpen = ref(false)
+const ownerPlansAvailable = computed(() => accountProfile.accountKind === 'enterprise'
+  && accountProfile.tenantIsOwner && !accountProfile.isImpersonating && !!accountProfile.localUserId
+  && !!accountProfile.tenantId && isDurableChatScope(chatScope.value))
+const ownerPlanScope = computed(() => JSON.stringify([currentSessionId.value, modsStore.activeModId,
+  productReadAccountEpoch.value, getAuthSessionEpoch(), accountProfile.localUserId, accountProfile.tenantId,
+  ownerPlansAvailable.value]))
+const ownerBookSelection = computed(() => selectedWorkbookRows(chatViewApi.lastExcelAnalysisContext?.value,
+  linkedExcelAllSheets.value ? excelSheetOptions.value : linkedExcelSheet.value ? [linkedExcelSheet.value] : []))
+function closeOwnerPlan() {
+  if (ownerPanelOpen.value && approvalMode.state.mode === 'full') approvalMode.setMode('manual')
+  ownerPanelOpen.value = false
+}
+watch(ownerPlanScope, closeOwnerPlan, { flush: 'sync' })
+watch(() => [approvalMode.state.enabled, approvalMode.state.mode], () => {
+  if (!approvalMode.state.enabled || approvalMode.state.mode !== 'full') ownerPanelOpen.value = false
+}, { flush: 'sync' })
+onDeactivated(closeOwnerPlan)
+onBeforeUnmount(closeOwnerPlan)
 
 const worksheetTemplateOpen = ref(false)
 const worksheetTemplateLabel = computed(() => {

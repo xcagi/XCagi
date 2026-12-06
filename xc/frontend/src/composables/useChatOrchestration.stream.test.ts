@@ -431,6 +431,27 @@ describe('useChatOrchestration stream', () => {
     } finally { Object.assign(approval.state, original) }
   })
 
+  it('never obtains a personal grant for a historical waiting trace or queued approval in owner workbook mode', async () => {
+    const approval = useApprovalMode()
+    const original = { ...approval.state }
+    approval.state.enabled = true
+    approval.state.mode = 'full'
+    try {
+      const api = useChatOrchestration({ sessionId: ref('s') })
+      api.messages.value = [
+        { role: 'ai', content: '历史任务', time: '', agentRunTrace: {
+          run_id: 'prior-run', intent: 'delete', status: 'waiting', terminal: false, phases: [],
+        } },
+        { role: 'ai', content: '待处理', time: '', approvalCard: { id: 'old-card', status: 'pending' } },
+      ]
+      await nextTick()
+      expect(getRun).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+      expect(approvalApprove).not.toHaveBeenCalled()
+      expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    } finally { Object.assign(approval.state, original) }
+  })
+
   it('checks the official session immediately after an SSE 401', async () => {
     const validate = vi.spyOn(authApi, 'validateSession').mockResolvedValueOnce({ valid: false })
     const events = vi.spyOn(window, 'dispatchEvent')

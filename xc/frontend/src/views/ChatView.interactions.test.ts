@@ -46,6 +46,7 @@ const historyErrorRef = ref('')
 const artifactStagingRef = ref<any[]>([])
 const multimodalStagingRef = ref<any[]>([])
 const unsupportedStagingRef = ref<string[]>([])
+const excelAnalysisRef = ref<Record<string, unknown> | null>(null)
 const excelSheetOptionsRef = ref<any[]>([])
 const linkedExcelSheetRef = ref<any>(null)
 const linkedExcelAllSheetsRef = ref(false)
@@ -90,6 +91,7 @@ const mockChatViewApi = {
   removeArtifactFile: vi.fn(),
   removeMultimodalFile: vi.fn(),
   dismissUnsupportedFile: vi.fn(),
+  lastExcelAnalysisContext: excelAnalysisRef,
   excelSheetOptions: excelSheetOptionsRef,
   linkedExcelSheet: linkedExcelSheetRef,
   linkedExcelAllSheets: linkedExcelAllSheetsRef,
@@ -346,7 +348,7 @@ const ChatInputToolbarStub = defineComponent({
     multimodalPendingCount: { type: Number, default: 0 },
     officeDockingProcessing: { type: Boolean, default: false },
   },
-  emits: ['trigger-office-docking', 'attachment-file-change'],
+  emits: ['trigger-office-docking', 'attachment-file-change', 'open-owner-plan'],
   setup(_props, { emit }) {
     return () => h('div', { class: 'input-toolbar' }, [
       button('stub-office-docking', '办公对接', () => emit('trigger-office-docking')),
@@ -448,6 +450,7 @@ function resetRefs() {
   artifactStagingRef.value = []
   multimodalStagingRef.value = []
   unsupportedStagingRef.value = []
+  excelAnalysisRef.value = null
   excelSheetOptionsRef.value = []
   linkedExcelSheetRef.value = null
   linkedExcelAllSheetsRef.value = false
@@ -562,6 +565,48 @@ describe('ChatView interactions', () => {
     setRuntimeTenantStorageScopeInput(null)
     invalidateTenantStorageScopeCache()
     localStorage.clear()
+  })
+
+  it('connects the owner export to selected chat rows and retires the preview on account change', async () => {
+    const { useAccountProfileStore } = await import('@/stores/accountProfile')
+    const { useApprovalMode } = await import('@/composables/useApprovalMode')
+    const { agentRunsApi } = await import('@/api/agentRuns')
+    const account = useAccountProfileStore()
+    account.$patch({ accountKind: 'enterprise', tenantId: 2, localUserId: 7, tenantIsOwner: true })
+    setRuntimeTenantStorageScopeInput({ tenantId: 2, localUserId: 7 })
+    const sheet = { sheet_name: '库存', sheet_index: 1 }
+    const rows = [{ 型号: 'X7', 件数: 3 }]
+    excelSheetOptionsRef.value = [sheet]
+    linkedExcelSheetRef.value = sheet
+    excelAnalysisRef.value = { preview_data: { all_sheets: [{ ...sheet, sample_rows: rows }] } }
+    const draft = vi.spyOn(agentRunsApi, 'previewOwnerWorkbooks').mockResolvedValue({
+      success: true, data: { scope_id: 'doc-1', preview: 'bound', expires_at: Math.floor(Date.now() / 1000) + 300,
+        max_cost_units: 0, steps: [{ tool_id: 'excel_analysis', action: 'export', params: { file_path: '库存.xlsx', rows } }] },
+    })
+    const revoke = vi.spyOn(agentRunsApi, 'revokeOwnerWorkbooks').mockResolvedValue({
+      success: true, data: { scope_id: 'doc-1', state: 'revoked' },
+    })
+    const mode = useApprovalMode()
+    try {
+      const wrapper = await mountChatView()
+      mode.setEnabled(true); mode.setMode('full')
+      wrapper.getComponent(ChatInputToolbarStub).vm.$emit('open-owner-plan')
+      await nextTick()
+      const panel = wrapper.get('section[aria-label="所有者工作表导出授权"]')
+      expect(panel.text()).toContain('X7')
+      await panel.findAll('button').find(b => b.text() === '预览导出授权')!.trigger('click')
+      await flushPromises()
+      expect(draft).toHaveBeenCalledWith(expect.any(String), [{ name: '库存', rows }])
+      expect(panel.text()).toContain('以所有者身份授权并执行')
+      account.localUserId = 8
+      await flushPromises()
+      expect(wrapper.find('section[aria-label="所有者工作表导出授权"]').exists()).toBe(false)
+      expect(revoke).toHaveBeenCalledWith('doc-1')
+      expect(mode.state.mode).toBe('manual')
+    } finally {
+      mode.setEnabled(false)
+      draft.mockRestore(); revoke.mockRestore()
+    }
   })
 
   it('桌面快捷命令复用当前对话的新建和历史会话控制器，忙碌时不打断', async () => {
