@@ -2,6 +2,51 @@
   "schema": 1,
   "groups": [
     {
+      "name": "daily-release-candidate",
+      "reason": "Run the original version projections, platform identity and candidate gates when the daily reservation, packaging workflows or previously unmapped version anchors change.",
+      "paths": [
+        ".github/workflows/fhd-para-nightly-release.yml",
+        ".github/workflows/fhd-release-desktop-mac-ota.yml",
+        "xc/scripts/release/para_nightly_release.py",
+        "xc/scripts/release/daily_release_batch.py",
+        "xc/scripts/release/prepare_mac_candidate_pair.py",
+        "xc/Dockerfile",
+        "xc/XCAGI/pyproject.toml",
+        "xc/desktop/package.json",
+        "xc/package.json",
+        "xc/XCAGI/package.json",
+        "xc/admin-console/package.json",
+        "xc/sunbird-console/package.json",
+        "xc/app/fastapi_app/factory.py",
+        "xc/app/infrastructure/mods/manifest.py",
+        "xc/mobile-flutter-poc/android/app/build.gradle.kts",
+        "xc/mobile-flutter-poc/pubspec.yaml",
+        "xc/mobile-flutter-poc/ohos/AppScope/app.json5",
+        "xc/mobile-flutter-poc/ios/Flutter/Version.xcconfig",
+        "xc/config/download_release.json",
+        "xc/config/release_train.json",
+        "xc/setup.iss",
+        "xc/tools/XcagiDownloader/Models/AppSettings.cs",
+        "xc/release/VERSION",
+        "xc/.github/workflows/release-orchestrator.yml",
+        "xc/.github/workflows/release-desktop.yml",
+        "xc/.github/workflows/release-desktop-mac-ota.yml"
+      ],
+      "backend": [
+        "xc/tests/release_gate/test_para_nightly_release.py",
+        "xc/tests/release_gate/test_daily_release_batch.py",
+        "xc/tests/release_gate/test_mac_frozen_pair.py",
+        "xc/tests/release_gate/test_desktop_packaging_policy.py",
+        "xc/tests/test_dev/test_version_sync.py",
+        "xc/tests/test_dev/test_version_single_source.py",
+        "xc/tests/test_fastapi_app/test_factory_singleton_identity.py",
+        "xc/tests/test_infrastructure/test_mods_manifest_parse.py"
+      ],
+      "mobile": [
+        "xc/mobile-flutter-poc/test/android_runner_test.dart"
+      ]
+    },
+    {
       "name": "admin-duty-panel-consolidation",
       "reason": "Verify administrator access, host staffing receipts and job access when the duty tab uses the existing operations panel. Cover both sides of the archived component move.",
       "paths": [
