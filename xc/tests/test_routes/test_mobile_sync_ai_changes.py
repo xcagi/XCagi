@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.application import ai_circle_service
@@ -224,3 +224,38 @@ def test_sync_store_unavailable_reports_failure_to_each_mobile_operation(mobile_
             response = client.request(method, path, json=data)
             assert response.status_code == 503
             assert response.json()["success"] is False
+
+
+def test_transcript_read_failure_preserves_delivery_until_full_page_can_replay(mobile_sync):
+    client, viewer, db, factory = mobile_sync
+    engine = factory.kw["bind"]
+    scope = (viewer.id, viewer.tenant_id)
+    before = db.mobile_progress(*scope)
+    request = {"since_cursor": before["delivered"]}
+    failures = []
+
+    def fail_transcript_read(conn, cursor, statement, parameters, context, executemany):
+        if f"FROM {AIConversation.__tablename__} JOIN " in statement:
+            failures.append(statement)
+            raise OSError("transcript temporarily unavailable")
+
+    event.listen(engine, "before_cursor_execute", fail_transcript_read)
+    try:
+        response = client.post("/sync/pull", json=request)
+        assert failures
+        assert response.status_code == 503, response.text
+        assert response.json()["success"] is False
+        assert db.mobile_progress(*scope) == before
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_transcript_read)
+
+    replay = client.post("/sync/pull", json=request)
+    assert replay.status_code == 200, replay.text
+    page = replay.json()["data"]
+    assert [item["content"] for item in page["ai_changes"]] == ["transcript1"]
+    assert [item["payload"]["body"] for item in page["im_changes"]] == ["team one"]
+    assert db.mobile_progress(*scope)["delivered"] == page["cursor"]
+    ack = client.post("/sync/ack", json={"cursor": page["cursor"]})
+    assert ack.json()["data"]["acked"] == page["cursor"]
+    following = client.post("/sync/pull", json={"since_cursor": page["cursor"]})
+    assert following.json()["data"]["im_changes"] == []

@@ -33,13 +33,16 @@ def _ready(view: dict[str, Any]) -> bool:
 
 def list_owner_work_orders(limit: int = 200, *, is_owner: bool = False) -> list[dict[str, Any]]:
     from app.domain.shared_services.ssot import list_work_orders
+    from app.domain.shared_services.state import _created_context, _created_reason
 
     items = []
-    for view in list_work_orders(limit=max(1, min(int(limit), 500))):
+    for view in list_work_orders(limit=limit, require_authority=True):
         receipts = _receipts(view)
         items.append(
             {
                 **view,
+                "context": view.get("context") or _created_context(view),
+                "reason": view.get("reason") or _created_reason(view),
                 "owner_instance_verified": receipts.get("owner_instance", {}).get("gate_status")
                 == "OWNER_INSTANCE_VERIFIED",
                 "can_decide": is_owner and _ready(view),
@@ -55,7 +58,7 @@ def decide_owner_work_order(
     from app.domain.shared_services.gate import record_gate
     from app.domain.shared_services.ssot import get_work_order
 
-    view = get_work_order(wo_id)
+    view = get_work_order(wo_id, require_authority=True)
     if not view:
         return {"ok": False, "reason": "unknown_work_order"}
     if not _ready(view):

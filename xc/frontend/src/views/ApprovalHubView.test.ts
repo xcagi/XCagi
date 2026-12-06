@@ -49,6 +49,7 @@ const readyOrder = {
 describe('ApprovalHubView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    fetchOwnerWorkOrders.mockReset()
     fetchOwnerWorkOrders.mockResolvedValue({ ok: true, count: 1, items: [lockedOrder] })
     decideOwnerWorkOrder.mockResolvedValue({
       ok: true,
@@ -87,6 +88,28 @@ describe('ApprovalHubView', () => {
     wrapper.unmount()
   })
 
+  it('keeps the confirmed decision when an older refresh completes late', async () => {
+    const prior = { ok: true, count: 1, items: [readyOrder] }
+    const approved = { ...readyOrder, gates: { ...readyOrder.gates, owner_approval: 'approved' } }
+    let resolvePrior!: (value: typeof prior) => void
+    fetchOwnerWorkOrders
+      .mockResolvedValueOnce(prior)
+      .mockReturnValueOnce(new Promise<typeof prior>(resolve => { resolvePrior = resolve }))
+      .mockResolvedValueOnce({ ...prior, items: [approved] })
+    const wrapper = mount(ApprovalHubView)
+    await flushPromises()
+
+    await wrapper.get('.header-actions button').trigger('click')
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(fetchOwnerWorkOrders).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('.facts').text()).toContain('owner_approval: approved')
+    resolvePrior(prior)
+    await flushPromises()
+    expect(wrapper.get('.facts').text()).toContain('owner_approval: approved')
+    wrapper.unmount()
+  })
+
   it('asks for a reason on non-approval decisions and reports refresh errors', async () => {
     fetchOwnerWorkOrders
       .mockResolvedValueOnce({ ok: true, count: 1, items: [readyOrder] })
@@ -103,14 +126,15 @@ describe('ApprovalHubView', () => {
     wrapper.unmount()
   })
 
-  it('builds the customer ticket timeline and downloads the bundle only after its SHA256 matches', async () => {
+  it.each(['shared', 'local'])('shows the %s ticket timeline and verifies the support bundle', async (source) => {
     const bytes = new TextEncoder().encode('PK redacted support bundle')
     const sha = createHash('sha256').update(bytes).digest('hex')
+    const receipt = { gate: 'evidence', gate_status: 'COLLECTED', evidence: { support_bundle_sha256: sha, customer_ticket_id: 41 } }
     const order = {
       ...lockedOrder,
       history: [
-        { event: 'gate', at: '2026-10-06T10:02:00+00:00', ref: { gate: 'evidence', gate_status: 'COLLECTED', evidence: { support_bundle_sha256: sha } } },
-        { event: 'transition', from: 'candidate', to: 'routed', at: '2026-10-06T10:01:00+00:00', ref: { customer_ticket_id: 41 } },
+        { event: 'gate', at: '2026-10-06T10:02:00+00:00', ...(source === 'local' ? receipt : { ref: receipt }) },
+        { event: 'transition', from: 'candidate', to: 'routed', at: '2026-10-06T10:01:00+00:00' },
       ],
     }
     const ticket = { ticket_no: 'CI41', status: 'processing', lifecycle_label: '处理中', evidence: { support_bundle_base64: btoa(String.fromCharCode(...bytes)), support_bundle_sha256: sha } }

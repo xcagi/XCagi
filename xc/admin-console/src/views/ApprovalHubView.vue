@@ -4,7 +4,7 @@
       <div><h2>产品问题工单审批</h2></div>
       <div class="header-actions">
         <span v-if="updatedAt" class="updated-at">更新于 {{ formatTime(updatedAt) }}</span>
-        <button class="btn btn-secondary" :disabled="loading" @click="refresh">{{ loading ? '刷新中…' : '刷新工单' }}</button>
+        <button class="btn btn-secondary" :disabled="loading" @click="refresh()">{{ loading ? '刷新中…' : '刷新工单' }}</button>
       </div>
     </header>
     <p v-if="error" class="banner-error">工单刷新失败：{{ error }}</p>
@@ -72,16 +72,21 @@ const loading = ref(false)
 const acting = ref(false)
 const error = ref('')
 const updatedAt = ref('')
+let refreshVersion = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
 function obj(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
+function eventFields(row: Record<string, unknown>) {
+  return { ...obj(row.ref), ...row }
+}
+
 function ticketIdOf(item: OwnerWorkOrder) {
   for (const row of item.history || []) {
-    const ref = obj(row.ref)
-    const id = Number(ref.customer_ticket_id || obj(ref.evidence).customer_ticket_id || 0)
+    const fields = eventFields(row)
+    const id = Number(fields.customer_ticket_id || obj(fields.evidence).customer_ticket_id || 0)
     if (id > 0) return id
   }
   return 0
@@ -94,8 +99,8 @@ function eventTime(value: unknown) {
 
 function timelineOf(item: OwnerWorkOrder) {
   const rows = (item.history || []).map((row) => {
-    const ref = obj(row.ref)
-    const label = row.event === 'gate' ? `闸门 ${ref.gate}：${ref.gate_status}`
+    const fields = eventFields(row)
+    const label = row.event === 'gate' ? `闸门 ${fields.gate}：${fields.gate_status}`
       : row.event === 'transition' ? `工单状态 ${row.from || '—'} → ${row.to}` : '共享工单已创建'
     return { at: eventTime(row.at), label: row.note ? `${label}（${row.note}）` : label }
   })
@@ -107,13 +112,10 @@ function timelineOf(item: OwnerWorkOrder) {
   return rows.sort((a, b) => (a.at || 0) - (b.at || 0))
 }
 
-async function loadTrail(item: OwnerWorkOrder) {
-  trails.value[item.wo_id] ||= { loading: false, error: '', audits: [], overview: null }
+async function loadTrail(item: OwnerWorkOrder, force = false) {
+  if (!force && trails.value[item.wo_id]?.loading) return
+  trails.value[item.wo_id] = { loading: true, error: '', audits: [], overview: null }
   const trail = trails.value[item.wo_id]
-  if (trail.loading) return
-  trail.loading = true
-  trail.error = ''
-  trail.overview = null; trail.ticket = undefined; trail.audits = []
   try {
     const result = await xcmaxAdminApi.fetchCustomerTicket(ticketIdOf(item))
     trail.ticket = obj(result.ticket)
@@ -131,7 +133,7 @@ async function downloadBundle(item: OwnerWorkOrder) {
     const bytes = Uint8Array.from(atob(String(evidence.support_bundle_base64 || '')), (char) => char.charCodeAt(0))
     const hash = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes))
     const digest = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')
-    const collected = (item.history || []).map((row) => obj(obj(row.ref).evidence).support_bundle_sha256).filter(Boolean)
+    const collected = (item.history || []).map((row) => obj(eventFields(row).evidence).support_bundle_sha256).filter(Boolean)
     if (digest !== evidence.support_bundle_sha256 || (collected.length && !collected.includes(digest))) {
       throw new Error(`实际 ${digest}`)
     }
@@ -150,31 +152,37 @@ function formatTime(value: unknown) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
 }
 
-async function refresh() {
-  if (loading.value) return
+async function refresh(force = false) {
+  if (loading.value && !force) return
+  const version = ++refreshVersion
   loading.value = true
   try {
     const result = await xcmaxAdminApi.fetchOwnerWorkOrders()
+    if (version !== refreshVersion) return
     if (!Array.isArray(result?.items)) throw new Error('共享工单响应不完整')
     orders.value = result.items
-    await Promise.all(orders.value.filter(item => trails.value[item.wo_id]).map(loadTrail))
+    await Promise.all(orders.value.filter(item => trails.value[item.wo_id]).map(item => loadTrail(item, force)))
+    if (version !== refreshVersion) return
     error.value = ''
     updatedAt.value = new Date().toISOString()
   } catch (cause: unknown) {
+    if (version !== refreshVersion) return
     orders.value = []
     error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally { loading.value = false }
+  } finally { if (version === refreshVersion) loading.value = false }
 }
 
 async function decide(item: OwnerWorkOrder, decision: 'approved' | 'rejected' | 'held') {
   if (!item.can_decide || acting.value) return
-  const note = decision === 'approved' ? '' : await appPrompt(decision === 'held' ? '暂缓说明（可选）' : '拒绝原因（可选）', '')
-  if (note === null) return
   acting.value = true
   try {
+    const note = decision === 'approved' ? '' : await appPrompt(decision === 'held' ? '暂缓说明（可选）' : '拒绝原因（可选）', '')
+    if (note === null) return
     const result = await xcmaxAdminApi.decideOwnerWorkOrder(item.wo_id, decision, note)
-    await appAlert(`工单 ${item.wo_id} 已记录为 ${result.decision}，操作人 ${result.actor}`)
-    await refresh()
+    await Promise.all([
+      refresh(true),
+      appAlert(`工单 ${item.wo_id} 已记录为 ${result.decision}，操作人 ${result.actor}`),
+    ])
   } catch (cause: unknown) {
     await appAlert(cause instanceof Error ? cause.message : String(cause))
   } finally { acting.value = false }

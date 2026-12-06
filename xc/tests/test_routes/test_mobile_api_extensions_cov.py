@@ -292,13 +292,12 @@ class TestAiConversationChanges:
         result = m._ai_conversation_changes(u, limit=10)
         assert result == []
 
-    def test_operational_error_returns_empty(self, m):
-        """branch [321,322]: recoverable database failure caught → []."""
+    def test_database_error_reaches_pull_route(self, m):
         u = _user(uid=5)
 
         with patch("app.db.session.get_db", side_effect=OSError("db gone")):
-            result = m._ai_conversation_changes(u, limit=10)
-        assert result == []
+            with pytest.raises(OSError, match="db gone"):
+                m._ai_conversation_changes(u, limit=10)
 
 
 # ============================================================
