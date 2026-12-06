@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -157,3 +158,80 @@ def test_token_events_chunk_final_text():
     events = _payloads(list(stream._token_events(ch._sse_event_line, "字" * 170)))
     assert [len(event["text"]) for event in events] == [80, 80, 10]
     assert "".join(event["text"] for event in events) == "字" * 170
+
+def test_stream_queues_signal_waiting_producer():
+    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+
+    wakeup = threading.Event()
+    notes = stream._StreamNoteQueue()
+    tools = stream._ToolRecordQueue()
+    # An event already queued before binding must remain observable.
+    notes.push("queued before binding")
+    notes.bind_wakeup(wakeup)
+    assert wakeup.is_set()
+    assert notes.drain() == ["queued before binding"]
+    wakeup.clear()
+
+    tools.bind_wakeup(wakeup)
+    tools.push(sequence=1, record={"phase": "started"})
+    assert wakeup.is_set()
+    assert tools.drain() == [{"phase": "started"}]
+    wakeup.clear()
+
+    notes.push("new note")
+    assert wakeup.is_set()
+    assert notes.drain() == ["new note"]
+
+
+def test_real_delta_is_forwarded_before_worker_completes():
+    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+
+    release = threading.Event()
+    deltas = stream._StreamNoteQueue()
+    sink: dict = {}
+    delivered: list[str] = []
+
+    def work():
+        deltas.push("首个有效正文")
+        assert release.wait(3), "producer did not deliver the queued delta"
+        deltas.push("后续正文")
+        return {"ok": True}
+
+    with patch.object(stream, "_tool_heartbeat_seconds", return_value=30.0):
+        chunks = stream._heartbeats(
+            work, "处理中", sink, ch._sse_event_line, deltas=deltas, streamed=delivered
+        )
+        try:
+            assert _payloads([next(chunks)]) == [{"type": "token", "text": "首个有效正文"}]
+            assert not sink
+            release.set()
+            assert _payloads(list(chunks)) == [{"type": "token", "text": "后续正文"}]
+        finally:
+            release.set()
+            chunks.close()
+    assert delivered == ["首个有效正文", "后续正文"]
+    assert sink == {"value": {"ok": True}}
+
+
+def test_idle_worker_still_emits_running_heartbeat():
+    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+
+    release = threading.Event()
+    sink: dict = {}
+
+    def work():
+        assert release.wait(3), "idle heartbeat was not delivered"
+        return {"ok": True}
+
+    with patch.object(stream, "_tool_heartbeat_seconds", return_value=0.02):
+        chunks = stream._heartbeats(work, "处理中", sink, ch._sse_event_line)
+        try:
+            event = _payloads([next(chunks)])[0]
+            assert event["type"] == "tool_progress"
+            assert event["phase"] == "running"
+            release.set()
+            list(chunks)
+        finally:
+            release.set()
+            chunks.close()
+    assert sink == {"value": {"ok": True}}
