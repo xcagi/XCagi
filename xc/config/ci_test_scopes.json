@@ -36,6 +36,7 @@
         "xc/scripts/release/nightly_prepare.py",
         "xc/scripts/release/ios_candidate_signer.py",
         "xc/scripts/release/verify_harmony_candidate.sh",
+        "xc/mobile-flutter-poc/scripts/build_harmony_hap.py",
         "xc/mobile-flutter-poc/ios/fastlane/Fastfile",
         "xc/mobile-flutter-poc/scripts/verify_android_candidate_signer.py"
       ],
