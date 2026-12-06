@@ -1665,7 +1665,8 @@ function enqueueTask(ws, task) {
     }
   }
   const assignedTool = requestedToolName(task);
-  if (pausedByOpenCodePolicy(assignedTool)) {
+  // Controlled tasks must reach the original claim/control checks and refusal receipt.
+  if (!controlExecutorDecision(task) && pausedByOpenCodePolicy(assignedTool)) {
     void failTask(ws, task, assignedTool + ' 已暂停派工，请使用 OpenCode');
     return false;
   }
