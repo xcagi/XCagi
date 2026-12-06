@@ -1,0 +1,244 @@
+name: Build All Packages
+
+# 一次并行产出全部安装包：Android / iOS / HarmonyOS、管理端、Windows / macOS arm64 / macOS x64。
+# 只构建并上传候选产物，不写正式下载指针；正式发布仍由 release-orchestrator 统一收敛。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "产品版本号；留空则读取 xc/VERSION.md"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-all-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: xc
+
+jobs:
+  frontend:
+    name: 共享前端
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Build shared vue-dist
+        run: bash scripts/package/build-frontend.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+          retention-days: 7
+
+  admin-console:
+    name: 管理端
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+      - name: Build admin console
+        run: npm run build --prefix admin-console
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-admin-console
+          path: xc/admin-console/dist
+          retention-days: 7
+
+  mobile-android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - id: flutter
+        run: echo "version=$(cat mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+          cache: true
+      - name: Build release APK
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-android-apk
+          path: xc/mobile-flutter-poc/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 7
+
+  mobile-ios:
+    name: iOS
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - id: flutter
+        run: echo "version=$(cat mobile-flutter-poc/.flutter-version)" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+          cache: true
+      - name: Build unsigned archive
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+      - name: Package Runner.app as candidate zip
+        working-directory: xc/mobile-flutter-poc
+        run: |
+          mkdir -p ../dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/ios/iphoneos/Runner.app \
+            ../dist/XCAGI-iOS-unsigned.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-ios-unsigned
+          path: xc/dist/XCAGI-iOS-unsigned.zip
+          retention-days: 7
+
+  mobile-ohos:
+    name: HarmonyOS
+    # 鸿蒙需要预装 CPF-Flutter 与 HarmonyOS SDK；未配置仓库变量时跳过，避免空跑失败。
+    if: ${{ vars.OHOS_FLUTTER_BIN != '' && vars.OHOS_NATIVE_SDK != '' }}
+    runs-on: ${{ vars.OHOS_RUNNER != '' && vars.OHOS_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned HAP
+        run: |
+          mkdir -p dist
+          python3 mobile-flutter-poc/scripts/build_harmony_hap.py \
+            --flutter "${{ vars.OHOS_FLUTTER_BIN }}" \
+            --native-sdk "${{ vars.OHOS_NATIVE_SDK }}" \
+            --output "$PWD/dist/XCAGI-harmony-unsigned.hap"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-harmony-hap
+          path: xc/dist/XCAGI-harmony-unsigned.hap
+          retention-days: 7
+
+  desktop-windows:
+    name: Windows x64
+    needs: frontend
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: xc
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build Windows installer
+        run: >-
+          scripts/package/build-installer.ps1
+          -Version '${{ inputs.version }}'
+          -ProductSku enterprise
+          -SkipFrontend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-desktop-windows
+          path: xc/release/xcagi-v*/enterprise/**
+          retention-days: 7
+
+  desktop-macos-arm64:
+    name: macOS arm64
+    needs: frontend
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Build macOS installer
+        env:
+          SKIP_FRONTEND: "1"
+        run: PYTHON=python3 bash scripts/package/build-installer.sh "${{ inputs.version }}" enterprise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-desktop-macos-arm64
+          path: xc/release/xcagi-v*/enterprise/**
+          retention-days: 7
+
+  desktop-macos-x64:
+    name: macOS x64
+    needs: frontend
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - name: Build macOS installer
+        env:
+          SKIP_FRONTEND: "1"
+        run: PYTHON=python3 bash scripts/package/build-installer.sh "${{ inputs.version }}" enterprise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-desktop-macos-x64
+          path: xc/release/xcagi-v*/enterprise/**
+          retention-days: 7
