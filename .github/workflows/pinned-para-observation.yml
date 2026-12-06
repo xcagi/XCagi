@@ -1,0 +1,74 @@
+name: Read the enterprise stage, actual aggregate roster and original SQL member receipts
+on:
+  push:
+    branches: [verification/current-workflow-house-27d03294]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 27d0329421e2e632cea0e612cd52be4fa9f019c3
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 27d0329421e2e632cea0e612cd52be4fa9f019c3
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_core_workflow_mod.py --junitxml="$RUNNER_TEMP/receipts/aggregate-original.xml"
+          cat > tests/test_current_employee_aggregate_readback_tmp.py <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          
+          from app.infrastructure.tenant_scope import tenant_scope
+          from tests.test_core_workflow_mod import EMPLOYEE_IDS, MOD_ID, REPO_ROOT, trusted_actor, workflow_api
+          
+          
+          def test_enterprise_stage_and_real_aggregate_routes(workflow_api):
+              env = workflow_api
+              split = ["xcagi-workflow-employee-" + n for n in ("label-print", "real-phone", "receipt-confirm", "shipment-mgmt")]
+              profile = json.loads((REPO_ROOT / "config/host_profiles/enterprise.json").read_text())
+              assert MOD_ID in profile["package_stage_ids"] and not (set(split) & set(profile["package_stage_ids"]))
+              root = REPO_ROOT / "mods/employees" / MOD_ID
+              manifest = json.loads((root / "manifest.json").read_text())
+              manifest_employees = {e["id"] for e in manifest["workflow_employees"]}
+              assert manifest_employees == set(EMPLOYEE_IDS) == {"label_print","shipment_mgmt","receipt_confirm"}
+              response = env.client.get(env.base)
+              assert response.status_code == 200
+              roster = [m["id"] for m in response.json()["data"]]
+              statuses = {}
+              for eid in [*EMPLOYEE_IDS, "real_phone", "wechat_msg"]:
+                  resp = env.client.get(env.base + "/" + eid + "/status", headers=env.actor.headers)
+                  statuses[eid] = {"http":resp.status_code,"success":resp.json().get("success")}
+              assert all(statuses[e] == {"http":200,"success":True} for e in EMPLOYEE_IDS)
+              assert statuses["wechat_msg"] == {"http":200,"success":False}
+              assert statuses["real_phone"]["http"] == 404
+              actions = {}
+              for eid, action in [("label_print","signal_ack"),("receipt_confirm","feedback_ack")]:
+                  response = env.client.post(env.base+"/"+eid+"/run", json={"action":action,"line":"fixture"}, headers={**env.actor.headers,"Idempotency-Key":eid+"-readback"})
+                  assert response.status_code == 200
+                  receipt = response.json()
+                  assert receipt["data"]["ok"] and receipt["data"]["meta"]["employee_id"] == eid
+                  with tenant_scope(7):
+                      run = env.repo.get(receipt["run_id"])
+                  assert [(c.tool_id,c.action) for c in run.tool_calls] == [("employee","execute")]
+                  actions[eid]={"run_id":run.run_id,"sql_state":run.status,"tool_calls":len(run.tool_calls),"output_id":receipt["data"]["meta"]["employee_id"]}
+              record={"enterprise_package_ids":profile["package_stage_ids"], "aggregate_id":MOD_ID, "manifest_employees":sorted(manifest_employees),"roster":roster,"member_statuses":statuses,"sql_acknowledgements":actions}
+              Path(os.environ["RUNNER_TEMP"],"receipts","aggregate-enterprise.json").write_text(json.dumps(record,indent=2))
+          PY
+          uv run --no-sync pytest -q tests/test_current_employee_aggregate_readback_tmp.py --junitxml="$RUNNER_TEMP/receipts/aggregate-readback.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
