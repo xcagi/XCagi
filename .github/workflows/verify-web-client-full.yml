@@ -1,0 +1,62 @@
+name: Pinned full Web client regression
+on:
+  push:
+    branches: [verification/web-regression-5f7affb5]
+permissions:
+  contents: read
+env:
+  TESTED_SHA: 5f7affb54debe2558cfd474a44065961596be024
+jobs:
+  javascript:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { client: web, directory: xc/frontend, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5f7affb54debe2558cfd474a44065961596be024
+          persist-credentials: false
+      - name: Record the actual product revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          mkdir -p "$RUNNER_TEMP/client-receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/client-receipts/tested-commit.txt"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install exact client dependencies
+        id: deps
+        working-directory: ${{ matrix.directory }}
+        run: npm ci --no-audit --no-fund
+      - name: Read the pinned dashboard fixture used by the root Web contract
+        if: matrix.client == 'web'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xcagi/XCMAX
+          ref: fe71b166845b80b6b13dd9f0fb9436925790167c
+          path: sibling-xcmax
+          persist-credentials: false
+          sparse-checkout: |
+            docs/xcagi-dashboard
+      - name: Build the client
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        working-directory: ${{ matrix.directory }}
+        run: npm run build
+      - name: Execute the complete configured client test suite
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        working-directory: ${{ matrix.directory }}
+        env:
+          XCMAX_MONOREPO_ROOT: ${{ github.workspace }}/sibling-xcmax
+        run: npm test -- --maxWorkers=2 --reporter=junit --outputFile="$RUNNER_TEMP/client-receipts/vitest.xml"
+      - name: Preserve raw client test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: client-5f7affb5-${{ matrix.client }}
+          path: ${{ runner.temp }}/client-receipts
+          if-no-files-found: error
+          retention-days: 14
