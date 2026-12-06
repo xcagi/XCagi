@@ -669,6 +669,7 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
 ):
     import time
 
+    from app.application import tenant_workspace_prefs as workspace_prefs
     from app.application.enterprise_cognition.projection import consume_entity_event
     from app.application.proactive.service import ProactiveService
     from app.db.models.tenant import Tenant
@@ -715,16 +716,40 @@ def test_committed_order_signal_requires_certified_owner_and_reads_authority(
 
     assert changed("uncertified")
     assert outbox.recent(user_id=actor.user_id) == []
+    identity = workspace_prefs.workspace_life_identity(actor.user_id)
+    expected_scope = (str(actor.tenant_id), identity["life_id"])
     gates = []
-    monkeypatch.setattr(
-        "app.application.tenant_workspace_prefs.enforce_autonomy_for_actor",
-        lambda owner, *, required_level: gates.append((owner, required_level)),
-    )
+
+    def gate(owner, *, required_level, expected_scope):
+        gates.append((owner, required_level, expected_scope))
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
+        isolated.setattr(
+            workspace_prefs, "workspace_life_identity",
+            lambda owner: {**identity, "tenant_id": actor.tenant_id + 1},
+        )
+        assert changed("wrong-tenant")
+        assert gates == []
+        assert outbox.recent(user_id=actor.user_id) == []
+
+    def revoked_during_read(owner, *, required_level, expected_scope):
+        gate(owner, required_level=required_level, expected_scope=expected_scope)
+        if len(gates) == 2:
+            raise ValueError("independent_certification_missing")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(workspace_prefs, "enforce_autonomy_for_actor", revoked_during_read)
+        assert changed("revoked-during-read")
+        assert gates == [(actor.user_id, 5, expected_scope)] * 2
+        assert outbox.recent(user_id=actor.user_id) == []
+    gates.clear()
+    monkeypatch.setattr(workspace_prefs, "enforce_autonomy_for_actor", gate)
     assert changed("eligible") and not changed("eligible")
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
         db.get(SalesOrder, int(order_id)).remark = "核对订单收款的无关备注"
     assert changed("same-balance")
-    assert gates == [(actor.user_id, 5), (actor.user_id, 5)]
+    assert gates == [(actor.user_id, 5, expected_scope)] * 4
     assert len(events) == len(outbox.recent(user_id=actor.user_id)) == 1
     assert events[0].kind == "enterprise.invoice_collection_review"
     assert outbox.recent(user_id=actor.user_id + 1) == []
