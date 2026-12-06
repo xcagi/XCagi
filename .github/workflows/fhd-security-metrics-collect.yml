@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          "$SCAN_DIR/gitleaks" detect --source . --config .github/gitleaks-config.toml \
+          "$SCAN_DIR/gitleaks" detect --source . --log-opts=HEAD --config .github/gitleaks-config.toml \
             --redact --no-banner --exit-code 10 --report-format sarif \
             --report-path "$SCAN_DIR/private/gitleaks.json" >"$SCAN_DIR/private/gitleaks.log" 2>&1 || status=$?
           python3 xc/scripts/security/daily_scan_counts.py gitleaks "$status"
