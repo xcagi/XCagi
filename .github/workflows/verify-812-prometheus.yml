@@ -6,15 +6,15 @@ permissions:
   contents: read
 jobs:
   regression:
-    name: candidate performance export and SLO regression
+    name: main performance export and SLO regression
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      SOURCE_SHA: 1dfde370bade5eb8ec5729ef5dc5cbbbfa087c08
+      SOURCE_SHA: 47681d4018e45441c931d97fca795792d2781a34
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1dfde370bade5eb8ec5729ef5dc5cbbbfa087c08
+          ref: 47681d4018e45441c931d97fca795792d2781a34
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: 812-candidate-1dfde370bade5eb8ec5729ef5dc5cbbbfa087c08
+          name: 812-main-47681d4018e45441c931d97fca795792d2781a34
           path: ${{ runner.temp }}/812-results.xml
           if-no-files-found: error
           retention-days: 7
