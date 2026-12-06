@@ -125,7 +125,7 @@ echo.
 :: 健康检查
 echo 正在检查后端服务...
 for /l %%i in (1,1,5) do (
-    curl -s http://localhost:5000/health >nul 2>&1 && (
+    curl -fsS http://localhost:5000/health/readiness >nul 2>&1 && (
         echo [✓] 后端服务健康检查通过
         goto health_ok
     )

@@ -32,10 +32,17 @@ def read_request(env, opener):
     }
 
 
-def validate_protocol(env, request):
+def benchmark_protocol(request):
     protocol = request["benchmark_protocol"]
+    if protocol is not None and (not isinstance(protocol, dict) or not protocol):
+        raise ValueError("invalid frozen verification protocol")
+    return protocol
+
+
+def validate_protocol(env, request):
+    protocol = benchmark_protocol(request)
     with Path(env["GITHUB_OUTPUT"]).open("a") as output:
-        if not protocol:
+        if protocol is None:
             output.write("retort=false\n")
             return
         from retort_engine.evolution_contract import digest
@@ -67,14 +74,14 @@ def prepare(env=os.environ, opener=urlopen, *, stage="direct"):
     receipt = Path(env["RUNNER_TEMP"], "retort-request.json")
     if stage == "discover":
         request = read_request(env, opener)
-        required = bool(request["benchmark_protocol"])
+        required = benchmark_protocol(request) is not None
         if required:
             receipt.write_text(json.dumps(request), encoding="utf-8")
         with Path(env["GITHUB_OUTPUT"]).open("a") as output:
             output.write(f"retort={'true' if required else 'false'}\n")
     elif stage == "verify":
         request = json.loads(receipt.read_text(encoding="utf-8"))
-        if not request["benchmark_protocol"]:
+        if request["benchmark_protocol"] is None:
             raise ValueError("missing frozen verification protocol")
         validate_protocol(env, request)
     else:

@@ -17,7 +17,7 @@
 # 启动: docker compose -f docker-compose.staging.yml up -d
 # 停止: docker compose -f docker-compose.staging.yml down
 # 日志: docker compose -f docker-compose.staging.yml logs -f backend
-# 健康: curl http://localhost:5101/health
+# 健康: curl http://localhost:5101/health/readiness
 
 services:
   backend:
@@ -64,7 +64,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health/readiness"]
       interval: 30s
       timeout: 10s
       retries: 3

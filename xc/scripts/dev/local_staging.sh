@@ -15,7 +15,7 @@ set -euo pipefail
 
 FHD_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMPOSE_FILE="$FHD_ROOT/docker-compose.staging.yml"
-HEALTH_URL="http://localhost:5101/health"
+HEALTH_URL="http://localhost:5101/health/readiness"
 
 cd "$FHD_ROOT"
 

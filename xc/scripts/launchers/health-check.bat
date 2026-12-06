@@ -25,7 +25,7 @@ echo.
 
 :: 检查后端健康
 echo [2/5] 检查后端服务...
-curl -s http://localhost:5000/health >nul 2>&1
+curl -fsS http://localhost:5000/health/readiness >nul 2>&1
 if errorlevel 1 (
     echo [警告] 后端服务未响应
 ) else (

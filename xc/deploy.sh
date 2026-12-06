@@ -123,7 +123,7 @@ case $choice in
         # 健康检查
         print_info "正在检查后端服务..."
         for i in {1..5}; do
-            if curl -s http://localhost:5000/health > /dev/null 2>&1; then
+            if curl -fsS http://localhost:5000/health/readiness > /dev/null 2>&1; then
                 print_success "后端服务健康检查通过"
                 health_ok=true
                 break

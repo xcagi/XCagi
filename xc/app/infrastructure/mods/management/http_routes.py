@@ -172,24 +172,20 @@ class ModHttpRoutes:
                 self._ports.register_employee(app, mod_manager, pack_id)
 
     def resolve_metadata(self, mod_manager: MountRuntime, mod_id: str) -> ModMetadata | None:
-        """为 HTTP 挂载解析 Mod 元数据；Registry 未登记时从磁盘 manifest 补全。"""
+        """通过正式加载流程登记 Mod 后，读取其 HTTP 元数据。"""
         mid = (mod_id or "").strip()
         if not mid:
             return None
-        registry = self._ports.registry()
-        metadata = registry.get_mod_metadata(mid)
-        needs_disk = (
-            metadata is None
-            or not (metadata.backend_entry or "").strip()
-            or (not (metadata.mod_path or "").strip())
-        )
-        if needs_disk:
+        if not mod_manager.load_mod(mid):
+            return None
+        metadata = self._ports.registry().get_mod_metadata(mid)
+        if metadata is None:
+            return None
+        if not (metadata.backend_entry or "").strip() or not (metadata.mod_path or "").strip():
             mod_path = mod_manager.resolve_mod_directory(mid)
             if mod_path:
                 parsed = self._ports.parse(mod_path)
-                if parsed and (parsed.backend_entry or "").strip():
-                    if metadata is None:
-                        registry.register_mod(parsed)
+                if parsed and parsed.id == metadata.id and (parsed.backend_entry or "").strip():
                     metadata = parsed
         if not metadata or not (metadata.backend_entry or "").strip():
             return None
@@ -210,7 +206,7 @@ class ModHttpRoutes:
                     and mid in mod_manager._http_routes_registered
                     and (not isinstance(app, FastAPI) or not registered or app in registered)
                 ):
-                    return True
+                    return bool(mod_manager.load_mod(mid))
                 if not isinstance(app, FastAPI):
                     return self._register_mod(app, mod_manager, mid)
                 before = {id(route) for route in app.router.routes}
