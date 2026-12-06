@@ -1,0 +1,114 @@
+name: Pinned intake-draft-delivery regression
+on:
+  push:
+    branches: [verification/intake-draft-delivery-409b2b32]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 409b2b327170c62d3b4241e059b6d99b3de3da3d
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify an immutable source and original cases
+        working-directory: xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 409b2b327170c62d3b4241e059b6d99b3de3da3d
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipt/tested-commit.txt"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_services/test_user_cs_acquisition_closure.py tests/test_services/test_user_cs_intake_notice.py tests/test_mod_sdk/test_customer_service_components.py --junitxml="$RUNNER_TEMP/receipt/regression.xml"
+          cd frontend
+          bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund
+          npm test -- tests/customerIntakeDraft.test.ts --reporter=default --reporter=junit --outputFile="$RUNNER_TEMP/receipt/ui-unit.xml"
+          cd ..
+          cat > "$RUNNER_TEMP/receipt/physical.py" <<'PY'
+          """Run the production Vue action and bundled employee over a disposable HTTP listener."""
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+          import urllib.request
+          import uvicorn
+          from fastapi import FastAPI
+          import importlib.util
+          
+          from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+          
+          out = Path(sys.argv[1]).resolve()
+          out.mkdir(parents=True,exist_ok=True)
+          frontend = Path("frontend")
+          target = frontend/"tests"/"intakeDraftLoopbackReceipt.test.ts"
+          assert not target.exists()
+          with tempfile.TemporaryDirectory() as work:
+              os.environ["XCAGI_DATA_DIR"] = work
+              spec = importlib.util.spec_from_file_location("loopback_customer_bridge","mods/bridge/xcagi-customer-service-bridge/backend/blueprints.py")
+              module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)
+              app=FastAPI()
+              module.register_fastapi_routes(app,"xcagi-customer-service-bridge")
+              records={}
+              for uid,stage,sent in [(11,"connected",False),(12,"intake_done",True)]:
+                  doc=load_pipeline(uid)
+                  doc.update(stage=stage,intake_sent=sent)
+                  if sent: doc["timeline"].append({"stage":"intake","source":"prior_verified_notice"})
+                  save_pipeline(doc)
+                  path=Path(work)/"data"/"user_cs_pipelines"/f"{uid}.json"
+                  records[uid]=(path,path.read_bytes())
+              with socket.socket() as sock:
+                  sock.bind(("127.0.0.1",0))
+                  origin="http://127.0.0.1:"+str(sock.getsockname()[1])
+                  server=uvicorn.Server(uvicorn.Config(app,access_log=True,log_level="info"))
+                  thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]})
+                  thread.start()
+                  try:
+                      for attempt in range(100):
+                          if server.started: break
+                          time.sleep(.05)
+                      assert server.started and urllib.request.urlopen(origin+"/openapi.json",timeout=5).status==200
+                      code=(frontend/"tests"/"customerIntakeDraft.test.ts").read_text()
+                      code=code.replace("import { post } from '@/api'","")
+                      code=code.replace("vi.mock('@/api', () => ({ get: vi.fn(), post: vi.fn() }))", """const transport = globalThis.fetch.bind(globalThis)
+          vi.stubGlobal('fetch', (path, options) => transport(new URL(path, process.env.INTAKE_HTTP_ORIGIN), options))""")
+                      code=code.replace("selectedUserId: ref(11)","selectedUserId: ref(sent ? 12 : 11)")
+                      a=code.index("  vi.mocked(post)")
+                      b=code.index("  await useIntakeDemand",a)
+                      code=code[:a]+code[b:]
+                      code=code.replace("toBe('draft for review')","toContain('prepare an intake form')").replace("toBe('/forms/draft')","toContain('market_user_id=' + (sent ? 12 : 11))")
+                      target.write_text(code)
+                      result=subprocess.run(["npm","test","--","tests/"+target.name,"--reporter=default","--reporter=junit","--outputFile="+str(out/"ui-http.xml")],cwd=frontend,env={**os.environ,"INTAKE_HTTP_ORIGIN":origin})
+                      rows={}
+                      for uid,(path,previous) in records.items():
+                          now=path.read_bytes()
+                          rows[uid]={"unchanged":now==previous,"stage":json.loads(now)["stage"],"intake_sent":json.loads(now)["intake_sent"]}
+                      print("INDEPENDENT_INTAKE_PIPELINE",json.dumps(rows),flush=True)
+                      assert result.returncode==0 and all(row["unchanged"] for row in rows.values())
+                  finally:
+                      target.unlink(missing_ok=True)
+                      server.should_exit=True
+                      thread.join(10)
+                      assert not thread.is_alive()
+          PY
+          PYTHONPATH="$PWD" uv run --no-sync python "$RUNNER_TEMP/receipt/physical.py" "$RUNNER_TEMP/receipt" | tee "$RUNNER_TEMP/receipt/physical.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: intake-draft-delivery-409b2b32
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 14
