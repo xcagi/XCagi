@@ -14,6 +14,19 @@ describe('durable runtime events in chat', () => {
     }))).toEqual([])
   })
 
+  it('shows admission backoff and refusal without exposing route details', () => {
+    const deferred = event('runtime.model.admission_deferred', { route_identity: 'private-route' })
+    const denied = event('runtime.model.admission_denied')
+    expect(runtimeRunChatEvents(deferred)).toEqual([
+      { type: 'thinking', delta: '模型暂时无法准入，小C正在等待重试…' },
+    ])
+    const body = runtimeRunFeedbackText([deferred, deferred, denied], 'run-1', '等待回执')
+    expect(body).toContain('已收到 2 条')
+    expect(body).toContain('正在等待重试')
+    expect(body).toContain('尚未发送模型请求')
+    expect(body).not.toContain('private-route')
+  })
+
   it('keeps tool completion pending until a business receipt is verified', () => {
     expect(runtimeRunChatEvents(event('runtime.xiaox.item.started', {
       item_type: 'mcpToolCall', item_id: 'call-1', tool_id: 'excel_analysis', action: 'read',

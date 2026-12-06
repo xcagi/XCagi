@@ -11,6 +11,10 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     return [{ type: 'model_activity' }]
   if (type === 'runtime.model.completed')
     return [{ type: 'thinking', delta: '模型响应已完成，正在核对执行结果…' }]
+  if (type === 'runtime.model.admission_deferred')
+    return [{ type: 'thinking', delta: '模型暂时无法准入，小C正在等待重试…' }]
+  if (type === 'runtime.model.admission_denied')
+    return [{ type: 'thinking', delta: '模型准入重试未获放行，尚未发送模型请求。' }]
   if (type === 'runtime.model.failure' || type === 'runtime.model.failed')
     return [{ type: 'thinking', delta: '模型请求未完成，正在核对原请求状态…' }]
   if (type === 'runtime.goal.verification.started')
