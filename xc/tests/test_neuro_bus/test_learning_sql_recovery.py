@@ -168,11 +168,13 @@ def test_verified_feedback_reloads_owner_receipt_and_reopens(ledger, monkeypatch
 
 
 @pytest.mark.parametrize("original_root", [None, "original-parent-root"])
+@pytest.mark.parametrize("view_version", [1, "legacy"])
 def test_legacy_task_feedback_uses_existing_task_identity_without_rewriting_run(
-    ledger, monkeypatch, original_root
+    ledger, monkeypatch, original_root, view_version
 ):
     store, factory = ledger
     run = verified_run(monkeypatch)
+    run.metadata.setdefault("runtime_context", {})["task_model_version"] = view_version
     run.metadata["task_context"].pop("root_run_id", None)
     if original_root is not None:
         run.metadata["task_context"]["root_run_id"] = original_root
