@@ -4,7 +4,7 @@ import type { TaskItem } from './useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { normalizeTaskDisplayText } from '@/utils/chatTaskLabels'
 import { hasAgentRunExecutionEvidence, hasConfirmedAgentRunExecution } from '@/utils/agentRunExecution'
-import { groupAgentRunsIntoTasks } from '@/utils/agentTaskWorkspaceModel'
+import { groupAgentRunsIntoTasks, type TaskWorkspaceRun } from '@/utils/agentTaskWorkspaceModel'
 import { bindPendingFirstAiTaskRun, completeFirstAiTaskFromRun } from '@/constants/productFlow'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 
@@ -259,7 +259,7 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
     const isCurrent = () => isGenerationCurrent() && identity === resolveChatIdentity()
       && observations.get(normalizedRunId) === observation
     const afterEventId = lastEventByRunId.get(normalizedRunId)
-    let run: AgentRun | undefined
+    let run: TaskWorkspaceRun | undefined
     let snapshotRevision = 0
     const publish = () => {
       if (!isCurrent()) return
@@ -279,7 +279,7 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
         const revision = snapshotRevision
         const response = await agentRunsApi.getRun(normalizedRunId).catch(() => undefined)
         if (!isCurrent() || revision !== snapshotRevision || response?.data?.run_id !== normalizedRunId) return
-        run = response.data
+        run = { ...response.data, capabilities: response.capabilities }
         completeFirstAiTaskFromRun(run)
         publish()
       })(),
@@ -288,10 +288,11 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
           const failure = asRecord(error)
           if (!isCurrent() || failure.status !== 409 || asRecord(failure.data).error_code !== 'observation_cursor_expired') return
           const revision = ++snapshotRevision
-          const snapshot = (await agentRunsApi.getRun(normalizedRunId).catch(() => undefined))?.data
+          const detail = await agentRunsApi.getRun(normalizedRunId).catch(() => undefined)
+          const snapshot = detail?.data
           if (!isCurrent() || revision !== snapshotRevision || snapshot?.run_id !== normalizedRunId || !Array.isArray(snapshot.events)) return
           if (snapshot.events.some(event => event.run_id !== normalizedRunId || !event.event_id)) return
-          run = snapshot
+          run = { ...snapshot, capabilities: detail?.capabilities }
           // Rebuild the view from the original ledger. Historical events are a
           // baseline, not fresh tool notifications or permission to resubmit.
           const baseline = asArray<AgentRunEvent>(snapshot.events).filter(event => event.run_id === normalizedRunId && event.event_id)

@@ -125,6 +125,7 @@ describe('AgentRunTrace', () => {
           kind: 'tool',
           status: 'waiting',
           started_event_id: 'event_tool',
+          step_id: 'step-lookup',
           duration_ms: 500,
           title: '查询网页',
           node_id: 'lookup',
@@ -176,6 +177,11 @@ describe('AgentRunTrace', () => {
     expect(wrapper.find('.fa-globe').exists()).toBe(true)
     expect(wrapper.find('.fa-terminal').exists()).toBe(true)
 
+    expect(wrapper.find('.art-auto-approve').exists()).toBe(false)
+    const waiting = { ...trace, terminal: false, status: 'waiting' as const }
+    await wrapper.setProps({ trace: { ...waiting, pending_approval: { stepId: 'other-step', eventId: 'wait-other' } } })
+    expect(wrapper.find('.art-auto-approve').exists()).toBe(false)
+    await wrapper.setProps({ trace: { ...waiting, pending_approval: { stepId: 'step-lookup', eventId: 'wait-lookup' } } })
     await wrapper.get('.art-auto-approve').trigger('click')
     expect(wrapper.emitted('grant-tool-permission')).toEqual([['browser_search', 'session']])
     expect(wrapper.emitted('auto-approve-tool')).toEqual([['browser_search']])

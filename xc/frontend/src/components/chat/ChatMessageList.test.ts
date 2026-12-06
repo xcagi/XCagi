@@ -569,6 +569,17 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('[data-testid="chat-run-approve"]').exists()).toBe(false)
   })
 
+  it('never requests a grant for a generic wait without an identified approval step', () => {
+    const wrapper = mount(ChatMessageList, { props: {
+      ...defaultProps,
+      messages: [{ role: 'ai', content: '需要登录', time: '12:00', workflowAction: 'waiting_auth',
+        agentRunTrace: { run_id: 'parent', status: 'waiting', terminal: false, intent: '', phases: [] } }],
+    } })
+    expect(wrapper.find('[data-testid="chat-run-approve"]').exists()).toBe(false)
+    wrapper.getComponent(AgentRunTrace).vm.$emit('auto-approve-tool', 'business_db')
+    expect(wrapper.emitted('approve-run')).toBeUndefined()
+  })
+
   it('projects a legacy approval card into the same visual orchestration trace', () => {
     const wrapper = mount(ChatMessageList, {
       props: {

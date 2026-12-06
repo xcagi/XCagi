@@ -29,9 +29,67 @@ describe('approveRunWithFreshGrant (#2289)', () => {
     expect(continueRun).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a 403 refresh bound to the first step even when a task-center click supplied no step ID', async () => {
+    getRun.mockResolvedValueOnce({ data: { run_id: 'run_1' }, approval: { step_id: 'step-1', grant: 'original' } })
+      .mockResolvedValueOnce({ data: { run_id: 'run_1' }, approval: { step_id: 'step-2', grant: 'unrelated' } })
+    continueRun.mockRejectedValueOnce(forbidden())
+    await expect(approveRunWithFreshGrant('run_1')).resolves.toBeNull()
+    expect(getRun).toHaveBeenCalledTimes(2)
+    expect(continueRun).toHaveBeenCalledTimes(1)
+    expect(continueRun).toHaveBeenCalledWith('run_1', { approval_grant: 'original' })
+  })
+
   it('does not call continue without a waiting step grant', async () => {
     getRun.mockResolvedValue({ data: { status: 'completed' } })
     await expect(approveRunWithFreshGrant('run_1')).rejects.toThrow(APPROVAL_GRANT_MISSING_MESSAGE)
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+
+  it('honors an explicit denial from the run even when the snapshot includes a grant', async () => {
+    getRun.mockResolvedValue({ ...waiting('grant'), capabilities: { approve: false } })
+    await expect(approveRunWithFreshGrant('run_1')).rejects.toThrow(APPROVAL_GRANT_MISSING_MESSAGE)
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['different-run', 'run_1', 'step-1'],
+    ['run_1', 'different-run', 'step-1'],
+    ['run_1', 'run_1', 'later-step'],
+  ])('never continues an unrelated run or step (%s, %s, %s)', async (snapshotRun, grantRun, stepId) => {
+    getRun.mockResolvedValue({ data: { run_id: snapshotRun }, approval: { run_id: grantRun, step_id: stepId, grant: 'g' } })
+    const onGrant = vi.fn()
+    await expect(approveRunWithFreshGrant('run_1', { expectedStepId: 'step-1', onGrant })).resolves.toBeNull()
+    expect(onGrant).not.toHaveBeenCalled()
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+
+  it('accepts only the latest waiting event when a step requests a second decision', async () => {
+    const events = ['first', 'second'].map(event_id => ({
+      run_id: 'run_1', event_id, event_type: 'step.waiting_user', data: { step_id: 'step-1' },
+    }))
+    getRun.mockResolvedValue({ data: { run_id: 'run_1', events }, approval: { run_id: 'run_1', step_id: 'step-1', grant: 'fresh' } })
+    continueRun.mockResolvedValue({ success: true })
+    const options = { expectedStepId: 'step-1', expectedEventId: 'first' }
+    await expect(approveRunWithFreshGrant('run_1', options)).resolves.toBeNull()
+    expect(continueRun).not.toHaveBeenCalled()
+    await expect(approveRunWithFreshGrant('run_1', { ...options, expectedEventId: 'second' })).resolves.toEqual({ success: true })
+    expect(continueRun).toHaveBeenCalledOnce()
+  })
+
+  it('checks a legacy approval card against the node of the freshly granted step', async () => {
+    const node = { node_id: 'n1', tool_id: 'business_db', action: 'write' }
+    const step = { ...node, step_id: 'step-1' }
+    const approval = { run_id: 'run_1', step_id: 'step-1', grant: 'fresh' }
+    getRun.mockResolvedValue({ data: { run_id: 'run_1', steps: [step] }, approval })
+    continueRun.mockResolvedValue({ success: true })
+    await expect(approveRunWithFreshGrant('run_1', { expectedNode: node })).resolves.toEqual({ success: true })
+    expect(continueRun).toHaveBeenCalledWith('run_1', { approval_grant: 'fresh' })
+    continueRun.mockClear()
+    for (const mismatch of [{ node_id: 'n2' }, { tool_id: 'other-tool' }, { action: 'read' }]) {
+      await expect(approveRunWithFreshGrant('run_1', { expectedNode: { ...node, ...mismatch } })).resolves.toBeNull()
+    }
+    getRun.mockResolvedValue({ data: { run_id: 'run_1', steps: [{ ...step, step_id: 'old-step' }] }, approval })
+    await expect(approveRunWithFreshGrant('run_1', { expectedNode: node })).resolves.toBeNull()
     expect(continueRun).not.toHaveBeenCalled()
   })
 

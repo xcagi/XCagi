@@ -78,6 +78,8 @@ export function parseApprovalCardFromPayload(data: ChatPlannerPayload): ChatAppr
   return restoreApprovalCard({
     version: Number(raw.version) || 1,
     kind: asString(raw.kind || envelope.action),
+    ...(!fixedRuntime && action === 'workflow_confirmation_required' && raw.plan_id && !raw.run_id && !raw.agent_run_id
+      ? { approval_target: 'plan' as const } : {}),
     plan_id: asString(raw.plan_id),
     run_id: runId,
     agent_run_id: runId,
@@ -87,6 +89,7 @@ export function parseApprovalCardFromPayload(data: ChatPlannerPayload): ChatAppr
       .filter(Boolean),
     approval_required: asBoolean(raw.approval_required, false),
     approval_nodes: asArray<Record<string, unknown>>(raw.approval_nodes).map((n) => ({
+      ...(asString(n.step_id) ? { step_id: asString(n.step_id) } : {}),
       node_id: asString(n.node_id),
       tool_id: asString(n.tool_id),
       action: asString(n.action),

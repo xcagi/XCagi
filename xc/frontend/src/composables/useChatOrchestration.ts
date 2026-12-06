@@ -26,6 +26,7 @@ import { useChatResponseAttach } from './useChatResponseAttach'
 import { useChatSessionHistory } from './useChatSessionHistory'
 import { useAgentRunEventSync } from './useAgentRunEvents'
 import { useChatTaskRuntimeBridge } from './useChatTaskRuntimeBridge'
+import { showAppToast } from './useAppToast'
 import { useApprovalMode } from './useApprovalMode'
 import { useCanonicalChatTaskBridge } from './useCanonicalChatTaskBridge'
 import type { UseChatViewOptions } from './useChatView'
@@ -43,10 +44,10 @@ import { useChatOrchestrationRemoteRound, type ChatTurnObservationOptions } from
 import { useOnboardingFirstOrderRun } from './useOnboardingFirstOrderRun'
 import { APPROVAL_GRANT_MISSING_MESSAGE, approveRunWithFreshGrant } from '@/api/agentRunApproval'
 import agentRunsApi from '@/api/agentRuns'
-import type { AgentRunEvent } from '@/api/agentRuns'
+import type { AgentRun, AgentRunEvent } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
-import { buildAgentRunTraceFromEvents, withAgentRunReceipt } from '@/utils/agentRunTraceModel'
+import { buildAgentRunTraceFromEvents, pendingTraceApproval, withAgentRunReceipt } from '@/utils/agentRunTraceModel'
 import { runtimeRunChatEvents } from '@/utils/runtimeRunChatEvents'
 import { approvalCardId, parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { pendingRuntimeRunId, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
@@ -733,42 +734,118 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       approvalModeState.enabled &&
       (approvalModeState.mode === 'auto' || approvalModeState.mode === 'full'),
   )
-  watch(
-    [messages, isLoading],
-    ([list, loading]) => {
-      if (loading || isRecalling.value || !autoApprovalActive.value) return
-      const card = list.find(msg => msg.role === 'ai' && !msg.runtimeContinuation?.runId && msg.approvalCard?.status === 'pending'
-        && !msg.approvalCard.run_id && !msg.approvalCard.agent_run_id
-        && !msg.approvalCard.approval_required && msg.approvalCard.confirm_mode !== 'approval'
-        && !msg.approvalCard.submitting && !msg.approvalCard.error
-        && !msg.approvalCard.approval_path && !msg.approvalCard.approval_request_ids?.length)?.approvalCard
-      if (card) void confirmWorkflowFromCard(approvalCardId(card))
-    },
-    { deep: true },
-  )
+  const automaticMode = computed(() => autoApprovalActive.value ? approvalModeState.mode : 'manual')
+  // An event identifies a single proposal, including later proposals for the same step.
+  const attemptedCards = new Set<string>()
+  type ApprovalAttempt = { started?: boolean; confirmed?: boolean }
+  const stepAttempts = new Map<string, Map<string, ApprovalAttempt>>()
+  const approvalReadback = ref(0)
+  let approvalRevision = 0
+  watch([automaticMode, sessionId, chatIdentity], () => {
+    approvalRevision++
+    attemptedCards.clear()
+    stepAttempts.clear()
+  }, { flush: 'sync' })
 
-  // 全权限自动：运行停在待确认步骤时，自动取审批凭证并继续，无需人工点「确认执行」。
-  const fullAutoApprovedRuns = new Set<string>()
-  watch(
-    [messages, isLoading],
-    ([list, loading]) => {
-      if (loading || isRecalling.value) return
-      if (!approvalModeState.enabled || approvalModeState.mode !== 'full') return
-      for (const msg of list) {
-        if (msg.role !== 'ai') continue
-        const trace = msg.agentRunTrace
-        if (!trace || trace.terminal || trace.status !== 'waiting') continue
-        if (msg.approvalCard?.status === 'pending') continue
-        const runId = String(trace.run_id || '')
-        if (!runId || fullAutoApprovedRuns.has(runId)) continue
-        fullAutoApprovedRuns.add(runId)
-        void approveRunWithFreshGrant(runId, {
-          runtimeContext: { source: 'chat_approval_full_auto' },
-        }).catch(() => fullAutoApprovedRuns.delete(runId))
+  function attemptFor(runId: string, stepId: string, eventId?: string): ApprovalAttempt {
+    const key = JSON.stringify([runId, stepId])
+    const events = stepAttempts.get(key) || new Map<string, ApprovalAttempt>()
+    stepAttempts.set(key, events)
+    // A child card can arrive before or after the event for that very same step.
+    if (!eventId && events.size) return [...events.values()].at(-1)!
+    const attempt = events.get(eventId || '') || events.get('') || {}
+    if (eventId) events.delete('')
+    events.set(eventId || '', attempt)
+    return attempt
+  }
+
+  watch([messages, isLoading, automaticMode, approvalReadback], ([list, loading, mode]) => {
+    if (loading || isRecalling.value || mode === 'manual') return
+    const revision = approvalRevision
+    const active = () => revision === approvalRevision && !isRecalling.value
+    const cardRuns = new Set<string>()
+    const cardSteps = new Set<string>()
+    for (const msg of list) {
+      const card = msg.approvalCard
+      if (msg.role !== 'ai' || card?.status !== 'pending') continue
+      const runId = card.run_id || card.agent_run_id || ''
+      const node = card.approval_nodes?.[0]
+      const pending = msg.agentRunTrace?.run_id === runId ? pendingTraceApproval(msg.agentRunTrace) : undefined
+      const stepId = node?.step_id || pending?.stepId
+      if (!runId && !card.plan_id) continue
+      if (runId && stepId) cardSteps.add(JSON.stringify([runId, stepId]))
+      else if (runId) cardRuns.add(runId)
+      if (card.submitting || card.error || card.approval_path || card.approval_request_ids?.length) continue
+      if (mode === 'auto' && (msg.runtimeContinuation?.runId || (runId && card.approval_target !== 'plan') || card.approval_required || card.confirm_mode === 'approval')) continue
+      if (mode === 'full' && runId && !stepId && !node?.node_id && card.kind !== 'workflow_confirmation_required') continue
+      if (msg.runtimeContinuation?.runId && (!runId || msg.runtimeContinuation.runId === runId)) continue
+      const id = approvalCardId(card)
+      if (!id || (!stepId && attemptedCards.has(id))) continue
+      const attempt = stepId ? attemptFor(runId, stepId, pending?.stepId === stepId ? pending.eventId : undefined) : undefined
+      if (attempt?.started) {
+        if (attempt.confirmed) card.status = 'confirmed'
+        continue
       }
-    },
-    { deep: true },
-  )
+      if (attempt) attempt.started = true
+      else attemptedCards.add(id)
+      void controlWorkflowFromCard(id, 'confirm', active)
+      return
+    }
+    if (mode !== 'full') return
+    for (const msg of list) {
+      const trace = msg.agentRunTrace
+      const pending = pendingTraceApproval(trace)
+      if (msg.role !== 'ai' || !trace || !pending || cardRuns.has(trace.run_id)
+        || cardSteps.has(JSON.stringify([trace.run_id, pending.stepId])) || msg.runtimeContinuation?.runId === trace.run_id) continue
+      const attempt = attemptFor(trace.run_id, pending.stepId, pending.eventId)
+      if (attempt.started) {
+        if (attempt.confirmed) delete trace.pending_approval
+        continue
+      }
+      attempt.started = true
+      const scope = captureLocalScope()
+      const isCurrent = () => active() && scope.isCurrent() && messages.value.includes(msg)
+        && msg.agentRunTrace?.run_id === trace.run_id
+        && pendingTraceApproval(msg.agentRunTrace)?.eventId === pending.eventId
+      void approveRunWithFreshGrant(trace.run_id, {
+        expectedStepId: pending.stepId, expectedEventId: pending.eventId, isCurrent, runtimeContext: { source: 'chat_approval_full_auto' },
+      }).then(async receipt => {
+        if (!isCurrent() || !receipt) return
+        if (!receipt.success || receipt.data?.run_id !== trace.run_id) throw new Error(receipt.message || '未收到原任务的审批回执')
+        attempt.confirmed = true
+        approvalReadback.value++
+        applyApprovalReceipt(receipt.data, pending.stepId, pending.eventId)
+        await syncAgentRunFromPayload({ run_id: trace.run_id }, '确认', () => active() && scope.isCurrent())
+      }).catch(error => {
+        if (isCurrent()) showAppToast(error instanceof Error ? error.message : '未收到原任务的审批回执', 'error')
+      })
+    }
+  }, { deep: true })
+
+  function applyApprovalReceipt(run: AgentRun, stepId?: string, eventId?: string) {
+    const events = run.events
+    const updated = events?.length && events.every(event => event.run_id === run.run_id && event.event_id)
+      ? buildAgentRunTraceFromEvents(events, run.run_id) : undefined
+    const waiting = run.status === 'waiting_user' || run.status === 'waiting_approval'
+    let projected = false
+    for (const msg of messages.value) {
+      const trace = msg.agentRunTrace
+      if (trace?.run_id !== run.run_id || !trace) continue
+      const pending = pendingTraceApproval(trace)
+      if (!pending || pending.stepId !== stepId || (eventId && pending.eventId !== eventId)) continue
+      projected = true
+      const next = updated || trace
+      if (['queued', 'planning', 'running', 'retrying'].includes(run.status)) {
+        msg.agentRunTrace = { ...next, status: 'running', terminal: false, pending_approval: undefined }
+      } else if (waiting && !updated) {
+        msg.agentRunTrace = { ...next, pending_approval: undefined }
+      } else {
+        msg.agentRunTrace = withAgentRunReceipt(next, run.status)
+      }
+    }
+    // A child can already need a second approval while its parent owns the visible trace.
+    if (!projected && waiting && pendingTraceApproval(updated)) return updated
+  }
 
   /**
    * Cancel the in-flight round.
@@ -901,7 +978,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     }
   }
 
-  async function controlWorkflowFromCard(cardId: string, action: 'confirm' | 'cancel') {
+  async function controlWorkflowFromCard(cardId: string, action: 'confirm' | 'cancel', automatic?: () => boolean) {
     if (!cardId || isLoading.value || isRecalling.value) return
     const approvalMessage = messages.value.find(msg => msg.role === 'ai' && msg.approvalCard
       && approvalCardId(msg.approvalCard) === cardId)
@@ -910,6 +987,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const round = chatSessionActivity.beginRound()
     const scope = captureLocalScope()
     const isCurrent = () => scope.isCurrent() && messages.value.some(msg => msg.approvalCard === card)
+    const canSubmit = () => isCurrent() && (!automatic || automatic())
     round.setLoading(true)
     card.submitting = true
     delete card.error
@@ -919,28 +997,56 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       const parent = approvalMessage?.runtimeContinuation
       if (parent?.runId && parent.runId === runId) throw new Error('审批卡缺少业务子任务标识，请到原任务核对。')
       let runHandled = false
-      if (runId) {
+      if (runId && card.approval_target !== 'plan') {
+        const trace = approvalMessage?.agentRunTrace
+        const pending = trace?.run_id === runId ? pendingTraceApproval(trace) : undefined
+        const node = card.approval_nodes?.[0]
+        const expectedStepId = node?.step_id || pending?.stepId
+        const cardStepId = node?.step_id, cardNodeId = node?.node_id
+        const sameCardTarget = () => (card.run_id || card.agent_run_id) === runId
+          && card.approval_nodes?.[0]?.step_id === cardStepId && card.approval_nodes?.[0]?.node_id === cardNodeId
+        const stepStillCurrent = () => canSubmit() && sameCardTarget() && (!pending || (
+          approvalMessage?.agentRunTrace?.run_id === runId && pendingTraceApproval(approvalMessage.agentRunTrace)?.eventId === pending.eventId))
+        let attempt: ApprovalAttempt | undefined, submittedStepId = expectedStepId, submittedEventId = pending?.eventId
         try {
-          const trace = approvalMessage?.agentRunTrace
-          const expectedStepId = trace?.run_id === runId ? trace.pending_approval?.stepId : undefined
           const receipt = action === 'confirm'
-            ? await approveRunWithFreshGrant(runId, { isCurrent, expectedStepId, runtimeContext: { source: 'chat_approval_card' } })
+            ? await approveRunWithFreshGrant(runId, {
+                isCurrent: stepStillCurrent, expectedStepId, expectedNode: node,
+                expectedEventId: pending?.stepId === expectedStepId ? pending?.eventId : undefined,
+                onGrant: (stepId, eventId) => {
+                  submittedStepId = stepId
+                  submittedEventId = eventId || pending?.eventId
+                  attempt = attemptFor(runId, stepId, submittedEventId)
+                },
+                runtimeContext: { source: automatic ? 'chat_approval_full_auto' : 'chat_approval_card' },
+              })
             : await agentRunsApi.cancelRun(runId)
-          if (!isCurrent() || !receipt) return
+          if (!isCurrent() || !sameCardTarget()) return
+          if (!receipt) {
+            if (stepStillCurrent()) throw new Error('原审批步骤已变化，请查看任务的最新进度。')
+            return
+          }
           if (!receipt.success || receipt.data?.run_id !== runId) throw new Error(receipt.message || '未收到原任务的操作回执，请核对后重试')
           if (action === 'cancel' && receipt.data.status !== 'cancelled') throw new Error('取消请求已提交，任务尚未确认取消。请在原任务中核对状态。')
+          if (attempt) Object.assign(attempt, { started: true, confirmed: true })
+          const nextTrace = applyApprovalReceipt(receipt.data, submittedStepId, submittedEventId)
+          const continuation = parent?.sessionId === scope.sessionId ? { runtimeContinuation: { ...parent } } : undefined
           card.status = action === 'confirm' ? 'confirmed' : 'cancelled'
           await addAndSaveMessage(action === 'confirm' ? '已收到确认回执，任务已提交执行，请在任务中查看实际结果。' : '已收到取消回执，任务已取消。', 'ai',
-            parent?.sessionId === scope.sessionId ? { runtimeContinuation: { ...parent } } : undefined, scope.sessionId)
+            nextTrace ? { ...continuation, agentRunTrace: nextTrace } : continuation, scope.sessionId)
           if (isCurrent()) await syncAgentRunFromPayload({ run_id: runId }, control, isCurrent).catch(() => undefined)
           runHandled = true
         } catch (error) {
           // 计划级审批的 run 没有可续跑的等待步骤，后端不会签发 approval_grant；
           // 这类卡片按 plan_id 走原计划确认，而不是停在「没有可用的审批凭证」。
           if (!(error instanceof Error) || error.message !== APPROVAL_GRANT_MISSING_MESSAGE) throw error
+          if (parent?.runId || expectedStepId || node?.node_id || card.kind === 'approval_pending' || !card.plan_id) {
+            throw new Error('原任务当前没有可直接确认的步骤，请在任务详情查看审批或待办事项。')
+          }
         }
       }
       if (!runHandled) {
+        if (!canSubmit()) return
         const planId = String(card.plan_id || '').trim()
         if (!planId) throw new Error('确认卡缺少任务标识，请返回原任务核对后重试')
         const payload = await chatRequest.requestChatByModeWithTimeout(control, chatRequest.resolveChatTimeoutMs(control), { expectedWorkflowPlanId: planId }, {
