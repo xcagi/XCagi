@@ -610,6 +610,11 @@ def _control_agent_run(
                 orchestrator=orchestrator,
                 body=control_input or {"runtime_context": runtime_context or {}},
             )
+        if runtime_context and "queued_feedback_for_turn" in runtime_context:
+            return JSONResponse(
+                {"success": False, "error_code": "binding_conflict", "message": "任务不支持排队反馈"},
+                status_code=409,
+            )
         if action == "resume":
             from app.fastapi_routes.domains.agent.route_support import guard_xiaox_child_control
 

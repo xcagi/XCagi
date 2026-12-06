@@ -1,0 +1,108 @@
+<template>
+  <div class="queued-task-feedback">
+    <button v-if="!open && available" type="button" class="btn btn-secondary btn-sm" @click="open = true">
+      补充排队任务
+    </button>
+    <form v-if="open && available" @submit.prevent="submit">
+      <label>补充要求
+        <textarea v-model="message" maxlength="16000" rows="2" :readonly="busy || !!submittedText" />
+      </label>
+      <button type="submit" class="btn btn-primary btn-sm" :disabled="busy || !message.trim()">
+        {{ busy ? '提交中…' : requestId ? '重试此次补充' : '提交补充' }}
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="open = false">收起</button>
+    </form>
+    <p v-if="notice" role="status">{{ notice }}</p>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, ref } from 'vue'
+import { agentRunsApi } from '@/api/agentRuns'
+import { captureAuthSession } from '@/utils/authSessionCache'
+import { createTraceId } from '@/utils/networkStability'
+import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
+
+const props = defineProps<{ runId: string; turnId: string; scopeKey: string }>()
+const open = ref(false)
+const busy = ref(false)
+const available = ref(true)
+const message = ref('')
+const submittedText = ref('')
+const notice = ref('')
+// The parent keys this instance by account, Mod, conversation, turn and run.
+// Only the retry ID is retained across reloads. The user's text stays in the form.
+const storageKey = 'xcagi_queued_feedback_' + JSON.stringify([props.scopeKey, props.turnId, props.runId])
+const requestId = ref('')
+try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
+if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
+let active = true
+onBeforeUnmount(() => { active = false })
+
+function remember(id: string) {
+  requestId.value = id
+  try {
+    if (id) sessionStorage.setItem(storageKey, id)
+    else sessionStorage.removeItem(storageKey)
+  } catch { /* The active form still holds the same request ID. */ }
+}
+
+async function submit() {
+  const text = message.value.trim()
+  if (!text || busy.value || !available.value) return
+  const currentAccount = captureAuthSession()
+  const current = () => active && currentAccount()
+  const id = requestId.value || 'feedback_' + createTraceId()
+  remember(id)
+  submittedText.value = text
+  busy.value = true
+  let acknowledged = false
+  try {
+    const result = await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
+    if (!current()) return
+    const receipt = result?.feedback_receipt
+    if (!result?.success || result.data?.run_id !== props.runId || receipt?.request_id !== id
+      || typeof receipt.event_id !== 'string' || !receipt.event_id) {
+      throw new Error('missing_feedback_receipt')
+    }
+    acknowledged = true
+    remember('')
+    open.value = false
+    message.value = submittedText.value = ''
+    notice.value = '原任务已收到补充。'
+  } catch (error) {
+    if (!current()) return
+    const code = (error as { status?: number })?.status
+    if (code === 409 || code === 401 || code === 403 || code === 404) {
+      available.value = false
+      notice.value = '此次提交未取得反馈回执。'
+    } else {
+      notice.value = '未读到反馈回执，可用原内容重试。'
+    }
+  } finally {
+    if (current()) {
+      try {
+        const latest = await agentRunsApi.getRun(props.runId)
+        if (current() && latest?.success && latest.data?.run_id === props.runId) {
+          const status = latest.data.status
+          if (acknowledged || !requestId.value || !available.value) {
+            available.value = available.value && status === 'queued' && !latest.execution?.execution_count
+          }
+          notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
+        }
+      } catch {
+        if (current()) notice.value += ' 暂时无法读取原任务状态。'
+      } finally {
+        if (current()) busy.value = false
+      }
+    }
+  }
+}
+</script>
+
+<style scoped>
+.queued-task-feedback form { display: grid; grid-template-columns: auto auto 1fr; gap: .4rem; }
+.queued-task-feedback label { display: grid; gap: .2rem; grid-column: 1 / -1; }
+.queued-task-feedback textarea { width: 100%; box-sizing: border-box; }
+.queued-task-feedback p { margin: .4rem 0; }
+</style>

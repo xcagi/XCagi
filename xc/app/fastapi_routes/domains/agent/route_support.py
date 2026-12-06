@@ -520,7 +520,10 @@ def control_xiaox_run(
             if sorted(restored_actions) != sorted(actions or []):
                 raise XiaoxBindingError("owner_changed", "原员工能力目录已变化，请重新发起任务")
         raw_context = data.get("runtime_context") or {}
-        if not isinstance(raw_context, dict) or set(raw_context) - {"turn_id"}:
+        context_fields = (
+            {"turn_id", "queued_feedback_for_turn"} if action == "resume" else {"turn_id"}
+        )
+        if not isinstance(raw_context, dict) or set(raw_context) - context_fields:
             raise XiaoxBindingError("identity_override", "续跑不能修改原任务的运行范围")
         request_id = (
             data.get("request_id") or raw_context.get("turn_id") or f"control_{uuid.uuid4().hex}"
@@ -552,16 +555,31 @@ def control_xiaox_run(
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
         existing = (run.metadata.get("runtime_requests") or {}).get(request_key) or {}
-        if action == "resume" and message and (
-            (run.status == "queued" and binding.metadata.get("generation") == 0)
-            or existing.get("feedback_event_id")
+        scoped_feedback = "queued_feedback_for_turn" in raw_context
+        if action == "resume" and (
+            scoped_feedback
+            or (
+                message
+                and (
+                    (run.status == "queued" and binding.metadata.get("generation") == 0)
+                    or existing.get("feedback_event_id")
+                )
+            )
         ):
             from app.infrastructure.xiaox.queued_runtime import accept_initial_queue_feedback
 
             if not (data.get("request_id") or raw_context.get("turn_id")):
                 raise XiaoxBindingError("invalid_request", "排队反馈需要可重试的请求标识")
+            source_turn = raw_context.get("queued_feedback_for_turn")
+            if scoped_feedback and (
+                not message
+                or not isinstance(source_turn, str)
+                or not source_turn.strip()
+                or len(source_turn) > 160
+            ):
+                raise XiaoxBindingError("invalid_request", "原排队轮次或文字反馈无效")
             event_id = accept_initial_queue_feedback(
-                store, run, request_id=request_id, message=message
+                store, run, request_id=request_id, message=message, source_turn=source_turn
             )
             response = run_response(run, principal=principal)
             response["feedback_receipt"] = {"event_id": event_id, "request_id": request_id}

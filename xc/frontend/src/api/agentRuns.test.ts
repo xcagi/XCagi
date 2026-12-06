@@ -146,6 +146,18 @@ describe('agentRunsApi', () => {
     ])
   })
 
+  it('sends queued feedback with the originating turn and Mod on both submit and readback', async () => {
+    writeActiveExtensionModIdToStorage('customer-mod')
+    const url = '/api/agent/runs/run%2F1'
+    const headers = { 'X-XCAGI-Active-Mod-Id': 'customer-mod' }
+    await agentRunsApi.sendQueuedFeedback('run/1', 'original-turn', '补充要求', 'feedback-1')
+    await agentRunsApi.getRun('run/1')
+    expect(apiMock.post).toHaveBeenCalledExactlyOnceWith(url + '/resume',
+      { request_id: 'feedback-1', message: '补充要求', runtime_context: { queued_feedback_for_turn: 'original-turn' } },
+      { timeoutMs: 15_000, quiet: true, headers })
+    expect(apiMock.get).toHaveBeenCalledWith(url, {}, { timeoutMs: 30_000, quiet: true, headers })
+  })
+
   it('controls agent run lifecycle', async () => {
     await agentRunsApi.pauseRun('run/1')
     await agentRunsApi.resumeRun('run/1', { source: 'resume-test' })
