@@ -113,9 +113,7 @@ class EventStore:
         )
         self._recovery = EventRecovery(
             lambda stream_id, from_sequence=0: self.get_stream_events(stream_id, from_sequence),
-            lambda start_time=None, end_time=None, event_type=None: self.get_all(
-                start_time, end_time, event_type
-            ),
+            self.get_all,
             lambda stream_id: self.get_snapshot(stream_id),
             lambda events, stream_id=None, expected_version=None: self.append_many(
                 events, stream_id, expected_version
@@ -332,13 +330,15 @@ class EventStore:
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         event_type: str | None = None,
+        *,
+        stream_id: str | None = None,
     ) -> Iterator[StoredEvent]:
         """
         获取事件流
 
-        支持时间范围和事件类型筛选
+        支持事件流、落库时间范围和事件类型筛选
         """
-        yield from self._queries.all(start_time, end_time, event_type)
+        yield from self._queries.all(start_time, end_time, event_type, stream_id=stream_id)
 
     def get_stream_events(self, stream_id: str, from_sequence: int = 0) -> list[StoredEvent]:
         """
