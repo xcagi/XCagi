@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f750e089734b06c8ccc9b80323adaa5cc28f1e77
+          ref: 0a7e1572eb258b8602d59cd84cfa07080f0b68f8
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           EXPECTED_MACHINE: ${{ matrix.machine }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = f750e089734b06c8ccc9b80323adaa5cc28f1e77
+          test "$(git rev-parse HEAD)" = 0a7e1572eb258b8602d59cd84cfa07080f0b68f8
           test "$(uname -m)" = "$EXPECTED_MACHINE"
           sw_vers
           xcodebuild -version
