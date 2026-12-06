@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.domain.context.current_request import TenantScopeError
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ def finance_unified_ledger(
 
 @router.get("/unified-ledger/summary")
 def finance_unified_ledger_summary(
-    market_user_id: Optional[int] = Query(default=None),
+    market_user_id: Optional[int] = Query(default=None, ge=1),
 ):
     """按轨道汇总笔数与金额（分）。"""
     try:
@@ -69,6 +70,11 @@ def finance_unified_ledger_summary(
             "summary": summary,
             "finance_self_hosted": True,
         }
+    except TenantScopeError:
+        return JSONResponse(
+            {"success": False, "message": "财务汇总需要已验证的企业范围", "summary": None},
+            status_code=403,
+        )
     except RECOVERABLE_ERRORS:
         logger.exception("unified-ledger summary failed")
         return JSONResponse(
