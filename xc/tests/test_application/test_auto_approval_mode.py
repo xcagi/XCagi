@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.application.agent_orchestrator.run_models import AgentStep
 from app.application.agent_orchestrator.run_repair import RunRepair
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 def _step(tool_id: str = "employee", action: str = "execute", risk: str = "medium") -> AgentStep:
@@ -48,7 +49,9 @@ def test_auto_mode_preserves_registered_human_approval_requirement():
     assert RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "auto"}) is None
 
 
-def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(tmp_path, monkeypatch):
+def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(
+    tmp_path, monkeypatch, trusted_actor
+):
     from app.domain.autonomy import autonomy_guard
 
     registry = json.loads(
@@ -61,11 +64,45 @@ def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(tmp_path
     monkeypatch.setenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", "auto_approve")
     monkeypatch.setattr(autonomy_guard, "_GUARD", None)
     monkeypatch.setattr(autonomy_guard, "_GUARD_POLICY_ENV", "")
-    decision = RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "full"})
+    from app.db.models import Tenant
+    from app.db.models.user import Session as UserSession
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+
+    owner = trusted_actor(user_id=31, tenant_id=8)
+    member = trusted_actor(user_id=32, tenant_id=8)
+    with owner.factory.begin() as db:
+        db.add(Tenant(id=8, code="full-owner", owner_user_id=owner.user_id, is_active=True))
+
+    def decide(context):
+        return RunRepair.auto_execution_decision(_step(), {**context, "chat_approval_mode": "full"})
+
+    assert decide({}) is None
+    assert decide(member.context) is None
+    assert decide({**owner.context, "tenant_id": "7"}) is None
+    assert decide({**owner.context, "_credential_authorization": {}}) is None
+    decision = decide(owner.context)
     assert decision is not None
     assert decision["decision"] == "auto_approved"
     assert decision["risk"] == "medium"
     assert "full" in decision["reason"]
+
+    with owner.factory.begin() as db:
+        db.get(Tenant, 8).is_active = False
+    assert decide(owner.context) is None
+    with owner.factory.begin() as db:
+        db.get(Tenant, 8).is_active = True
+        db.get(UserSession, owner.session_row_id).impersonating_market_user_id = 98
+    impersonated = bind_agent_actor_scope(session_id=owner.session_id, user_id=str(owner.user_id))
+    assert decide({**owner.context, "_actor_authorization": impersonated}) is None
+
+    with owner.factory.begin() as db:
+        db.get(UserSession, owner.session_row_id).impersonating_market_user_id = None
+        db.get(Tenant, 8).owner_user_id = member.user_id
+    assert decide(owner.context) is None
+    assert decide(member.context)["decision"] == "auto_approved"
+    with owner.factory.begin() as db:
+        db.delete(db.get(UserSession, member.session_row_id))
+    assert decide(member.context) is None
 
 
 def test_full_mode_never_bypasses_hard_boundary():
