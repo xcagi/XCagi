@@ -15,12 +15,15 @@
         "xc/frontend/vite.shared-alias.js",
         "xc/frontend/vitest.config.js",
         "xc/admin-console/tests/vite-config.test.mjs",
-        "xc/admin-console/src/components/admin/MarketOverviewPanel.vue"
+        "xc/admin-console/src/components/admin/MarketOverviewPanel.vue",
+        "xc/admin-console/src/api/xcmaxAdmin.ts",
+        "modules/entitlement-fast-lane/xcmaxAdmin.fast-lane.ts.txt"
       ],
       "frontend": [
         "xc/frontend/src/components/MarketOverviewPanel.admin-console.test.ts",
         "xc/frontend/src/views/AdminEntitlementsView.test.ts",
-        "xc/frontend/src/views/AdminEntitlementsView.functions.test.ts"
+        "xc/frontend/src/views/AdminEntitlementsView.functions.test.ts",
+        "xc/frontend/src/api/xcmaxAdmin.test.ts"
       ],
       "backend": [
         "xc/tests/test_routes/test_xcmax_admin_entitlement_fast_lane.py"
