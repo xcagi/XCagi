@@ -237,6 +237,7 @@ def test_signed_receipt_is_bound_to_real_host_life_and_rechecked_on_admission(
     issued, trusted_actor, tmp_path, monkeypatch
 ):
     from app import build_identity
+    from app.application.workspace_self_profile import workspace_self_profile
     from app.db.models.tenant import Tenant
 
     owner = trusted_actor(tenant_id=93)
@@ -266,12 +267,19 @@ def test_signed_receipt_is_bound_to_real_host_life_and_rechecked_on_admission(
     monkeypatch.setattr(build_identity, "verified_autonomy_deployment_binding", lambda: BINDING)
     # Real host identity, preferences, subscription and admission; only the
     # independently supplied public key/deployment fact are isolated fixtures.
+    profile = workspace_self_profile(owner.context, expected_identity=identity)
+    assert profile["identity"]["life_id"] == identity["life_id"]
+    assert profile["deployment"] == {"status": "observed", **BINDING}
+    assert profile["growth"]["certified_autonomy"] == {"status": "observed", "level": 4}
+    assert profile["growth"]["life_growth_history"]["status"] == "unknown"
     prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
     with pytest.raises(ValueError, match="independent_certification_insufficient"):
         prefs.enforce_autonomy_for_actor(owner.user_id, required_level=5)
     with pytest.raises(ValueError, match="independent_certification_missing"):
         prefs.enforce_autonomy_for_actor(other.user_id, required_level=4)
     status.write_bytes(_status(raw, private, now=now, state="revoked"))
+    profile = workspace_self_profile(owner.context, expected_identity=identity)
+    assert profile["growth"]["certified_autonomy"]["status"] == "unknown"
     with pytest.raises(ValueError, match="independent_certification_missing"):
         prefs.enforce_autonomy_for_actor(owner.user_id, required_level=4)
 

@@ -305,10 +305,27 @@ def get_workspace_prefs_endpoint(request: Request) -> dict[str, Any]:
 
 
 @router.get("/prefs")
-def get_workspace_prefs_http_endpoint(request: Request, response: Response) -> dict[str, Any]:
-    """读取当前登录用户所属租户/会话的工作区偏好。"""
+def get_workspace_prefs_http_endpoint(
+    request: Request, response: Response, include_self_profile: bool = False
+) -> dict[str, Any]:
+    """读取当前工作区偏好；按需附上原主体的实时自我档案。"""
     response.headers["Cache-Control"] = "private, no-store"
-    return get_workspace_prefs_endpoint(request)
+    snapshot = get_workspace_prefs_endpoint(request)
+    if not include_self_profile:
+        return snapshot
+
+    from app.application.workspace_self_profile import workspace_self_profile
+    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    context = request_runtime_context(request)
+    try:
+        profile = workspace_self_profile(context, expected_identity=snapshot.get("life_identity"))
+    except AgentModAuthorizationError as exc:
+        raise HTTPException(403, "读取自我档案时账号授权已失效") from exc
+    except WorkspacePrefsScopeConflict as exc:
+        raise HTTPException(409, "读取自我档案时权威范围已变化，请重试") from exc
+    return {**snapshot, "self_profile": profile}
 
 
 def _patch_local_prefs(body: WorkspacePrefsPatch, request: Request):
