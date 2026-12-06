@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import copy
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from app.utils.scalars import coerce_float as coerce_float
 from app.utils.scalars import coerce_int as coerce_int
+from app.utils.time import utc_now_iso as utc_now_iso
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun, LLMCall
@@ -256,10 +256,6 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
     if required or "model_reconciliation_required" in old or "model_reconciliation_required" in new:
         new["model_reconciliation_required"] = required
     run.metadata["reserved_cost_units"] = other_holds + held(merged)
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def new_id(prefix: str) -> str:
