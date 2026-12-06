@@ -82,37 +82,8 @@ jobs:
           mkdir "$RUNNER_TEMP/android-candidate"
           "$apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/android-candidate/signer.txt"
           (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/android-signing-report.txt"
-          python3 - "$RUNNER_TEMP/android-signing-report.txt" "$RUNNER_TEMP/android-candidate/signer.txt" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          report, apk = (Path(p).read_text() for p in sys.argv[1:])
-          variants = re.split(r"(?m)^Variant:\s*", report)
-          release = [v for v in variants[1:] if v.splitlines()[0].strip() == "release"]
-          if len(release) != 1:
-              raise SystemExit("Gradle did not report exactly one release variant")
-          properties = dict(re.findall(r"(?m)^([\w-]+):[ \t]*(.*)$", release[0]))
-          if properties.get("Config", "").strip() != "debug":
-              raise SystemExit("The release candidate did not use Gradle's debug signing configuration")
-          digest = properties.get("SHA-256", "").strip().replace(":", "").lower()
-          counts = re.findall(r"(?mi)^Number of signers:[ \t]*(\d+)[ \t]*$", apk)
-          if counts != ["1"]:
-              raise SystemExit("APK candidate must report exactly one signer")
-          # Recent build-tools label each certificate by APK signature scheme.
-          pattern = re.compile(
-              r"(?:Signer #1|V[1-4](?:\.\d+)? Signer(?: #1)?:)"
-              r" certificate SHA-256 digest:[ \t]*([a-f0-9]{64})[ \t]*",
-              re.I,
-          )
-          rows = [line for line in apk.splitlines()
-                  if re.search(r"\bsigner\b.*\bcertificate SHA-256 digest:", line, re.I)]
-          signers = [pattern.fullmatch(line) for line in rows]
-          if (not re.fullmatch(r"[0-9a-f]{64}", digest) or not signers
-              or any(match is None or match.group(1).lower() != digest for match in signers)):
-              raise SystemExit("APK signer digest does not match Gradle's release variant certificate")
-          print("Verified Gradle debug certificate SHA-256:", digest)
-          PY
+          python3 scripts/verify_android_candidate_signer.py "$RUNNER_TEMP/android-signing-report.txt" \
+            "$RUNNER_TEMP/android-candidate/signer.txt" > "$RUNNER_TEMP/android-candidate/signing.json"
           cp "$apk" "$RUNNER_TEMP/android-candidate/xcagi-debug-signed.apk"
           cd "$RUNNER_TEMP/android-candidate"
           sha256sum xcagi-debug-signed.apk > SHA256SUMS

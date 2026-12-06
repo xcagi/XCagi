@@ -34,6 +34,28 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.get('button').text()).toBe('补充原任务')
   })
 
+  it('uses the host code-point limit without truncating pasted feedback', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _message, id) => receipt(id))
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    const wrapper = await form()
+    const input = wrapper.get('textarea')
+    const boundary = '𠮷'.repeat(15_999) + '好'
+    expect(input.attributes('maxlength')).toBeUndefined()
+    await input.setValue(boundary + '字')
+    expect(wrapper.get('[role="alert"]').text()).toContain('16000')
+    expect(wrapper.get('button[type="submit"]').element).toHaveProperty('disabled', true)
+    await wrapper.get('form').trigger('submit')
+    expect(send).not.toHaveBeenCalled()
+    expect(sessionStorage.length).toBe(0)
+
+    await input.setValue(boundary)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('button[type="submit"]').element).toHaveProperty('disabled', false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', boundary, expect.stringMatching(/^feedback_/))
+  })
+
   it('shows a 409 without starting another turn, then rereads the current state', async () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue({ status: 409 })
     const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('paused') })

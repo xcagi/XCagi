@@ -1,0 +1,136 @@
+name: Nightly Release
+
+# 每日更新日志 PR 合入后：自动升版、直接合入版本 PR、触发全端并行出包。
+# 事件驱动为主（日志 PR 打开即处理），02:00 Asia/Shanghai 定时兜底。
+
+on:
+  pull_request:
+    types: [opened, reopened]
+  schedule:
+    - cron: "0 18 * * *" # 02:00 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "跳过日志 PR 合并，直接按当前 main 升版并出包（补跑用）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'xcagi/XCagi' && (
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.base.ref == 'main' &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         startsWith(github.event.pull_request.head.ref, 'docs/changelog-')) ||
+        (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.CI_COMMIT_TOKEN || github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.CI_COMMIT_TOKEN || github.token }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install release tooling
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Merge the daily changelog PR
+        id: changelog
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?workflow token is required}"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "强制补跑：跳过日志 PR 合并。"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            number="${{ github.event.pull_request.number }}"
+          else
+            number=$(gh pr list --repo "$REPO" --state open --base main --limit 100 \
+              --json number,headRefName,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("docs/changelog-")))] | sort_by(.number) | last | .number // empty')
+          fi
+          if [ -z "$number" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "没有待合入的每日更新日志 PR。"
+            exit 0
+          fi
+          state=$(gh pr view "$number" --repo "$REPO" --json state --jq .state)
+          if [ "$state" = "OPEN" ]; then
+            for _ in $(seq 1 24); do
+              m=$(gh pr view "$number" --repo "$REPO" --json mergeable --jq .mergeable)
+              [ "$m" = "MERGEABLE" ] && break
+              [ "$m" = "CONFLICTING" ] && { echo "::error::日志 PR #$number 存在冲突"; exit 1; }
+              sleep 5
+            done
+            gh pr merge "$number" --repo "$REPO" --merge
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the release candidate
+        id: prepare
+        if: steps.changelog.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git reset --hard origin/main
+          day=$(python3 -c 'from datetime import datetime, timezone, timedelta; print(datetime.now(timezone(timedelta(hours=8))).date().isoformat())')
+          python3 xc/scripts/release/nightly_prepare.py --day "$day" --main-sha "$(git rev-parse HEAD)" > prepare.json
+          cat prepare.json
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open("prepare.json", encoding="utf-8"))
+          print(f"version={data.get('version', '')}", file=open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"))
+          print(f"skipped={'true' if data.get('skipped') else 'false'}", file=open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"))
+          PY
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+
+      - name: Commit, merge the version PR and build all packages
+        if: steps.changelog.outputs.skip != 'true' && steps.prepare.outputs.skipped != 'true'
+        run: |
+          set -euo pipefail
+          version="${{ steps.prepare.outputs.version }}"
+          day="${{ steps.prepare.outputs.day }}"
+          branch="automation/nightly-candidate-$day"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m "chore(release): nightly candidate $version from daily changelog"
+          for _ in 1 2 3; do
+            if (cd xc && python scripts/dev/push_preflight.py --fix --base "$(git rev-parse origin/main)"); then break; fi
+            git diff --quiet && exit 1
+            git add -A
+            git commit --amend --no-edit
+          done
+          git push origin "HEAD:refs/heads/$branch"
+          pr=$(gh pr create --repo "$REPO" --base main --head "$branch" \
+            --title "chore(release): 每日候选 $version" \
+            --body "每日更新日志已合入，自动推进候选版本到 $version 并触发全端并行出包。")
+          echo "version PR: $pr"
+          for _ in $(seq 1 24); do
+            m=$(gh pr view "$pr" --repo "$REPO" --json mergeable --jq .mergeable)
+            [ "$m" = "MERGEABLE" ] && break
+            [ "$m" = "CONFLICTING" ] && { echo "::error::版本 PR $pr 存在冲突"; exit 1; }
+            sleep 5
+          done
+          gh pr merge "$pr" --repo "$REPO" --merge
+          gh workflow run build-all-packages.yml --repo "$REPO" --ref main
+          echo "已触发 Build All Packages：$version" >> "$GITHUB_STEP_SUMMARY"

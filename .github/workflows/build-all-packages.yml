@@ -24,7 +24,35 @@ defaults:
     working-directory: xc
 
 jobs:
+  candidate-version:
+    name: Verify source candidate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: candidate
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/dev/verify_version_anchors.py
+          . scripts/deploy/lib/version.sh
+          version="$(product_version)"
+          requested="${REQUESTED_VERSION:-}"
+          requested="${requested#[vV]}"
+          if [[ -n "${REQUESTED_VERSION:-}" && "$requested" != "$version" ]]; then
+            echo "::error::Requested version does not match this source revision"
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
   frontend:
+    needs: candidate-version
     name: 共享前端
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -44,6 +72,7 @@ jobs:
           retention-days: 7
 
   admin-console:
+    needs: candidate-version
     name: 管理端
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -65,6 +94,7 @@ jobs:
           retention-days: 7
 
   mobile-android:
+    needs: candidate-version
     name: Android
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -81,47 +111,58 @@ jobs:
           flutter-version: ${{ steps.flutter.outputs.version }}
           channel: stable
           cache: true
-      - name: Configure Android release signing
-        id: android_signing
+      - name: Build and verify candidate APK
         working-directory: xc/mobile-flutter-poc
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          XCAGI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          XCAGI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          XCAGI_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，本次只产出未签名候选 APK。"
-            exit 0
-          fi
-          mkdir -p android/app
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > android/app/xcagi-release.jks
-          chmod 600 android/app/xcagi-release.jks
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-      - name: Build release APK
-        working-directory: xc/mobile-flutter-poc
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          flutter pub get
-          if [ "${{ steps.android_signing.outputs.signed }}" = "true" ]; then
-            export XCAGI_ANDROID_KEYSTORE=app/xcagi-release.jks
-            export XCAGI_ANDROID_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
-            export XCAGI_ANDROID_KEY_ALIAS="${ANDROID_KEY_ALIAS}"
-            export XCAGI_ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD}"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          certificate_args=()
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            : "${XCAGI_ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}" "${XCAGI_ANDROID_KEY_ALIAS:?Missing key alias}"
+            umask 077
+            export XCAGI_ANDROID_KEYSTORE="$(mktemp "$RUNNER_TEMP/candidate-keystore.XXXXXX")"
+            trap 'rm -f -- "$XCAGI_ANDROID_KEYSTORE"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$XCAGI_ANDROID_KEYSTORE"
+            keytool -exportcert -keystore "$XCAGI_ANDROID_KEYSTORE" \
+              -storepass:env XCAGI_ANDROID_KEYSTORE_PASSWORD -alias "$XCAGI_ANDROID_KEY_ALIAS" \
+              -file "$RUNNER_TEMP/candidate-signer.der"
+            certificate_args=(--release-certificate "$RUNNER_TEMP/candidate-signer.der")
             export XCAGI_REQUIRE_RELEASE_SIGNING=1
+          elif [[ -n "${XCAGI_ANDROID_KEYSTORE_PASSWORD:-}${XCAGI_ANDROID_KEY_ALIAS:-}${XCAGI_ANDROID_KEY_PASSWORD:-}" ]]; then
+            echo "::error::Partial Android signing configuration"
+            exit 1
           fi
+          unset ANDROID_KEYSTORE_BASE64
+          flutter pub get
           flutter build apk --release
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
+          (cd android && ./gradlew -q :app:signingReport --console=plain) > "$RUNNER_TEMP/candidate-gradle.txt"
+          output="$RUNNER_TEMP/android-candidate"
+          mkdir "$output"
+          python3 scripts/verify_android_candidate_signer.py \
+            "$RUNNER_TEMP/candidate-gradle.txt" "$RUNNER_TEMP/candidate-signer.txt" "${certificate_args[@]}" \
+            > "$output/signing.json"
+          cp "$apk" "$output/app-release.apk"
+          cd "$output"
+          sha256sum app-release.apk > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
-          path: xc/mobile-flutter-poc/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ runner.temp }}/android-candidate/
+          if-no-files-found: error
           retention-days: 7
 
   mobile-ios:
+    needs: candidate-version
     name: iOS
     runs-on: macos-latest
     timeout-minutes: 45
@@ -153,38 +194,44 @@ jobs:
           PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PROFILE_DIR"
           echo "$IOS_PROVISION_PROFILE_BASE64" | base64 -d > "$PROFILE_DIR/xcagi.mobileprovision"
-          PROFILE_NAME=$(security cms -D -i "$PROFILE_DIR/xcagi.mobileprovision" | /usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin)
+          security cms -D -i "$PROFILE_DIR/xcagi.mobileprovision" > "$RUNNER_TEMP/xcagi-profile.plist"
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/xcagi-profile.plist")
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
       - name: Build signed IPA
         working-directory: xc/mobile-flutter-poc
         env:
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
         run: |
           set -euo pipefail
+          printf '%s' "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64}" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
           flutter pub get
           flutter build ios --release --no-codesign
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
             -archivePath "$PWD/build/Runner.xcarchive" archive \
-            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="iPhone Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "${APP_STORE_CONNECT_API_KEY_ID}" \
+            -authenticationKeyIssuerID "${APP_STORE_CONNECT_API_ISSUER_ID}"
           cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>method</key><string>app-store-connect</string>
-            <key>signingStyle</key><string>manual</string>
             <key>teamID</key><string>${IOS_TEAM_ID}</string>
-            <key>provisioningProfiles</key>
-            <dict><key>com.xiuci.xcagi.mobile.enterprise</key><string>${PROFILE_NAME}</string></dict>
             <key>uploadSymbols</key><false/>
           </dict>
           </plist>
           EOF
           xcodebuild -exportArchive -archivePath "$PWD/build/Runner.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$PWD/build/ipa"
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$PWD/build/ipa" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "${APP_STORE_CONNECT_API_KEY_ID}" \
+            -authenticationKeyIssuerID "${APP_STORE_CONNECT_API_ISSUER_ID}"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
@@ -192,29 +239,152 @@ jobs:
           retention-days: 7
 
   mobile-ohos:
+    needs: candidate-version
     name: HarmonyOS
-    # 鸿蒙需要预装 CPF-Flutter 与 HarmonyOS SDK；未配置仓库变量时跳过，避免空跑失败。
-    if: ${{ vars.OHOS_FLUTTER_BIN != '' && vars.OHOS_NATIVE_SDK != '' }}
-    runs-on: ${{ vars.OHOS_RUNNER != '' && vars.OHOS_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CPF_FLUTTER_TAG: 3.44.9+ohos-1.0.0-beta
+      CPF_FLUTTER_COMMIT: 744cbb4f08e577787774c04033cc19a9d318d0d2
+      FLUTTER_OHOS_STORAGE_BASE_URL: https://flutter-ohos.obs.cn-south-1.myhuaweicloud.com
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install SQLite build prerequisites
+        run: |
+          if ! command -v tclsh >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y tcl
+          fi
+          command -v make
+      - name: Fetch and verify DevEco Command Line Tools 26.0.0.851
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/xcagi-deveco.XXXXXX")"
+          cd "$scratch"
+          base=https://github.com/zhongdaiqi/command-line-tools-for-hmos/releases/download/clt-26.0.0.851/commandline-tools-linux-x64-26.0.0.851
+          for part in aa ab; do
+            curl --fail --location --retry 4 --proto '=https' --silent --show-error \
+              "$base.part_$part" --output "deveco.part_$part"
+          done
+          sha256sum --check <<'SHA256'
+          58cf09ea8882785fba6f7156a6be426b27390ad113cc1506c86bd25616fdb805  deveco.part_aa
+          c454ffa7ebb318dbf70dff8b7a1281de565cec3751c5b498f40f7f9500872fe6  deveco.part_ab
+          SHA256
+          cat deveco.part_aa deveco.part_ab > deveco.zip
+          printf '%s\n' 'ab604bd92721d5cbcafd154e6461d46b9f1b105e7b89eab04a9d046681198082  deveco.zip' | sha256sum --check
+          rm -- deveco.part_aa deveco.part_ab
+          unzip -q deveco.zip
+          rm -- deveco.zip
+          deveco="$scratch/command-line-tools"
+          test -x "$deveco/bin/hvigorw"
+          test -x "$deveco/bin/ohpm"
+          test -d "$deveco/sdk/default/openharmony/native"
+          {
+            echo "DEVECO_SDK_HOME=$deveco/sdk"
+            echo "HOS_SDK_HOME=$deveco/sdk"
+            echo "OHOS_SDK_HOME=$deveco/sdk"
+            echo "NODE_HOME=$deveco/tool/node"
+            echo "DEVECO_NODE_HOME=$deveco/tool/node"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$deveco/bin"
+            echo "$deveco/tool/node/bin"
+            echo "$deveco/sdk/default/openharmony/toolchains"
+          } >> "$GITHUB_PATH"
+      - name: Fetch pinned CPF Flutter OHOS SDK
+        run: |
+          sdk="$RUNNER_TEMP/xcagi-cpf-flutter"
+          git clone --depth 1 --branch "$CPF_FLUTTER_TAG" \
+            https://github.com/zhongdaiqi/flutter_flutter.git "$sdk"
+          actual="$(git -C "$sdk" rev-parse HEAD)"
+          if [[ "$actual" != "$CPF_FLUTTER_COMMIT" ]]; then
+            echo "::error::CPF Flutter OHOS commit mismatch, expected $CPF_FLUTTER_COMMIT, received $actual"
+            exit 1
+          fi
+          echo "FLUTTER_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Verify Flutter OHOS tooling
+        run: |
+          node --version
+          "$FLUTTER_ROOT/bin/flutter" --version
+          "$FLUTTER_ROOT/bin/flutter" build hap --help | grep -F -- '--[no-]codesign'
       - name: Build unsigned HAP
         run: |
           mkdir -p dist
           python3 mobile-flutter-poc/scripts/build_harmony_hap.py \
-            --flutter "${{ vars.OHOS_FLUTTER_BIN }}" \
-            --native-sdk "${{ vars.OHOS_NATIVE_SDK }}" \
+            --flutter "$FLUTTER_ROOT/bin/flutter" \
+            --native-sdk "$DEVECO_SDK_HOME/default/openharmony/native" \
             --output "$PWD/dist/XCAGI-harmony-unsigned.hap"
+      - name: Sign HAP with AGC certificate
+        env:
+          KEYSTORE_B64: ${{ secrets.HARMONY_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HARMONY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HARMONY_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HARMONY_KEY_PASSWORD }}
+          APP_CERT_B64: ${{ secrets.HARMONY_APP_CERT_BASE64 }}
+          PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${APP_CERT_B64:-}" ] || [ -z "${PROFILE_B64:-}" ]; then
+            echo "::warning::未配置鸿蒙签名材料，保留未签名 HAP。"
+            exit 0
+          fi
+          TOOL="$(find "${DEVECO_SDK_HOME}/default/openharmony" -name 'hap-sign-tool*.jar' -print -quit)"
+          test -n "${TOOL}" || { echo "::error::HarmonyOS SDK 中缺少 hap-sign-tool.jar"; exit 1; }
+          mkdir -p signing
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > signing/xcagi-release.p12
+          printf '%s' "${APP_CERT_B64}" | base64 -d > signing/xcagi-app.cer
+          printf '%s' "${PROFILE_B64}" | base64 -d > signing/xcagi-profile.p7b
+          java -jar "${TOOL}" sign-app \
+            -keyAlias "${KEY_ALIAS}" \
+            -signAlg SHA256withECDSA \
+            -mode localSign \
+            -appCertFile signing/xcagi-app.cer \
+            -profileFile signing/xcagi-profile.p7b \
+            -inFile dist/XCAGI-harmony-unsigned.hap \
+            -keystoreFile signing/xcagi-release.p12 \
+            -outFile dist/XCAGI-harmony-signed.hap \
+            -keyPwd "${KEY_PASSWORD}" \
+            -keystorePwd "${KEYSTORE_PASSWORD}"
+      - name: Verify HarmonyOS candidate evidence
+        run: |
+          python3 - dist/XCAGI-harmony-unsigned.hap <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+
+          hap = Path(sys.argv[1])
+          if hap.stat().st_size == 0:
+              raise SystemExit("HarmonyOS candidate HAP is empty")
+          with hap.open("rb") as data:
+              digest = hashlib.file_digest(data, "sha256").hexdigest()
+          checksum = hap.with_suffix(".hap.sha256").read_text(encoding="utf-8")
+          info = json.loads(hap.with_suffix(".hap.build-info.json").read_text(encoding="utf-8"))
+          if checksum != f"{digest}  {hap.name}\n" or info["sha256"] != digest:
+              raise SystemExit("HarmonyOS candidate digest evidence mismatch")
+          if (info["source_dirty"] is not False or info["source_commit"] != os.environ["GITHUB_SHA"]
+              or info["build_run_id"] != os.environ["GITHUB_RUN_ID"]
+              or (info["state"], info["signature"], info["acceptance"], info["target"])
+              != ("candidate", "unsigned", "pending", "ohos-arm64")):
+              raise SystemExit("HarmonyOS candidate build identity mismatch")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-hap
-          path: xc/dist/XCAGI-harmony-unsigned.hap
+          path: |
+            xc/dist/XCAGI-harmony-unsigned.hap
+            xc/dist/XCAGI-harmony-unsigned.hap.sha256
+            xc/dist/XCAGI-harmony-unsigned.hap.build-info.json
+            xc/dist/XCAGI-harmony-signed.hap
+          if-no-files-found: error
           retention-days: 7
 
   desktop-windows:
     name: Windows x64
-    needs: frontend
+    needs: [frontend, candidate-version]
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -242,7 +412,7 @@ jobs:
       - name: Build Windows installer
         run: >-
           scripts/package/build-installer.ps1
-          -Version '${{ inputs.version }}'
+          -Version '${{ needs.candidate-version.outputs.version }}'
           -ProductSku enterprise
           -SkipFrontend
       - uses: actions/upload-artifact@v4
@@ -253,7 +423,7 @@ jobs:
 
   desktop-macos-arm64:
     name: macOS arm64
-    needs: frontend
+    needs: [frontend, candidate-version]
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -287,16 +457,14 @@ jobs:
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
-          PYTHON=python3 bash scripts/package/build-installer.sh "${{ inputs.version }}" enterprise
+          PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
       - name: Notarize and staple DMG
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
         run: |
-          v="${{ inputs.version }}"
-          if [ -z "$v" ]; then v="$(. scripts/deploy/lib/version.sh && product_version)"; fi
-          v="${v#v}"; v="${v#V}"
+          v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
           dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
           test -n "$dmg"
@@ -309,7 +477,7 @@ jobs:
 
   desktop-macos-x64:
     name: macOS x64
-    needs: frontend
+    needs: [frontend, candidate-version]
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -343,16 +511,14 @@ jobs:
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
           export CSC_NAME
-          PYTHON=python3 bash scripts/package/build-installer.sh "${{ inputs.version }}" enterprise
+          PYTHON=python3 bash scripts/package/build-installer.sh "${{ needs.candidate-version.outputs.version }}" enterprise
       - name: Notarize and staple DMG
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
         run: |
-          v="${{ inputs.version }}"
-          if [ -z "$v" ]; then v="$(. scripts/deploy/lib/version.sh && product_version)"; fi
-          v="${v#v}"; v="${v#V}"
+          v="${{ needs.candidate-version.outputs.version }}"
           tv="$(printf '%s' "$v" | cut -d. -f1-3)"
           dmg="$(find "release/xcagi-v${v}/enterprise" -name '*.dmg' -print -quit)"
           test -n "$dmg"
