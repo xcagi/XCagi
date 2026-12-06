@@ -47,6 +47,7 @@ class TestRequireGdprEnabled:
         with pytest.raises(HTTPException) as exc_info:
             _require_gdpr_enabled()
         assert exc_info.value.status_code == 503
+        assert "/login/legal/privacy-policy" in exc_info.value.detail["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +210,7 @@ class TestGdprExportEndpoint:
         assert data["status"] == "not_accepted"
         assert data["audit_persisted"] is True
         assert data["error_code"] == "gdpr_task_executor_unavailable"
+        assert "/login/legal/privacy-policy" in data["message"]
         assert "task_id" not in data and "download_url" not in data
         audit = json.loads(audit_path.read_text(encoding="utf-8"))
         assert str(audit["audit_id"]) == data["audit_id"]
@@ -248,6 +250,7 @@ class TestGdprEraseEndpoint:
         data = resp.json()
         assert data["success"] is False and data["status"] == "not_accepted"
         assert "confirmation_token" not in data and "task_id" not in data
+        assert "/login/legal/privacy-policy" in data["message"]
         audit = json.loads(audit_path.read_text(encoding="utf-8"))
         assert str(audit["audit_id"]) == data["audit_id"]
         assert audit["actor"] == 42 and audit["success"] is False
@@ -378,6 +381,7 @@ class TestGdprStatusEndpoint:
         assert resp.status_code == 503
         assert resp.json()["status"] == "unverified"
         assert resp.json()["error_code"] == "gdpr_task_status_unavailable"
+        assert "/login/legal/privacy-policy" in resp.json()["message"]
         assert "download_url" not in resp.json()
 
 
