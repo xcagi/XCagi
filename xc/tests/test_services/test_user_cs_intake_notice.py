@@ -94,12 +94,12 @@ class TestMaybeSendIntakeFormNotice:
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
     @patch("app.desktop_automation.service.get_desktop_automation_service")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_success(
         self,
         mock_load: MagicMock,
-        mock_save: MagicMock,
+        mock_mutate: MagicMock,
         mock_da: MagicMock,
         mock_url: MagicMock,
     ) -> None:
@@ -111,16 +111,16 @@ class TestMaybeSendIntakeFormNotice:
         result = maybe_send_intake_form_notice(1, contact_name="张三")
         assert result["sent"] is True
         assert "form_url" in result
-        mock_save.assert_called_once()
+        mock_mutate.assert_called_once()
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
     @patch("app.desktop_automation.service.get_desktop_automation_service")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_failure_not_saved(
         self,
         mock_load: MagicMock,
-        mock_save: MagicMock,
+        mock_mutate: MagicMock,
         mock_da: MagicMock,
         mock_url: MagicMock,
     ) -> None:
@@ -131,7 +131,7 @@ class TestMaybeSendIntakeFormNotice:
         mock_da.return_value = auto
         result = maybe_send_intake_form_notice(1, contact_name="张三")
         assert result["sent"] is False
-        mock_save.assert_not_called()
+        mock_mutate.assert_not_called()
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
     @patch("app.desktop_automation.service.get_desktop_automation_service")

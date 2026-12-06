@@ -41,8 +41,8 @@ class TestMaybeSendConnectedWelcome:
     @patch("app.desktop_automation.service.get_desktop_automation_service")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
-    def test_send_success(self, mock_save, mock_load, mock_contact, mock_auto):
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
+    def test_send_success(self, mock_mutate, mock_load, mock_contact, mock_auto):
         mock_load.return_value = {"stage": "idle"}
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
@@ -76,8 +76,8 @@ class TestMaybeSendConnectedWelcome:
     @patch("app.desktop_automation.service.get_desktop_automation_service")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
-    def test_force_resend(self, mock_save, mock_load, mock_contact, mock_auto):
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
+    def test_force_resend(self, mock_mutate, mock_load, mock_contact, mock_auto):
         mock_load.return_value = {"connected_welcome_sent": True}
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
@@ -90,8 +90,8 @@ class TestMaybeSendConnectedWelcome:
     @patch("app.desktop_automation.service.get_desktop_automation_service")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
-    def test_stage_updated_on_success(self, mock_save, mock_load, mock_contact, mock_auto):
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
+    def test_stage_updated_on_success(self, mock_mutate, mock_load, mock_contact, mock_auto):
         mock_load.return_value = {"stage": "idle"}
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
@@ -99,14 +99,17 @@ class TestMaybeSendConnectedWelcome:
             "message_sent": True,
         }
         maybe_send_connected_welcome(1)
-        saved_doc = mock_save.call_args[0][0]
+        uid, change = mock_mutate.call_args.args
+        assert uid == 1
+        saved_doc = dict(mock_load.return_value)
+        assert change(saved_doc) is True
         assert saved_doc["stage"] == "connected"
 
     @patch("app.desktop_automation.service.get_desktop_automation_service")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
-    @patch("app.domain.shared_services.user_cs_pipeline.save_pipeline")
-    def test_stage_not_overwritten(self, mock_save, mock_load, mock_contact, mock_auto):
+    @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
+    def test_stage_not_overwritten(self, mock_mutate, mock_load, mock_contact, mock_auto):
         mock_load.return_value = {"stage": "intake_done"}
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
@@ -114,7 +117,10 @@ class TestMaybeSendConnectedWelcome:
             "message_sent": True,
         }
         maybe_send_connected_welcome(1)
-        saved_doc = mock_save.call_args[0][0]
+        uid, change = mock_mutate.call_args.args
+        assert uid == 1
+        saved_doc = dict(mock_load.return_value)
+        assert change(saved_doc) is True
         assert saved_doc["stage"] == "intake_done"
 
 

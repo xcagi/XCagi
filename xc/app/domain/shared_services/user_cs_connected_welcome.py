@@ -7,6 +7,15 @@ from typing import Any
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def _record_delivery(doc: dict[str, Any]) -> bool:
+    advance = str(doc.get("stage") or "idle") == "idle"
+    changed = advance or not doc.get("connected_welcome_sent")
+    doc["connected_welcome_sent"] = True
+    if advance:
+        doc["stage"] = "connected"
+    return changed
+
+
 def maybe_send_connected_welcome(
     market_user_id: int,
     *,
@@ -15,7 +24,7 @@ def maybe_send_connected_welcome(
     force: bool = False,
 ) -> dict[str, Any]:
     from app.domain.shared_services.user_cs_intake_notice import _primary_contact_name
-    from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+    from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
     uid = int(market_user_id)
     doc = load_pipeline(uid, username=username)
@@ -32,12 +41,9 @@ def maybe_send_connected_welcome(
         from app.desktop_automation.service import get_desktop_automation_service
 
         result = get_desktop_automation_service().send_wechat_message(contact, text)
-        ok = bool(result.get("success")) and bool(result.get("message_sent", result.get("success")))
+        ok = result.get("success") is True and result.get("message_sent") is True
     except RECOVERABLE_ERRORS as exc:
         return {"sent": False, "error": str(exc)[:300]}
     if ok:
-        doc["connected_welcome_sent"] = True
-        if str(doc.get("stage") or "idle") == "idle":
-            doc["stage"] = "connected"
-        save_pipeline(doc)
+        mutate_pipeline(uid, _record_delivery, username=username)
     return {"sent": ok, "message": text, "send_result": result}

@@ -47,6 +47,16 @@ def build_intake_form_notice_message(
     return "\n".join(lines)
 
 
+def _record_delivery(doc: dict[str, Any]) -> bool:
+    advance = str(doc.get("stage") or "idle") in ("idle", "connected")
+    changed = advance or not (doc.get("intake_form_notice_sent") and doc.get("intake_sent"))
+    doc["intake_form_notice_sent"] = True
+    doc["intake_sent"] = True
+    if advance:
+        doc["stage"] = "intake"
+    return changed
+
+
 def maybe_send_intake_form_notice(
     market_user_id: int,
     *,
@@ -56,7 +66,7 @@ def maybe_send_intake_form_notice(
     force: bool = False,
 ) -> dict[str, Any]:
     from app.domain.shared_services.user_cs_demand_form import build_intake_form_url
-    from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+    from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
     uid = int(market_user_id)
     doc = load_pipeline(uid, username=username)
@@ -71,11 +81,9 @@ def maybe_send_intake_form_notice(
         from app.desktop_automation.service import get_desktop_automation_service
 
         result = get_desktop_automation_service().send_wechat_message(contact, text)
-        ok = bool(result.get("success")) and bool(result.get("message_sent", result.get("success")))
+        ok = result.get("success") is True and result.get("message_sent") is True
     except RECOVERABLE_ERRORS as exc:
         return {"sent": False, "error": str(exc)[:300]}
     if ok:
-        doc["intake_form_notice_sent"] = True
-        doc["intake_sent"] = True
-        save_pipeline(doc)
+        mutate_pipeline(uid, _record_delivery, username=username)
     return {"sent": ok, "message": text, "form_url": form_url, "send_result": result}

@@ -455,6 +455,7 @@ jobs:
           tests/test_top_architect_blueprints.py
           tests/test_core_workflow_mod.py
           tests/test_routes/test_agent_workspace_authority.py::test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee
+          tests/test_mod_sdk/test_customer_service_notice_delivery.py
           tests/test_application/test_approval_transaction.py
           tests/test_application/test_approval_session_renewal.py
           tests/test_application/test_verification_recovery.py
