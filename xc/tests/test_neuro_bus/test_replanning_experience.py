@@ -83,7 +83,12 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
                     item for item in history if expected_event_id in item["supporting_source_ids"]
                 )
                 assert advice["source"] == "verified_replanning_sql_readback"
-                assert advice["root_outcome"]["success"] is True
+                assert advice["root_outcome"]["status"] == "unknown"
+                assert advice["root_outcome"]["success"] is None
+                assert advice["conflict_outcome_scope"] == "local_outcome"
+                assert advice["local_outcome"]["success"] is True
+                assert advice["local_outcome"]["independent"] is True
+                assert not advice["training_eligible"] and not advice["applicability_verified"]
                 assert not advice["permission_granted"]
                 strategy = advice["strategy"]
                 reason = "Apply independently verified prior experience within current scope"
@@ -458,6 +463,7 @@ def test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocabl
     advice = service.recall_replanning_experiences(**kwargs)
     assert len(advice) == 1 and advice[0]["root_outcome"]["success"] is True
     assert advice[0]["local_outcome"]["success"] is None
+    assert advice[0]["conflict_outcome_scope"] == "root_outcome"
     assert not advice[0]["permission_granted"] and not advice[0]["training_eligible"]
     assert not service.recall_replanning_experiences(**{**kwargs, "allowed_actions": set()})
     assert not service.recall_replanning_experiences(**{**kwargs, "tenant_id": "other"})
