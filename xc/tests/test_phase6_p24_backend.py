@@ -1185,7 +1185,7 @@ class TestXcmaxSyncPushOutbox:
                 side_effect=urllib.error.HTTPError("url", 503, "Busy", {}, None),
             ),
         ):
-            result = push_outbox()
+            result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
         assert result["failed"] == 1
         mock_db.mark_outbox_failed.assert_called_once_with(2, "HTTP 503: Busy", retry=True)
 
