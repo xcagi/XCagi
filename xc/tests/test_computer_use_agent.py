@@ -163,3 +163,62 @@ def test_computer_use_runs_only_after_persisted_agent_approval(
     stored = repository.get(waiting.run_id)
     assert stored.status == completed.status
     assert len(stored.tool_calls) == 1
+
+
+@pytest.mark.parametrize("retarget", [False, True], ids=["approved-app", "profile-changed"])
+def test_open_app_uses_approved_profile_without_computer_input_opt_in(
+    agent_setup, monkeypatch, retarget
+):
+    from app.desktop_automation.drivers import MacDriver
+
+    agent, _, context = agent_setup
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "0")
+    monkeypatch.delenv("XCAGI_COMPUTER_USE_USER_ID")
+    launched = []
+    monkeypatch.setattr(MacDriver, "is_available", lambda self: True)
+    monkeypatch.setattr(MacDriver, "accessibility_trusted", lambda self: False)
+    monkeypatch.setattr(MacDriver, "is_running", lambda self, bundle: bundle in launched)
+
+    def launch(self, bundle):
+        launched.append(bundle)
+        return {"success": True, "error": None}
+
+    monkeypatch.setattr(MacDriver, "open_app", launch)
+    service = ComputerUseService()
+    params = {"app_id": "ledger"}
+    service.register_profile({**params, "mac_bundle_id": "com.example.Ledger"})
+    plan = PlanGraph(
+        plan_id="launch-ledger",
+        intent="desktop_app",
+        nodes=[
+            WorkflowNode(
+                node_id="launch",
+                tool_id="desktop_automation",
+                action="open_app",
+                params=params,
+                risk="medium",
+                idempotent=False,
+            )
+        ],
+    )
+    waiting = agent.start_run_from_plan(
+        user_id="7", message="打开已登记应用", plan=plan, runtime_context=context
+    )
+    assert waiting.status == "waiting_user" and not launched, waiting.to_dict()
+    step_id = waiting.steps[0].step_id
+    premature = service.invoke(
+        "open_app", params, {**context, "run_id": waiting.run_id, "step_id": step_id}
+    )
+    assert not premature["success"] and not launched
+    if retarget:
+        service.register_profile({**params, "mac_bundle_id": "com.example.Other"})
+    result = agent.continue_run(waiting.run_id, approved_by="reviewer", approved_step_id=step_id)
+    assert result is not None
+    if retarget:
+        assert not launched and result.status != "completed", result.to_dict()
+    else:
+        assert result.status == "completed", result.to_dict()
+        assert launched == ["com.example.Ledger"], result.to_dict()
+        assert result.steps[0].output.get("running") is True, result.to_dict()
+    agent.continue_run(waiting.run_id, approved_by="reviewer", approved_step_id=step_id)
+    assert len(launched) == int(not retarget)

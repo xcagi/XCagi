@@ -69,7 +69,7 @@ def test_provider_acceptance_without_delivery_evidence_preserves_pipeline(
             return {"success": True}
 
     monkeypatch.setattr(
-        "app.desktop_automation.service.get_desktop_automation_service", AcceptedOnly
+        "app.domain.shared_services.wechat_delivery.get_wechat_sender", AcceptedOnly
     )
     response = notice_client.post(
         f"{PREFIX}/{endpoint}", json={"market_user_id": uid, "contact_name": "__local_fixture__"}
@@ -118,7 +118,7 @@ def test_local_delivery_receipt_updates_only_current_customer_fields(
             return {"success": True, "message_sent": mailbox.read_text(encoding="utf-8") == message}
 
     monkeypatch.setattr(
-        "app.desktop_automation.service.get_desktop_automation_service", LocalMailbox
+        "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox
     )
     response = notice_client.post(
         f"{PREFIX}/{endpoint}", json={"market_user_id": uid, "contact_name": "__local_fixture__"}

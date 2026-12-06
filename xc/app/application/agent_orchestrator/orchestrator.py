@@ -433,7 +433,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         )
         admitted = False
         try:
-            self._apply_plan(run, plan, stable_step_ids=True)
+            self._apply_plan(run, plan, stable_step_ids=True, contracts_frozen=True)
             apply_ai_budget_metadata(run, dict(plan.metadata or {}), dict(runtime_context or {}))
             from app.application.agent_orchestrator.subtask_contracts import (
                 prepare_subtask_contract,
@@ -935,11 +935,19 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
     def list_events(self, run_id: str, *, after_event_id: str | None = None) -> list[RunEvent]:
         return cast("list[RunEvent]", self._repo.list_events(run_id, after_event_id=after_event_id))
 
-    def _apply_plan(self, run: AgentRun, plan: PlanGraph, *, stable_step_ids: bool = False) -> None:
+    def _apply_plan(
+        self,
+        run: AgentRun,
+        plan: PlanGraph,
+        *,
+        stable_step_ids: bool = False,
+        contracts_frozen: bool = False,
+    ) -> None:
         self._apply_approval_risk_policy(plan)
         from app.application.agent_orchestrator.plan_revision_execution import freeze_plan_contracts
 
-        freeze_plan_contracts(plan, run.metadata.get("runtime_context") or {})
+        if not contracts_frozen:
+            freeze_plan_contracts(plan, run.metadata.get("runtime_context") or {})
         run.plan_id = plan.plan_id
         run.intent = plan.intent
         plan_metadata = dict(plan.metadata or {})

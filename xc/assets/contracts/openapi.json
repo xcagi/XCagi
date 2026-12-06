@@ -304,6 +304,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Application profile store unavailable"
           }
         }
       }
@@ -323,6 +326,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Application profile store unavailable"
           }
         }
       },
@@ -350,6 +356,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Application profile store unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -391,6 +400,9 @@
               }
             }
           },
+          "503": {
+            "description": "Application profile store unavailable"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -410,6 +422,7 @@
           "desktop-automation"
         ],
         "summary": "Run Workflow",
+        "description": "Open a registered app or read its status. For open_app, send an Idempotency-Key header.",
         "operationId": "run_workflow_api_desktop_automation_workflow_run_post",
         "requestBody": {
           "content": {
@@ -430,172 +443,8 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/desktop/automation/send": {
-      "post": {
-        "tags": [
-          "desktop-automation"
-        ],
-        "summary": "Send Message",
-        "operationId": "send_message_api_desktop_automation_send_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SendMessageBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/desktop/automation/find-element": {
-      "get": {
-        "tags": [
-          "desktop-automation"
-        ],
-        "summary": "Find Element",
-        "operationId": "find_element_api_desktop_automation_find_element_get",
-        "parameters": [
-          {
-            "name": "app_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "App Id"
-            }
-          },
-          {
-            "name": "element_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Element Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/desktop/automation/bootstrap": {
-      "post": {
-        "tags": [
-          "desktop-automation"
-        ],
-        "summary": "Bootstrap App",
-        "operationId": "bootstrap_app_api_desktop_automation_bootstrap_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BootstrapBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/desktop/automation/yolo/export": {
-      "post": {
-        "tags": [
-          "desktop-automation"
-        ],
-        "summary": "Export Yolo",
-        "operationId": "export_yolo_api_desktop_automation_yolo_export_post",
-        "parameters": [
-          {
-            "name": "app_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "App Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
+          "202": {
+            "description": "Awaiting approval or completion"
           },
           "422": {
             "description": "Validation Error",
@@ -27903,26 +27752,6 @@
         ],
         "title": "Body_transcribe_audio_api_voice_transcribe_post"
       },
-      "BootstrapBody": {
-        "properties": {
-          "app_id": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "App Id"
-          },
-          "use_vision_api": {
-            "type": "boolean",
-            "title": "Use Vision Api",
-            "default": false
-          }
-        },
-        "type": "object",
-        "required": [
-          "app_id"
-        ],
-        "title": "BootstrapBody"
-      },
       "ClaudeSuperEmployeeMobileMessageBody": {
         "properties": {
           "message": {
@@ -29968,8 +29797,10 @@
           },
           "workflow": {
             "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
+            "enum": [
+              "open_app",
+              "app_status"
+            ],
             "title": "Workflow"
           },
           "params": {
@@ -29979,7 +29810,10 @@
           },
           "driver": {
             "type": "string",
-            "maxLength": 32,
+            "enum": [
+              "",
+              "mac"
+            ],
             "title": "Driver",
             "default": ""
           }
@@ -29990,40 +29824,6 @@
           "workflow"
         ],
         "title": "RunWorkflowBody"
-      },
-      "SendMessageBody": {
-        "properties": {
-          "app_id": {
-            "type": "string",
-            "maxLength": 64,
-            "title": "App Id",
-            "default": "wechat"
-          },
-          "contact_name": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Contact Name"
-          },
-          "message": {
-            "type": "string",
-            "maxLength": 8000,
-            "minLength": 1,
-            "title": "Message"
-          },
-          "workflow": {
-            "type": "string",
-            "maxLength": 64,
-            "title": "Workflow",
-            "default": "open_and_send"
-          }
-        },
-        "type": "object",
-        "required": [
-          "contact_name",
-          "message"
-        ],
-        "title": "SendMessageBody"
       },
       "SetIndustryRequest": {
         "properties": {

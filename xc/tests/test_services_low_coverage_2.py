@@ -38,7 +38,7 @@ class TestMaybeSendConnectedWelcome:
         assert result["sent"] is False
         assert "未找到" in result["error"]
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
@@ -52,7 +52,7 @@ class TestMaybeSendConnectedWelcome:
         result = maybe_send_connected_welcome(1)
         assert result["sent"] is True
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_failure(self, mock_load, mock_contact, mock_auto):
@@ -62,7 +62,7 @@ class TestMaybeSendConnectedWelcome:
         result = maybe_send_connected_welcome(1)
         assert result["sent"] is False
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_exception(self, mock_load, mock_contact, mock_auto):
@@ -73,7 +73,7 @@ class TestMaybeSendConnectedWelcome:
         assert result["sent"] is False
         assert "network error" in result["error"]
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
@@ -87,7 +87,7 @@ class TestMaybeSendConnectedWelcome:
         result = maybe_send_connected_welcome(1, force=True)
         assert result["sent"] is True
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
@@ -105,7 +105,7 @@ class TestMaybeSendConnectedWelcome:
         assert change(saved_doc) is True
         assert saved_doc["stage"] == "connected"
 
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")

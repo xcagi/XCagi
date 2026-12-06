@@ -93,7 +93,7 @@ class TestMaybeSendIntakeFormNotice:
         assert "error" in result
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_success(
@@ -114,7 +114,7 @@ class TestMaybeSendIntakeFormNotice:
         mock_mutate.assert_called_once()
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_pipeline.mutate_pipeline")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_failure_not_saved(
@@ -134,7 +134,7 @@ class TestMaybeSendIntakeFormNotice:
         mock_mutate.assert_not_called()
 
     @patch("app.domain.shared_services.user_cs_demand_form.build_intake_form_url")
-    @patch("app.desktop_automation.service.get_desktop_automation_service")
+    @patch("app.domain.shared_services.wechat_delivery.get_wechat_sender")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_send_exception(
         self, mock_load: MagicMock, mock_da: MagicMock, mock_url: MagicMock

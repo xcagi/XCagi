@@ -160,11 +160,11 @@ def notify_contract_expiry_items(
         push_status = "failed"
         error_message: str | None = None
         try:
-            from app.desktop_automation.service import get_desktop_automation_service
+            from app.domain.shared_services import wechat_delivery
 
-            svc = get_desktop_automation_service()
+            svc = wechat_delivery.get_wechat_sender()
             result = svc.send_wechat_message(contact, f"合同将于 {end_date} 到期，请及时续签。")
-            if result.get("success") and result.get("message_sent"):
+            if wechat_delivery.message_was_sent(result):
                 push_status = "success"
                 pushed += 1
             else:

@@ -56,7 +56,7 @@ def test_finalize_records_only_one_local_delivery_and_preserves_concurrent_evide
             return {"success": True, "message_sent": True}
 
     monkeypatch.setattr(
-        "app.desktop_automation.service.get_desktop_automation_service", LocalMailbox
+        "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox
     )
     results = []
     for _ in range(2):
@@ -159,7 +159,7 @@ def test_confirmed_external_effect_with_failed_local_settlement_is_not_replayed(
             return {"success": True, "message_sent": True}
 
     monkeypatch.setattr(
-        "app.desktop_automation.service.get_desktop_automation_service", LocalMailbox
+        "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox
     )
     replace = os.replace
     original = tmp_path / f"{uid}.json"
@@ -237,7 +237,7 @@ def test_parallel_finalizers_send_once_and_never_hold_customer_lock_during_deliv
             return {"success": True, "message_sent": True}
 
     monkeypatch.setattr(
-        "app.desktop_automation.service.get_desktop_automation_service", PausedMailbox
+        "app.domain.shared_services.wechat_delivery.get_wechat_sender", PausedMailbox
     )
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(submitted.post, FINALIZE, json={"market_user_id": uid})

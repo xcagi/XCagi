@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -21,11 +22,14 @@ from typing import TYPE_CHECKING, Any
 from filelock import FileLock, Timeout
 
 from app.desktop_automation.control_grounding import bind_text_target
+from app.desktop_automation.drivers import MacDriver
+from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
 from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.utils.deployment import env_flag, is_desktop_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
     from app.desktop_automation.computer_desktop import PyAutoGuiComputer
 
 COMPUTER_ACTIONS = frozenset(
@@ -78,12 +82,39 @@ class _UnreadableEffect(ValueError):
 
 
 class ComputerUseService:
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: Path | None = None,
+        *,
+        profile_path: Path | None = None,
+        driver: MacDriver | None = None,
+    ) -> None:
         if root is None:
             from app.utils.path_io.path_utils import get_app_data_dir
 
             root = Path(get_app_data_dir()) / "computer-use"
         self.root = root
+        self._profiles = ApplicationProfiles(profile_path)
+        self._mac = driver or MacDriver()
+
+    def list_profiles(self) -> list[dict[str, Any]]:
+        return self._profiles.list_profiles()
+
+    def get_profile(self, app_id: str) -> dict[str, Any] | None:
+        return self._profiles.get_profile(app_id)
+
+    def register_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._profiles.register_profile(profile)
+        except ProfileStoreUnavailable:
+            return {
+                "success": False,
+                "error_code": "desktop_profiles_unavailable",
+                "error": "应用档案无法读取或保存",
+            }
+
+    def profile_driver_available(self) -> bool:
+        return self._mac.is_available()
 
     def _path(self, owner: str, kind: str, identifier: str) -> Path:
         return self.root / owner / f"{kind}-{_fingerprint(identifier)}.json"
@@ -152,11 +183,21 @@ class ComputerUseService:
         return _fingerprint([tenant, user])
 
     @staticmethod
-    def _approved(params: dict[str, Any], context: dict[str, Any]) -> None:
+    def _approved(
+        params: dict[str, Any], context: dict[str, Any], *, action: str = "computer_execute"
+    ) -> tuple[AgentRun, AgentStep]:
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.tool_permission import approval_execution_denial
 
-        run = get_agent_run_repository().get(str(context.get("run_id") or ""))
+        if action == "open_app":
+            from app.application.tools.surface_authority import require_surface_authority
+
+            # Bind launch to the active executor. Check manual and worker approvals below.
+            _, run = require_surface_authority(
+                "desktop_automation", action, params, context, approval_required=False
+            )
+        else:
+            run = get_agent_run_repository().get(str(context.get("run_id") or ""))
         step_id = str(context.get("step_id") or "")
         if run is None or not step_id or run.status != "running":
             raise PermissionError("Computer Use 输入只能由已批准的 Agent 任务执行")
@@ -172,18 +213,86 @@ class ComputerUseService:
         approved = (
             receipt.get("step_id") == step_id
             and receipt.get("tool_id") == "desktop_automation"
-            and receipt.get("action") == "computer_execute"
+            and receipt.get("action") == action
             and bool(receipt.get("approved_by"))
         ) or (dispatch.get("approved_step_id") == step_id and bool(dispatch.get("approved_by")))
         if (
             not approved
             or step is None
             or step.status != "running"
-            or (step.tool_id, step.action) != ("desktop_automation", "computer_execute")
+            or (step.tool_id, step.action) != ("desktop_automation", action)
             or step.params != params
-            or approval_execution_denial("desktop_automation", "computer_execute", context)
+            or approval_execution_denial("desktop_automation", action, context)
         ):
             raise PermissionError("Computer Use 动作与已批准任务不一致")
+        return run, step
+
+    def _profile_action(self, action: str, params: dict[str, Any], context: dict[str, Any]) -> dict:
+        if not context.get("user_id"):
+            return _failure("computer_permission_denied", "桌面动作需要已登录账号")
+        if action == "list":
+            return {"success": True, "data": {"profiles": self.list_profiles()}}
+        app_id = str(params.get("app_id") or "")
+        if action == "open_app":
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with FileLock(str(self.root / "device.lock"), timeout=0):
+                run, step = self._approved(params, context, action=action)
+                metadata = run.metadata["plan"].get("metadata") or {}
+                target = None
+                # Historical steps named only the registered app. New plans also bind its bundle.
+                if "desktop_app_targets" in metadata:
+                    targets = metadata["desktop_app_targets"]
+                    target = targets.get(step.node_id) if isinstance(targets, dict) else None
+                    if not isinstance(target, dict):
+                        return _failure("desktop_app_target_changed", "原任务的应用目标缺失")
+                return self._app_workflow(app_id, action, target)
+        return self._app_workflow(app_id, action)
+
+    def _app_workflow(self, app_id: str, action: str, target: dict | None = None) -> dict:
+        profile = self.get_profile(app_id)
+        if profile is None:
+            message = f"未登记应用档案：{app_id}"
+            return {"success": False, "error": message, "message": message}
+        bundle = profile.get("mac_bundle_id") or ""
+        if not bundle or not self.profile_driver_available():
+            message = "需要 macOS 驱动与档案中的 mac_bundle_id"
+            return {"success": False, "error": message, "message": message}
+        if target is not None and target != {"app_id": app_id, "mac_bundle_id": bundle}:
+            return _failure("desktop_app_target_changed", "应用档案与原审批目标不同，请重新选择应用")
+        result = {
+            "workflow": action,
+            "app_id": app_id,
+            "mac_bundle_id": bundle,
+            "accessibility_trusted": self._mac.accessibility_trusted(),
+        }
+        try:
+            if action == "open_app":
+                opened = self._mac.open_app(bundle)
+                if not opened["success"]:
+                    return {**result, **opened, "message": opened.get("error") or "应用未能打开"}
+            running = self._mac.is_running(bundle)
+        except (OSError, subprocess.SubprocessError):
+            return {
+                **result,
+                **_failure(
+                    "desktop_app_status_unavailable",
+                    "无法确认应用运行状态",
+                    uncertain=action == "open_app",
+                ),
+            }
+        if action == "open_app":
+            return {
+                **result,
+                "running": running,
+                "success": running,
+                "message": "应用已打开" if running else "应用未能打开",
+            }
+        return {
+            **result,
+            "running": running,
+            "success": True,
+            "message": "应用正在运行" if running else "应用未运行",
+        }
 
     @staticmethod
     def _browser():
@@ -210,6 +319,8 @@ class ComputerUseService:
         self, action: str, params: dict[str, Any], context: dict[str, Any]
     ) -> dict[str, Any]:
         try:
+            if action in {"list", "open_app", "app_status"}:
+                return self._profile_action(action, params, context)
             owner = self._owner(context)
             if action not in COMPUTER_ACTIONS:
                 return _failure("computer_action_invalid", "未知 Computer Use 动作")
@@ -252,6 +363,8 @@ class ComputerUseService:
                         return observation
                     return self._save_observation(owner, observation, params.get("grounding_query"))
             return self._execute(params, context, owner)
+        except ProfileStoreUnavailable:
+            return _failure("desktop_profiles_unavailable", "应用档案不可用")
         except _UnreadableEffect:
             return _failure(
                 "computer_outcome_unknown", "原动作回执无法读取，须核对原执行", uncertain=True
