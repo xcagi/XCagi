@@ -110,6 +110,7 @@ def _agent_call_name(node: ast.AST) -> str:
 def check_private_agent_runtime_imports() -> None:
     """Only the admitted gateway may import the private native coordinator."""
     private = "app.application.agent_runtime.xiaox_runtime"
+    reexport = "app.application.agent_runtime.gateway.run_xiaox_agent"
     for path in APP_DIR.rglob("*.py"):
         if _is_excluded_path(path):
             continue
@@ -144,7 +145,15 @@ def check_private_agent_runtime_imports() -> None:
                 and isinstance(node.args[0].value, str)
             ):
                 imports.add(node.args[0].value)
-            if any(name == private or name.startswith(private + ".") for name in imports):
+            elif isinstance(node, ast.Attribute) and node.attr == "run_xiaox_agent":
+                # A module import of the public gateway must not expose the
+                # coordinator as an alternate execution entry.
+                imports.add(reexport)
+            if any(
+                name == target or name.startswith(target + ".")
+                for name in imports
+                for target in (private, reexport)
+            ):
                 VIOLATIONS.append(
                     f"[agent-kernel] {path.relative_to(REPO_ROOT)} — line {node.lineno}: "
                     "private native coordinator must be reached through agent_runtime.gateway"
