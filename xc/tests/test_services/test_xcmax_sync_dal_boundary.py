@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -104,23 +105,39 @@ def test_invalid_sync_payload_remains_available_for_review(db_path, payload):
     assert json.loads(db.get_conflict(1)["payload_json"]) == payload
 
 
-def test_failed_domain_operation_preserves_original_sync_record(db_path, monkeypatch):
+def test_failed_domain_operation_preserves_original_sync_record(db_path):
     from sqlalchemy.exc import IntegrityError
 
     db = xcmax_sync.SyncDb()
+    payload = {"market_user_id": 7, "projects": {"example": {"name": "Example"}}}
     db.enqueue_inbox(
-        [{"entity_type": "personnel", "entity_id": "one", "payload": {"name": "test"}}]
+        [{"entity_type": "private_mod_delivery", "entity_id": "7", "payload": payload}]
     )
+    original = db.get_pending_inbox()[0]
 
-    def reject(item):
-        raise IntegrityError("test statement", {}, ValueError("original reason"))
+    with patch(
+        "app.application.private_mod_delivery_sync.apply_account_state",
+        side_effect=IntegrityError("test statement", {}, ValueError("original reason")),
+    ) as write:
+        assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
+    write.assert_called_once_with("market:7", payload)
 
-    monkeypatch.setitem(service._ENTITY_APPLIERS, "personnel", reject)
-    assert service.apply_inbox() == {"applied": 0, "conflicts": 1, "errors": 1}
-    row = db.get_conflict(1)
-    assert json.loads(row["payload_json"]) == {"name": "test"}
-    assert db.list_conflicts(1)[0]["conflict_note"] == "IntegrityError"
-    assert db.get_pending_inbox() == []
+    with closing(sqlite3.connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT entity_type, entity_id, operation, payload_json, status, conflict_note, "
+            "applied_at FROM sync_inbox WHERE id = ?",
+            (original["id"],),
+        ).fetchone()
+    assert row == (
+        "private_mod_delivery",
+        "7",
+        "sync",
+        original["payload_json"],
+        "conflict",
+        "IntegrityError",
+        None,
+    )
+    assert service.apply_inbox() == {"applied": 0, "conflicts": 0, "errors": 0}
 
 
 @pytest.mark.parametrize(

@@ -195,6 +195,11 @@ for line in sys.stdin:
         notify("turn/started", {"threadId":"thread-1", "turn":turn()})
         if mode == "disconnect":
             sys.exit(0)
+        if mode == "late-message":
+            notify("item/started", {"threadId":"thread-1","turnId":"turn-1",
+              "item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"}})
+            finish()
+            continue
         if mode == "approval":
             send({"id":"approval-1","method":"item/commandExecution/requestApproval",
               "params":{"threadId":"thread-1","turnId":"turn-1","itemId":"shell-1"}})
@@ -202,6 +207,12 @@ for line in sys.stdin:
             notify("item/completed", {"threadId":"thread-1","turnId":"turn-1",
               "item":{"type":"agentMessage","id":"message-1","text":"verified receipt","phase":"final_answer"}})
             finish("failed" if mode == "failure" else "completed")
+    elif method == "thread/read":
+        saved = thread()
+        terminal = turn("completed")
+        terminal["items"] = [{"type":"agentMessage","id":"message-1","text":"readback reply","phase":"final_answer"}]
+        saved["turns"] = [terminal]
+        send({"id":msg["id"],"result":{"thread":saved}})
     elif method == "turn/interrupt":
         send({"id":msg["id"],"result":{}})
         finish("interrupted")
@@ -763,3 +774,22 @@ def test_windowed_launcher_uses_only_sdk_win32_pipes_and_owned_job(
     assert diagnostic["stdio_pipes"] == [True, True, True]
     assert diagnostic["cli_pid"] == 4242
     assert not {"provider_token", "mcp_token", "job_name", "env"} & diagnostic.keys()
+
+
+def test_native_terminal_readback_recovers_missing_message(config, fake_runtime):
+    binary, log = fake_runtime
+
+    async def scenario():
+        async with XiaoxTransport(replace(config, codex_bin=str(binary))) as runtime:
+            await runtime.start_thread()
+            events = [event async for event in runtime.stream_turn("late-message")]
+            assert [row["method"] for row in events] == [
+                "turn/started", "item/started", "item/completed", "turn/completed",
+            ]
+            assert events[2]["observation_source"] == "native_snapshot"
+            assert events[2]["payload"]["item"]["text"] == "readback reply"
+
+    asyncio.run(scenario())
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len([row for row in calls if row.get("method") == "turn/start"]) == 1
+    assert len([row for row in calls if row.get("method") == "thread/read"]) == 1

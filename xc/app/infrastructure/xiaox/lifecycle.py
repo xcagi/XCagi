@@ -98,6 +98,8 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "status": native_status,
         "receipt_digest": canonical_digest(native),
     }
+    if event.get("observation_source") == "native_snapshot":
+        fact["observation_source"] = "native_snapshot"
     if kind == "mcpToolCall":
         fact.update(
             tool_id=str(native.get("server") or "")[:128],
@@ -106,17 +108,27 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return fact, native
 
 
-def require_settled_runtime_attempt(metadata: dict[str, Any]) -> None:
-    """An unfinished native dispatch cannot be replayed from a later host start."""
+def native_attempt_unsettled(metadata: dict[str, Any]) -> bool:
+    """One authority for missing native termination, used on exit and resume."""
     prior = metadata.get("runtime_attempt") or {}
     if not prior:
-        return
+        return False
     terminal = ((metadata.get("lifecycle") or {}).get("turns") or {}).get(
         prior.get("turn_id")
     ) or {}
-    if terminal.get("state") not in _TERMINAL or any(
-        terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt")
-    ):
+    return (
+        terminal.get("state") not in _TERMINAL
+        or any(terminal.get(key) != prior.get(key) for key in ("generation", "host_attempt"))
+        or (
+            terminal.get("state") == "completed"
+            and any(item.get("state") not in _TERMINAL for item in terminal.get("items", {}).values())
+        )
+    )
+
+
+def require_settled_runtime_attempt(metadata: dict[str, Any]) -> None:
+    """An unfinished native dispatch cannot be replayed from a later host start."""
+    if native_attempt_unsettled(metadata):
         from app.infrastructure.xiaox.binding import XiaoxBindingError
 
         raise XiaoxBindingError(
@@ -250,6 +262,12 @@ def _advance_lifecycle(
         native_status=fact["status"],
     )
     target["seen"][phase] = fact["receipt_digest"]
+    if item_id is None and fact["status"] in {"interrupted", "failed"}:
+        # The native turn itself reported interruption. This is a derived item
+        # state, not an invented item/completed event or successful receipt.
+        for child in turn["items"].values():
+            if child["state"] == "running":
+                child["state"] = "interrupted"
     if item_id is not None and turn["state"] == "unknown":
         turn["state"] = "running"
     ledger["sequence"] += 1

@@ -478,6 +478,7 @@ def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
             "outcome",
             "continuation",
             "delivery",
+            "inventory_review",
             "feedback",
             "telemetry",
         }
