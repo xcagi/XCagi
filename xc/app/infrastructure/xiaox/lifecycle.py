@@ -759,6 +759,19 @@ def claim_call_in_store(
             raise XiaoxBindingError(
                 "reconciliation_required", "同一业务操作存在冲突的历史子任务，禁止重放"
             )
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION
+
+        draft = (tool_id, action) == OFFICE_ACTION and DRAFT in params
+        if draft and (matches or existing):
+            from app.infrastructure.xiaox.office_drafts import original_scope
+
+            current_scope = original_scope(run)
+            for row in matches or [existing]:
+                if any(
+                    (row.get("draft_scope") or {}).get(k) != v
+                    for k, v in current_scope.items()
+                ):
+                    raise XiaoxBindingError("draft_scope_changed", "草稿原请求与本轮不同")
         if existing is not None:
             return
         if len(calls) >= _MAX_CALL_RECEIPT_IDENTITIES:
@@ -887,7 +900,13 @@ def claim_call_in_store(
         run.metadata["reserved_cost_units"] = reserved + reservation
         from app.infrastructure.xiaox.lifecycle import call_origin
 
+        publication = {}
+        if draft:
+            from app.infrastructure.xiaox.office_drafts import bind_draft_claim
+
+            publication["draft_scope"] = bind_draft_claim(run, calls, params, store)
         calls[call_id] = {
+            **publication,
             "fingerprint": fingerprint,
             "tool_id": tool_id,
             "action": action,

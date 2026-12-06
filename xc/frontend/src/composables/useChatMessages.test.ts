@@ -1472,3 +1472,16 @@ describe('scoped intermediate artifact history', () => {
     } }).intermediateArtifacts).toBeUndefined()
   })
 })
+
+
+it('restores approved draft metadata only for an authenticated assistant history row', () => {
+  const draft = { run_id: 'child', artifact_id: 'v1', name: '工作稿.docx',
+    uri: '/api/agent/runs/child/artifacts/v1', artifact_type: 'office_document',
+    metadata: { sha256: 'a'.repeat(64) }, publication_status: 'draft', version: 1, previous_version: null }
+  const meta = { ui: { draftArtifacts: [draft], intermediateArtifacts: [draft], outputArtifacts: [draft] } }
+  const extras = chatMessageExtrasFromServerRow({ role: 'assistant', metadata: meta })
+  expect(extras.draftArtifacts).toEqual([draft])
+  expect(extras.outputArtifacts).toBeUndefined()
+  expect(extras.intermediateArtifacts).toBeUndefined()
+  expect(chatMessageExtrasFromServerRow({ role: 'user', metadata: meta }).draftArtifacts).toBeUndefined()
+})

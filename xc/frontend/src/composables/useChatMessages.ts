@@ -15,7 +15,7 @@ import { stripModelToolProtocol } from '@/utils/chatModelProtocol'
 import { reconcileApprovalCards, restoreApprovalCard } from '@/utils/chatApprovalCard'
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { captureAuthSession } from '@/utils/authSessionCache'
-import { readAgentArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
+import { readAgentArtifactDownloads, readDraftArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readChatFileSources } from '@/utils/chatFileSources'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
 import { restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
@@ -122,6 +122,8 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
     if (files.length) extras.outputArtifacts = files
     const intermediate = readIntermediateArtifactDownloads(ui.intermediateArtifacts)
     if (intermediate.length) extras.intermediateArtifacts = intermediate
+    const drafts = readDraftArtifactDownloads(ui.draftArtifacts)
+    if (drafts.length) extras.draftArtifacts = drafts
     if (row.role === 'assistant' || row.role === 'ai') {
       const sources = readChatFileSources(ui.fileSources)
       if (sources.length) extras.fileSources = sources

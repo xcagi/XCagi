@@ -1,5 +1,6 @@
 import { api } from './core'
 import type { ApiResponse } from '@/types/api'
+import type { DraftArtifactDownload } from '@/utils/agentArtifactDownloads'
 import { getActiveExtensionModHeaders } from '@/utils/apiBase'
 
 export interface FeedbackArtifactVersion {
@@ -101,6 +102,7 @@ export interface AgentRun extends AgentStateDimensions {
   tool_calls?: AgentToolCall[]
   artifacts?: AgentArtifact[]
   intermediate_artifacts?: AgentArtifact[]
+  draft_artifacts?: DraftArtifactDownload[]
   events?: AgentRunEvent[]
   final_output?: Record<string, unknown>
   error?: string
