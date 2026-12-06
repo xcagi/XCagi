@@ -19,6 +19,44 @@ from app.domain.task_lifecycle.machine import DEFAULT_MAX_ATTEMPTS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def _live_full_mode_owner(context: dict[str, Any]) -> bool:
+    """Verify the requesting owner at this step. A mode preference grants no authority."""
+    from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.db.models import Tenant
+    from app.db.session import get_host_db
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+
+    if "_credential_authorization" in context or not context.get("_actor_authorization"):
+        return False
+    try:
+        with get_host_db() as db:
+            actor = _bound_actor(context, session=db)
+            market = context["_actor_authorization"]["market_authorization"]
+            if (
+                actor.tier != "enterprise"
+                or not actor.tenant_id
+                or str(actor.tenant_id) != context.get("tenant_id")
+                or market.get("account_kind") not in {"", "enterprise"}
+                or market.get("is_admin")
+                or market.get("impersonating_owner_id") is not None
+            ):
+                return False
+            return (
+                db.scalar(
+                    select(Tenant.id).where(
+                        Tenant.id == actor.tenant_id,
+                        Tenant.owner_user_id == actor.id,
+                        Tenant.is_active.is_(True),
+                    )
+                )
+                is not None
+            )
+    except (AgentModAuthorizationError, SQLAlchemyError) + RECOVERABLE_ERRORS:
+        return False
+
+
 def _requires_frozen_parameters(
     run: AgentRun, runtime_context: dict[str, Any] | None, *, repository: Any = None
 ) -> bool:
@@ -402,12 +440,16 @@ class RunRepair:
         context = runtime_context if isinstance(runtime_context, dict) else {}
         from app.domain.employee.trigger_binding import event_repair_limits
 
-        if (step.tool_id, step.action) == ("employee", "execute") and event_repair_limits(context)[2]:
+        if (step.tool_id, step.action) == ("employee", "execute") and event_repair_limits(context)[
+            2
+        ]:
             return None
         if str(step.risk or "").lower() == "low" and bool(step.idempotent):
             return {"decision": "allow", "reason": "low-risk idempotent step", "risk": "low"}
         approval_mode = str(context.get("chat_approval_mode") or "").strip()
         if approval_mode not in {"auto", "full"}:
+            return None
+        if approval_mode == "full" and not _live_full_mode_owner(context):
             return None
         from app.domain.autonomy.autonomy_guard import evaluate_risk
         from app.domain.autonomy.risk_types import (
@@ -444,7 +486,7 @@ class RunRepair:
         return {
             "decision": "auto_approved",
             "reason": (
-                "chat_approval_mode=full: 所有者已显式开启全权限自动审批"
+                "chat_approval_mode=full: 当前企业所有者会话请求此模式，本步骤由共享自治策略自动决定"
                 if approval_mode == "full"
                 else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
             ),
