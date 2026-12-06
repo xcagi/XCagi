@@ -1,22 +1,15 @@
 name: Browser MCP live acceptance
 
 on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/browser-mcp-live.yml"
-      - "xc/app/application/tools/mcp/**"
-      - "xc/app/application/agent_orchestrator/browser_tool_process.py"
-      - "xc/app/application/agent_orchestrator/tool_process.py"
-      - "xc/app/infrastructure/mcp/**"
-      - "xc/app/infrastructure/xiaox/**"
-      - "xc/scripts/autonomy/runtime_tools/browser_mcp_deps/**"
-      - "xc/tests/test_application/test_browser_mcp_live.py"
-      - "xc/pyproject.toml"
-      - "xc/uv.lock"
+  push:
+    branches:
+      - verification/native-gui-browser-f8e55d5c
 
 permissions:
   contents: read
+
+env:
+  VERIFIED_PRODUCT_SHA: "f8e55d5c08e819954e57cc07951fda40e4fb08af"
 
 jobs:
   live-browser:
@@ -31,7 +24,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.VERIFIED_PRODUCT_SHA }}
           persist-credentials: false
+      - name: Verify product and record orchestration revisions
+        shell: python
+        run: |
+          import os
+          import subprocess
+          product = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert product == os.environ["VERIFIED_PRODUCT_SHA"]
+          print(f"Product checkout: {product}")
+          print("Workflow commit:", os.environ["GITHUB_SHA"])
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -45,14 +48,14 @@ jobs:
           npm --prefix scripts/autonomy/runtime_tools/browser_mcp_deps ci --ignore-scripts --no-audit --no-fund
       - name: Verify the browser and run the original loopback contracts
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$VERIFIED_PRODUCT_SHA"
           export XCAGI_BROWSER_EXECUTABLE_PATH="$(command -v google-chrome)"
           test -x "$XCAGI_BROWSER_EXECUTABLE_PATH"
           mkdir -p "$RUNNER_TEMP/browser-mcp-live"
           "$XCAGI_BROWSER_EXECUTABLE_PATH" --version | tee "$RUNNER_TEMP/browser-mcp-live/browser-version.txt"
           export PYTHONPATH="$PWD"
           uv run --no-sync python -m pytest -q -o addopts= \
-            -o junit_suite_name="$GITHUB_SHA" \
+            -o junit_suite_name="$VERIFIED_PRODUCT_SHA" \
             --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
             tests/test_application/test_browser_mcp_live.py
           python - <<'PY'
@@ -61,7 +64,7 @@ jobs:
           from xml.etree import ElementTree
           report = Path(os.environ["RUNNER_TEMP"]) / "browser-mcp-live/results.xml"
           suite, = ElementTree.parse(report).findall("./testsuite")
-          assert suite.get("name") == os.environ["GITHUB_SHA"]
+          assert suite.get("name") == os.environ["VERIFIED_PRODUCT_SHA"]
           assert int(suite.attrib["tests"]) >= 4
           assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
           PY

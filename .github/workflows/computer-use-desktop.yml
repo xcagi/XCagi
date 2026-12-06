@@ -1,24 +1,15 @@
 name: Computer Use live desktop acceptance
 
 on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/computer-use-desktop.yml"
-      - "xc/app/application/computer_use.py"
-      - "xc/app/application/agent_orchestrator/tool_executor.py"
-      - "xc/app/application/agent_orchestrator/verification_surface.py"
-      - "xc/app/desktop_automation/**"
-      - "xc/app/infrastructure/document_parsing/ocr.py"
-      - "xc/tests/fixtures/computer_use_runtime.py"
-      - "xc/tests/fixtures/windows_controls_live.ps1"
-      - "xc/tests/test_computer_use_x11_live.py"
-      - "xc/tests/test_windows_controls_live.py"
-      - "xc/pyproject.toml"
-      - "xc/uv.lock"
+  push:
+    branches:
+      - verification/native-gui-browser-f8e55d5c
 
 permissions:
   contents: read
+
+env:
+  VERIFIED_PRODUCT_SHA: "f8e55d5c08e819954e57cc07951fda40e4fb08af"
 
 jobs:
   desktop:
@@ -42,7 +33,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.VERIFIED_PRODUCT_SHA }}
           persist-credentials: false
+      - name: Verify product and record orchestration revisions
+        shell: python
+        run: |
+          import os
+          import subprocess
+          product = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert product == os.environ["VERIFIED_PRODUCT_SHA"]
+          print(f"Product checkout: {product}")
+          print("Workflow commit:", os.environ["GITHUB_SHA"])
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -61,14 +62,14 @@ jobs:
           XDG_SESSION_TYPE: x11
         run: |
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$GITHUB_SHA" \
+            uv run --no-sync python -m pytest -q -o addopts= -o junit_suite_name="$VERIFIED_PRODUCT_SHA" \
             --junitxml="$RUNNER_TEMP/desktop.xml" tests/test_computer_use_x11_live.py
       - name: Exercise UI Automation against a real WPF window
         if: runner.os == 'Windows'
         env:
           XCAGI_TEST_WINDOWS_UIA_LIVE: "1"
         run: |
-          uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:GITHUB_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py
+          uv run --no-sync python -m pytest -q -o addopts= -o "junit_suite_name=$env:VERIFIED_PRODUCT_SHA" "--junitxml=$env:RUNNER_TEMP/desktop.xml" tests/test_windows_controls_live.py
       - name: Check source revision and zero skipped tests
         shell: python
         env:
@@ -78,9 +79,9 @@ jobs:
           import subprocess
           from pathlib import Path
           from xml.etree import ElementTree
-          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"]
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["VERIFIED_PRODUCT_SHA"]
           suite, = ElementTree.parse(Path(os.environ["RUNNER_TEMP"], "desktop.xml")).findall("./testsuite")
-          assert suite.attrib["name"] == os.environ["GITHUB_SHA"]
+          assert suite.attrib["name"] == os.environ["VERIFIED_PRODUCT_SHA"]
           assert int(suite.attrib["tests"]) >= int(os.environ["EXPECTED_TESTS"])
           assert all(suite.attrib[field] == "0" for field in ("errors", "failures", "skipped"))
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
