@@ -166,6 +166,8 @@ def insert_once(session: Session, model: Any, values: dict[str, Any]) -> bool:
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         statement = pg_insert(model).values(**values).on_conflict_do_nothing()
+        # psycopg may return an unknown rowcount even when this transaction inserted the key.
+        return session.execute(statement.returning(model.module)).scalar_one_or_none() is not None
     else:
         raise ValueError("learning ledger requires the host SQLite or PostgreSQL database")
     result = type_cast(CursorResult, session.execute(statement))
@@ -238,6 +240,7 @@ class LearningStore:
             )
         row["event_id"] = event_id
         row.setdefault("ts", time.time())
+        task_id = str(extra.get("task_id") or row.get("trace_id") or event_id)
         inserted = insert_once(
             session,
             TaskLifecycleIdempotency,
@@ -246,9 +249,31 @@ class LearningStore:
                 "tenant_id": scope,
                 "idem_key": event_id,
                 "fingerprint": event_id,
-                "task_id": str(extra.get("task_id") or row.get("trace_id") or event_id),
+                "task_id": task_id,
             },
         )
+        if not inserted:
+            # Legacy PostgreSQL could commit the key without its event. Serialize repairs
+            # on that exact key and re-read the event in a separate statement after the lock.
+            session.flush()
+            marker = session.get(
+                TaskLifecycleIdempotency, (MODULE, scope, event_id), with_for_update=True
+            )
+            inserted = (
+                marker is not None
+                and marker.fingerprint == event_id
+                and marker.task_id == task_id
+                and session.scalar(
+                    select(NeuroEventLog.id)
+                    .where(
+                        NeuroEventLog.event_type == EVENT_TYPE,
+                        NeuroEventLog.source == scope,
+                        NeuroEventLog.correlation_id == event_id,
+                    )
+                    .limit(1)
+                )
+                is None
+            )
         if inserted:
             session.add(
                 NeuroEventLog(
