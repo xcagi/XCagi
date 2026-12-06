@@ -237,3 +237,29 @@ def test_in_process_upgrade_does_not_disable_existing_app_loggers(tmp_path: Path
     _seed_legacy_db(tmp_path / "xcagi-home")  # 真实 in-process ``command.upgrade``
 
     assert probe.disabled is False
+
+
+@pytest.mark.parametrize("existing_empty_file", [False, True])
+def test_fresh_desktop_uses_full_alembic_chain(tmp_path, monkeypatch, existing_empty_file):
+    data_dir = tmp_path / "fresh-home"
+    database = ensure_desktop_dirs(data_dir)["data"] / "xcagi.db"
+    if existing_empty_file:
+        database.touch()
+    # Record actual invocations without replacing or mocking the migration engine.
+    actual_cli = migrate._run_alembic_cli
+    calls = []
+
+    def record(*args):
+        calls.append(args)
+        return actual_cli(*args)
+
+    monkeypatch.setattr(migrate, "_run_alembic_cli", record)
+    assert migrate.ensure_startup_migration(data_dir)["action"] == "upgraded"
+    assert calls == [("upgrade", "heads")]
+    with sqlite3.connect(database) as conn:
+        stamps = {row[0] for row in conn.execute("SELECT version_num FROM alembic_version")}
+        assert stamps == set(migrate._known_alembic_heads())
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert "base_uom_id" in {row[1] for row in conn.execute("PRAGMA table_info(products)")}
+    assert migrate.ensure_startup_migration(data_dir)["action"] == "skipped"
+    assert calls == [("upgrade", "heads")]
