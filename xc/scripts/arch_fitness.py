@@ -42,6 +42,18 @@ _AGENT_ADAPTERS = {
     "fastapi_routes/mobile_extensions/backends.py": {
         "execute_employee": "app.application.employee_runtime.executor.execute_employee_task_local"
     },
+    "application/agent_runtime/chat.py": {
+        "_run_runtime_chat": "app.application.agent_runtime.gateway.run_runtime_task",
+    },
+    "application/aiopen/generated_tools.py": {
+        "execute_message": "app.application.agent_runtime.gateway.run_runtime_task",
+    },
+    "fastapi_routes/domains/agent/agent_routes.py": {
+        "create_agent_run": "app.application.agent_runtime.gateway.run_runtime_task",
+    },
+    "infrastructure/xiaox/queued_runtime.py": {
+        "_execute_queued_runtime": "app.application.agent_runtime.gateway.run_runtime_task",
+    },
     "application/attachment_evidence.py": {"collect_evidence": ""},
     "application/super_employee/development.py": {
         "DevelopmentWorkflow.run_dev_task_loop_locked": "self._coding.run_once",
@@ -75,6 +87,7 @@ _RAW_AGENT_CALLS = {
     "AgentToolExecutor",
     "_invoke_native",
     "_invoke_native_stream",
+    "run_xiaox_agent",
 }
 
 
@@ -92,6 +105,59 @@ def _agent_call_name(node: ast.AST) -> str:
     if isinstance(node, ast.Attribute):
         return f"{_agent_call_name(node.value)}.{node.attr}"
     return ""
+
+
+def check_private_agent_runtime_imports() -> None:
+    """Only the admitted gateway may import the private native coordinator."""
+    private = "app.application.agent_runtime.xiaox_runtime"
+    reexport = "app.application.agent_runtime.gateway.run_xiaox_agent"
+    for path in APP_DIR.rglob("*.py"):
+        if _is_excluded_path(path):
+            continue
+        relative = path.relative_to(APP_DIR)
+        if relative.as_posix() == "application/agent_runtime/gateway.py":
+            continue
+        package = ["app", *relative.parts[:-1]]
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError as error:
+            VIOLATIONS.append(
+                f"[agent-kernel] {path.relative_to(REPO_ROOT)} — cannot inspect: {error}"
+            )
+            continue
+        for node in ast.walk(tree):
+            imports: set[str] = set()
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level:
+                    base = package[: len(package) + 1 - node.level]
+                    module = ".".join([*base, *([module] if module else [])])
+                imports.add(module)
+                imports.update(f"{module}.{alias.name}" for alias in node.names)
+            elif (
+                isinstance(node, ast.Call)
+                and _agent_call_name(node.func).rsplit(".", 1)[-1]
+                in {"import_module", "__import__"}
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                imports.add(node.args[0].value)
+            elif isinstance(node, ast.Attribute) and node.attr == "run_xiaox_agent":
+                # A module import of the public gateway must not expose the
+                # coordinator as an alternate execution entry.
+                imports.add(reexport)
+            if any(
+                name == target or name.startswith(target + ".")
+                for name in imports
+                for target in (private, reexport)
+            ):
+                VIOLATIONS.append(
+                    f"[agent-kernel] {path.relative_to(REPO_ROOT)} — line {node.lineno}: "
+                    "private native coordinator must be reached through agent_runtime.gateway"
+                )
 
 
 def check_agent_entrypoints() -> None:
@@ -400,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     check_no_giant_files_in_modstore_server()
     check_legacy_boundary()
     check_agent_entrypoints()
+    check_private_agent_runtime_imports()
 
     for warning in WARNINGS:
         print(f"  WARNING: {warning}")

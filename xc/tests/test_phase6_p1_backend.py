@@ -830,10 +830,11 @@ class TestConversationCreateSession:
             ),
             patch.object(svc, "_normalize_user_id", return_value=None),
         ):
-            session_id = svc.create_session()
+            with pytest.raises(PermissionError, match="durable conversation owner"):
+                svc.create_session()
 
-        assert isinstance(session_id, str)
-        mock_db.commit.assert_called_once()
+        mock_db.add.assert_not_called()
+        mock_db.commit.assert_not_called()
 
     def test_create_session_db_error_propagates(self) -> None:
         svc = ConversationService()
@@ -845,10 +846,10 @@ class TestConversationCreateSession:
                 "app.domain.shared_services.conversation_service.get_db",
                 return_value=_mock_db_ctx(mock_db),
             ),
-            patch.object(svc, "_normalize_user_id", return_value=None),
+            patch.object(svc, "_normalize_user_id", return_value=5),
         ):
             with pytest.raises(OSError, match="commit failed"):
-                svc.create_session()
+                svc.create_session(user_id="5")
         mock_db.rollback.assert_called_once()
 
 

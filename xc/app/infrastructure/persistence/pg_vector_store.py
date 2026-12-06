@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.domain.excel.ports import VectorStorePort
@@ -18,8 +18,14 @@ class PgVectorStore(VectorStorePort):
 
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
-        self._engine: Engine = create_engine(database_url, pool_pre_ping=True, echo=False)
         self._ensure_tables()
+
+    @property
+    def _engine(self) -> Engine:
+        # Resolve on use so an authoritative pool refresh cannot leave a stale borrower.
+        from app.db import _get_engine_for_url
+
+        return _get_engine_for_url(self._database_url)
 
     def _ensure_tables(self) -> None:
         with self._engine.begin() as conn:
@@ -64,71 +70,88 @@ class PgVectorStore(VectorStorePort):
             )
 
     def create_or_update_index(self, index_id: str, name: str, source_file: str) -> None:
-        now = time.time()
         with self._engine.begin() as conn:
-            conn.execute(
-                text(
-                    """
-                    INSERT INTO excel_vector_indexes(index_id, name, source_file, created_at, updated_at, chunk_count)
-                    VALUES(:index_id, :name, :source_file, :created_at, :updated_at, 0)
-                    ON CONFLICT(index_id) DO UPDATE
-                    SET name = EXCLUDED.name,
-                        source_file = EXCLUDED.source_file,
-                        updated_at = EXCLUDED.updated_at
-                    """
-                ),
-                {
-                    "index_id": index_id,
-                    "name": name,
-                    "source_file": source_file,
-                    "created_at": now,
-                    "updated_at": now,
-                },
-            )
+            self._write_index(conn, index_id, name, source_file, time.time())
+
+    @staticmethod
+    def _write_index(conn, index_id: str, name: str, source_file: str, now: float) -> None:
+        conn.execute(
+            text(
+                """
+                INSERT INTO excel_vector_indexes(index_id, name, source_file, created_at, updated_at, chunk_count)
+                VALUES(:index_id, :name, :source_file, :created_at, :updated_at, 0)
+                ON CONFLICT(index_id) DO UPDATE
+                SET name = EXCLUDED.name,
+                    source_file = EXCLUDED.source_file,
+                    updated_at = EXCLUDED.updated_at
+                """
+            ),
+            {
+                "index_id": index_id,
+                "name": name,
+                "source_file": source_file,
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
 
     def upsert_chunks(self, index_id: str, chunks: list[dict[str, Any]]) -> int:
         if not chunks:
             return 0
-        now = time.time()
         with self._engine.begin() as conn:
-            conn.execute(
-                text("DELETE FROM excel_vector_chunks WHERE index_id = :index_id"),
-                {"index_id": index_id},
-            )
-            for chunk in chunks:
-                conn.execute(
-                    text(
-                        """
-                        INSERT INTO excel_vector_chunks(chunk_id, index_id, content, embedding, metadata, created_at)
-                        VALUES(
-                            :chunk_id,
-                            :index_id,
-                            :content,
-                            CAST(:embedding AS vector),
-                            CAST(:metadata AS jsonb),
-                            :created_at
-                        )
-                        """
-                    ),
-                    {
-                        "chunk_id": chunk["chunk_id"],
-                        "index_id": index_id,
-                        "content": chunk["content"],
-                        "embedding": json.dumps(chunk["embedding"], ensure_ascii=False),
-                        "metadata": json.dumps(chunk.get("metadata", {}), ensure_ascii=False),
-                        "created_at": now,
-                    },
-                )
+            self._replace_chunks(conn, index_id, chunks, time.time())
+        return len(chunks)
+
+    @staticmethod
+    def _replace_chunks(conn, index_id: str, chunks: list[dict[str, Any]], now: float) -> None:
+        conn.execute(
+            text("DELETE FROM excel_vector_chunks WHERE index_id = :index_id"),
+            {"index_id": index_id},
+        )
+        for chunk in chunks:
             conn.execute(
                 text(
                     """
-                    UPDATE excel_vector_indexes
-                    SET chunk_count = :chunk_count, updated_at = :updated_at
-                    WHERE index_id = :index_id
+                    INSERT INTO excel_vector_chunks(chunk_id, index_id, content, embedding, metadata, created_at)
+                    VALUES(
+                        :chunk_id,
+                        :index_id,
+                        :content,
+                        CAST(:embedding AS vector),
+                        CAST(:metadata AS jsonb),
+                        :created_at
+                    )
                     """
                 ),
-                {"chunk_count": len(chunks), "updated_at": now, "index_id": index_id},
+                {
+                    "chunk_id": chunk["chunk_id"],
+                    "index_id": index_id,
+                    "content": chunk["content"],
+                    "embedding": json.dumps(chunk["embedding"], ensure_ascii=False),
+                    "metadata": json.dumps(chunk.get("metadata", {}), ensure_ascii=False),
+                    "created_at": now,
+                },
             )
+        conn.execute(
+            text(
+                """
+                UPDATE excel_vector_indexes
+                SET chunk_count = :chunk_count, updated_at = :updated_at
+                WHERE index_id = :index_id
+                """
+            ),
+            {"chunk_count": len(chunks), "updated_at": now, "index_id": index_id},
+        )
+
+    def replace_index(
+        self, index_id: str, name: str, source_file: str, chunks: list[dict[str, Any]]
+    ) -> int:
+        if not chunks:
+            raise ValueError("Cannot publish an empty Excel index")
+        now = time.time()
+        with self._engine.begin() as conn:
+            self._write_index(conn, index_id, name, source_file, now)
+            self._replace_chunks(conn, index_id, chunks, now)
         return len(chunks)
 
     def query(
@@ -138,7 +161,6 @@ class PgVectorStore(VectorStorePort):
         top_k: int = 5,
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        del filters
         with self._engine.begin() as conn:
             rows = (
                 conn.execute(
@@ -151,6 +173,10 @@ class PgVectorStore(VectorStorePort):
                         1 - (embedding <=> CAST(:query_vector AS vector)) AS score
                     FROM excel_vector_chunks
                     WHERE index_id = :index_id
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jsonb_each(CAST(:filters AS jsonb)) AS f(key, value)
+                          WHERE metadata -> f.key IS DISTINCT FROM f.value
+                      )
                     ORDER BY embedding <=> CAST(:query_vector AS vector)
                     LIMIT :top_k
                     """
@@ -159,6 +185,7 @@ class PgVectorStore(VectorStorePort):
                         "index_id": index_id,
                         "query_vector": json.dumps(query_vector, ensure_ascii=False),
                         "top_k": max(int(top_k), 1),
+                        "filters": json.dumps(filters or {}, ensure_ascii=False),
                     },
                 )
                 .mappings()

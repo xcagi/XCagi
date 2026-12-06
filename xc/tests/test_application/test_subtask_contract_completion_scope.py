@@ -20,7 +20,10 @@ from app.application.agent_orchestrator.result_verification import (
     summarize_verification,
     verified_step_output,
 )
-from app.application.agent_orchestrator.run_audit_scope import project_child_results
+from app.application.agent_orchestrator.run_audit_scope import (
+    collect_result_manifest,
+    project_child_results,
+)
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_context import apply_task_context
@@ -145,6 +148,20 @@ def test_original_external_completion_stays_completed_without_business_success(
     assert report["accepted"] is True
     assert child.final_output["business_result"]["success"] is True
     assert verification_supports_business_completion(report) is False
+    from app.domain.task_lifecycle.goal_review_models import _review_result_manifest
+
+    manifest = collect_result_manifest(core.repo.get(child.run_id), core.repo.get)
+    assert manifest["complete"] is True and manifest["conflicts"] == []
+    source = next(row for row in manifest["sources"] if row["run_id"] == child.run_id)
+    assert source["execution_status"] == "completed"
+    assert source["verification_status"] == "contract_checked"
+    assert source["evidence"][0]["verification_status"] == "contract_checked"
+    assert source["evidence"][0]["output_sha256"] == canonical_digest(child.tool_calls[0].output)
+    review_source = next(
+        row for row in _review_result_manifest(manifest)["sources"] if row["run_id"] == child.run_id
+    )
+    assert review_source["evidence"][0]["independently_verified"] is False
+    assert "output" not in review_source["evidence"][0]
     for _ in range(2):
         projected = project_child_results(
             core.repo.get(parent.run_id), core.repo.get, require_verified_completion=True
@@ -253,6 +270,12 @@ def test_original_external_completion_stays_completed_without_business_success(
     )
     assert observed["success"] is True and observed["status"] == "completed"
     assert observed["business_effect_verified"] is False
+    mixed_manifest = collect_result_manifest(
+        historical_child, lambda identity: historical_child if identity == child.run_id else None
+    )
+    mixed_source = mixed_manifest["sources"][0]
+    assert mixed_source["verification_status"] == "contract_checked"
+    assert mixed_source["evidence"][0]["verification_status"] == "contract_checked"
     assert core.repo.get(parent.run_id).to_dict() == parent_before
     assert core.repo.get(child.run_id).to_dict() == before
     assert _original_external_receipt(core, child)[1] == outbox

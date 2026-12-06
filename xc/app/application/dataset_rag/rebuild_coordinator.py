@@ -30,7 +30,6 @@ from app.application.dataset_rag.repository import DatasetRepository
 from app.application.dataset_rag.retrieval_policy import _metadata_matches
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
 from app.domain.app_pure.dataset_rag_queue import owner_alive, owner_id
-from app.infrastructure.rag.dataset_vector_index import _embedding_from_metadata
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 REBUILD_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -660,14 +659,7 @@ class RebuildCoordinator:
                 self._vector._sync_vector_index_locked(staged)
                 self._vector._refresh_index_metadata(staged)
                 if self._vector.backend is not None:
-                    if self._vector._vector_index_backend_name() == "sqlite_vector":
-                        # SQLite indexes the text of every chunk, including unembedded chunks.
-                        expected = len(staged.chunks)
-                    else:
-                        expected = sum(
-                            bool(_embedding_from_metadata(chunk.metadata or {}))
-                            for chunk in staged.chunks
-                        )
+                    expected = self._vector._expected_projection_chunks(staged)
                     if (
                         staged.index.get("vector_backend_sync_status") != "synced"
                         or staged.index.get("vector_backend_synced_chunks") != expected

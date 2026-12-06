@@ -327,9 +327,7 @@ class DatasetRagApplicationService:
         # again when the chunk set actually changed since the last sync.
         digest = _chunks_source_digest(state)
         status = self._vector._vector_index_status(state.dataset_id)
-        expected_chunks = sum(
-            bool((chunk.metadata or {}).get("_embedding")) for chunk in state.chunks
-        )
+        expected_chunks = self._vector._expected_projection_chunks(state)
         need_sync = self._vector.backend is not None and (
             dirty
             or self._vector.loaded_projections.get(state.dataset_id)

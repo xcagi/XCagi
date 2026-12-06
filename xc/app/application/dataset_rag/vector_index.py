@@ -10,7 +10,10 @@ from typing import Any
 from app.application.dataset_rag.models import _DatasetState, _utc_now_iso
 from app.domain.dataset_rag.vector_similarity import embedding_fingerprint as _embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
-from app.infrastructure.rag.dataset_vector_index import DatasetVectorIndexBackend
+from app.infrastructure.rag.dataset_vector_index import (
+    DatasetVectorIndexBackend,
+    _embedding_from_metadata,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -169,16 +172,41 @@ class VectorIndexService:
         except RECOVERABLE_ERRORS:
             return None
 
+    def _expected_projection_chunks(self, state: _DatasetState) -> int:
+        """Use the selected backend's row contract for every publication and reload."""
+        if self._vector_index_backend_name() == "sqlite_vector":
+            return len(state.chunks)
+        return sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in state.chunks)
+
+    def _clear_projection_receipt(self, state: _DatasetState) -> None:
+        self.loaded_projections.pop(state.dataset_id, None)
+        for key in (
+            "vector_backend_source_digest",
+            "vector_backend_synced_chunks",
+            "vector_backend_synced_at",
+            "vector_backend_error",
+        ):
+            state.index.pop(key, None)
+
     def _sync_vector_index_locked(self, state: _DatasetState) -> None:
         # The replacement can outlive a rejected dataset snapshot publication.
-        self.loaded_projections.pop(state.dataset_id, None)
-        state.index.pop("vector_backend_source_digest", None)
+        self._clear_projection_receipt(state)
         if self.backend is None:
             state.index["vector_backend_sync_status"] = "disabled"
             return
         try:
             digest = _chunks_source_digest(state)
+            expected = self._expected_projection_chunks(state)
             count = self.backend.replace_dataset(state.dataset_id, state.chunks)
+            status = self.backend.status(state.dataset_id)
+            if (
+                type(count) is not int
+                or count != expected
+                or status.get("index_exists") is not True
+                or type(status.get("chunk_count")) is not int
+                or status["chunk_count"] != expected
+            ):
+                raise ValueError("dataset vector projection write/readback count mismatch")
             self.loaded_projections[state.dataset_id] = (self.backend, digest)
             state.index["vector_backend_source_digest"] = digest
             state.index["vector_backend_sync_status"] = "synced"
@@ -224,6 +252,16 @@ class VectorIndexService:
             and isinstance(chunk.metadata.get("_embedding"), list)
         )
         vector_status = self._vector_index_status(state.dataset_id)
+        if self.backend is None:
+            self._clear_projection_receipt(state)
+            state.index["vector_backend_sync_status"] = "disabled"
+        elif state.index.get("vector_backend_sync_status") == "synced" and (
+            vector_status.get("index_exists") is not True
+            or vector_status.get("chunk_count") != self._expected_projection_chunks(state)
+        ):
+            self._clear_projection_receipt(state)
+            state.index["vector_backend_sync_status"] = "failed"
+            state.index["vector_backend_error"] = "dataset vector projection readback unverified"
         previous = dict(state.index or {})
         state.index = {
             "schema_version": 2,

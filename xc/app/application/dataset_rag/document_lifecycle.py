@@ -377,12 +377,18 @@ class DocumentLifecycle:
     ) -> dict[str, Any]:
         dataset_key = _clean_key(dataset_id, default="default")
 
-        def document_output(document: DatasetDocument, **extra: Any) -> dict[str, Any]:
+        def document_output(
+            document: DatasetDocument, state: _DatasetState, **extra: Any
+        ) -> dict[str, Any]:
             return {
                 "success": True,
                 "dataset_id": dataset_key,
                 "document": document.to_dict(),
                 "chunk_count": document.chunk_count,
+                "document_persisted": True,
+                "vector_backend_sync_status": state.index.get(
+                    "vector_backend_sync_status", "unverified"
+                ),
                 **extra,
             }
 
@@ -570,7 +576,7 @@ class DocumentLifecycle:
                             previous.metadata.get("ingest_idempotency_key") == idempotency_key
                             and previous.metadata.get("ingest_fingerprint") == fingerprint
                         ):
-                            return document_output(previous)
+                            return document_output(previous, state)
                         return {"success": False, "error_code": "dataset_document_conflict"}
                 # 内容级去重（护栏）：同一租户下不同来源若是完全相同的正文，
                 # 成熟知识库会复用已有文档而不是再存一份，避免重复片段挤占召回。
@@ -596,7 +602,7 @@ class DocumentLifecycle:
                     )
                     if existing is not None:
                         return document_output(
-                            existing, duplicate=True, duplicate_of=existing.document_id
+                            existing, state, duplicate=True, duplicate_of=existing.document_id
                         )
                 latest_version = (
                     _resolve_document_version(
@@ -630,7 +636,7 @@ class DocumentLifecycle:
                         None,
                     )
                     if duplicate is not None:
-                        return document_output(duplicate, duplicate=True)
+                        return document_output(duplicate, state, duplicate=True)
                 if auto_version:
                     document.version = latest_version + 1
                     document.version_label = version_label.strip() or f"v{document.version}"
@@ -655,7 +661,7 @@ class DocumentLifecycle:
                 if source_write_guard is not None:
                     source_write_guard()
                 self._repository._persist_locked()
-            return document_output(document)
+                return document_output(document, state)
         except DatasetSnapshotError:
             logger.exception("dataset snapshot failed during document ingestion")
             return {

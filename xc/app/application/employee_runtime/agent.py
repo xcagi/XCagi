@@ -480,6 +480,19 @@ class EmployeeAgent:
                 if routed is not None:
                     return routed
 
+            if _ex._execution_handlers_conflict(handler_list):
+                return self._cognition_failed_result(
+                    pack,
+                    task,
+                    handler_list,
+                    {
+                        "error": "执行器配置包含重复执行或混合 Agent，未执行",
+                        "error_code": "employee_runtime_handlers_unsupported",
+                        "retryable": False,
+                    },
+                    t0,
+                )
+
             if (
                 not pack_entry
                 and not scoped_workbook
@@ -574,19 +587,6 @@ class EmployeeAgent:
                 and set(handler_list) <= {"echo", "llm_md"}
             )
             defer_cognition = reply_only or "agent" in handler_list
-            if "agent" in handler_list and handler_list != ["agent"]:
-                return self._cognition_failed_result(
-                    pack,
-                    task,
-                    handler_list,
-                    {
-                        "error": "Xiaox 员工入口暂不支持混合执行器配置",
-                        "error_code": "employee_runtime_handlers_unsupported",
-                        "retryable": False,
-                    },
-                    t0,
-                )
-
             file_path_fast = str(payload.get("file_path") or payload.get("path") or "").strip()
             direct_only = (
                 not reply_only

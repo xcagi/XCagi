@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import secrets
 from typing import Annotated, Any, Literal
@@ -13,16 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import or_, select
 
 from app.application.agent_task_context import scoped_personal_memory_id
-from app.application.user_memory.retrieve import recall_authoritative_memories
+from app.application.user_memory.retrieve import recall_scoped_memories
 from app.db import HostSessionLocal
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 from app.domain.shared_services.user_memory_service import get_user_memory_service
-from app.infrastructure.memory.mem0_backend import get_long_term_memory
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/internal/xiaoc-admin", include_in_schema=False)
 _ADMIN_MEMORY_SURFACE = "xcmax-platform-admin-xiaoc"
 
@@ -210,18 +206,7 @@ def _recall(persona_user_id: str | None, owner: str, query: str) -> dict:
     from app.application.persona_style_inject import persona_style_for_user
 
     style = persona_style_for_user(int(persona_user_id)) if persona_user_id else ""
-    hits = []
-    if query.strip():
-        try:
-            index = get_long_term_memory()
-            if index.enabled:
-                hits = get_user_memory_service().filter_recalled_memories(
-                    owner, index.recall(user_id=owner, query=query, limit=3)
-                )
-        except RECOVERABLE_ERRORS:
-            logger.warning("admin XiaoC memory index unavailable", exc_info=True)
-        if not hits:
-            hits = recall_authoritative_memories(owner, query, limit=3)
+    hits = recall_scoped_memories(owner, query, limit=3)
     return {"style": style, "statements": [hit["content"][:600] for hit in hits[:3]]}
 
 

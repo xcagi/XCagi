@@ -366,7 +366,7 @@ class TestInitDbResolveAuthBootstrapEngine:
 
         fake_engine = MagicMock()
         fake_engine.dialect.name = "sqlite"
-        with patch("app.db._create_engine_for_url", return_value=fake_engine):
+        with patch("app.db._get_engine_for_url", return_value=fake_engine):
             result = _resolve_auth_bootstrap_engine(database_url="sqlite:///foo.db")
         assert result is fake_engine
 
@@ -376,7 +376,7 @@ class TestInitDbResolveAuthBootstrapEngine:
         fake_engine = MagicMock(spec=Engine)
         with (
             patch(
-                "app.db._create_engine_for_url",
+                "app.db._get_engine_for_url",
                 side_effect=ModuleNotFoundError("database driver unavailable"),
             ),
             patch("app.db._get_engine", return_value=fake_engine),

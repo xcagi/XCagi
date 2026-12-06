@@ -215,10 +215,9 @@ def test_native_source_and_id_deletion_preserve_other_owners(governed_memory):
 def test_native_mod_archive_cleanup_preserves_other_mods_and_owners(governed_memory):
     runtime = governed_memory
     for owner, mod in [(owner_id(), "sales"), (owner_id(), "finance"), (owner_id(8), "sales")]:
-        assert runtime.backend.remember(
-            user_id=owner,
-            user_message=f"{owner} {mod}",
-            assistant_message="archived",
+        runtime.seed_legacy_native_row(
+            owner=owner,
+            text=f"{owner} {mod} archived",
             metadata={"mod_id": mod},
         )
     assert runtime.backend.forget(user_id=owner_id(), mod_id="sales") == 1

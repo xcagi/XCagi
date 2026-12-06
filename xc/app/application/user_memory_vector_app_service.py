@@ -25,7 +25,7 @@ class UserMemoryVectorChunk:
 
 
 class UserMemoryVectorIngestApplicationService:
-    """把用户记忆事件（action/feedback 等）写入用户向量库。"""
+    """Maintain a rebuildable projection of governed MemoryV2 records."""
 
     def __init__(
         self,
@@ -60,7 +60,7 @@ class UserMemoryVectorIngestApplicationService:
         chunk_id = (
             "memory-v2:" + hashlib.sha256(f"{user_id}\0{source_memory_id}".encode()).hexdigest()
         )
-        result = self.ingest_chunks(
+        result = self._ingest_chunks(
             user_id,
             [
                 UserMemoryVectorChunk(
@@ -84,6 +84,23 @@ class UserMemoryVectorIngestApplicationService:
         return int(delete(index_id=user_id, source_memory_id=source_memory_id))
 
     def ingest_chunks(
+        self,
+        user_id: str,
+        chunks: list[UserMemoryVectorChunk],
+    ) -> dict[str, Any]:
+        """Reject the legacy arbitrary-chunk write path before any storage IO."""
+        if not user_id:
+            return {"success": False, "message": "缺少 user_id", "written": 0}
+        if not chunks:
+            return {"success": True, "message": "无可写入内容", "written": 0}
+        return {
+            "success": False,
+            "error_code": "memory_governance_required",
+            "message": "Memory writes must enter MemoryV2 governance",
+            "written": 0,
+        }
+
+    def _ingest_chunks(
         self,
         user_id: str,
         chunks: list[UserMemoryVectorChunk],
