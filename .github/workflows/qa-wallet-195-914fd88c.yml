@@ -55,6 +55,19 @@ jobs:
           sys.path.insert(0,str(Path('assets').resolve()))
           from evals import run_market_wallet_cross_process_eval as old
           old.MARKET_ROOT = Path('../sibling-xcmax/成都修茈科技有限公司/MODstore_deploy').resolve()
+          import sqlite3
+          from contextlib import closing
+          paths=[]
+          env0=old._market_env; stop0=old._terminate
+          def capture(db_path, secret):
+              paths.append(db_path); return env0(db_path,secret)
+          def examine(proc):
+              stop0(proc)
+              with closing(sqlite3.connect(paths[0].as_uri()+'?mode=ro',uri=True)) as db:
+                  user,=db.execute('SELECT id FROM users WHERE username=?',('cross_process_ai_wallet_user',)).fetchone()
+                  data={'balance':db.execute("SELECT printf('%.2f',balance) FROM wallets WHERE user_id=?",(user,)).fetchone()[0],'transactions':db.execute("SELECT txn_type,printf('%.2f',amount),status FROM transactions WHERE user_id=? ORDER BY id",(user,)).fetchall()}
+              (Path(os.environ['RUNNER_TEMP'])/'proof'/'independent-sql.json').write_text(json.dumps(data,indent=2));print('SQL readback:',json.dumps(data))
+          old._market_env=capture;old._terminate=examine
           try:
               result = old.run_cross_process_eval()
           except Exception as exc:
