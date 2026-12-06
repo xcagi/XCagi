@@ -470,6 +470,7 @@ def account_task_routes(
     # original authorization even after a configuration switch changes.
     if not router.enabled:
         return settings
+    primary_fallbacks: list[RuntimeSettings] = []
     discovery = FailoverDiscovery(
         prepared.connection,
         lambda: discovery._fetch("/api/llm/catalog"),
@@ -491,7 +492,8 @@ def account_task_routes(
             ):
                 continue
             try:
-                replace(settings, authorized_fallbacks=(candidate,))
+                replace(settings, authorized_fallbacks=(*primary_fallbacks, candidate))
+                primary_fallbacks.append(candidate)
             except RuntimePolicyError:
                 if routing_request is None:
                     raise
@@ -524,12 +526,12 @@ def account_task_routes(
                 "runtime_model_gateway_unavailable",
             }
         ):
-            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         # A confirmed refusal removes only the unqualified primary from this new task.
         candidates = fallbacks
     else:
         if routing_request is None:
-            return replace(settings, authorized_fallbacks=tuple(fallbacks))
+            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         candidates = [settings, *fallbacks]
 
     if routing_request is None:
