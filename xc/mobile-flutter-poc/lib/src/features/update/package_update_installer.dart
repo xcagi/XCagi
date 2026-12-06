@@ -18,19 +18,12 @@ class PlatformPackageUpdateInstaller implements PackageUpdateInstaller {
 
   @override
   Future<String> startPackageUpdate(MobileUpdateCheckResult result) async {
-    if (result.isAppStore) {
-      final uri = Uri.tryParse(result.downloadUrl);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host != 'apps.apple.com' ||
-          uri.port != 443 ||
-          uri.userInfo.isNotEmpty ||
-          !uri.pathSegments.contains('app') ||
-          !RegExp(r'^id[0-9]+$').hasMatch(uri.pathSegments.last)) {
-        throw const FormatException('App Store 更新地址无效');
-      }
-      if (!await launchStore(uri)) throw StateError('无法打开 App Store');
-      return '已打开 App Store';
+    if (result.usesStore) {
+      final uri = result.channel.updateUri(result.downloadUrl);
+      final name = result.channel.storeName;
+      if (uri == null) throw FormatException('$name 更新地址无效');
+      if (!await launchStore(uri)) throw StateError('无法打开 $name');
+      return '已打开 $name';
     }
     final message = await _channel.invokeMethod<String>('startPackageUpdate', {
       'downloadUrl': result.downloadUrl,

@@ -82,6 +82,7 @@ abstract class _ApiRootBase {
   DateTime? _lastLanProbeAt;
   bool? _lastLanProbeOk;
 
+  String get clientPlatform => _config.clientPlatform;
   String get configuredRelayId => _config.relayId.trim();
   String get localAvatarSource => _config.localAvatarSource.trim();
   /// For display on an already loaded screen. Pending account changes use the customer name.

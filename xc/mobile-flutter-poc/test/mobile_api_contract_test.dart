@@ -611,14 +611,14 @@ void main() {
         httpClient: httpClient,
       );
 
-      final config = await api.appConfig();
+      final config = await api.appConfig(currentVersionCode: 27);
       await requestDone;
 
       expect(capturedPath, '/api/app/config');
       expect(capturedQuery, {
         'platform': 'android',
         'sku': 'enterprise',
-        'current_version_code': '10',
+        'current_version_code': '27',
       });
       expect(capturedClient, 'android');
       expect(capturedSku, 'enterprise');

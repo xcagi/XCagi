@@ -259,7 +259,7 @@ abstract class _RepoServicesBase extends _RepoChatBase {
     }
     final response = await _client.paymentCheckout({
       'channel': channel.trim().ifEmpty('mobile_h5'),
-      'client': 'android',
+      'client': _client.clientPlatform,
       'return_url': 'xcagi://payment/complete',
       'plan_id': planId.trim(),
     });
@@ -279,7 +279,7 @@ abstract class _RepoServicesBase extends _RepoChatBase {
     }
     final response = await _client.paymentCheckout({
       'channel': channel.trim().ifEmpty('mobile_h5'),
-      'client': 'android',
+      'client': _client.clientPlatform,
       'return_url': 'xcagi://payment/complete',
       'wallet_recharge': true,
       'total_amount': amount,

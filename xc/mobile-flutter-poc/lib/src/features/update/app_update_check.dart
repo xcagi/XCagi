@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -14,10 +12,6 @@ Future<void> runAppUpdateCheck(
   PackageUpdateInstaller installer =
       const PlatformPackageUpdateInstaller(),
 }) async {
-  if (Platform.operatingSystem == 'ohos') {
-    _showSnack(context, '请通过应用市场或企业分发渠道检查鸿蒙版本');
-    return;
-  }
   try {
     final result = await api.checkForUpdate();
     if (!context.mounted) return;
@@ -82,8 +76,8 @@ void _showUpdatePrompt(
 
               setDialogState(() {
                 downloading = true;
-                statusMessage = result.isAppStore
-                    ? '正在打开 App Store…'
+                statusMessage = result.usesStore
+                    ? '正在打开 ${result.channel.storeName}…'
                     : '正在连接下载服务器…';
               });
               try {
@@ -99,7 +93,7 @@ void _showUpdatePrompt(
                 });
                 _showSnack(context, snack);
                 if (!result.force &&
-                    (result.isAppStore || snack.contains('系统安装器已打开'))) {
+                    (result.usesStore || snack.contains('系统安装器已打开'))) {
                   Navigator.of(dialogContext).pop();
                 }
               } catch (error) {

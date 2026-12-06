@@ -395,7 +395,7 @@ Map<String, String> _mobileWebHeaders(
   Uri uri, {
   MobileSessionData session = MobileSessionData.empty,
 }) {
-  final headers = <String, String>{'X-XCAGI-Client': 'android'};
+  final headers = <String, String>{'X-XCAGI-Client': config.clientPlatform};
   final bearer = _firstNonBlank([config.accessToken, session.accessToken]);
   if (bearer.isNotEmpty && _isFhdTarget(uri, config)) {
     headers['Authorization'] = 'Bearer $bearer';

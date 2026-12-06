@@ -36,6 +36,10 @@ class MobileApiConfig {
   final String localAvatarSource;
   final String modstoreBaseUrl;
   final Duration timeout;
+
+  String get clientPlatform => Platform.operatingSystem == 'ohos'
+      ? 'ohos'
+      : defaultTargetPlatform.name.toLowerCase();
 }
 
 enum MobileServerMode { lan, cloud }
@@ -228,6 +232,43 @@ class MobileBuildConfig {
   static const displayVersion = 'v$versionName';
 }
 
+enum MobileUpdateChannel {
+  androidPackage(''),
+  appStore('App Store'),
+  appGallery('华为应用市场');
+
+  const MobileUpdateChannel(this.storeName);
+  final String storeName;
+
+  Uri? updateUri(String value) {
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    final parts = uri.pathSegments;
+    switch (this) {
+      case MobileUpdateChannel.androidPackage:
+        return uri.path.toLowerCase().endsWith('.apk') ? uri : null;
+      case MobileUpdateChannel.appStore:
+        final isListing = uri.port == 443 &&
+            uri.host == 'apps.apple.com' &&
+            parts.contains('app') &&
+            RegExp(r'^id[0-9]+$').hasMatch(parts.last);
+        return isListing ? uri : null;
+      case MobileUpdateChannel.appGallery:
+        final isListing = uri.port == 443 &&
+            uri.host == 'appgallery.huawei.com' &&
+            parts.length == 2 &&
+            parts.first == 'app' &&
+            RegExp(r'^C[0-9]+$').hasMatch(parts.last);
+        return isListing ? uri : null;
+    }
+  }
+}
+
 class MobileUpdateCheckResult {
   const MobileUpdateCheckResult({
     required this.available,
@@ -237,8 +278,9 @@ class MobileUpdateCheckResult {
     required this.raw,
     this.targetVersionCode = 0,
     this.channelAvailable = true,
-    this.isAppStore = false,
-  });
+    MobileUpdateChannel channel = MobileUpdateChannel.androidPackage,
+    bool isAppStore = false,
+  }) : channel = isAppStore ? MobileUpdateChannel.appStore : channel;
 
   final bool available;
   final bool force;
@@ -247,11 +289,13 @@ class MobileUpdateCheckResult {
   final Map<String, Object?> raw;
   final int targetVersionCode;
   final bool channelAvailable;
-  final bool isAppStore;
+  final MobileUpdateChannel channel;
+  bool get isAppStore => channel == MobileUpdateChannel.appStore;
+  bool get usesStore => channel != MobileUpdateChannel.androidPackage;
 
   String get title => force ? '需要更新' : '发现新版本';
 
-  String get updatePromptMessage => isAppStore
-      ? '最新版本 $versionName，请前往 App Store 更新。'
+  String get updatePromptMessage => usesStore
+      ? '最新版本 $versionName，请前往 ${channel.storeName} 更新。'
       : '最新版本 $versionName，将下载完整安装包并交给系统安装器安装。';
 }
