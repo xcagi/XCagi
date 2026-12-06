@@ -10,7 +10,10 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from app.application.agent_runtime.configuration import RuntimePolicyError
-from app.application.agent_runtime.runtime_error_surface import public_runtime_failure
+from app.application.agent_runtime.runtime_error_surface import (
+    actionable_execution_failure,
+    public_runtime_failure,
+)
 from app.application.agent_task_context import authenticated_task_owner
 from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_verified,
@@ -169,6 +172,8 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         )
     )
     text = str(result.get("output") or result.get("error") or "本轮执行未完成")
+    if not reconciling and not waiting:
+        text = actionable_execution_failure(result, state=state, text=text)
     qualification_blocked = (
         result.get("ok") is False
         and state == "blocked"
