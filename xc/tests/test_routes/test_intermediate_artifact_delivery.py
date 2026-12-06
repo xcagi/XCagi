@@ -124,13 +124,19 @@ def test_queued_history_replays_partial_files_only_in_original_scope(monkeypatch
     binding = {"run_id": parent.run_id, "turn_id": "turn", "conversation_id": "original"}
     metadata = {
         "business_harness": {
-            **binding, "recall_bound": True, "queued_reply": True,
+            **binding,
+            "recall_bound": True,
+            "queued_reply": True,
             "conversation_key": conversation_key(context),
         },
         "summary": {**binding, "status": "queued", "action": "runtime_reply"},
         "ui": {"intermediateArtifacts": [{"uri": "forged"}]},
     }
-    original = {"role": "assistant", "content": "原任务仍在执行", "metadata": json.dumps(metadata)}
+    original = {
+        "role": "assistant",
+        "content": "原任务仍在执行",
+        "metadata": json.dumps(metadata),
+    }
     assert "intermediateArtifacts" not in json.loads(
         strip_client_recall_binding(original["metadata"])
     )["ui"]
