@@ -266,6 +266,23 @@ class ImMessage {
   }
 }
 
+class BusinessListPage {
+  const BusinessListPage(this.items, {this.totalPages = 1});
+
+  final List<BusinessListItem> items;
+  final int totalPages;
+
+  factory BusinessListPage.fromData(
+    Map<String, Object?>? data,
+    List<BusinessListItem> items,
+  ) {
+    final body = _nestedDataMap(data ?? const {});
+    final pagination = _objectMap(body['pagination']);
+    return BusinessListPage(items,
+        totalPages: int.tryParse('${pagination['total_pages']}') ?? 1);
+  }
+}
+
 class BusinessListItem {
   const BusinessListItem({
     required this.id,

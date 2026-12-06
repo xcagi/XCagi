@@ -47,18 +47,9 @@ def start_esign_flow(
     party_b: str,
     amount_cents: int | None,
 ) -> dict[str, Any]:
-    out = dict(doc or {})
-    block = get_contract_block(out)
-    block["esign_task"] = {
-        "party_a": party_a,
-        "party_b": party_b,
-        "amount_cents": amount_cents,
-        "status": "pending",
-    }
-    if not block.get("status") or block["status"] == "signed":
-        block["status"] = "esign_pending"
-    out["contract_lifecycle"] = block
-    return out
+    # A draft pipeline entry is not a provider-created signing task.
+    # Preserve the original contract until a real provider can register a task.
+    raise NotImplementedError("电子签执行器尚未接入")
 
 
 def _registered_signing_task(

@@ -348,6 +348,7 @@ def test_transition_with_note(client: TestClient, monkeypatch: pytest.MonkeyPatc
 
 
 def test_esign_start_success(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(esign_adapter, "esign_channel_status", lambda: {"available": True})
     fake_pipeline = {
         "stage": "contract_pending",
         "erp_customer_name": "乙方公司",
@@ -397,6 +398,7 @@ def test_esign_start_success(client: TestClient, monkeypatch: pytest.MonkeyPatch
 def test_esign_start_no_payment_defaults_amount_to_none(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(esign_adapter, "esign_channel_status", lambda: {"available": True})
     fake_pipeline = {
         "stage": "contract_pending",
         "erp_customer_name": "乙方公司",
@@ -429,6 +431,7 @@ def test_esign_start_no_payment_defaults_amount_to_none(
 def test_esign_start_no_party_b_uses_erp_customer_name(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(esign_adapter, "esign_channel_status", lambda: {"available": True})
     fake_pipeline = {
         "stage": "contract_pending",
         "erp_customer_name": "默认乙方",
@@ -458,6 +461,29 @@ def test_esign_start_no_party_b_uses_erp_customer_name(
     )
     assert r.status_code == 200
     assert captured["party_b"] == "默认乙方"
+
+
+@pytest.mark.parametrize("provider", ["", "stub", "fadada", "unknown"])
+def test_esign_start_unavailable_does_not_create_pipeline(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    from app.application import business_route_facade
+
+    monkeypatch.setenv("ESIGN_PROVIDER", provider)
+    load = MagicMock(side_effect=AssertionError("unavailable signing must not load a pipeline"))
+    save = MagicMock(side_effect=AssertionError("unavailable signing must not save a pipeline"))
+    monkeypatch.setattr(business_route_facade, "load_customer_pipeline", load)
+    monkeypatch.setattr(business_route_facade, "save_customer_pipeline", save)
+
+    result = client.post(
+        "/api/contract-lifecycle/esign/start",
+        json={"market_user_id": 1, "party_a": "甲方公司"},
+    )
+    assert result.status_code == 503
+    assert result.json()["success"] is False
+    assert result.json()["code"] == "ESIGN_UNAVAILABLE"
+    load.assert_not_called()
+    save.assert_not_called()
 
 
 def test_esign_start_missing_party_a_returns_422(client: TestClient) -> None:
@@ -784,14 +810,20 @@ def test_original_task_rejects_a_different_document_owner() -> None:
     assert task["status"] == "pending"
 
 
-def test_replacement_signing_task_starts_unconfirmed() -> None:
+@pytest.mark.parametrize("registered", [False, True])
+def test_unavailable_replacement_preserves_signed_contract(registered: bool) -> None:
+    from copy import deepcopy
+
     from app.domain.shared_services.contract_lifecycle import start_esign_flow
 
-    original = {"contract_lifecycle": {"status": "signed"}}
-    pending = start_esign_flow(original, party_a="A", party_b="B", amount_cents=None)
-    assert original["contract_lifecycle"]["status"] == "signed"
-    assert pending["contract_lifecycle"]["status"] == "esign_pending"
-    assert pending["contract_lifecycle"]["esign_task"]["status"] == "pending"
+    contract = {"status": "signed"}
+    if registered:
+        contract["esign_task"] = {"task_id": "existing", "status": "signed"}
+    original = {"contract_lifecycle": contract}
+    before = deepcopy(original)
+    with pytest.raises(NotImplementedError):
+        start_esign_flow(original, party_a="A", party_b="B", amount_cents=None)
+    assert original == before
 
 
 def test_esign_webhook_fadada_header_routes_to_fadada_handler(

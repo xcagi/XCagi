@@ -210,6 +210,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               ? _nativeBusinessPath(item.path, nav.data ?? const [])
               : _authorizedRouteFallbacks[item.key] ?? existing?.path ?? '',
           requiresDesktop: item.requiresDesktop,
+          employeeGraphPath: item.employeeGraphPath,
           subtitle: existing?.subtitle ?? '',
         );
       }
@@ -543,7 +544,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     switch (item.key) {
       case 'employee-workflow':
       case 'workflow-employee-space':
-        screen = EmployeeWorkspaceScreen(repository: _repository);
+        screen = EmployeeWorkspaceScreen(
+          repository: _repository,
+          graphPath: item.employeeGraphPath,
+        );
       case 'ai-circle':
         screen = AiCircleScreen(repository: _repository);
       case 'tasks':
@@ -591,10 +595,12 @@ class _WorkbenchItem {
     this.group,
     this.icon, {
     this.path = '',
+    this.employeeGraphPath,
     this.subtitle = '',
     this.requiresDesktop = false,
   });
   final String key, title, group, path, subtitle;
+  final String? employeeGraphPath;
   final IconData icon;
   final bool requiresDesktop;
 }
