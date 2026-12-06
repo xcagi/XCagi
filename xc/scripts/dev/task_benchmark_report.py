@@ -229,6 +229,16 @@ def startup_blocked_task_ids(per_trial: list[list[dict]]) -> list[str]:
     )
 
 
+def missing_model_trials(per_trial: list[list[dict]]) -> list[dict]:
+    """Identify individual task trials without a settled model response."""
+    return [
+        {"task_id": row["task_id"], "trial": row["trial"]}
+        for rows in per_trial
+        for row in rows
+        if type(row.get("model_responses")) is not int or row["model_responses"] < 1
+    ]
+
+
 def passes_gate(report: dict[str, Any], minimum: float) -> bool:
     unverified = report.get("unverified_tasks")
     if unverified is None:

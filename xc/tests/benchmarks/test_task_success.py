@@ -36,6 +36,7 @@ from scripts.dev.benchmark_evidence import (
 )
 from scripts.dev.task_benchmark_report import (
     finalize_task_statistics,
+    missing_model_trials,
     passes_gate,
     startup_blocked_task_ids,
     summarize_trials,
@@ -145,7 +146,8 @@ def test_task_set_pass_k():
         or completed_identity["tracked_source_dirty"]
         or any(identity[key] != completed_identity[key] for key in ("source_sha", "dataset_sha256"))
     )
-    gate_passed = mode == "gate" and passes_gate(measured, minimum)
+    missing = missing_model_trials(per_trial) if spec["name"] == "holdout" else []
+    gate_passed = mode == "gate" and passes_gate(measured, minimum) and not missing
     report = {
         **identity,
         **measured,
@@ -162,6 +164,8 @@ def test_task_set_pass_k():
             for i in range(trials)
         ],
     }
+    if spec["name"] == "holdout":
+        report["missing_model_trials"] = missing
     report_path = write_report(spec["report"], report)
 
     print("\n===== 任务级基准（τ-bench 口径）=====")
