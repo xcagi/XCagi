@@ -21,13 +21,13 @@ from typing import Any
 from app.mod_sdk import assistant_ssot
 
 
-def _assistant_entry() -> dict[str, Any]:
-    x = assistant_ssot.xiaoc()
+def _assistant_entry(side: str) -> dict[str, Any]:
+    x = assistant_ssot.assistant_display_for_side(side)
     return {
         "id": "assistant",
         "kind": "assistant",
-        "name": assistant_ssot.xiaoc_display_name(),
-        "summary": str(x.get("brief") or "企业 AI 助手"),
+        "name": str(x.get("display_name") or assistant_ssot.xiaoc_display_name()),
+        "summary": str(x.get("brief") or ""),
         "avatar": str(x.get("avatar_letter") or "C"),
         "route": "assistant_chat",
         "backend": "assistant",
@@ -74,9 +74,9 @@ def _super_entries() -> list[dict[str, Any]]:
     return out
 
 
-def _resolve_kind(kind: str) -> list[dict[str, Any]]:
+def _resolve_kind(kind: str, side: str) -> list[dict[str, Any]]:
     if kind == "assistant":
-        return [_assistant_entry()]
+        return [_assistant_entry(side)]
     if kind == "dedicated_cs":
         return [_dedicated_cs_entry()]
     if kind == "super":
@@ -95,7 +95,7 @@ def fixed_contacts(device: str, side: str) -> dict[str, Any]:
         if kind == "platform":
             seen_platform = True
             continue
-        entries = _resolve_kind(kind)
+        entries = _resolve_kind(kind, sd)
         (bottom if seen_platform else top).extend(entries)
     return {"device": device, "side": sd, "top": top, "bottom": bottom}
 

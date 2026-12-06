@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -54,37 +55,66 @@ def start_esign_flow(
         "amount_cents": amount_cents,
         "status": "pending",
     }
-    block["status"] = block.get("status") or "esign_pending"
+    if not block.get("status") or block["status"] == "signed":
+        block["status"] = "esign_pending"
     out["contract_lifecycle"] = block
     return out
 
 
-def handle_esign_webhook(payload: dict[str, Any]) -> dict[str, Any]:
-    if not payload.get("signed"):
-        return {"success": False, "error": "unsigned"}
-    market_user_id = payload.get("market_user_id")
-    if market_user_id is None:
-        return {"success": False, "error": "missing market_user_id"}
-    try:
-        from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+def _registered_signing_task(
+    doc: dict[str, Any], *, uid: int, task_id: str, provider: str
+) -> dict[str, Any]:
+    task = get_contract_block(doc).get("esign_task")
+    if (
+        str(doc.get("market_user_id")) != str(uid)
+        or not isinstance(task, dict)
+        or task.get("task_id") != task_id
+        or task.get("provider") != provider
+        or task.get("status") not in ("pending", "signed")
+        or str(task.get("market_user_id", uid)) != str(uid)
+    ):
+        raise ValueError("原签署任务不匹配")
+    return task
 
-        uid = int(market_user_id)
-        doc = load_pipeline(uid)
-        doc = transition_contract(doc, "signed", source="esign_webhook")
+
+def handle_esign_webhook(
+    payload: dict[str, Any], *, provider: str, complete_local_task: Callable[[], None] | None = None
+) -> dict[str, Any]:
+    """Apply a verified callback to the same customer's registered signing task."""
+    from app.domain.shared_services.user_cs_pipeline import mutate_pipeline
+
+    if payload.get("signed") is not True or provider not in {"stub", "fadada"}:
+        return {"success": False, "error": "未确认签署结果"}
+    try:
+        uid = int(str(payload.get("market_user_id") or ""))
+    except (TypeError, ValueError):
+        return {"success": False, "error": "缺少原签署任务"}
+    task_id = payload.get("task_id")
+    if uid < 1 or not isinstance(task_id, str) or not task_id.strip():
+        return {"success": False, "error": "缺少原签署任务"}
+
+    def confirm(doc: dict[str, Any]) -> bool:
+        task = _registered_signing_task(doc, uid=uid, task_id=task_id, provider=provider)
         block = get_contract_block(doc)
-        task = block.get("esign_task") if isinstance(block.get("esign_task"), dict) else {}
-        task = dict(task or {})
-        task["status"] = "signed"
-        if payload.get("task_id"):
-            task["task_id"] = payload.get("task_id")
-        block["esign_task"] = task
+        if complete_local_task is not None:
+            complete_local_task()
+        if block.get("status") == "signed" and task["status"] == "signed":
+            return False
+        block.update(
+            status="signed", source="esign_webhook", esign_task={**task, "status": "signed"}
+        )
         doc["contract_lifecycle"] = block
-        doc = apply_contract_to_crm_meta(doc)
-        save_pipeline(doc)
+        doc.update(apply_contract_to_crm_meta(doc))
+        return True
+
+    try:
+        mutate_pipeline(uid, confirm)
+    except ValueError:
+        return {"success": False, "error": "未核实原签署任务"}
     except RECOVERABLE_ERRORS:
         logger.exception("contract lifecycle pipeline save failed")
         return {"success": False, "error": "合同流程处理失败"}
-    return {"success": True, "data": {"market_user_id": market_user_id}}
+    return {"success": True, "data": {"market_user_id": payload["market_user_id"]}}
 
 
 def notify_contract_expiry_items(

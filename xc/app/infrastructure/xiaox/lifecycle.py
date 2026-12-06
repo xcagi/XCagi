@@ -683,7 +683,7 @@ def claim_call_in_store(
         # they do not spend the enterprise's business mutation allowance.
         business_write = not read_only and not isolated_artifact
         level = (
-            workspace_execution_level(run.metadata.get("runtime_context") or {})
+            workspace_execution_level(run.metadata.get("runtime_context") or {}, business_write=True)
             if business_write
             else None
         )

@@ -18,12 +18,19 @@ from app.application.group_chat.storage import GroupChatRepository, group_row_vi
 
 class GroupCatalog:
     def __init__(
-        self, groups: GroupStore, messages: MessageStore, directory: DirectoryActions, *, mode: str
+        self,
+        groups: GroupStore,
+        messages: MessageStore,
+        directory: DirectoryActions,
+        *,
+        mode: str,
+        assistant_name: str = "",
     ) -> None:
         self.groups = groups
         self.messages = messages
         self.directory = directory
         self.mode = mode
+        self.assistant_name = assistant_name
 
     def list_groups(self, *, user_id: int, include_hidden: bool = False) -> list[dict[str, Any]]:
         self.groups.compact()
@@ -56,7 +63,7 @@ class GroupCatalog:
             if not isinstance(g, dict) or int(g.get("user_id") or 0) != int(user_id):
                 continue
             current = [m for m in g.get("members", []) if isinstance(m, dict)]
-            merged = _with_required_group_members(current)
+            merged = _with_required_group_members(current, self.assistant_name)
             if merged != current:
                 g["members"] = merged
                 changed = True
@@ -118,7 +125,8 @@ class GroupCatalog:
         if not keeper_id:
             return
         merged_members = _with_required_group_members(
-            [m for g in super_groups for m in g.get("members", []) if isinstance(m, dict)]
+            [m for g in super_groups for m in g.get("members", []) if isinstance(m, dict)],
+            self.assistant_name,
         )
         changed_groups = False
         changed_messages = False
@@ -177,7 +185,7 @@ class GroupCatalog:
             "user_id": int(user_id),
             "name": title[:60],
             "department_key": "",
-            "members": _with_required_group_members([]),
+            "members": _with_required_group_members([], self.assistant_name),
             "is_pinned": False,
             "is_hidden": False,
             "is_followed": True,
@@ -199,7 +207,7 @@ class GroupCatalog:
         if group is None:
             raise ValueError("群不存在")
         members = [m for m in group.get("members", []) if isinstance(m, dict)]
-        members = _with_required_group_members(members)
+        members = _with_required_group_members(members, self.assistant_name)
         if any(str(m.get("employee_id")) == employee_id for m in members):
             group["members"] = members
             self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
@@ -214,7 +222,7 @@ class GroupCatalog:
                 "summary": str(member.get("summary") or "")[:280],
             }
         )
-        group["members"] = _with_required_group_members(members)
+        group["members"] = _with_required_group_members(members, self.assistant_name)
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
@@ -226,7 +234,7 @@ class GroupCatalog:
             raise ValueError("群不存在")
         if _is_required_group_member(employee_id):
             group["members"] = _with_required_group_members(
-                [m for m in group.get("members", []) if isinstance(m, dict)]
+                [m for m in group.get("members", []) if isinstance(m, dict)], self.assistant_name
             )
             self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
             return ChatProjection.public_group(group, None)
@@ -235,7 +243,7 @@ class GroupCatalog:
             for m in group.get("members", [])
             if isinstance(m, dict) and str(m.get("employee_id")) != str(employee_id)
         ]
-        group["members"] = _with_required_group_members(group["members"])
+        group["members"] = _with_required_group_members(group["members"], self.assistant_name)
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 

@@ -31,6 +31,7 @@ class GroupConversation:
         actions: ConversationActions,
         progress: ProgressSources,
         make_row: MessageFactory,
+        assistant_name: str = "",
     ) -> None:
         self.groups = groups
         self.messages = messages
@@ -38,6 +39,7 @@ class GroupConversation:
         self.actions = actions
         self.progress = progress
         self.make_row = make_row
+        self.assistant_name = assistant_name
 
     async def post_message(
         self,
@@ -63,7 +65,7 @@ class GroupConversation:
         if group is None:
             raise ValueError("群不存在")
         members = _with_required_group_members(
-            [m for m in group.get("members", []) if isinstance(m, dict)]
+            [m for m in group.get("members", []) if isinstance(m, dict)], self.assistant_name
         )
         if members != group.get("members", []):
             group["members"] = members

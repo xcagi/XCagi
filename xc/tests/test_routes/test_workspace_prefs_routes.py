@@ -299,6 +299,115 @@ def test_member_reads_only_life_owners_current_membership_contract(trusted_actor
         proxy.assert_not_called()
 
 
+@pytest.mark.parametrize("tier", ["personal", "enterprise"])
+def test_personal_level_selection_requires_owners_live_contract(trusted_actor, monkeypatch, tier):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from app.application.tenant_workspace_prefs import get_workspace_prefs
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.fastapi_routes import market_account
+
+    actor = trusted_actor(tenant_id=602, tier=tier)
+    with actor.factory.begin() as db:
+        user = db.get(User, actor.user_id)
+        user.market_user_id = 601
+        user.account_tier = "personal"
+        db.add(Tenant(id=602, code="personal", owner_user_id=user.id, plan_id="saas-personal-free"))
+        session = db.get(UserSession, actor.session_row_id)
+        session.market_user_id = user.market_user_id
+        session.market_access_token = "personal-token"
+        session.market_membership_tier = "l6"
+    proxy = AsyncMock(return_value={"membership": {}})
+    monkeypatch.setattr(market_account, "_proxy_json", proxy)
+    app = FastAPI()
+    app.include_router(router)
+    url = "/api/workspace/intelligence"
+    owner = f"session:{actor.user_id}"
+    with TestClient(app) as client:
+
+        def read():
+            response = client.get(url, headers=actor.headers)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def save(level, revision):
+            return client.put(
+                url,
+                headers=actor.headers,
+                json={
+                    "level": level,
+                    "expected_revision": revision,
+                    "expected_owner_id": owner,
+                },
+            )
+
+        free = read()
+        assert free["owner_id"] == owner
+        assert free["entitled_autonomy_level"] == free["level"] == 1
+        assert save(2, free["revision"]).status_code == 403
+        now = datetime.now(UTC)
+        contract = {
+            "subscription_level": 4,
+            "authorization_status": "active",
+            "contract_version": "xcagi.membership.v1",
+            "owner_user_id": 601,
+            "source_order_id": "original-order",
+            "valid_from": (now - timedelta(days=1)).isoformat(),
+            "valid_until": (now + timedelta(days=1)).isoformat(),
+        }
+        proxy.return_value = {"membership": contract}
+        assert read()["entitled_autonomy_level"] == 4
+        assert save(5, 0).status_code == 403
+        saved = save(3, 0)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["level"] == 3
+        assert saved.json()["verified_autonomy_level"] is None
+        assert saved.json()["autonomy_activation"] == "blocked"
+        assert save(4, 0).status_code == 409
+        assert client.get("/api/workspace/model", headers=actor.headers).status_code == 403
+        contract["owner_user_id"] = 999
+        assert read()["entitled_autonomy_level"] == 1
+        contract["owner_user_id"] = 601
+        contract["valid_until"] = now.isoformat()
+        expired = read()
+        assert expired["entitled_autonomy_level"] == 1
+        assert expired["autonomy_block_reason"] == "membership_level_insufficient"
+        assert save(3, 1).status_code == 403
+        assert save(1, 1).status_code == 200
+        assert get_workspace_prefs("tenant:602") == {}
+
+
+def test_personal_preference_write_rechecks_personal_scope(trusted_actor, monkeypatch):
+    from app.application.tenant_workspace_prefs import get_workspace_prefs
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import User
+    from app.fastapi_routes import workspace_prefs_routes as routes
+
+    actor = trusted_actor(tenant_id=603, tier="personal")
+    with actor.factory.begin() as db:
+        db.add(Tenant(id=603, code="upgrade-race", owner_user_id=actor.user_id))
+    owner = f"session:{actor.user_id}"
+    original = routes.patch_workspace_prefs
+
+    def upgrade_before_write(*args, **kwargs):
+        with actor.factory.begin() as db:
+            db.get(User, actor.user_id).tier = "enterprise"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "patch_workspace_prefs", upgrade_before_write)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        denied = client.put("/api/workspace/intelligence", headers=actor.headers, json={
+            "level": 1, "expected_owner_id": owner, "expected_revision": 0,
+        })
+    assert denied.status_code == 409
+    assert get_workspace_prefs(owner) == {}
+
+
 @pytest.mark.parametrize("endpoint", ["intelligence", "model"])
 @pytest.mark.parametrize("change", ["owner_transfer", "actor_moves", "actor_disabled"])
 def test_enterprise_preference_write_rechecks_scope_inside_transaction(

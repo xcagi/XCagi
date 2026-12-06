@@ -175,6 +175,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
 
   void _rememberSession(MobileSessionData session) {
     _lastSession = session;
+    _lastSessionGeneration = _authGeneration;
     if (!_sessionChanges.isClosed) {
       _sessionChanges.add(session);
     }

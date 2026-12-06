@@ -95,10 +95,14 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
         );
         return true;
       case MobileDeepLinkTarget.fixedPartnerProfile:
+        final kind = _fixedPartnerKindFromMobileRoute(destination.partnerKind);
         _pushMobileDeepLinkPage(
           navigator,
           FixedPartnerProfileScreen(
-            kind: _fixedPartnerKindFromMobileRoute(destination.partnerKind),
+            kind: kind,
+            repositoryConversation: kind == FixedPartnerKind.assistant
+                ? _conversationForMobileRoute(PinnedIds.assistant)
+                : null,
             repository: widget.repository,
           ),
         );
@@ -352,7 +356,14 @@ abstract class _MobileStartupStateBase extends State<MobileStartupApp> {
 
   ConversationItem? _conversationForMobileRoute(String? conversationId) {
     final cleanId = conversationId?.trim() ?? '';
-    final conversations = widget.repository.fallbackConversations();
+    final runtime = MobileConversationRuntimePolicy.resolve(
+      accountKind: _session.accountKind,
+      buildSku: MobileBuildConfig.productSku,
+    );
+    final conversations = widget.repository.fallbackConversations(
+      adminMode: runtime.adminMode,
+      enterpriseMode: runtime.enterpriseMode,
+    );
     if (cleanId.isEmpty) {
       return conversations.firstWhere(
         (item) => item.id == PinnedIds.assistant,

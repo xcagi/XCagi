@@ -36,7 +36,10 @@ class FixedPartnerProfileSpec {
   final Color avatarColor;
   final ConversationItem conversation;
 
-  static FixedPartnerProfileSpec fromKind(FixedPartnerKind kind) {
+  static FixedPartnerProfileSpec fromKind(
+    FixedPartnerKind kind, {
+    String? assistantName,
+  }) {
     switch (kind) {
       case FixedPartnerKind.codex:
         return _spec(
@@ -105,11 +108,11 @@ class FixedPartnerProfileSpec {
           kind: kind,
           id: PinnedIds.assistant,
           type: ConversationType.pinnedAssistant,
-          name: '小C助理',
-          alias: 'AI助手',
+          name: assistantName ?? MobileConversationRuntimePolicy.assistantDisplayName(false),
+          alias: '数字生命体',
           accountId: 'XCAGI-AI-C',
           summary: '负责智能对话、快速分析、识图入口和团队协同问答。',
-          source: 'XCAGI 企业版内置伙伴',
+          source: 'XCAGI',
           abilityLabels: const ['智能对话', '快速模式', '深度分析', '拍照识图'],
           circleLabels: const ['对话', '分析', '识图'],
           avatarFallback: AppAvatarFallback.assistant,

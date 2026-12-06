@@ -161,9 +161,7 @@ class _AiGroupChatScreenState extends _AiGroupChatStateBase {
     final results = await Future.wait<Object>([
       _repository.loadAiGroupMessages(_group.id),
       _repository.loadGitBranches().catchError((_) => const <GitBranchInfo>[]),
-      _repository
-          .loadAiEmployees()
-          .then(_mobileGroupMemberCatalog)
+      _mobileGroupMemberCatalog(_repository)
           .catchError((_) => const <AiGroupCandidate>[]),
       _repository.loadMe().catchError((_) => MobileMeData.adminFallback()),
     ]);

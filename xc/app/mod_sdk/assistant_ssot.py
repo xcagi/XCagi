@@ -1,8 +1,8 @@
-"""AI 员工三阶级 + 小C助理身份 单一真相源（SSOT）加载器。
+"""数字生命体与 AI 员工调用层级 单一真相源（SSOT）加载器。
 
 真相源：``config/ai_workforce.json``。本模块是「员工系统 ↔ 人格系统」联系的唯一程序入口：
 
-- 三阶级模型：assistant（小C助理，rank 1）/ super（超级员工，rank 2）/ platform（平台员工，rank 3）。
+- 三阶级模型：assistant（数字生命体入口，rank 1）/ super（超级员工，rank 2）/ platform（平台员工，rank 3）。
 - 人格共享规则：assistant + platform 共享 Persona 引擎（四轴/rapport）；super 独立人格、不纳入。
 - 调用链（单向向下）：assistant → super → platform。
 - 小C身份（名字/头像/简介）：禁止在各端硬编码，一律经此读取。
@@ -28,7 +28,7 @@ _FALLBACK_DOC: dict[str, Any] = {
         {
             "id": "assistant",
             "rank": 1,
-            "label": "小C助理",
+            "label": "数字生命体",
             "persona_shared": True,
             "can_call": ["super"],
         },
@@ -45,10 +45,15 @@ _FALLBACK_DOC: dict[str, Any] = {
         "xiaoc": {
             "id": "xiaoc",
             "tier": "assistant",
-            "display_name": "小C助理",
+            "display_name": "小C",
             "short_name": "小C",
             "avatar_letter": "C",
-            "brief": "企业 AI 助手，处理搜索、问答和跨工具操作",
+            "brief": "企业数字生命体，提供智能对话与员工协作入口",
+            "management_display": {
+                "display_name": "小X",
+                "avatar_letter": "X",
+                "brief": "修茈科技内部数字生命体",
+            },
             "consult_title_suffix": "咨询",
             "persona": {"shared_engine": True, "fixed_identity_name": True, "identity_brief": ""},
             "conversation_surfaces": {
@@ -129,7 +134,7 @@ _FALLBACK_DOC: dict[str, Any] = {
         },
     },
     "contact_kinds": {
-        "assistant": {"label": "小C助理", "is_employee_tier": True, "tier": "assistant"},
+        "assistant": {"label": "数字生命体", "is_employee_tier": False, "tier": "assistant"},
         "super": {"label": "超级员工", "is_employee_tier": True, "tier": "super"},
         "platform": {"label": "平台员工", "is_employee_tier": True, "tier": "platform"},
         "dedicated_cs": {"label": "专属客服", "is_employee_tier": False, "sides": ["enterprise"]},
@@ -221,6 +226,9 @@ def get_assistant(assistant_id: str = "xiaoc") -> dict[str, Any]:
     assistants = load_ai_workforce_document().get("assistants") or {}
     entity = assistants.get(aid)
     if isinstance(entity, dict):
+        if aid == "xiaoc" and entity.get("display_name") == "小C助理":
+            # 旧安装保留同一配置记录与会话身份。
+            return {**entity, "display_name": _FALLBACK_DOC["assistants"]["xiaoc"]["display_name"]}
         return entity
     return cast("dict[str, Any]", _FALLBACK_DOC["assistants"]["xiaoc"])
 
@@ -274,9 +282,20 @@ def is_factory_employee(emp_id: str) -> bool:
     )
 
 
+def assistant_display_for_side(side: str) -> dict[str, Any]:
+    """从同一个核心身份取当前端的展示资料。"""
+    entity = xiaoc()
+    if side == "admin":
+        display = entity.get("management_display")
+        if isinstance(display, dict) and display.get("display_name"):
+            return display
+        return cast("dict[str, Any]", _FALLBACK_DOC["assistants"]["xiaoc"]["management_display"])
+    return entity
+
+
 def xiaoc_display_name() -> str:
     """小C助理对外展示名（统一文案源，替代各端硬编码 "小C助理"）。"""
-    return str(xiaoc().get("display_name") or "小C助理")
+    return str(xiaoc().get("display_name") or "小C")
 
 
 def xiaoc_consult_title() -> str:
@@ -309,7 +328,11 @@ def contact_kinds() -> dict[str, Any]:
     raw = load_ai_workforce_document().get("contact_kinds")
     if not isinstance(raw, dict):
         raw = _FALLBACK_DOC["contact_kinds"]
-    return {k: v for k, v in raw.items() if not str(k).startswith("_")}
+    kinds = {k: v for k, v in raw.items() if not str(k).startswith("_")}
+    assistant = kinds.get("assistant")
+    if isinstance(assistant, dict) and assistant.get("is_employee_tier") is True:
+        kinds["assistant"] = {**assistant, "is_employee_tier": False, "label": "数字生命体"}
+    return kinds
 
 
 def dedicated_cs_label() -> str:
@@ -373,7 +396,7 @@ def persona_identity_for_assistant(assistant_id: str = "xiaoc") -> Any | None:
     from app.domain.persona.value_objects import PersonaIdentity
 
     return PersonaIdentity(
-        name=str(entity.get("display_name") or "小C助理"),
+        name=str(entity.get("display_name") or "小C"),
         brief=str(persona.get("identity_brief") or entity.get("brief") or ""),
         business_domain="assistant",
         industry="",
@@ -394,6 +417,7 @@ __all__ = [
     "factory_employees",
     "factory_employee_ids",
     "is_factory_employee",
+    "assistant_display_for_side",
     "xiaoc_display_name",
     "xiaoc_consult_title",
     "xiaoc_conversation_surfaces",
