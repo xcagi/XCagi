@@ -238,6 +238,60 @@ def test_failsafe_releases_hotkeys_and_stays_enabled(desktop):
     assert desktop[1].FAILSAFE is True
 
 
+@pytest.mark.parametrize("prefix", [False, True])
+def test_stop_during_unicode_clipboard_read_prevents_paste(desktop, monkeypatch, prefix):
+    computer, gui, clipboard, _ = desktop
+    original = computer._clipboard_text
+    reads = 0
+    stop = False
+
+    def read_and_stop():
+        nonlocal reads, stop
+        value = original()
+        reads += 1
+        if reads == 2:
+            stop = True
+        return value
+
+    monkeypatch.setattr(computer, "_clipboard_text", read_and_stop)
+    steps = [{"action": "type", "text": "first"}] if prefix else []
+    steps.append({"action": "type", "text": "测试"})
+    result = run(desktop, steps, cancelled=lambda: stop)
+    assert result["status"] == "cancelled"
+    assert result["steps_completed"] == int(prefix)
+    assert result["executed"] is prefix
+    assert result["may_have_executed"] is prefix
+    assert [call[0] for call in gui.calls] == (["write"] if prefix else [])
+    assert not clipboard.copied
+
+
+@pytest.mark.parametrize("rich_change", [False, True])
+def test_stop_during_clipboard_write_prevents_paste_and_preserves_restore(
+    desktop, monkeypatch, rich_change
+):
+    _computer, gui, clipboard, _ = desktop
+    original = clipboard.copy
+    stop = False
+
+    def copy_and_stop(value):
+        nonlocal stop
+        original(value)
+        if value == "测试":
+            stop = True
+            if rich_change:
+                clipboard.formats = {13, 49153}
+
+    monkeypatch.setattr(clipboard, "copy", copy_and_stop)
+    result = run(desktop, [{"action": "type", "text": "测试"}], cancelled=lambda: stop)
+    assert result["status"] == "cancelled"
+    assert result["steps_completed"] == 0
+    assert result["executed"] is None
+    assert result["may_have_executed"] is True
+    assert result["clipboard_text_restored"] is (not rich_change)
+    assert not gui.calls
+    assert clipboard.copied == (["测试"] if rich_change else ["测试", "private original clipboard"])
+
+
 def test_unicode_paste_restores_text_without_returning_clipboard(desktop):
     result = run(desktop, [{"action": "type", "text": "中文输入"}])
     assert desktop[2].copied == ["中文输入", "private original clipboard"]
