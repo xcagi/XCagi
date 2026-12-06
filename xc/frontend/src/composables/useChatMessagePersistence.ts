@@ -19,15 +19,23 @@ export function isServerHistoryCopy(value: unknown): boolean {
 }
 
 export function localChatCacheRows<T>(rows: T[], scope: string, sessionId: string): T[] {
-  if (!isDurableChatScope(scope)) return rows
+  // Draft names and version receipts are restored only by the authenticated run/history read.
+  const localRows = rows.map(value => {
+    const row = asRecord(value)
+    if (!('draftArtifacts' in row)) return value
+    const copy = { ...row }
+    delete copy.draftArtifacts
+    return copy as T
+  })
+  if (!isDurableChatScope(scope)) return localRows
   // The latest same-session runtime wait is a continuation hint, separate from ordinary history.
-  const latestReply = [...rows].reverse().find(value => {
+  const latestReply = [...localRows].reverse().find(value => {
     const row = asRecord(value)
     return row.role === 'ai' && row.streamingShell !== true
   })
   const continuation = restoreRuntimeContinuation(asRecord(latestReply).runtimeContinuation)
   const activeReply = continuation?.sessionId === sessionId && continuation.runId ? latestReply : undefined
-  return rows.filter(row => row === activeReply || !isServerHistoryCopy(row))
+  return localRows.filter(row => row === activeReply || !isServerHistoryCopy(row))
 }
 
 /** Keep one server page locally; pending/legacy/live rows remain complete regardless of budget. */
