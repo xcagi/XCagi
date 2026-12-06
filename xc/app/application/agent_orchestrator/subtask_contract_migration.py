@@ -291,6 +291,7 @@ def migrate_queued_subtasks(
     from sqlalchemy.exc import SQLAlchemyError
 
     from app.application.agent_orchestrator.run_models import utc_now_iso
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 
@@ -298,35 +299,59 @@ def migrate_queued_subtasks(
     with queue_repository.transaction(read_only=True) as db:
         if not inspect(db.connection()).has_table(AgentRunRecord.__tablename__):
             return {}
-        query = db.query(AgentTaskExecutionRecord).filter(
-            AgentTaskExecutionRecord.state == "queued",
-            AgentTaskExecutionRecord.execution_count == 0,
-            AgentTaskExecutionRecord.recovery_count == 0,
-            or_(
-                AgentTaskExecutionRecord.lease_owner.is_(None),
-                AgentTaskExecutionRecord.lease_owner == "",
-            ),
-            AgentTaskExecutionRecord.available_at <= current,
+        # Read the bounded queue window and its original run payloads together.
+        # Normal roots and already-contracted children need no per-run session.
+        query = (
+            db.query(AgentTaskExecutionRecord.run_id, AgentRunRecord)
+            .outerjoin(
+                AgentRunRecord, AgentRunRecord.run_id == AgentTaskExecutionRecord.run_id
+            )
+            .filter(
+                AgentTaskExecutionRecord.state == "queued",
+                AgentTaskExecutionRecord.execution_count == 0,
+                AgentTaskExecutionRecord.recovery_count == 0,
+                or_(
+                    AgentTaskExecutionRecord.lease_owner.is_(None),
+                    AgentTaskExecutionRecord.lease_owner == "",
+                ),
+                AgentTaskExecutionRecord.available_at <= current,
+            )
         )
         if run_id:
             query = query.filter(AgentTaskExecutionRecord.run_id == run_id)
         if tenant_id is not None:
             query = query.filter(AgentTaskExecutionRecord.tenant_id == str(tenant_id))
-        candidates = [
-            row.run_id
-            for row in query.order_by(
-                AgentTaskExecutionRecord.priority.asc(),
-                AgentTaskExecutionRecord.available_at.asc(),
-                AgentTaskExecutionRecord.created_at.asc(),
-                AgentTaskExecutionRecord.run_id.asc(),
-            ).limit(8)
-        ]
+        candidates = []
+        rejected = {}
+        for identity, row in query.order_by(
+            AgentTaskExecutionRecord.priority.asc(),
+            AgentTaskExecutionRecord.available_at.asc(),
+            AgentTaskExecutionRecord.created_at.asc(),
+            AgentTaskExecutionRecord.run_id.asc(),
+        ).limit(8):
+            try:
+                snapshot = _record_to_run(row) if row is not None else None
+                if snapshot is None or not (snapshot.metadata.get("runtime_context") or {}).get(
+                    "parent_run_id"
+                ):
+                    continue
+                if snapshot.metadata.get(CONTRACT_KEY):
+                    validate_contract(snapshot.metadata[CONTRACT_KEY])
+                else:
+                    candidates.append(identity)
+            except SubtaskContractError as exc:
+                rejected[identity] = exc.code
+            except (SQLAlchemyError, ValueError):
+                rejected[identity] = "subtask_migration_unavailable"
+    if not candidates:
+        return rejected
     repository = SQLAlchemyAgentRunRepository(
         session_factory=queue_repository._session_factory, auto_create=False
     )
-    rejected = {}
     for identity in candidates:
         try:
+            # Legacy writes still re-read and lock the original child/parent;
+            # the batched read is not authorization to migrate or execute.
             migrate_unstarted_subtask(repository, identity)
         except SubtaskContractError as exc:
             rejected[identity] = exc.code
