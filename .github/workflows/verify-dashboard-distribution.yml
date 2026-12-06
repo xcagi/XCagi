@@ -103,7 +103,7 @@ jobs:
               await page.evaluate(()=>window.go('workflow'))
               await page.waitForFunction(()=>document.getElementById('emp-wf-roster').textContent==='0')
               assert.ok(counters.health>=2 && counters.roster>=2 && counters.app===1 && counters.writes===0)
-              console.log('DASHBOARD_BROWSER_RESULT',JSON.stringify({browser:browser.version(),step:await step.textContent(),partner:await partner.textContent(),roster:await page.locator('#emp-wf-roster').textContent(),...counters}))
+              console.log('DASHBOARD_BROWSER_RESULT',JSON.stringify({browser:browser.version(),step:await step.textContent(),partner:await partner.textContent(),rosterText:await page.locator('#emp-wf-roster').textContent(),requests:counters}))
             } finally {
               if(browser) await browser.close()
               server.closeAllConnections()
