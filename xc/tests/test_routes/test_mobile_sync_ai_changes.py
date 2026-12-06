@@ -124,6 +124,21 @@ def test_scoped_pull_rebases_legacy_cursor_and_never_advances_node_cursor(mobile
     gu = client.post("/sync/pull", json={"since_cursor": 900})
     assert gu.status_code == 200, gu.text
     first = gu.json()["data"]
+    status = client.get("/sync/status").json()["data"]
+    assert status["source"] == first["source"] == "host"
+    assert status["runtime_scope"] == first["runtime_scope"] == "enterprise_life"
+    for key in (
+        "sync_mode",
+        "desktop_required",
+        "executor_required",
+        "standalone_supported",
+        "mobile_flow_parity",
+        "desktop_executor",
+    ):
+        assert status[key] == first[key]
+    assert first["desktop_required"] is True
+    assert first["standalone_supported"] is False
+    assert first["mobile_flow_parity"] is False
     assert first["cursor_scope"] == "account"
     assert 0 < first["cursor"] < 900
     assert [r["payload"]["body"] for r in first["changes"]] == ["team one"]
@@ -152,6 +167,30 @@ def test_scoped_pull_rebases_legacy_cursor_and_never_advances_node_cursor(mobile
     assert [r["body"] for r in second["circle_posts"]] == ["post3"]
     viewer.tenant_id = 11
     assert client.get("/sync/status").status_code == 403
+
+
+def test_empty_sync_handshake_requires_current_host_identity(mobile_sync):
+    client, viewer, db, factory = mobile_sync
+    before = db.get_status()
+    response = client.post("/sync/push", json={"items": []})
+    assert response.status_code == 200
+    assert response.json()["data"] == {"written": 0, "apply": {}}
+    assert db.get_status() == before
+
+    viewer.tenant_id = 22
+    assert client.post("/sync/push", json={"items": []}).status_code == 403
+    viewer.tenant_id = 11
+    with factory.begin() as session:
+        session.get(User, viewer.id).is_active = False
+    assert client.post("/sync/push", json={"items": []}).status_code == 403
+
+    viewer.id = 999
+    assert client.post("/sync/push", json={"items": []}).status_code == 403
+    with patch("app.db.session.get_host_db", side_effect=OSError("unavailable")):
+        response = client.post("/sync/push", json={"items": []})
+    assert response.status_code == 503
+    assert response.json()["success"] is False
+    assert db.get_status() == before
 
 
 def test_mobile_conflicts_require_current_membership_and_original_local_receipt(mobile_sync):
