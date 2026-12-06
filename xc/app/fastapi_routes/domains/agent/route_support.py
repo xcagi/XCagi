@@ -210,6 +210,12 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
 
     # to_dict shares metadata with the stored run: redact only the recursive copy.
     data = cast("dict[str, Any]", redact_internal_errors(run.to_dict()))
+    if run.status == "completed" and run.metadata.get("cross_module_dispatch") == "approved":
+        from app.application.agent_orchestrator.cross_module_execution import settled_import_status
+
+        phase = settled_import_status(run)
+        if phase is not None:
+            data.update(execution_status=phase, approval_status="approved")
     data["call_receipts"] = project_call_receipts(run)
     metadata = data.get("metadata") or {}
     if (
