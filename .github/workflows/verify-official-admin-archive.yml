@@ -1,0 +1,130 @@
+name: Verify official web archives and reloaded server
+'on':
+  push:
+    branches:
+    - codex/verify-official-admin-archive
+    paths:
+    - .github/workflows/verify-official-admin-archive.yml
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: xc
+jobs:
+  candidate-version:
+    name: Verify source candidate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - id: candidate
+      shell: bash
+      env:
+        REQUESTED_VERSION: ${{ inputs.version }}
+        REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        if [[ -n "${REQUESTED_SOURCE_SHA:-}" && "$REQUESTED_SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+          echo "::error::Requested source SHA does not match this workflow checkout"
+          exit 1
+        fi
+        python3 scripts/dev/verify_version_anchors.py
+        . scripts/deploy/lib/version.sh
+        version="$(product_version)"
+        requested="${REQUESTED_VERSION:-}"
+        requested="${requested#[vV]}"
+        if [[ -n "${REQUESTED_VERSION:-}" && "$requested" != "$version" ]]; then
+          echo "::error::Requested version does not match this source revision"
+          exit 1
+        fi
+        printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+  frontend:
+    needs: candidate-version
+    name: 共享前端
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: xc/frontend/package-lock.json
+    - name: Build shared vue-dist
+      run: bash scripts/package/build-frontend.sh
+    - uses: actions/upload-artifact@v4
+      with:
+        name: xcagi-vue-dist
+        path: xc/templates/vue-dist
+        retention-days: 7
+  admin-console:
+    needs: candidate-version
+    name: 管理端
+    outputs:
+      archive_id: ${{ steps.archive.outputs.artifact-id }}
+      archive_sha256: ${{ steps.archive.outputs.artifact-digest }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: xc/frontend/package-lock.json
+    - name: Install frontend dependencies
+      run: npm ci --prefix frontend
+    - name: Build admin console
+      run: npm run build --prefix admin-console
+    - name: Require the production admin entry
+      run: test -s templates/admin-vue-dist/index.html
+    - id: archive
+      uses: actions/upload-artifact@v4
+      with:
+        name: xcagi-admin-console
+        path: xc/templates/admin-vue-dist
+        if-no-files-found: error
+        retention-days: 7
+  server:
+    name: Linux amd64 production server
+    needs:
+    - candidate-version
+    - frontend
+    - admin-console
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v4
+      with:
+        name: xcagi-vue-dist
+        path: xc/templates/vue-dist
+    - uses: actions/download-artifact@v4
+      with:
+        name: xcagi-admin-console
+        path: xc/templates/admin-vue-dist
+    - name: Build and verify the server archive locally
+      env:
+        PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        ADMIN_ARCHIVE_ID: ${{ needs.admin-console.outputs.archive_id }}
+        ADMIN_ARCHIVE_SHA256: ${{ needs.admin-console.outputs.archive_sha256 }}
+      run: bash scripts/package/build-server-candidate.sh
+    - uses: actions/upload-artifact@v4
+      with:
+        name: xcagi-server-linux-amd64-receipt
+        path: ${{ runner.temp }}/xcagi-server-receipt/
+        if-no-files-found: error
+        retention-days: 7
+    - uses: actions/upload-artifact@v4
+      if: github.event.repository.private == true
+      with:
+        name: xcagi-server-linux-amd64
+        path: ${{ runner.temp }}/xcagi-server-package/
+        if-no-files-found: error
+        retention-days: 7
