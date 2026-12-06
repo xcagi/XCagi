@@ -85,7 +85,7 @@
                 <ol v-if="receiptProgress(msg).length" class="execution-timeline__list">
                   <li v-for="(item, progressIndex) in receiptProgress(msg)" :key="`${item.at}-${progressIndex}`" :class="`is-${item.status}`">
                     <span class="execution-timeline__marker">{{ executionMarker(item.status) }}</span>
-                    <span>{{ item.label }}</span>
+                    <span>{{ executionProgressDisplayText(item.label) }}</span>
                   </li>
                 </ol>
                 <div v-if="!hasOrchestrationTrace(msg) && msg.todoSteps && msg.todoSteps.length" class="todo-panel">
@@ -273,7 +273,7 @@
             {{ item.text }}
           </button>
         </div>
-        <ChatTypingIndicator v-if="msg === pendingUserMessage" label="正在生成回复…" data-testid="chat-turn-pending" />
+        <ChatTypingIndicator v-if="msg === pendingUserMessage" label="小C正在生成回复…" data-testid="chat-turn-pending" />
         <div v-if="msg === stoppedTurnMessage" class="message-recovery" role="status" data-testid="chat-turn-stopped">
           <p class="message-recovery__text">已停止接收本轮回复。已执行的工具不会撤销；后台任务请到任务工作区核对，勿重复提交。</p>
         </div>
@@ -282,7 +282,7 @@
         <div class="chat-loading-row">
           <i class="fa fa-spinner fa-spin chat-loading-spinner" aria-hidden="true"></i>
           <span class="status-dot online"></span>
-          <span>{{ loadingProgressText }}</span>
+          <span>{{ executionActivityLabel(loadingProgressText) }}</span>
         </div>
       </div>
     </div>
@@ -309,6 +309,7 @@ import { buildApprovalCardTrace } from '@/utils/chatOrchestrationTrace'
 import { approvalCardId } from '@/utils/chatApprovalCard'
 import { formatBusinessResultSummary } from '@/utils/businessResultSummary'
 import { pendingTraceApproval, type AgentRunTraceData } from '@/utils/agentRunTraceModel'
+import { executionActivityLabel, executionProgressDisplayText } from '@/utils/toolLabels'
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
@@ -386,9 +387,11 @@ function hasTaskTrace(message: ChatMessage): boolean {
 
 function activeStageLabel(message: ChatMessage): string {
   const planning = message.agentRunTrace?.phases.find(phase => phase.kind === 'planner' && phase.status === 'running')
-  if (planning && !message.liveSteps?.length) return planning.title || '正在生成执行计划'
-  return message.toolProgressLabel || message.waitingHint
-    || (message.executionProgress?.length ? latestExecutionLabel(message) : '正在处理请求…')
+  if (message.workflowAction === 'queued') return '小C正在等待执行…'
+  if (planning && !message.liveSteps?.length) return executionActivityLabel(planning.title, '小C正在制定计划…')
+  const label = message.toolProgressLabel || message.waitingHint
+    || (message.executionProgress?.length ? latestExecutionLabel(message) : '')
+  return executionActivityLabel(label)
 }
 
 function hasReceiptDetails(message: ChatMessage): boolean {
@@ -470,8 +473,10 @@ function receiptSummary(message: ChatMessage): string {
   if (isBulkScopeReply(message)) return ''
   if (businessResultText(message)) return businessResultText(message)
   if (message.toolProgressLabel && !message.liveSteps?.length
-    && (isMessageStreaming(message) || !isGenericStartLabel(message.toolProgressLabel))) return message.toolProgressLabel
-  return receiptProgress(message).at(-1)?.label || ''
+    && (isMessageStreaming(message) || !isGenericStartLabel(message.toolProgressLabel))) return isMessageStreaming(message)
+      ? executionActivityLabel(message.toolProgressLabel) : executionProgressDisplayText(message.toolProgressLabel)
+  const last = receiptProgress(message).at(-1)
+  return last ? executionProgressDisplayText(last.label) : ''
 }
 
 function receiptProgress(message: ChatMessage) {

@@ -21,7 +21,7 @@
               >
                 <TraceLine :status="traceStatus(step.state)" class="asc-step-line">
                   <TraceIcon><i class="fa" :class="iconFor(step)"></i></TraceIcon>
-                  <TraceTitle>{{ step.title }}</TraceTitle>
+                  <TraceTitle>{{ executionToolTitle(step.toolId, step.action, step.state, step.title) }}</TraceTitle>
                   <TraceDescription v-if="step.subtitle" class="asc-step-subtitle">{{ step.subtitle }}</TraceDescription>
                   <span v-if="step.retries" class="asc-badge">重试 {{ step.retries }}</span>
                   <TraceDescription v-if="step.durationMs != null" class="asc-step-duration">{{
@@ -34,7 +34,7 @@
                 </TraceLine>
               </component>
               <p v-if="(step.state === 'running' || step.state === 'unknown') && step.hint" class="asc-live-hint" role="status">
-                {{ step.hint }}
+                {{ executionProgressDisplayText(step.hint, step.state === 'unknown' ? '执行结果待核对' : '小C正在执行…') }}
               </p>
               <div v-if="step.progress !== undefined" class="asc-progress">
                 <progress :value="step.progress" max="100" :aria-label="`${step.title}进度`"></progress>
@@ -94,7 +94,7 @@ import {
   type AgentStepView,
   type AgentStepState,
 } from '@/utils/agentStepChain'
-import { toolIconClass } from '@/utils/toolLabels'
+import { toolIconClass, executionToolTitle, executionProgressDisplayText } from '@/utils/toolLabels'
 import { executionObservationDetails } from '@/utils/agentRunTraceModel'
 
 const props = defineProps<{

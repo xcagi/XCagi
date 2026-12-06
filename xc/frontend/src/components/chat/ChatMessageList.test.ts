@@ -826,3 +826,14 @@ it('retries only the exact user turn and does not substitute a later unbound mes
   ] })
   expect(wrapper.find('[data-testid="chat-retry-model"]').exists()).toBe(false)
 })
+
+it('localizes execute action in the live conversation without changing the backend status', () => {
+  const message: ChatMessage = {
+    role: 'ai', content: '', time: '12:00', streamStatus: 'streaming',
+    workflowAction: 'running', toolProgressLabel: 'execute action',
+  }
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [message], isLoading: true, isStreamingReply: true } })
+  expect(wrapper.get('.chat-typing-indicator').text()).toContain('小C正在执行…')
+  expect(wrapper.get('.chat-typing-indicator').text()).not.toContain('execute action')
+  expect(message.workflowAction).toBe('running')
+})
