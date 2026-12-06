@@ -29,6 +29,7 @@ class TaskApi extends MobileApiClient {
   bool denied = false;
   bool offline = false;
   String status = 'completed';
+  Map<String, Object?> phaseFacts = {};
   Completer<void>? delayedRead;
   @override
   Future<Map<String, Object?>> workspaceRequest(
@@ -56,6 +57,7 @@ class TaskApi extends MobileApiClient {
         'task_id': 'task/a',
         'title': '整理考勤',
         'status': responseStatus,
+        ...phaseFacts,
         'capabilities': <String, bool>{'pause': responseStatus == 'running'}
       }
     };
@@ -147,6 +149,39 @@ void main() {
       expect(find.descendant(of: cell, matching: find.text(row.$2)), findsOneWidget);
       expect(find.descendant(of: cell, matching: find.text(row.$3)), findsOneWidget);
     }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('native task list and detail show verification and delivery independently', (tester) async {
+    final api = TaskApi()..phaseFacts = {
+      'execution_status': 'completed',
+      'approval_status': 'not_required',
+      'verification_status': 'failed',
+      'delivery_status': 'withheld',
+    };
+    final repo = Tasks(api)..load = () async => [
+      MobileTaskSummary.fromJson({
+        'task_id': 'task/a', 'title': '整理考勤', 'status': 'completed',
+        'attention_state': 'result_unread', ...api.phaseFacts,
+      }),
+    ];
+    addTearDown(() async {
+      await repo.dispose();
+      api.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(home: TaskListScreen(repository: repo)));
+    await tester.pumpAndSettle();
+    expect(find.text('核验未通过'), findsOneWidget);
+    expect(find.text('有结果待查看'), findsNothing);
+    await tester.tap(find.text('整理考勤'));
+    await tester.pumpAndSettle();
+    expect(find.text('状态：核验未通过'), findsOneWidget);
+    api.phaseFacts = {
+      ...api.phaseFacts, 'verification_status': 'passed', 'delivery_status': 'ready',
+    };
+    await tester.tap(find.byTooltip('刷新任务'));
+    await tester.pumpAndSettle();
+    expect(find.text('状态：等待交付'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -343,7 +343,8 @@ class _TaskCell extends StatelessWidget {
     final status = task.presentationStatus;
     if (status == 'unknown') return '结果待核对';
     if (status == 'waiting_approval' || status == 'awaiting_approval') return '待审批';
-    if (task.attentionState == 'result_unread') return '有结果待查看';
+    if (const {'completed', 'succeeded'}.contains(status) &&
+        task.attentionState == 'result_unread') return '有结果待查看';
     if (status == 'running' || status == 'claimed') {
       return '进行中 ${task.progressPercent.clamp(0, 100)}%';
     }
@@ -354,7 +355,13 @@ class _TaskCell extends StatelessWidget {
           'queued': '排队中',
           'planning': '规划中',
           'retrying': '重试中',
+          'verifying': '核验中',
+          'waiting_verification': '等待核验',
+          'verification_failed': '核验未通过',
+          'waiting_delivery': '等待交付',
+          'delivery_failed': '交付失败',
           'completed': '已完成',
+          'succeeded': '已完成',
           'failed': '执行失败',
           'paused': '已暂停',
           'cancelled': '已取消',
