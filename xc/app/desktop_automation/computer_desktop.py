@@ -558,6 +558,22 @@ class PyAutoGuiComputer:
                         status="outcome_unknown" if completed else "stale_observation",
                         completed=completed,
                     )
+                # All absolute coordinates were approved against the original snapshot.
+                # After an earlier input, a changed screen can retarget a later click,
+                # drag, move or scroll even when its dimensions have not changed.
+                if completed and step["action"] in {"click", "move", "drag", "scroll"}:
+                    latest, _ = self._capture(gui)
+                    if not _same_observation(latest, expected):
+                        return _failed(
+                            "desktop_plan_stale",
+                            "前序动作后界面已变化，停止剩余坐标操作并核对结果后重新规划",
+                            status="outcome_unknown",
+                            completed=completed,
+                        )
+                    if cancelled():
+                        return _failed(
+                            "cancelled", "桌面操作已停止", status="cancelled", completed=completed
+                        )
                 if step["action"] == "invoke_button":
 
                     def before_invoke() -> bool:
