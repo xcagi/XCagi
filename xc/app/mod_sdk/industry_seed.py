@@ -8,23 +8,11 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from app.mod_sdk.industry_baseline import load_industry_baseline_document
+from app.mod_sdk.industry_baseline import _dedupe, load_industry_baseline_document
 from app.mod_sdk.industry_seed_refresh import refresh_installed_industry_mods_from_bundle
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def _dedupe(seq: list[str]) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in seq:
-        mid = str(raw or "").strip()
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
-        out.append(mid)
-    return out
 
 
 def open_industry_seed_mod_ids() -> list[str]:
