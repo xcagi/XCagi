@@ -5,6 +5,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.fastapi_routes.xcmax_admin_auth import (
+    require_admin_account_session as _require_admin_session,
+)
 from app.schemas.contract_lifecycle_schemas import (
     ContractTransitionBody,
     EsignSignCompleteBody,
@@ -12,22 +15,6 @@ from app.schemas.contract_lifecycle_schemas import (
 )
 
 router = APIRouter(prefix="/api/contract-lifecycle", tags=["contract-lifecycle"])
-
-
-def _require_admin_session(request: Request) -> JSONResponse | None:
-    from app.application.session_account_meta import load_session_account_meta
-    from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
-
-    sid = _session_id_from_request(request)
-    if not sid:
-        return JSONResponse({"success": False, "message": "请先登录"}, status_code=401)
-    meta = load_session_account_meta(sid) or {}
-    if meta.get("account_kind") != "admin":
-        return JSONResponse(
-            {"success": False, "message": "需要管理员账号登录后访问"},
-            status_code=403,
-        )
-    return None
 
 
 @router.get("/esign-channel")
