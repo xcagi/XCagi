@@ -451,6 +451,9 @@ jobs:
           tests/test_application/test_cross_module_recovery_faults.py
           tests/test_application/test_queue_approval_expiry.py
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
+          tests/test_application/test_native_task_recovery.py::test_process_exit_real_startup_resumes_native_checkpoint_without_repeating_receipt
+          tests/test_application/test_observation_automation.py
+          tests/test_application/test_agent_task_admission.py::test_observation_fence_serializes_queue_claim
           tests/test_routes/test_agent_routes.py
           tests/test_application/test_workflow_state_update.py
           tests/test_routes/test_admin_employee_admission.py

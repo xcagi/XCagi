@@ -499,7 +499,7 @@ def reconcile_pending_observations(
                 run.metadata.pop(PENDING, None)
                 recovery.update(next_attempt_at=0, last_success_at=current, error="")
             run.metadata[RECOVERY] = recovery
-            if not repository.save_if_unchanged(run, previous):
+            if not repository.save_if_unchanged(run, previous, require_unleased=True):
                 result["conflicts"] += 1
                 continue
             result["recovered"] += count
@@ -519,7 +519,7 @@ def reconcile_pending_observations(
                 "error": type(exc).__name__,
             }
             try:
-                repository.save_if_unchanged(failed, previous)
+                repository.save_if_unchanged(failed, previous, require_unleased=True)
             except RECOVERABLE_ERRORS:
                 logger.warning("observation retry acknowledgement remains uncommitted")
     result["status"] = "pending" if result["pending"] or result["errors"] else "ok"
