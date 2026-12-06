@@ -30,7 +30,14 @@
         "xc/release/VERSION",
         "xc/.github/workflows/release-orchestrator.yml",
         "xc/.github/workflows/release-desktop.yml",
-        "xc/.github/workflows/release-desktop-mac-ota.yml"
+        "xc/.github/workflows/release-desktop-mac-ota.yml",
+        ".github/workflows/nightly-release.yml",
+        ".github/workflows/build-all-packages.yml",
+        "xc/scripts/release/nightly_prepare.py",
+        "xc/scripts/release/ios_candidate_signer.py",
+        "xc/scripts/release/verify_harmony_candidate.sh",
+        "xc/mobile-flutter-poc/ios/fastlane/Fastfile",
+        "xc/mobile-flutter-poc/scripts/verify_android_candidate_signer.py"
       ],
       "backend": [
         "xc/tests/release_gate/test_para_nightly_release.py",
@@ -39,7 +46,14 @@
         "xc/tests/test_dev/test_version_sync.py",
         "xc/tests/test_dev/test_version_single_source.py",
         "xc/tests/test_fastapi_app/test_factory_singleton_identity.py",
-        "xc/tests/test_infrastructure/test_mods_manifest_parse.py"
+        "xc/tests/test_infrastructure/test_mods_manifest_parse.py",
+        "xc/tests/release_gate/test_nightly_prepare_isolation.py",
+        "xc/tests/test_dev/test_nightly_push_preflight.py",
+        "xc/tests/test_dev/test_ios_nightly_dispatch.py",
+        "xc/tests/test_dev/test_ios_candidate_signing.py",
+        "xc/tests/test_dev/test_harmony_hap_candidate.py",
+        "xc/tests/test_dev/test_build_all_candidate_version.py",
+        "xc/tests/test_ci/test_workflow_gate_contracts.py"
       ],
       "mobile": [
         "xc/mobile-flutter-poc/test/android_runner_test.dart"
