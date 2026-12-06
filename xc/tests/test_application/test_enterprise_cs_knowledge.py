@@ -56,8 +56,25 @@ async def test_enterprise_support_uses_only_public_first_party_knowledge(tmp_pat
     assert not (await retrieve_product_knowledge("牛油果饲料")).format_for_prompt()
 
     service.revoke_api_key("support", key["token_id"], access_context=context)
-    prompt = (await retrieve_product_knowledge("XCAGI 安装")).format_for_prompt()
-    assert "安装完成后打开产品并登录" not in prompt
+    # This exact question is answerable by the packaged guide without a key.
+    # With a configured revoked key it must not silently switch authorities.
+    query = "XCAGI 下载和安装包"
+    evidence = await retrieve_product_knowledge(query)
+    assert not evidence.format_for_prompt()
+    assert cite_product_reply("下载安装 XCAGI。[1]", evidence) == ""
+    monkeypatch.setenv("XCAGI_ENTERPRISE_CS_KB_KEY", "invalid-key")
+    assert not (await retrieve_product_knowledge(query)).format_for_prompt()
+
+
+@pytest.mark.asyncio
+async def test_configured_product_dataset_cannot_fall_back_to_packaged_guide(monkeypatch):
+    from app.application import enterprise_cs_automation
+
+    monkeypatch.setenv("XCAGI_ENTERPRISE_CS_KB_KEY", "configured")
+    monkeypatch.setattr(enterprise_cs_automation, "_published_dataset", lambda key, query: None)
+    evidence = await retrieve_product_knowledge("XCAGI 下载和安装包")
+    assert not evidence.format_for_prompt()
+    assert cite_product_reply("下载安装 XCAGI。[1]", evidence) == ""
 
 
 @pytest.mark.asyncio

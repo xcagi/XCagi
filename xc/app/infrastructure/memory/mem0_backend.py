@@ -21,11 +21,7 @@ from typing import Any
 
 from filelock import FileLock
 
-from app.infrastructure.memory.memory_units import (
-    expiration_iso,
-    iso_at,
-    rank_hits,
-)
+from app.infrastructure.memory.memory_units import rank_hits
 from app.infrastructure.observability.metrics import observe_memory_recall
 from app.utils.deployment import env_float as _env_float
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -241,31 +237,12 @@ class Mem0LongTermMemory:
         assistant_message: str,
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        memory = self._active()
-        if memory is None or not user_id:
-            return False
-        user_text = str(user_message or "").strip()
-        assistant_text = str(assistant_message or "").strip()
-        if not user_text and not assistant_text:
-            return False
-        content = f"用户：{user_text[:800]}\n回复：{assistant_text[:1200]}".strip()
-        payload = {k: v for k, v in (metadata or {}).items() if v not in (None, "")}
-        payload.setdefault("memory_type", "utterance")
-        payload.setdefault("valid_from", iso_at())
-        payload.setdefault("valid_to", "")
-        payload.setdefault("superseded_by", "")
-        payload.setdefault("expiration_date", expiration_iso(90))
-        try:
-            memory.add(
-                messages=[{"role": "user", "content": content}],
-                user_id=str(user_id),
-                metadata=payload,
-                infer=False,
-            )
-            return True
-        except RECOVERABLE_ERRORS as exc:
-            logger.warning("长期记忆写入失败：%s", exc)
-            return False
+        """Retired raw-turn writer; submit observations through MemoryV2 instead.
+
+        Do not initialize a backend or persist unreviewed conversation content.
+        Existing historical archives remain readable for scoped cleanup only.
+        """
+        return False
 
     def recall(self, *, user_id: str, query: str, limit: int = 3) -> list[dict[str, Any]]:
         memory = self._active()
