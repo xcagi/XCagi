@@ -93,6 +93,21 @@ describe('AgentRunTrace', () => {
     expect(card.get('.art-duration').text()).toBe('1.3s')
   })
 
+  it('shows a running icon in the closed summary and switches it with the run status', async () => {
+    const wrapper = mount(AgentRunTrace, { props: { trace: makeTrace('running') } })
+    const summary = wrapper.get('.art-summary')
+    expect((wrapper.element as HTMLDetailsElement).open).toBe(false)
+    expect(summary.get('.art-status-pill .tool-status-icon').classes()).toContain('fa-spin')
+    for (const [state, icon] of [
+      ['waiting', 'fa-pause-circle'], ['paused', 'fa-pause-circle'], ['blocked', 'fa-ban'],
+      ['cancelled', 'fa-ban'], ['failed', 'fa-times-circle'], ['success', 'fa-check-circle'],
+    ] as const) {
+      await wrapper.setProps({ trace: makeTrace(state) })
+      expect(summary.get('.art-status-pill .tool-status-icon').classes()).toContain(icon)
+      expect(wrapper.find('.fa-spin').exists()).toBe(false)
+    }
+  })
+
   it('exposes nested tool input and output through a details row', () => {
     const wrapper = mount(AgentRunTrace, { props: { trace: makeTrace('success') } })
     const toolStep = wrapper.findAll('.art-step').find((node) => node.classes().includes('is-tool'))
@@ -164,7 +179,8 @@ describe('AgentRunTrace', () => {
     }
     const wrapper = mount(AgentRunTrace, { props: { trace } })
 
-    expect(wrapper.text()).toContain('research and write')
+    expect(wrapper.get('.art-task-title').text()).toBe('多工具协同任务')
+    expect(wrapper.get('.art-task-title').text()).not.toContain('research and write')
     expect(wrapper.text()).toContain('执行失败')
     expect(wrapper.text()).toContain('重试 2')
     expect(wrapper.text()).toContain('已记住授权')
@@ -194,7 +210,7 @@ it.each([
   ['inventory', 'read', '业务资料', 'fa-database'], ['search', 'search', '搜索', 'fa-search'],
   ['spreadsheet', 'export', '表格', 'fa-table'], ['document', 'create', '文档', 'fa-file-text-o'],
   ['message', 'send', '消息', 'fa-envelope-o'], ['approval', 'approve', '审批中心', 'fa-check-square-o'],
-  ['attachment', 'import', 'attachment', 'fa-upload'], ['custom_tool', 'custom_action', 'custom tool', 'fa-wrench'],
+  ['attachment', 'import', '附件', 'fa-upload'], ['custom_tool', 'custom_action', '工具', 'fa-wrench'],
 ])('labels %s actions and keeps empty phase rows non-interactive', async (tool, action, label, icon) => {
   const trace = makeTrace('running'); trace.intent = ''; trace.run_id = 'run_short'
   Object.assign(trace.phases[1], { tool_id: tool, action, params_json: '', status: 'blocked' })
@@ -222,3 +238,12 @@ it.each([
   await wrapper.setProps({ trace: makeTrace('success') })
   expect((wrapper.get('.art-trace').element as HTMLDetailsElement).open).toBe(true)
  })
+
+ it('shows the Xiaoc execution label rather than the execute_action identifier in the phase title', () => {
+  const trace = makeTrace('running')
+  trace.intent = ''
+  Object.assign(trace.phases[1], { tool_id: 'execute_action', action: 'execute action', status: 'running' })
+  const wrapper = mount(AgentRunTrace, { props: { trace } })
+  expect(wrapper.get('.is-tool .art-step-title').text()).toBe('小C正在执行…')
+  expect(wrapper.get('.art-task-title').text()).toBe('执行任务')
+})

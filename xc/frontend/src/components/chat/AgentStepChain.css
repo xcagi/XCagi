@@ -29,6 +29,11 @@
   background: #eef2f7;
   color: #64748b;
 }
+.asc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .asc-pill.is-running {
   background: #e8f0fe;
   color: var(--asc-blue);

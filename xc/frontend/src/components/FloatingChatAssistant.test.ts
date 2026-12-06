@@ -2,11 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref, type Ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import type { ChatMessage } from '@/composables/useChatMessages'
+import type { AgentStepView } from '@/utils/agentStepChain'
 
 let chatSessionId: Ref<string>
 const sendMessageMock = vi.fn()
 const syncSessionMessagesMock = vi.fn(async () => undefined)
-const messagesMock = ref([])
+const messagesMock = ref<ChatMessage[]>([])
 const isLoadingMock = ref(false)
 const isStreamingReplyMock = ref(false)
 const loadingProgressTextMock = ref('')
@@ -324,6 +326,94 @@ describe('FloatingChatAssistant', () => {
     expect(lastMsg.find('.floating-chat-bubble').text()).toBe('正在思考...')
   })
 
+  it('moves a localized tool indicator from the loading row to the active message and then to its receipt', async () => {
+    const user: ChatMessage = { role: 'user', content: '请执行', time: '10:00' }
+    const reply: ChatMessage = { role: 'ai', content: '', time: '10:01', streamStatus: 'streaming',
+      toolProgressLabel: 'mcp__host__execute_action' }
+    const step: AgentStepView = { id: 'n1', state: 'running', toolId: 'mcp__host__execute_action', action: '',
+      title: '执行任务', subtitle: '', retries: 0, live: false }
+    messagesMock.value = [user]
+    isLoadingMock.value = true
+    loadingProgressTextMock.value = 'mcp__host__execute_action'
+    const wrapper = await openAssistant()
+    const status = () => wrapper.get('.floating-chat-tool')
+    expect(status().text()).toBe('小C正在执行…')
+    expect(status().find('.tool-status-icon.is-running').exists()).toBe(true)
+    messagesMock.value.push(reply)
+    await nextTick()
+    expect(wrapper.findAll('.floating-chat-tool')).toHaveLength(1)
+    expect(wrapper.get('.floating-chat-message.ai .floating-chat-bubble').text()).toContain('小C正在执行…')
+    messagesMock.value[1].liveSteps = [step, { ...step, id: 'n2', title: '读取', state: 'success' }]
+    isStreamingReplyMock.value = true
+    await nextTick()
+    expect(status().find('.tool-status-icon.is-running').exists()).toBe(true)
+    messagesMock.value[1] = { ...reply, content: '**完成**', streamStatus: 'ready', liveSteps: [step],
+      nodeResults: [{ node_id: 'n1', tool_id: step.toolId, action: '', success: true }] }
+    isLoadingMock.value = isStreamingReplyMock.value = false
+    await nextTick()
+    expect(status().find('.tool-status-icon.is-success').exists()).toBe(true)
+    expect(status().text()).toBe('执行任务 · 已完成')
+    expect(wrapper.find('.fa-spin').exists()).toBe(false)
+  })
+
+  it('animates only the latest observed background run after its reply stream closes', async () => {
+    const reply: ChatMessage = { role: 'ai', time: '10:00', content: '', streamStatus: 'ready',
+      workflowAction: 'running', toolProgressLabel: 'execute_action' }
+    messagesMock.value = [reply, { ...reply, time: '10:01' }]
+    const wrapper = await openAssistant()
+    expect(wrapper.findAll('.floating-chat-tool')).toHaveLength(1)
+    expect(wrapper.get('.floating-chat-tool .is-running').exists()).toBe(true)
+    messagesMock.value[1].workflowAction = 'completed'
+    await nextTick()
+    expect(wrapper.find('.fa-spin').exists()).toBe(false)
+  })
+
+  it('retains a tool trace failure when the SDK also carries generic output for the same node', async () => {
+    const reply: ChatMessage = { role: 'ai', time: '10:01', content: '请核对', streamStatus: 'ready',
+      agentRunTrace: { run_id: 'r', intent: '', status: 'failed', terminal: true, phases: [
+        { kind: 'tool', node_id: 'n', tool_id: 'business_db', action: 'query', title: 'internal.db.query',
+          status: 'failed', started_event_id: 'e', observations: [], waiting_approval: false, retries: 0, repair_history: [] },
+      ] },
+      liveSteps: [{ id: 'n', toolId: 'business_db', action: 'query', title: '业务数据库', subtitle: '',
+        state: 'success', live: false, retries: 0 }] }
+    messagesMock.value = [reply]
+    const wrapper = await openAssistant()
+    expect(wrapper.get('.floating-chat-tool').text()).toBe('业务数据库 · 失败')
+    expect(wrapper.find('.tool-status-icon.is-failed').exists()).toBe(true)
+    messagesMock.value[0].liveSteps![0].state = 'partial'
+    await nextTick()
+    expect(wrapper.get('.floating-chat-tool').text()).toBe('业务数据库 · 部分完成')
+  })
+
+  it('keeps an earlier failed receipt visible after a parallel tool succeeds', async () => {
+    messagesMock.value = [{ role: 'ai', time: '10:01', content: '部分完成', nodeResults: [
+      { node_id: 'a', tool_id: 'execute_action', action: '', success: false },
+      { node_id: 'b', tool_id: 'execute_excel_read', action: '', success: true },
+    ] }]
+    const wrapper = await openAssistant()
+    expect(wrapper.get('.floating-chat-tool').text()).toBe('执行任务 · 失败')
+    expect(wrapper.find('.tool-status-icon.is-failed').exists()).toBe(true)
+  })
+
+  it('reserves animation for the current tool, including during approval and queue waits', async () => {
+    isLoadingMock.value = isStreamingReplyMock.value = true
+    const reply: ChatMessage = { role: 'ai', content: '', time: '10:01', streamStatus: 'streaming', toolProgressLabel: 'execute action' }
+    messagesMock.value = [reply, { ...reply, workflowAction: 'queued' }]
+    const wrapper = await openAssistant()
+    expect(wrapper.findAll('.floating-chat-tool')).toHaveLength(1)
+    expect(wrapper.get('.floating-chat-tool').text()).toContain('待执行')
+    expect(wrapper.find('.fa-spin').exists()).toBe(false)
+    messagesMock.value[1].workflowAction = 'waiting_approval'
+    await nextTick()
+    expect(wrapper.get('.floating-chat-tool').text()).toContain('待确认')
+    expect(wrapper.find('.fa-spin').exists()).toBe(false)
+    messagesMock.value[1] = { ...reply, streamStatus: 'ready', liveSteps: [{ id: 'n', toolId: 'execute_action',
+      action: '', state: 'running', title: '执行任务', subtitle: '', live: true, retries: 0 }] }
+    await nextTick()
+    expect(wrapper.get('.floating-chat-tool').text()).toContain('待核对')
+    expect(wrapper.find('.fa-spin').exists()).toBe(false)
+  })
+
   it('does not show loading message when streaming', async () => {
     isLoadingMock.value = true
     isStreamingReplyMock.value = true
@@ -336,7 +426,7 @@ describe('FloatingChatAssistant', () => {
 
   it('limits visible messages to 20', async () => {
     const manyMessages = Array.from({ length: 25 }, (_, i) => ({
-      role: 'user',
+      role: 'user' as const,
       content: `消息${i}`,
       time: '10:00',
     }))
