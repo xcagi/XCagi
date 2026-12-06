@@ -220,10 +220,11 @@ def save_pipeline(doc: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         return _write_pipeline_file(path, doc)
 
 
-def _mutate_pipeline(
+def mutate_pipeline(
     market_user_id: int,
-    username: str,
     change: Callable[[dict[str, Any]], bool],
+    *,
+    username: str = "",
 ) -> tuple[dict[str, Any], bool]:
     """Read, apply a local change, and publish under the same customer lock."""
     uid = int(market_user_id)
@@ -275,7 +276,7 @@ def set_pipeline_stage(
         _apply_stage(doc, st, source, note)
         return True
 
-    saved, _ = _mutate_pipeline(market_user_id, username, change)
+    saved, _ = mutate_pipeline(market_user_id, change, username=username)
     logger.info("pipeline 阶段已保存 uid=%s stage=%s source=%s", market_user_id, st, source)
     return saved
 
@@ -386,7 +387,7 @@ def auto_advance_pipeline_if_ready(
                 return _apply_stage(doc, stage, "auto", note)
         return False
 
-    return _mutate_pipeline(market_user_id, username, advance)
+    return mutate_pipeline(market_user_id, advance, username=username)
 
 
 def analyze_customer_pipeline(
@@ -410,7 +411,7 @@ def analyze_customer_pipeline(
             _apply_stage(doc, "intake", "analyze", "已标记采集")
         return True
 
-    saved, _ = _mutate_pipeline(market_user_id, username, change)
+    saved, _ = mutate_pipeline(market_user_id, change, username=username)
     return saved
 
 
@@ -419,7 +420,7 @@ def repair_pipeline_crm(market_user_id: int, *, username: str = "") -> dict[str,
         doc["crm_db_synced_at"] = _now_iso()
         return True
 
-    saved, _ = _mutate_pipeline(market_user_id, username, mark_synced)
+    saved, _ = mutate_pipeline(market_user_id, mark_synced, username=username)
     return saved
 
 
@@ -464,7 +465,7 @@ def record_reconciliation(
         }
         return True
 
-    saved, _ = _mutate_pipeline(uid, username, reconcile)
+    saved, _ = mutate_pipeline(uid, reconcile, username=username)
     logger.info(
         "回款核销完成 uid=%s amount=%s order_ref=%s source=%s",
         uid,
@@ -519,6 +520,7 @@ __all__ = [
     "build_pipeline_funnel_summary",
     "list_pipeline_client_summaries",
     "load_pipeline",
+    "mutate_pipeline",
     "record_reconciliation",
     "repair_all_pipelines",
     "repair_pipeline_crm",

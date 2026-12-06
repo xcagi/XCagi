@@ -80,14 +80,38 @@ def _paused_repair(data_dir, observed, resume):
     pipelines.repair_pipeline_crm(702)
 
 
-def test_repair_and_payment_commit_both_effects_across_processes(tmp_path, monkeypatch):
+def _paused_intake(data_dir, observed, resume):
+    from app.application import user_cs_demand_intake_bridge as bridge
+    from app.mod_sdk import host_services
+
+    os.environ["XCAGI_DATA_DIR"] = data_dir
+    clock = bridge.datetime
+
+    class PausedClock:
+        @staticmethod
+        def now(tz):
+            observed.set()
+            if not resume.wait(20):
+                raise RuntimeError("other process did not release intake barrier")
+            return clock.now(tz)
+
+    bridge.datetime = PausedClock
+    host_services.mark_demand_intake_sent(702)
+
+
+@pytest.mark.parametrize(
+    "other_operation,field", [(_paused_repair, "crm_db_synced_at"), (_paused_intake, "intake_sent")]
+)
+def test_customer_operations_and_payment_commit_both_effects_across_processes(
+    tmp_path, monkeypatch, other_operation, field
+):
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     pipelines.load_pipeline(702)
     ctx = multiprocessing.get_context("spawn")
     observed, resume, started, done = (ctx.Event() for _ in range(4))
-    repair = ctx.Process(target=_paused_repair, args=(str(tmp_path), observed, resume))
+    writer = ctx.Process(target=other_operation, args=(str(tmp_path), observed, resume))
     payment = ctx.Process(target=_reconcile, args=(str(tmp_path), started, done))
-    repair.start()
+    writer.start()
     try:
         assert observed.wait(12)
         payment.start()
@@ -97,15 +121,17 @@ def test_repair_and_payment_commit_both_effects_across_processes(tmp_path, monke
         assert other["reconciliation"]["order_ref"] == "ORDER-703"
         done.wait(1)
         resume.set()
-        repair.join(12)
+        writer.join(12)
         payment.join(12)
-        assert repair.exitcode == payment.exitcode == 0
+        assert writer.exitcode == payment.exitcode == 0
         doc = json.loads(pipelines._pipeline_file(702).read_bytes())
-        assert doc["crm_db_synced_at"] and doc["reconciliation"]["order_ref"] == "ORDER-702"
+        assert doc[field] and doc["reconciliation"]["order_ref"] == "ORDER-702"
+        if field == "intake_sent":
+            assert any(entry["source"] == "demand_intake" for entry in doc["timeline"])
         assert pipelines.build_closed_loop_status(702)["closed"]
     finally:
         resume.set()
-        for worker in (repair, payment):
+        for worker in (writer, payment):
             if worker.pid:
                 if worker.is_alive():
                     worker.terminate()
