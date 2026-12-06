@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { parseControlTaskTitle } from './control_receipt_outbox.mjs';
 import { sourceIdentity } from './control_git_handoff.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -30,10 +31,10 @@ export function githubReadEnv(env = process.env) {
 export async function exportCandidate(task, taskDir, baseHead, env = process.env) {
   const request = env.PARA_GITHUB_REQUEST_ID || '';
   const marker = createHash('sha256').update(request).digest('hex').slice(0, 32);
-  const match = String(task.title || '').match(/^\[xcmax:([0-9a-f]{32}):([0-9a-f]{32})\]/);
+  const frame = parseControlTaskTitle(task.title);
   if (!candidateMode(env) || env.GITHUB_RUN_ATTEMPT !== '1'
       || !/^[0-9a-f-]{36}$/.test(request) || !/^\d+$/.test(env.GITHUB_RUN_ID || '')
-      || !match || match[1] !== marker || task.auto_merge === true
+      || !frame || frame.correlation_id !== marker || task.auto_merge === true
       || !/^devfleet\/[A-Za-z0-9_./-]+$/.test(task.work_branch || '')
       || task.work_branch.includes('..') || task.work_branch.endsWith('.lock')
       || baseHead !== candidateBaseSha(env) || !/^[0-9a-f]{40}$/.test(baseHead)
@@ -52,7 +53,7 @@ export async function exportCandidate(task, taskDir, baseHead, env = process.env
   if (bytes.length > 64 * 1024 * 1024) throw new Error('candidate_bundle_too_large');
   const receipt = { ...identity, pushed: false, publication: 'artifact_pending', base_sha: baseHead,
     branch: task.work_branch, task_id: task.task_id, subtask_id: task.subtask_id,
-    attempt_id: match[2], bundle_sha256: createHash('sha256').update(bytes).digest('hex') };
+    attempt_id: frame.attempt_id, bundle_sha256: createHash('sha256').update(bytes).digest('hex') };
   if (JSON.stringify(receipt).length > 1000) throw new Error('candidate_receipt_too_large');
   const manifest = { schema: CANDIDATE_SCHEMA, request_id: request, run_id: env.GITHUB_RUN_ID,
     repository: env.GITHUB_REPOSITORY, ...receipt };

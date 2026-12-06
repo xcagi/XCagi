@@ -28,6 +28,7 @@ part 'mobile_api_cs_auth.part.dart';
 part 'mobile_api_pairing.part.dart';
 part 'mobile_api_work.part.dart';
 part 'mobile_api_chat.part.dart';
+part 'mobile_api_feedback.part.dart';
 part 'mobile_api_misc.part.dart';
 
 class MobileApiClient extends _ApiChatBase {

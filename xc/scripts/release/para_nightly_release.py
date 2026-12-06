@@ -139,13 +139,23 @@ def _candidate_workflow(source: str, current: str, candidate: str) -> str:
     return source
 
 
+def next_daily_version(current: str) -> str:
+    """Advance the charter's four-part decimal product sequence."""
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]){3}", current):
+        raise ValueError("nightly release requires a canonical four-part decimal product version")
+    components = [int(part) for part in current.split(".")]
+    components[3] += 1
+    for index in (3, 2, 1):
+        if components[index] == 10:
+            components[index] = 0
+            components[index - 1] += 1
+    return ".".join(map(str, components))
+
+
 def prepare_candidate(source: str, day: str) -> str:
     repository = _checkout_repository(source)
     current = canonical_version()
-    if not re.fullmatch(r"\d+(?:\.\d+){3}", current):
-        raise ValueError("nightly release requires a four-part product version")
-    prefix, patch = current.rsplit(".", 1)
-    version = f"{prefix}.{int(patch) + 1}"
+    version = next_daily_version(current)
     version_file = FHD / "VERSION.md"
     changelog = FHD / "CHANGELOG.md"
     desktop = FHD / ".github/workflows/release-desktop.yml"
@@ -160,6 +170,12 @@ def prepare_candidate(source: str, day: str) -> str:
         for row in catalog["release_history"]
     ):
         raise ValueError(f"release candidate {current} is still awaiting completion")
+    if any(
+        row.get("publication_scope") == "para-nightly"
+        and row.get("date") == day
+        for row in catalog["release_history"]
+    ):
+        raise ValueError(f"daily release candidate already allocated for {day}")
     if any(row.get("version") == version for row in catalog["release_history"]):
         raise ValueError(f"release version {version} is already reserved")
 

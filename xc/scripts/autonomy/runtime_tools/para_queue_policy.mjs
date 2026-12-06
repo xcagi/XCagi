@@ -1,16 +1,12 @@
+import { parseControlTaskTitle } from './control_receipt_outbox.mjs';
+
 export function isSelfMaintenanceTask(task) {
   const text = `${task?.title || ''}\n${task?.description || ''}`.toLowerCase();
   return text.includes('self-maintenance') || text.includes('modstore self-maintenance');
 }
 
-// Controlled transport frames already have an upstream dispatch order. The
-// marker is only protocol classification, not evidence of authorization.
-function isControlledTask(task) {
-  return /^\[xcmax:[0-9a-f]{32}:[0-9a-f]{32}\]/.test(String(task?.title || ''));
-}
-
 export function enqueueByPriority(queue, item) {
-  if (isControlledTask(item?.task) || !isSelfMaintenanceTask(item?.task)) {
+  if (parseControlTaskTitle(item?.task?.title) || !isSelfMaintenanceTask(item?.task)) {
     queue.push(item);
     return queue;
   }
@@ -18,7 +14,7 @@ export function enqueueByPriority(queue, item) {
   // the last controlled frame. Neither a controlled message nor a legacy one
   // can use free-form business text to jump ahead of a controlled dispatch.
   let legacyStart = queue.length;
-  while (legacyStart > 0 && !isControlledTask(queue[legacyStart - 1]?.task)) {
+  while (legacyStart > 0 && !parseControlTaskTitle(queue[legacyStart - 1]?.task?.title)) {
     legacyStart -= 1;
   }
   const firstNonMaintenance = queue.findIndex(

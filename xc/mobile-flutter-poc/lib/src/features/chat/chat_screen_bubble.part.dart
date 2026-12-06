@@ -102,6 +102,7 @@ class MessageBubble extends StatelessWidget {
     required this.onReply,
     required this.onDelete,
     this.onResend,
+    this.feedback,
     this.relayProgress,
     this.cancellingRelay = false,
     this.onCancelRelay,
@@ -110,6 +111,7 @@ class MessageBubble extends StatelessWidget {
   });
 
   final ChatMessage message;
+  final Widget? feedback;
   final ConversationItem conversation;
   final bool showAvatar;
   final String userAvatarUrl;
@@ -305,6 +307,7 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (feedback != null) feedback!,
                 if ([ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(message.status) ||
                     showTimestamp)
                   Padding(

@@ -31,7 +31,7 @@ import {
   runWithModelFallback,
 } from './codex_model_gateway.mjs';
 import { createCredentialVault, parseCredentialGrant } from './credential_vault.mjs';
-import { createReceiptOutbox, createParaReportOutbox, requestManagedParaSession } from './control_receipt_outbox.mjs';
+import { createReceiptOutbox, createParaReportOutbox, parseControlTaskTitle, requestManagedParaSession } from './control_receipt_outbox.mjs';
 import { sourceIdentity } from './control_git_handoff.mjs';
 import { candidateBaseSha, candidateMode, exportCandidate, githubReadEnv } from './github_para_candidate.mjs';
 import { isOpenCodeReady, OPENCODE_CREDENTIAL_ISOLATION, openCodeExecutable, openCodeSandboxEntry, runOpenCodeAgent } from './opencode_agent.mjs';
@@ -1648,8 +1648,9 @@ function acceptTask(ws, task) {
   const githubDispatch = process.env.GITHUB_ACTIONS === 'true';
   if (githubDispatch) {
     const request = process.env.PARA_GITHUB_REQUEST_ID;
-    const marker = request && `[xcmax:${createHash('sha256').update(request).digest('hex').slice(0, 32)}:`;
-    if (!marker || !String(task?.title || '').startsWith(marker)) {
+    const frame = parseControlTaskTitle(task?.title);
+    const marker = request && createHash('sha256').update(request).digest('hex').slice(0, 32);
+    if (!frame || frame.correlation_id !== marker) {
       console.error('[e2e-agent] rejected task outside this GitHub dispatch');
       return false;
     }
