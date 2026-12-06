@@ -1,0 +1,78 @@
+name: Read three file effects against their persisted approval receipts
+on:
+  push:
+    branches: [verification/approval-file-readbacks-1a74d180]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1a74d180dbaf542ee71e90cbe0cf4db365b6ff80
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = 1a74d180dbaf542ee71e90cbe0cf4db365b6ff80
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          cat > "$RUNNER_TEMP/approval-local-controls.py" <<'AP_PROBE_PY'
+          import json
+          import os
+          import pathlib
+          import sys
+          import tempfile
+          
+          from app.application.autonomy import approval_resume as approval
+          
+          with tempfile.TemporaryDirectory() as scratch:
+              root = pathlib.Path(scratch)
+              os.environ["XCAGI_AUTONOMY_DATA_DIR"] = scratch
+              os.environ["XCAGI_AUTONOMY_MEDIUM_RISK_POLICY"] = "require_human"
+              controls = {}
+              for mode in ("success", "negative_receipt", "interrupted"):
+                  effect = root / (mode + ".txt")
+          
+                  def executor(payload):
+                      if mode == "negative_receipt":
+                          return {"ok": False, "error": "fixture_declined"}
+                      with effect.open("a") as f:
+                          f.write("verified local action\n")
+                      if mode == "interrupted":
+                          raise OSError("private-fixture-diagnostic")
+                      return {"ok": True, "receipt": "local_file_appended"}
+          
+                  action_id = "local-control-" + mode
+                  decision, pending = approval.request_action("freeze_manifest", action_id=action_id, executor=executor)
+                  assert decision.requires_confirmation and pending["state"] == "pending_approval"
+                  result = approval.resume_action(action_id, approver="fixture-owner", approval_id=mode)
+                  stored = approval.get_action_state(action_id)
+                  assert stored == result
+                  try:
+                      approval.resume_action(action_id, approver="fixture-owner", approval_id=mode)
+                  except approval.ApprovalStateError:
+                      duplicate_refused = True
+                  else:
+                      raise AssertionError("duplicate executor was accepted")
+                  lines = len(effect.read_text().splitlines()) if effect.exists() else 0
+                  assert lines == (0 if mode == "negative_receipt" else 1)
+                  assert result["state"] == {"interrupted":"approved", "success":"executed", "negative_receipt":"execution_failed"}[mode]
+                  assert "private-fixture-diagnostic" not in json.dumps(result)
+                  assert "private-fixture-diagnostic" not in approval._ledger_path().read_text()
+                  controls[mode] = {"state":result["state"],"execution_status":result["execution_status"],"outcome":result["outcome"],"local_effect_count":lines,"duplicate_refused":duplicate_refused}
+              pathlib.Path(sys.argv[1]).write_text(json.dumps(controls,indent=2)+"\n")
+          AP_PROBE_PY
+          PYTHONPATH=. uv run --no-sync python "$RUNNER_TEMP/approval-local-controls.py" "$RUNNER_TEMP/receipts/local-readback.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
