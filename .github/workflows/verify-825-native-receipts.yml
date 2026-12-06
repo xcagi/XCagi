@@ -1,0 +1,76 @@
+name: Pinned native lifecycle receipts
+on:
+  push:
+    branches: [verify/825-native-transaction-receipts]
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: candidate native lifecycle regression
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: ed6ac11b2dd2cbca15f3c6cd90c9a7ce480293f6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ed6ac11b2dd2cbca15f3c6cd90c9a7ce480293f6
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install locked project dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify the selected commit and execute the original tests
+        working-directory: xc
+        shell: bash
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:$PGPORT/xcagi_agent_test"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" \
+            --junitxml="$RUNNER_TEMP/825-results.xml" \
+            tests/test_application/test_xiaox_lifecycle.py \
+            tests/test_application/test_xiaox_runtime_completion.py \
+            tests/test_application/test_xiaox_runtime_recovery.py
+      - name: Confirm the recorded suite and its counts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          suite = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "825-results.xml").getroot().find("testsuite")
+          assert suite is not None and suite.attrib["name"] == os.environ["SOURCE_SHA"]
+          for attr in ("failures", "errors", "skipped"):
+              assert int(suite.attrib[attr]) == 0, suite.attrib
+          cases = suite.findall("testcase")
+          required = {"test_xiaox_lifecycle", "test_xiaox_runtime_completion", "test_xiaox_runtime_recovery"}
+          observed = {part for case in cases for part in case.attrib["classname"].split(".")}
+          assert required <= observed and len(cases) == int(suite.attrib["tests"])
+          writers = [case.attrib["name"] for case in cases if case.attrib["name"].startswith("test_two_independent_writers_commit_one_native_observation[")]
+          expected = {f"test_two_independent_writers_commit_one_native_observation[{engine}-{event}]" for engine in ("sqlite", "postgres") for event in ("turn/started-inProgress", "turn/completed-completed", "item/completed-completed")}
+          assert set(writers) == expected and len(writers) == 6
+          print(os.environ["SOURCE_SHA"], len(cases), "passed; both engines committed each observation once")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: 825-candidate-ed6ac11b2dd2cbca15f3c6cd90c9a7ce480293f6
+          path: ${{ runner.temp }}/825-results.xml
+          if-no-files-found: error
+          retention-days: 7
