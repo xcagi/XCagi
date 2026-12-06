@@ -1,0 +1,77 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, expect, it, vi } from 'vitest'
+import XCmaxAdminOpsTab from '../../../admin-console/src/components/admin/XCmaxAdminOpsTab.vue'
+import { xcmaxOpsApi } from '@/api/xcmaxOps'
+
+vi.mock('@/api/xcmaxOps', () => ({
+  xcmaxOpsApi: {
+    closureStatus: vi.fn(), listJobs: vi.fn(), staffingOnboard: vi.fn(), staffingInstallLocal: vi.fn(),
+  },
+}))
+vi.mock('@/utils/appDialog', () => ({ appAlert: vi.fn() }))
+
+const rows = [
+  { id: 'absent-from-catalog', in_catalog: false, local_installed: false },
+  { id: 'registered-needs-install', in_catalog: true, local_installed: false },
+  { id: 'installed', in_catalog: true, local_installed: true },
+]
+function snapshot(rosterRows = rows, verified = true) {
+  return { success: true, data: { remote_verified: verified, deliverable: false, roster_rows: rosterRows } }
+}
+async function openDutyTab() {
+  const wrapper = mount(XCmaxAdminOpsTab, {
+    global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+  })
+  await flushPromises()
+  const [onboard, install] = wrapper.findAll('.staffing-actions button')
+  return { wrapper, onboard, install }
+}
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(xcmaxOpsApi.closureStatus).mockResolvedValue(snapshot())
+  vi.mocked(xcmaxOpsApi.listJobs).mockResolvedValue({ jobs: [{ id: 'job-1' }] })
+  vi.mocked(xcmaxOpsApi.staffingOnboard).mockResolvedValue({ success: true })
+  vi.mocked(xcmaxOpsApi.staffingInstallLocal).mockResolvedValue({ success: true })
+})
+
+it('reads one host snapshot on entry, onboards only missing catalog IDs and installs the registered local gap', async () => {
+  const { onboard, install } = await openDutyTab()
+  expect(xcmaxOpsApi.closureStatus).toHaveBeenCalledTimes(1)
+  expect(install.text()).toContain('registered-needs-install')
+  await onboard.trigger('click')
+  await flushPromises()
+  expect(xcmaxOpsApi.staffingOnboard).toHaveBeenCalledExactlyOnceWith({ employee_ids: ['absent-from-catalog'], dry_run: false })
+  await install.trigger('click')
+  await flushPromises()
+  expect(xcmaxOpsApi.staffingInstallLocal).toHaveBeenCalledExactlyOnceWith({ employee_id: 'registered-needs-install' })
+})
+
+it.each([snapshot([], true), snapshot(rows, false), { success: false }, snapshot([rows[0], rows[0]])])(
+  'keeps staffing actions disabled for an empty, unverified or malformed roster', async reply => {
+    vi.mocked(xcmaxOpsApi.closureStatus).mockResolvedValue(reply)
+    const { onboard, install } = await openDutyTab()
+    expect(onboard.element.disabled).toBe(true)
+    expect(install.element.disabled).toBe(true)
+  },
+)
+
+it('preserves the jobs view when the host roster cannot be read', async () => {
+  vi.mocked(xcmaxOpsApi.closureStatus).mockRejectedValue(new Error('编制连接中断'))
+  const { wrapper, onboard, install } = await openDutyTab()
+  expect(wrapper.text()).toContain('编制连接中断')
+  expect(wrapper.text()).toContain('job-1')
+  expect(onboard.element.disabled && install.element.disabled).toBe(true)
+})
+
+it('never uses an empty registration list or replaces an install target after a concurrent change', async () => {
+  const { onboard, install } = await openDutyTab()
+  vi.mocked(xcmaxOpsApi.closureStatus).mockResolvedValueOnce(snapshot([rows[1]]))
+  await onboard.trigger('click')
+  await flushPromises()
+  expect(xcmaxOpsApi.staffingOnboard).not.toHaveBeenCalled()
+  vi.mocked(xcmaxOpsApi.closureStatus).mockResolvedValueOnce(snapshot([{ ...rows[1], id: 'another-package' }]))
+  await install.trigger('click')
+  await flushPromises()
+  expect(xcmaxOpsApi.staffingInstallLocal).not.toHaveBeenCalled()
+  expect(install.text()).toContain('another-package')
+})

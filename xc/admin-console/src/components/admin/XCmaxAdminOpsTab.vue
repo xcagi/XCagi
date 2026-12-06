@@ -1,7 +1,8 @@
 <template>
   <div class="xcmax-admin-ops">
     <div class="ops-toolbar">
-      <button class="btn btn-secondary btn-sm" type="button" :disabled="loading" @click="refresh">
+      <router-link class="btn btn-primary btn-sm" :to="{ name: 'duty-roster-graph', query: { view: 'department' } }">打开日更全链路编制图</router-link>
+      <button class="btn btn-secondary btn-sm" type="button" :disabled="loading || staffingBusy" @click="refresh">
         <i class="fa fa-refresh" :class="{ 'fa-spin': loading }" aria-hidden="true"></i>
         {{ loading ? '刷新中…' : '刷新编制/任务' }}
       </button>
@@ -14,23 +15,27 @@
     <div v-show="section === 'health'" class="admin-card">
       <div class="card-header">
         <h3>编制与健康</h3>
-        <span class="status-badge" :class="dutyHealth.ok ? 'badge-ok' : 'badge-warn'">
-          {{ dutyHealth.ok ? '正常' : '待处理' }}
+        <span class="status-badge" :class="roster?.deliverable ? 'badge-ok' : 'badge-warn'">
+          {{ roster?.deliverable ? '正常' : roster?.verified ? '待处理' : '待核实' }}
         </span>
       </div>
       <dl class="card-info">
         <dt>计划编制</dt>
-        <dd>{{ dutyHealth.plannedCount }}</dd>
+        <dd>{{ roster?.rows.length ?? '待核实' }}</dd>
         <dt>已注册</dt>
-        <dd>{{ dutyHealth.registeredCount }}</dd>
+        <dd>{{ roster?.verified ? roster.rows.length - missingCatalog.length : '待核实' }}</dd>
         <dt>本地已装</dt>
-        <dd>{{ dutyHealth.localInstalledCount }}</dd>
+        <dd>{{ roster?.rows.filter(row => row.local_installed).length ?? '待核实' }}</dd>
         <dt>编制缺口</dt>
-        <dd>{{ dutyHealth.missingEmployees.length || 0 }}</dd>
+        <dd>{{ roster?.verified ? missingCatalog.length : '待核实' }}</dd>
       </dl>
-      <ul v-if="dutyHealth.missingEmployees.length" class="ops-missing-list">
-        <li v-for="id in dutyHealth.missingEmployees" :key="id">{{ id }}</li>
+      <ul v-if="missingCatalog.length" class="ops-missing-list">
+        <li v-for="id in missingCatalog" :key="id">{{ id }}</li>
       </ul>
+      <div class="staffing-actions">
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || staffingBusy || !missingCatalog.length" @click="updateStaffing('onboard')">登记目录缺岗</button>
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || staffingBusy || !installTarget" @click="updateStaffing('install')">安装首个本地缺包{{ installTarget ? ' · ' + installTarget : '' }}</button>
+      </div>
     </div>
 
     <div v-show="section === 'dispatch'" class="admin-card">
@@ -85,51 +90,88 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
 import AdminSectionNav from './AdminSectionNav.vue'
-const section = ref('health')
-import { onMounted, ref } from 'vue'
 import { xcmaxOpsApi } from '@/api/xcmaxOps'
 import { appAlert } from '@/utils/appDialog'
 
+const section = ref('health')
 const loading = ref(false)
+const staffingBusy = ref(false)
 const dispatching = ref(false)
 const errorMessage = ref('')
 const dispatchText = ref('日更编排检查')
 const dispatchResult = ref('')
 
-const dutyHealth = ref({
-  ok: false,
-  plannedCount: 0,
-  registeredCount: 0,
-  localInstalledCount: 0,
-  missingEmployees: [] as string[],
-})
+type RosterRow = { id: string; in_catalog: boolean | null; local_installed: boolean }
+const roster = ref<{ rows: RosterRow[]; verified: boolean; deliverable: boolean } | null>(null)
+const missingCatalog = computed(() => roster.value?.verified
+  ? roster.value.rows.filter(row => row.in_catalog === false).map(row => row.id) : [])
+const missingLocal = computed(() => roster.value?.verified
+  ? roster.value.rows.filter(row => row.in_catalog === true && !row.local_installed).map(row => row.id) : [])
+const installTarget = computed(() => missingLocal.value[0])
 
 type JobRow = { id: string; status?: string; summary?: string }
 const jobs = ref<JobRow[]>([])
 
-function pickMissing(raw: Record<string, unknown>): string[] {
-  const staffing = raw.staffing as Record<string, unknown> | undefined
-  const missing = staffing?.missing_employees
-  if (!Array.isArray(missing)) return []
-  return missing.map((x) => String(x)).filter(Boolean)
+function isRosterRow(raw: unknown): raw is RosterRow {
+  if (!raw || typeof raw !== 'object') return false
+  const row = raw as Partial<RosterRow>
+  return typeof row.id === 'string' && row.id.length > 0 && row.id.trim() === row.id
+    && (typeof row.in_catalog === 'boolean' || row.in_catalog === null)
+    && typeof row.local_installed === 'boolean'
+}
+
+async function readRoster() {
+  roster.value = null
+  const reply = await xcmaxOpsApi.closureStatus() as Record<string, unknown> | null
+  const data = (reply?.data ?? reply) as Record<string, unknown> | null
+  const rows = data?.roster_rows
+  if (reply?.success === false || !Array.isArray(rows) || !rows.every(isRosterRow)
+    || new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error('编制状态暂时无法核实')
+  }
+  const verified = data?.remote_verified === true && rows.every(row => row.in_catalog !== null)
+  roster.value = { rows, verified, deliverable: verified && data?.deliverable === true }
+}
+
+async function updateStaffing(action: 'onboard' | 'install') {
+  if (staffingBusy.value || loading.value) return
+  const selectedMissing = new Set(missingCatalog.value)
+  const selectedInstall = installTarget.value
+  staffingBusy.value = true
+  errorMessage.value = ''
+  try {
+    await readRoster()
+    if (action === 'onboard') {
+      const employeeIds = missingCatalog.value.filter(id => selectedMissing.has(id))
+      if (!employeeIds.length) return
+      const result = await xcmaxOpsApi.staffingOnboard({ employee_ids: employeeIds, dry_run: false })
+      await appAlert(JSON.stringify(result, null, 2))
+    } else {
+      if (!selectedInstall || !missingLocal.value.includes(selectedInstall)) return
+      const result = await xcmaxOpsApi.staffingInstallLocal({ employee_id: selectedInstall })
+      await appAlert(JSON.stringify(result, null, 2))
+    }
+    await readRoster()
+  } catch (cause) {
+    roster.value = null
+    errorMessage.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    staffingBusy.value = false
+  }
 }
 
 async function refresh() {
+  if (loading.value || staffingBusy.value) return
   loading.value = true
   errorMessage.value = ''
   try {
-    const health = await xcmaxOpsApi.dutyHealth()
-    const h = health && typeof health === 'object' ? (health as Record<string, unknown>) : {}
-    dutyHealth.value = {
-      ok: h.ok === true || h.success === true,
-      plannedCount: Array.isArray(h.planned_employee_ids) ? h.planned_employee_ids.length : Number((h.staffing as Record<string, unknown>)?.planned_count ?? h.planned_count ?? 0),
-      registeredCount: Number(
-        Array.isArray(h.registered_employee_ids) ? h.registered_employee_ids.length : 0,
-      ),
-      localInstalledCount: Number(h.planned_local_installed_count ?? 0),
-      missingEmployees: pickMissing(h),
-    }
+    await readRoster()
+  } catch (cause) {
+    errorMessage.value = cause instanceof Error ? cause.message : String(cause)
+  }
+  try {
     const jobRes = await xcmaxOpsApi.listJobs(30)
     const rows =
       (jobRes as { data?: unknown })?.data ??
@@ -179,7 +221,15 @@ onMounted(() => {
 
 .ops-toolbar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.staffing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .ops-error {

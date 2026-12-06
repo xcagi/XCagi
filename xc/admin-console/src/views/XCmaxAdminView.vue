@@ -257,7 +257,7 @@
       <XCmaxAdminInfraTab />
     </div>
     <div v-show="activeTab === 'duty'" class="page-content admin-tab-panel">
-      <XCmaxAdminDutyTab />
+      <XCmaxAdminOpsTab />
     </div>
     <div v-show="activeTab === 'automation-policy'" class="page-content admin-tab-panel">
       <AutomationPolicyPanel />
@@ -280,7 +280,7 @@ const overviewSection = ref('health')
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import XCmaxAdminInfraTab from '@/components/admin/XCmaxAdminInfraTab.vue'
-import XCmaxAdminDutyTab from '@/components/admin/XCmaxAdminDutyTab.vue'
+import XCmaxAdminOpsTab from '@/components/admin/XCmaxAdminOpsTab.vue'
 import XCmaxAdminAutonomyTab from '@/components/admin/XCmaxAdminAutonomyTab.vue'
 import XCmaxAdminOrdersTab from '@/components/admin/XCmaxAdminOrdersTab.vue'
 import AdminReleaseStatusCard from '../components/admin/AdminReleaseStatusCard.vue'
