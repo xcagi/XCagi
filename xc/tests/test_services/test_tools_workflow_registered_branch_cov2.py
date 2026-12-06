@@ -121,9 +121,9 @@ class TestBusinessEventRouter:
         assert result["success"] is False
 
     def test_shipment_create_success(self):
-        with patch(
-            "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-            return_value=True,
+        with (
+            patch("app.infrastructure.persistence.shipment_creation_receipt.admit_shipment_creation"),
+            patch("app.neuro_bus.application_neuro_bridge.publish_neuro_event", return_value=True),
         ):
             result = _registered_router_business_event(
                 "shipment_create",
@@ -136,9 +136,9 @@ class TestBusinessEventRouter:
         assert result["published"] is True
 
     def test_shipment_create_publish_failed(self):
-        with patch(
-            "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-            return_value=False,
+        with (
+            patch("app.infrastructure.persistence.shipment_creation_receipt.admit_shipment_creation"),
+            patch("app.neuro_bus.application_neuro_bridge.publish_neuro_event", return_value=False),
         ):
             result = _registered_router_business_event(
                 "shipment_create", {"items": [{"quantity_kg": 2}]}, {}, "admin", ""
