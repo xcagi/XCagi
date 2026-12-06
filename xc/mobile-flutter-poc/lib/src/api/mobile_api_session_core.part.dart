@@ -307,6 +307,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
 
   MobileSessionData _withoutActiveAuth(MobileSessionData current) =>
       current.copyWith(
+        allowCredentialBootstrap: false,
         accessToken: '',
         refreshToken: '',
         sessionId: '',
@@ -368,7 +369,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
   MobileSessionData _withConfigDefaults(MobileSessionData session) {
     // Bootstrap a new client only. An identified or switched session owns
     // its credentials across services, including deliberately empty tokens.
-    if (_authGeneration != 0 || session.hasAuth || session.userId > 0 ||
+    if (_authGeneration != 0 || !session.allowCredentialBootstrap || session.hasAuth || session.userId > 0 ||
         session.username.trim().isNotEmpty || session.accountKind.trim().isNotEmpty ||
         session.sessionId.trim().isNotEmpty || session.refreshToken.trim().isNotEmpty ||
         session.marketRefreshToken.trim().isNotEmpty) return session;

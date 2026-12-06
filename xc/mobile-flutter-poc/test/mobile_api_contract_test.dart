@@ -673,6 +673,26 @@ void main() {
     await requestDone;
   });
 
+  test('logout survives restart with configured bootstrap credentials', () async {
+    const config = MobileApiConfig(accessToken: 'bootstrap', sessionId: 'bootstrap-session',
+        marketAccessToken: 'bootstrap-market', marketRefreshToken: 'bootstrap-refresh');
+    final firstStore = MemoryMobileSessionStore();
+    final initial = MobileApiClient(config: config, sessionStore: firstStore);
+    expect((await initial.loadSession()).accessToken, 'bootstrap');
+    await initial.clearActiveAuth();
+    final persisted = (await firstStore.load()).toJson();
+    initial.dispose();
+    for (final row in [persisted, Map<String, Object?>.of(persisted)..remove('allow_credential_bootstrap')]) {
+      final restarted = MobileApiClient(config: config,
+          sessionStore: MemoryMobileSessionStore(MobileSessionData.fromJson(row)));
+      final session = await restarted.loadSession();
+      expect(session.hasAuth, isFalse);
+      expect(session.sessionId, isEmpty);
+      expect(session.marketRefreshToken, isEmpty);
+      restarted.dispose();
+    }
+  });
+
   test('wire credentials come from the signed-in account across host and market', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final base = 'http://127.0.0.1:${server.port}/';
