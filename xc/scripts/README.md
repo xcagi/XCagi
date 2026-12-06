@@ -32,7 +32,7 @@
 
 ### Archive 2026-08
 
-- 归档到 `archive/2026-08/`：`detailed_test.py`、`read_pdf.ps1`、`smoke_test.py`、`verify_db_copy.py`、`verify_import.py`
+- 2026-08 归档的五个一次性 OCR、PDF 和分库核查脚本，以及 `dev/legacy/smoke_test.py`，已清退；原件可从固定历史提交 [`dc24f174`](https://github.com/xcagi/XCagi/tree/dc24f17479e90770eaff1cac981d422743067eff/xc/scripts) 查阅。现行启动与 GET 路由冒烟使用 `python scripts/dev/smoke_all.py`（从 `xc/` 运行）；业务专项继续使用现行测试。
 - 保留在顶层：`arch_fitness.py`、`build_mod.py`、`deploy.sh`、`health-check.sh`
 
 ## Launchers
