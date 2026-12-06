@@ -1,0 +1,37 @@
+目标版本：product=1.0.0.9, toolchain=1.0.0（来源：VERSION.md）
+模式：--apply（真写）
+------------------------------------------------------------
+  Dockerfile → 1.0.0.9 (product)
+  pyproject.toml → 1.0.0.9 (product)
+  uv.lock → 1.0.0.9 (product)
+  XCAGI/pyproject.toml → 1.0.0.9 (product)
+  app/fastapi_app/factory.py → 1.0.0.9 (product)
+  app/infrastructure/mods/manifest.py → 1.0.0.9 (product)
+  mobile-flutter-poc/android/app/build.gradle.kts → 1.0.0.9 (product)
+  mobile-flutter-poc/ohos/AppScope/app.json5 → 1.0.0.9 (product)
+  mobile-flutter-poc/lib/src/api/mobile_api_config.part.dart → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  config/release_train.json → 1.0.0.9 (product)
+  config/release_train.json → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  config/download_release.json → 1.0.0.9 (product)
+  assets/contracts/openapi.json → 1.0.0.9 (product)
+  setup.iss → 1.0.0.9 (product)
+  tools/XcagiDownloader/Models/AppSettings.cs → 1.0.0.9 (product)
+  release/VERSION → 1.0.0.9 (product)
+  .github/workflows/release-orchestrator.yml → 1.0.0.9 (product)
+  .github/workflows/release-orchestrator.yml → 1.0.0.9 (product)
+✓ 已同步 16 个文件
+已生成 xc/metrics/product_lines_status.generated.json
+已生成 xc/docs/PRODUCT_LINES_STATUS.md
+  [info] download_release.release_ready=false: 1.0.0.9 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据
+漂移：阻断 0 项 / 可见 1 项
+OK: all anchors match product=1.0.0.9, toolchain=1.0.0
+INFO [release-not-closed] download_release.release_ready=false: 1.0.0.9 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据
+产品线控制面校验通过：product=1.0.0.9，3 条主线，阻断级漂移 0 项。
+version: OK
+product-lines: OK
+{"skipped": false, "previous": "1.0.0.8", "version": "1.0.0.9"}

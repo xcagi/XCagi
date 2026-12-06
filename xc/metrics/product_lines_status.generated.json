@@ -1,16 +1,39 @@
 {
   "schema": "xcagi.product_lines_status/v1",
-  "generated_at": "2026-12-06 12:38 UTC",
+  "generated_at": "2026-12-06 19:14 UTC",
   "generator": "xc/scripts/dev/product_lines_status.py",
   "config": "xc/config/product_lines.yaml",
   "policy": "本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。",
   "version": {
-    "product": "1.0.0.8",
+    "product": "1.0.0.9",
     "toolchain": "1.0.0",
     "source": "xc/VERSION.md"
   },
   "release": {
     "history": [
+      {
+        "kind": "release",
+        "publication_state": "candidate",
+        "publication_scope": "para-nightly",
+        "version": "1.0.0.9",
+        "date": "2026-12-07",
+        "title": "每日候选 1.0.0.9",
+        "channel": "候选构建",
+        "notes": [
+          "待全端候选构建、签名回执和渠道读回。"
+        ],
+        "platforms": [
+          "Windows x64",
+          "macOS arm64/x64",
+          "Android",
+          "iOS",
+          "HarmonyOS"
+        ],
+        "provenance": {
+          "repository": "xcagi/XCagi",
+          "integrated_main": "46a8f32ebb621c2c15f636732a182a4d1f2b6cdc"
+        }
+      },
       {
         "kind": "release",
         "publication_state": "candidate",
@@ -311,17 +334,17 @@
     ],
     "train": {
       "epoch": "1.0.0.0",
-      "product_version": "1.0.0.8",
-      "current": "1.0.0.8",
+      "product_version": "1.0.0.9",
+      "current": "1.0.0.9",
       "day_index": 2,
       "last_bump_at": "2026-08-18T00:04:28.127731+00:00"
     },
     "download": {
-      "history_generations": 19,
+      "history_generations": 20,
       "history_scope": "product_evolution_not_published_release_count",
-      "version_lock": "1.0.0.8",
-      "download_version": "1.0.0.8",
-      "marketing_version": "1.0.0.8",
+      "version_lock": "1.0.0.9",
+      "download_version": "1.0.0.9",
+      "marketing_version": "1.0.0.9",
       "android_version": "1.0.0.0",
       "release_ready": false,
       "channel_release_ready": null,
@@ -333,9 +356,9 @@
       ],
       "artifacts": {
         "enterprise": {
-          "win": "XCAGI-Enterprise-Setup-1.0.0.8-x64.exe",
-          "mac_arm64": "XCAGI-Enterprise-1.0.0.8-mac-arm64.dmg",
-          "mac_x64": "XCAGI-Enterprise-1.0.0.8-mac-x64.dmg",
+          "win": "XCAGI-Enterprise-Setup-1.0.0.9-x64.exe",
+          "mac_arm64": "XCAGI-Enterprise-1.0.0.9-mac-arm64.dmg",
+          "mac_x64": "XCAGI-Enterprise-1.0.0.9-mac-x64.dmg",
           "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
         }
       },
@@ -510,7 +533,7 @@
       "id": "release-not-closed",
       "level": "info",
       "source": "download_release.release_ready=false",
-      "detail": "1.0.0.8 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据"
+      "detail": "1.0.0.9 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据"
     }
   ],
   "drift_summary": {
