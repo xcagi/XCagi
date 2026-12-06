@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../platform/credential_cipher.dart';
 import 'mobile_session_store.dart';
 
@@ -20,6 +22,7 @@ class EncryptedMobileSessionStore implements MobileSessionStore {
   Future<MobileSessionData> load() async {
     final data = await _inner.load();
     return data.copyWith(
+      savedPassword: await _normalizedPassword(data.savedPassword),
       accessToken: await _decrypt(data.accessToken),
       refreshToken: await _decrypt(data.refreshToken),
       marketAccessToken: await _decrypt(data.marketAccessToken),
@@ -53,9 +56,31 @@ class EncryptedMobileSessionStore implements MobileSessionStore {
     return encrypted.startsWith(encryptedPrefix) ? encrypted : '';
   }
 
+  // Early iOS builds returned the combined AES-GCM bytes as bare Base64.
+  // Authenticating them with the original key distinguishes them from ordinary
+  // legacy passwords/tokens which happen to be Base64.
+  static final _base64 = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
+
+  Future<String?> _legacyIosPlaintext(String stored) async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.iOS ||
+        stored.length < 40 ||
+        stored.length % 4 != 0 ||
+        !_base64.hasMatch(stored)) {
+      return null;
+    }
+    final plain = await _cipher.decrypt('$encryptedPrefix$stored');
+    return plain.isEmpty ? null : plain;
+  }
+
+  Future<String> _normalizedPassword(String stored) async {
+    return await _legacyIosPlaintext(stored) == null
+        ? stored
+        : '$encryptedPrefix$stored';
+  }
+
   Future<String> _decrypt(String stored) async {
-    if (!stored.startsWith(encryptedPrefix)) return stored;
-    // 解密失败按「无凭证」处理，避免把密文当作令牌继续使用。
-    return _cipher.decrypt(stored);
+    if (stored.startsWith(encryptedPrefix)) return _cipher.decrypt(stored);
+    return await _legacyIosPlaintext(stored) ?? stored;
   }
 }

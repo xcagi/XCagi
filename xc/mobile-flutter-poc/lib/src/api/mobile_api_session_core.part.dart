@@ -51,9 +51,9 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     final generation = authGeneration ?? _authGeneration;
     Future<void> commit() async {
       if (generation != _authGeneration) return;
-      final current = await _sessionStore.load().catchError(
-            (_) => MobileSessionData.empty,
-          );
+      // A temporarily locked keychain must not turn a settings update into a
+      // replacement of the existing on-disk credentials with an empty session.
+      final current = await _sessionStore.load();
       if (generation != _authGeneration) return;
       final visibleCurrent = _withConfigDefaults(current);
       if (_externalConnectionChanged(visibleCurrent)) {
