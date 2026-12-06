@@ -5,7 +5,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 
 from app.application.agent_orchestrator.execution_lease import DurableExecutionLeaseMixin
-from app.application.agent_orchestrator.run_models import AgentRun, RunStatus, utc_now_iso
+from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, RunStatus, utc_now_iso
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, legacy_transition_allowed
 from app.domain.task_lifecycle.failure_protocol import recovery_decision
@@ -271,6 +271,17 @@ def continuation_conversation_error(
     return ""
 
 
+def can_replay_interrupted_read(step: AgentStep, spec: Any) -> bool:
+    """Use the same current registry fence for startup and worker takeover."""
+    return bool(
+        step.idempotent
+        and spec is not None
+        and spec.idempotent
+        and spec.read_only
+        and step.risk == spec.risk == "low"
+    )
+
+
 def safe_continuation_error(
     run: AgentRun, *, approved_unsubmitted_step_id: str = "", elt_checkpoint_step_id: str = ""
 ) -> str:
@@ -351,11 +362,8 @@ def safe_continuation_error(
             or step.status not in {"pending", "running", "failed"}
             or not (
                 node.idempotent
-                and step.idempotent
-                and spec is not None
-                and spec.idempotent
-                and spec.read_only
-                and node.risk == step.risk == spec.risk == "low"
+                and node.risk == step.risk
+                and can_replay_interrupted_read(step, spec)
             )
         ):
             return "剩余步骤需要审批或结果核对，请通过原任务审批流程处理"

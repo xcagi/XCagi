@@ -15,6 +15,7 @@ import sqlite3
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Mapped
 
 from app.db.retry_handler import (
     execute_with_retry,
@@ -311,7 +312,7 @@ def test_transaction_conflict_uses_driver_sqlstate(state, attribute):
 def test_safe_commit_real_failed_flush_requires_new_transaction(tmp_path):
     from sqlalchemy import create_engine, select
     from sqlalchemy.exc import OperationalError
-    from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+    from sqlalchemy.orm import DeclarativeBase, Session, mapped_column
 
     from app.utils.operational_errors import is_database_transaction_conflict
 

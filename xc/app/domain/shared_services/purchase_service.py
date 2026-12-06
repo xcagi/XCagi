@@ -533,25 +533,21 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     if journal.get("success") is not True:
                         raise ValueError(journal.get("message") or "采购应付记账失败")
                     journal_id = journal["data"]["id"]
-                db.commit()
+                # Materialize the receipt and event from this transaction, before
+                # commit expires ORM attributes. A failed read must roll back the
+                # business writes, not report failure after they have committed.
+                db.flush()
                 db.refresh(inbound)
-
-                self._publish_event(
-                    "inventory.inbound_created",
-                    {
-                        "inbound_id": inbound.id,
-                        "inbound_no": inbound.inbound_no,
-                        "supplier_id": inbound.supplier_id,
-                        "warehouse_id": inbound.warehouse_id,
-                        "total_amount": float(inbound.total_amount or 0),
-                        "items": data.get("items", []),
-                    },
-                )
-                return {
-                    "success": True,
-                    "data": {**self._model_to_dict(inbound), "journal_entry_id": journal_id},
-                    "message": "入库成功",
+                receipt = {**self._model_to_dict(inbound), "journal_entry_id": journal_id}
+                event_payload = {
+                    "inbound_id": inbound.id,
+                    "inbound_no": inbound.inbound_no,
+                    "supplier_id": inbound.supplier_id,
+                    "warehouse_id": inbound.warehouse_id,
+                    "total_amount": float(inbound.total_amount or 0),
+                    "items": data.get("items", []),
                 }
+                db.commit()
             except IntegrityError:
                 db.rollback()
                 return {"success": False, "message": "采购入库身份冲突，未重复入库"}
@@ -559,6 +555,24 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                 db.rollback()
                 logger.error("创建采购入库单失败: %s", e)
                 return {"success": False, "message": str(e)}
+
+        # Transport is outside the business transaction. Do not roll back or
+        # misreport a committed receipt if the bus is unavailable. Queued is
+        # not a durable-delivery or downstream-consumption acknowledgement.
+        try:
+            event_id = self._publish_event("inventory.inbound_created", event_payload)
+        except RECOVERABLE_ERRORS:
+            logger.warning("采购入库已提交，事件发布未确认", exc_info=True)
+            event_id = ""
+        delivery = {"status": "unconfirmed"}
+        if isinstance(event_id, str) and event_id:
+            delivery = {"status": "queued", "event_id": event_id}
+        return {
+            "success": True,
+            "data": receipt,
+            "message": "入库成功",
+            "event_delivery": delivery,
+        }
 
     def _validate_receiving_order(self, db, data):
         if data.get("order_id") is None:

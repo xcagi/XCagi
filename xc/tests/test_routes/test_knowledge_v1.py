@@ -33,6 +33,14 @@ class TestQueryRequest:
         assert req.include_citations is False
 
 
+@pytest.mark.parametrize("legacy_path", ["/ingest", "/query"])
+def test_retired_knowledge_endpoints_are_not_mounted(legacy_path):
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    with TestClient(app) as client:
+        assert client.post(f"/api/knowledge/v1{legacy_path}", json={}).status_code == 404
+
+
 _DATASET = "persy-knowledge"
 _BASE = f"/api/knowledge/v1/datasets/{_DATASET}"
 

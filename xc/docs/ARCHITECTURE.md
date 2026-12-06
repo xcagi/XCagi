@@ -553,6 +553,8 @@ def save(self, product: Product) -> Product:
 
 历史 `products.db`、`customers.db`、`users.db` 多文件方案不是现行新增业务或 Mod 的设计依据。若仍有真实历史数据，须先备份保全、人工核对、受控迁移与回退验证；不能核对则阻断删除或切换。上述为现行设计契约，不代表历史数据迁移、所有跨域写入和生产部署均已验收。
 
+独立 SQLite 的已定位业务事实源、技术账本、历史兼容及待核对边界见 [独立 SQLite 存储治理](architecture/SQLITE_STORAGE_OWNERSHIP.md)。
+
 ### 5.2 为什么选择 SQLAlchemy ORM？
 
 **决策**: 使用 SQLAlchemy 2.0+ ORM

@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any
 
 from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
+from app.utils.path_io.external_sqlite import sqlite_conn
 
 
 def _names_from_host_units(payload: dict[str, Any] | None) -> set[str]:
@@ -38,7 +39,7 @@ def attendance_unit_names(host_units: dict[str, Any] | None = None) -> list[str]
         return sorted(names, key=str.casefold)
 
     try:
-        with sqlite3.connect(str(db_path)) as conn:
+        with sqlite_conn(str(db_path)) as conn:
             tables = {
                 str(row[0])
                 for row in conn.execute(

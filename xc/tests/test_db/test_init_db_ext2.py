@@ -197,7 +197,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         from app.db.init_db import ensure_sessions_market_access_token_column
 
         with (
-            patch("app.db._create_engine_for_url", side_effect=RuntimeError("no url")),
+            patch("app.db._get_engine_for_url", side_effect=RuntimeError("no url")),
             patch("app.db._get_engine", side_effect=ImportError("no engine")) as mock_get,
         ):
             # No url and no engine -> falls back to _get_engine which raises a
@@ -221,7 +221,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         ]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_market_access_token_column(None, database_url="sqlite:///test.db")
@@ -237,7 +237,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         mock_insp.get_table_names.return_value = []  # no sessions table
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_market_access_token_column(None, database_url="sqlite:///test.db")
@@ -261,7 +261,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         ]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
         ):
             ensure_sessions_market_access_token_column(None, database_url="postgresql://test")
@@ -284,7 +284,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         ]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
         ):
             ensure_sessions_market_access_token_column(None, database_url="sqlite:///test.db")
@@ -304,7 +304,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         mock_insp_2.get_columns.return_value = [{"name": "id"}]  # still missing
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
         ):
             with pytest.raises(RuntimeError, match="缺少 market_access_token"):
@@ -322,7 +322,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         mock_insp_2.get_table_names.return_value = []  # sessions gone
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
         ):
             # add step runs (column missing); verify step sees sessions table gone
@@ -364,7 +364,7 @@ class TestEnsureSessionsMarketAccessTokenColumnDeep:
         ]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", side_effect=[mock_insp_1, mock_insp_2]),
         ):
             # ALTER (begin) raises a RECOVERABLE_ERRORS member -> swallowed/logged;
@@ -388,7 +388,7 @@ class TestEnsureSessionsMarketRefreshTokenColumnDeep:
         mock_insp.get_columns.return_value = [{"name": "market_refresh_token"}]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_market_refresh_token_column(None, database_url="sqlite:///test.db")
@@ -404,7 +404,7 @@ class TestEnsureSessionsMarketRefreshTokenColumnDeep:
         mock_insp.get_columns.return_value = [{"name": "id"}]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_market_refresh_token_column(None, database_url="postgresql://test")
@@ -414,7 +414,7 @@ class TestEnsureSessionsMarketRefreshTokenColumnDeep:
         from app.db.init_db import ensure_sessions_market_refresh_token_column
 
         with (
-            patch("app.db._create_engine_for_url", side_effect=RuntimeError("no url")),
+            patch("app.db._get_engine_for_url", side_effect=RuntimeError("no url")),
             patch("app.db._get_engine", side_effect=ImportError("no engine")) as mock_get,
         ):
             # No url and no engine -> _get_engine fallback raises a recoverable
@@ -438,7 +438,7 @@ class TestEnsureSessionsEnterpriseEntitlementColumnsDeep:
         mock_insp.get_columns.return_value = [{"name": "id"}]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_enterprise_entitlement_columns(None, database_url="postgresql://test")
@@ -454,7 +454,7 @@ class TestEnsureSessionsEnterpriseEntitlementColumnsDeep:
         mock_insp.get_columns.return_value = [{"name": "id"}, {"name": "market_user_id"}]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_enterprise_entitlement_columns(None, database_url="sqlite:///test.db")
@@ -469,7 +469,7 @@ class TestEnsureSessionsEnterpriseEntitlementColumnsDeep:
         mock_insp.get_table_names.return_value = []
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_enterprise_entitlement_columns(None, database_url="sqlite:///test.db")
@@ -490,7 +490,7 @@ class TestEnsureSessionsAccountMetaColumnsDeep:
         mock_insp.get_columns.return_value = [{"name": "id"}]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_account_meta_columns(None, database_url="postgresql://test")
@@ -516,7 +516,7 @@ class TestEnsureSessionsAccountMetaColumnsDeep:
         ]
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_account_meta_columns(None, database_url="sqlite:///test.db")
@@ -536,7 +536,7 @@ class TestEnsureSessionsAccountMetaColumnsDeep:
         mock_insp.get_table_names.return_value = []
 
         with (
-            patch("app.db._create_engine_for_url", return_value=mock_engine),
+            patch("app.db._get_engine_for_url", return_value=mock_engine),
             patch("sqlalchemy.inspect", return_value=mock_insp),
         ):
             ensure_sessions_account_meta_columns(None, database_url="sqlite:///test.db")
@@ -898,12 +898,12 @@ class TestResolveAuthBootstrapEngineEdgeCases:
     def test_url_provided_engine_is_not_real_engine(self):
         from app.db.init_db import _resolve_auth_bootstrap_engine
 
-        # When database_url is provided but _create_engine_for_url fails,
+        # When database_url is provided but _get_engine_for_url fails,
         # and engine param is not a real Engine, should fall through to _get_engine
         mock_engine = Mock()
         mock_engine.dialect.name = "sqlite"
         with (
-            patch("app.db._create_engine_for_url", side_effect=ValueError("bad url")),
+            patch("app.db._get_engine_for_url", side_effect=ValueError("bad url")),
             patch("app.db._get_engine", return_value=mock_engine),
         ):
             result = _resolve_auth_bootstrap_engine("not_an_engine", database_url="bad://url")
@@ -914,7 +914,7 @@ class TestResolveAuthBootstrapEngineEdgeCases:
 
         real_engine = create_engine("sqlite:///:memory:")
         with (
-            patch("app.db._create_engine_for_url", side_effect=ValueError("bad url")),
+            patch("app.db._get_engine_for_url", side_effect=ValueError("bad url")),
         ):
             result = _resolve_auth_bootstrap_engine(real_engine, database_url="bad://url")
         assert result is real_engine

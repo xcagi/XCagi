@@ -247,3 +247,41 @@ def test_anonymous_app_service_reply_does_not_persist_memory(memory, monkeypatch
     result = service.process_chat(namespace, "确认", context={"session_id": "anonymous"})
     assert result == reply
     assert count(store) == 0
+
+
+def test_workflow_memory_cannot_select_another_local_actor(memory, trusted_actor):
+    from app.application.agent_task_context import authorized_personal_memory_id
+    from app.domain.shared_services.tools_workflow_memory_rag import (
+        _registered_router_memory_v2,
+    )
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+
+    _, ctx, _, _, _ = memory
+    victim = trusted_actor(user_id=8, tenant_id=2)
+    victim_owner = scoped_personal_memory_id(victim.context)
+    assert victim_owner
+    assert authorized_personal_memory_id(ctx) == scoped_personal_memory_id(ctx)
+    forged = {**ctx, "local_user_id": victim.user_id}
+    assert scoped_personal_memory_id(forged) == victim_owner
+    assert authorized_personal_memory_id(forged) == ""
+    service = get_user_memory_service()
+    before = service.list_memories(victim_owner)
+    params = {
+        "memory_type": "preference",
+        "key": "workflow-scope-test",
+        "value": "private observation",
+        "user_id": str(victim.user_id),
+    }
+    denied = _registered_router_memory_v2("propose_candidate", params, forged, "", "")
+    assert denied["success"] is False
+    assert denied["error_code"] == "memory_scope_denied"
+    assert service.list_memories(victim_owner) == before
+    allowed = _registered_router_memory_v2(
+        "propose_candidate", {**params, "user_id": "7"}, ctx, "", ""
+    )
+    assert allowed.get("memory") or allowed.get("memory_id") or allowed.get("success")
+    assert service.list_memories(victim_owner) == before
+    assert any(
+        row.get("key") == "workflow-scope-test"
+        for row in service.list_memories(scoped_personal_memory_id(ctx))
+    )

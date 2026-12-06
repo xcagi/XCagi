@@ -1,13 +1,12 @@
 /**
  * XCAGI Service Worker（纯 JS，勿写 TypeScript 语法）
  */
-const CACHE_NAME = 'xcagi-v6'
-const STATIC_CACHE = 'xcagi-static-v3'
-const API_CACHE = 'xcagi-api-v2'
+const CACHE_NAME = 'xcagi-v7'
+const STATIC_CACHE = 'xcagi-static-v4'
 
 const PRECACHE_URLS = ['/', '/index.html']
 
-const API_PATTERNS = [/\/api\//, /\/api-market/]
+const API_PATTERNS = [/\/api(?:\/|$)/, /\/api-market/]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -24,7 +23,7 @@ self.addEventListener('install', (event) => {
 })
 
 self.addEventListener('activate', (event) => {
-  const cacheWhitelist = [CACHE_NAME, STATIC_CACHE, API_CACHE]
+  const cacheWhitelist = [CACHE_NAME, STATIC_CACHE]
   event.waitUntil(
     caches
       .keys()
@@ -49,15 +48,19 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   if (url.origin !== self.location.origin) return
 
+  // 业务 API 必须先走权威网络路径，包括 Range 请求及身份接口。
+  if (isAPIRequest(url)) {
+    event.respondWith(handleAPIRequest(request))
+    return
+  }
+
   // 字体/Range 请求不走缓存逻辑，避免 206 Partial Content 触发 cache.put 异常
   if (shouldBypassCache(request, url)) {
     event.respondWith(fetch(request))
     return
   }
 
-  if (isAPIRequest(url)) {
-    event.respondWith(handleAPIRequest(request))
-  } else if (isStaticResource(url)) {
+  if (isStaticResource(url)) {
     event.respondWith(handleStaticRequest(request))
   } else {
     event.respondWith(handleGeneralRequest(request))
@@ -66,17 +69,6 @@ self.addEventListener('fetch', (event) => {
 
 function isAPIRequest(url) {
   return API_PATTERNS.some((pattern) => pattern.test(url.pathname))
-}
-
-/** 会话/鉴权类接口禁止写入 API 缓存，避免 502/401 被长期命中。 */
-function isNonCacheableApiPath(pathname) {
-  const p = String(pathname || '').toLowerCase()
-  return (
-    p.indexOf('/api/market/session-handoff') !== -1 ||
-    p.indexOf('/api/auth/') !== -1 ||
-    p.indexOf('/api/market/login') !== -1 ||
-    p.indexOf('/api/market/register') !== -1
-  )
 }
 
 function shouldBypassCache(request, url) {
@@ -141,14 +133,11 @@ async function handleStaticRequest(request) {
   }
 }
 
+// I041: API responses are business projections, not durable offline truth.
+// Never write or read them from Cache Storage or the browser HTTP cache.
 async function handleAPIRequest(request) {
-  const url = new URL(request.url)
-  const skipCache = isNonCacheableApiPath(url.pathname)
   try {
-    const networkResponse = await fetch(request)
-    if (!skipCache && isCacheableResponse(networkResponse)) {
-      putInCache(API_CACHE, request, networkResponse)
-    }
+    const networkResponse = await fetch(request, { cache: 'no-store' })
     if (isCacheableResponse(networkResponse)) {
       const modifiedHeaders = new Headers(networkResponse.headers)
       modifiedHeaders.set('X-Data-Source', 'network')
@@ -160,16 +149,6 @@ async function handleAPIRequest(request) {
     }
     return networkResponse
   } catch (error) {
-    const cachedResponse = await caches.match(request)
-    if (cachedResponse) {
-      const modifiedHeaders = new Headers(cachedResponse.headers)
-      modifiedHeaders.set('X-Data-Source', 'cache')
-      return new Response(cachedResponse.body, {
-        status: cachedResponse.status,
-        statusText: cachedResponse.statusText,
-        headers: modifiedHeaders,
-      })
-    }
     return createOfflineJSONResponse({
       success: false,
       message: '网络连接不可用，请检查网络后重试',
@@ -246,9 +225,10 @@ function createOfflineResponse(message) {
 
 function createOfflineJSONResponse(data) {
   return new Response(JSON.stringify(data), {
-    status: 200,
+    status: 503,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
       'X-Data-Source': 'offline-fallback',
     },
   })
