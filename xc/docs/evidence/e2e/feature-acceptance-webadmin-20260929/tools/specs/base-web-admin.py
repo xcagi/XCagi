@@ -74,7 +74,11 @@ def _card(page, env, name, cid, title, req, status, body):
     page.screenshot(path=str(env["shot"] / name))
 
 
-def _login(page, env, username="admin", password="admin123"):
+def _login(page, env, username=None, password=None):
+    username = env["admin_user"] if username is None else username
+    password = env["admin_password"] if password is None else password
+    if not password:
+        raise RuntimeError("Authorized acceptance credential required")
     page.goto(env["base"] + "/admin/login", wait_until="domcontentloaded", timeout=45000)
     page.wait_for_timeout(1500)
     try:

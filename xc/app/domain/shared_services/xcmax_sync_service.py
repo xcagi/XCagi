@@ -56,7 +56,9 @@ _DIRECT_HTTP_OPENER = urllib.request.build_opener(
 
 
 def _peer_base_url(remote_host: str | None, remote_port: int | None) -> str:
-    host = (remote_host or os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147")).strip()
+    host = (remote_host or os.environ.get("XCMAX_REMOTE_HOST", "")).strip()
+    if not host:
+        raise ValueError("sync peer host is not configured")
     port = int(os.environ.get("XCMAX_REMOTE_PORT", "9999") if remote_port is None else remote_port)
     if not 1 <= port <= 65535 or "%" in host:
         raise ValueError("invalid sync peer address")
