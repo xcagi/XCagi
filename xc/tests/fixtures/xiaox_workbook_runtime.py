@@ -154,48 +154,7 @@ def workbook_runtime(trusted_actor, monkeypatch, tmp_path, request):
         "app.application.employee_runtime.agent_runner._chat_completion", forbid_model
     )
 
-    def orchestrator(repo):
-        return AgentOrchestrator(
-            repository=repo, tool_executor=SimpleNamespace(execute=AgentToolExecutor().execute)
-        )
-
-    bridge = XiaoxToolBridge(store, orchestrator(repository))
-    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
-
-    def invoke(call_id, params, tool="employee", action="execute"):
-        spec = bridge.invoke(
-            grant.mcp_token, "capability_describe", {"tool_id": tool, "action": action}
-        )["capability"]
-        return bridge.invoke(
-            grant.mcp_token,
-            "execute_action",
-            {
-                "tool_id": tool,
-                "action": action,
-                "params": params,
-                "call_id": call_id,
-                "schema_digest": spec["schema_digest"],
-            },
-        )
-
-    def approve(receipt):
-        child = repository.get(receipt["run_id"])
-        approval = issue_approval_grant(child, principal_id=str(actor.user_id))
-        approve_and_enqueue(
-            repository,
-            queue,
-            run_id=child.run_id,
-            token=approval["grant"],
-            principal_id=str(actor.user_id),
-            runtime_context=actor.context,
-            authenticated_actor_binding=actor.context["_actor_authorization"],
-        )
-        claimed = queue.claim("workbook-worker", lease_seconds=30)
-        assert claimed is not None
-        AgentTaskDispatcher(
-            execution_repository=queue, run_repository=repository, orchestrator_factory=orchestrator
-        )._execute_claim(claimed, "workbook-worker")
-        return repository.get(child.run_id)
+    bridge, queue, invoke, approve = approved_native_actions(repository, store, actor, grant)
 
     params = {
         "employee_id": WORKBOOK_WRITER,
@@ -243,3 +202,53 @@ def workbook_runtime(trusted_actor, monkeypatch, tmp_path, request):
         )
     finally:
         set_agent_run_repository_for_tests(None)
+
+
+def approved_native_actions(repository, store, actor, grant):
+    def orchestrator(repo):
+        return AgentOrchestrator(
+            repository=repo,
+            tool_executor=SimpleNamespace(execute=AgentToolExecutor().execute),
+        )
+
+    bridge = XiaoxToolBridge(store, orchestrator(repository))
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+
+    def invoke(call_id, params, tool="employee", action="execute"):
+        spec = bridge.invoke(
+            grant.mcp_token, "capability_describe", {"tool_id": tool, "action": action}
+        )["capability"]
+        return bridge.invoke(
+            grant.mcp_token,
+            "execute_action",
+            {
+                "tool_id": tool,
+                "action": action,
+                "params": params,
+                "call_id": call_id,
+                "schema_digest": spec["schema_digest"],
+            },
+        )
+
+    def approve(receipt):
+        child = repository.get(receipt["run_id"])
+        approval = issue_approval_grant(child, principal_id=str(actor.user_id))
+        approve_and_enqueue(
+            repository,
+            queue,
+            run_id=child.run_id,
+            token=approval["grant"],
+            principal_id=str(actor.user_id),
+            runtime_context=actor.context,
+            authenticated_actor_binding=actor.context["_actor_authorization"],
+        )
+        claimed = queue.claim("workbook-worker", lease_seconds=30, run_id=child.run_id)
+        assert claimed is not None
+        AgentTaskDispatcher(
+            execution_repository=queue,
+            run_repository=repository,
+            orchestrator_factory=orchestrator,
+        )._execute_claim(claimed, "workbook-worker")
+        return repository.get(child.run_id)
+
+    return bridge, queue, invoke, approve

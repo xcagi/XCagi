@@ -202,12 +202,182 @@ def test_postgres_primary_storage_failure_does_not_fall_back(tmp_path, monkeypat
         assert response.json()["summary"] is None and response.json()["success"] is False
 
 
-def test_explicit_zero_cents_are_valid_for_both_legacy_documents(tmp_path, monkeypatch):
-    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
-        (tmp_path / "pipeline" / "10.json").write_text(
-            '{"market_user_id":10,"invoice":{"amount_cents":0,"amount":75},'
-            '"payment":{"confirmed_at":"confirmed","contract_amount_cents":0,"amount_cents":400}}'
-        )
-        assert client.get(SUMMARY).json()["summary"] == {
-            "contract": {"count": 2, "amount_cents": 0}
+@pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgres"])
+@pytest.mark.parametrize(
+    ("invoice_cents", "payment_cents", "expected"),
+    [(0, 0, [0, 0]), (-5, "-7", [-5, -7]), ("5", None, [5, 400])],
+)
+def test_legacy_list_and_summary_read_the_same_declared_cents(
+    tmp_path, monkeypatch, postgres, invoice_cents, payment_cents, expected
+):
+    with (
+        ledger_storage(tmp_path, monkeypatch, postgres=postgres, tenant_id=None),
+        client_for(10) as client,
+    ):
+        voucher = {
+            "market_user_id": 10,
+            "invoice": {"amount_cents": invoice_cents, "amount": 75},
+            "payment": {
+                "confirmed_at": "confirmed",
+                "contract_amount_cents": payment_cents,
+                "amount_cents": 400,
+            },
         }
+        source = tmp_path / "pipeline" / "10.json"
+        source.write_text(json.dumps(voucher))
+        params = {"market_user_id": 10}
+        response = client.get("/api/finance/unified-ledger", params=params)
+        assert response.status_code == 200, response.text
+        rows = response.json()["items"]
+        assert [row["source_type"] for row in rows] == ["crm_invoice", "pipeline_payment"]
+        assert [row["amount_cents"] for row in rows] == expected
+        assert rows[0]["document_only"] and not rows[0]["settlement_verified"]
+        summary = client.get(SUMMARY, params=params)
+        assert summary.status_code == 200, summary.text
+        assert summary.json()["summary"] == {
+            "contract": {"count": 2, "amount_cents": sum(expected)}
+        }
+        assert json.loads(source.read_text()) == voucher
+
+
+@pytest.mark.parametrize("bad", [True, 3.75, "invalid", ""])
+@pytest.mark.parametrize("kind", ["invoice", "payment"])
+def test_invalid_declared_cents_do_not_display_a_legacy_substitute(
+    tmp_path, monkeypatch, bad, kind
+):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        record = (
+            {"amount_cents": bad, "amount": 75}
+            if kind == "invoice"
+            else {"confirmed_at": "confirmed", "contract_amount_cents": bad, "amount_cents": 400}
+        )
+        (tmp_path / "pipeline" / "10.json").write_text(
+            json.dumps({"market_user_id": 10, kind: record})
+        )
+        params = {"market_user_id": 10}
+        listing = client.get("/api/finance/unified-ledger", params=params)
+        assert listing.status_code == 500 and listing.json()["items"] == []
+        total = client.get(SUMMARY, params=params)
+        assert total.status_code == 500 and total.json()["summary"] is None
+
+
+def test_legacy_display_amount_is_not_a_confirmed_total(tmp_path, monkeypatch):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        source = tmp_path / "pipeline" / "10.json"
+        params = {"market_user_id": 10}
+        for invoice, expected in [({"amount": 75.0}, 75), ({"invoice_no": "synthetic"}, 0)]:
+            source.write_text(json.dumps({"market_user_id": 10, "invoice": invoice}))
+            listing = client.get("/api/finance/unified-ledger", params=params)
+            assert listing.status_code == 200, listing.text
+            (row,) = listing.json()["items"]
+            assert row["amount_cents"] == expected and row["settlement_verified"] is False
+            total = client.get(SUMMARY, params=params)
+            assert total.status_code == 500 and total.json()["summary"] is None
+
+        source.write_text(json.dumps({"market_user_id": 10, "payment": {"confirmed_at": "date"}}))
+        listing = client.get("/api/finance/unified-ledger", params=params)
+        assert listing.status_code == 500 and listing.json()["items"] == []
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgres"])
+def test_list_uses_the_owned_ledger_sources(tmp_path, monkeypatch, postgres):
+    from app.domain.shared_services import user_cs_pipeline
+
+    path = "/api/finance/unified-ledger"
+    with (
+        ledger_storage(tmp_path, monkeypatch, postgres=postgres, tenant_id=None) as engine,
+        client_for(10) as first,
+        client_for(12) as second,
+        client_for(13) as inactive,
+        client_for() as anonymous,
+    ):
+        for denied in (anonymous, inactive):
+            for url in (path, SUMMARY):
+                reply = denied.get(url)
+                assert reply.status_code == 403 and reply.json()["success"] is False
+        root = tmp_path / "pipeline"
+        for account in (10, 11, 12, 13):
+            (root / f"{account}.json").write_text(
+                json.dumps(
+                    {
+                        "market_user_id": account,
+                        "invoice": {"amount_cents": account},
+                        "payment": {"confirmed_at": "confirmed", "contract_amount_cents": 0},
+                    }
+                )
+            )
+        opened = []
+        original = user_cs_pipeline._read_pipeline_file
+
+        def observed(filename, *, strict=False):
+            opened.append((int(filename.stem), strict))
+            return original(filename, strict=strict)
+
+        monkeypatch.setattr(user_cs_pipeline, "_read_pipeline_file", observed)
+
+        def rows(client, **filters):
+            reply = client.get(path, params=filters)
+            assert reply.status_code == 200, reply.text
+            result = reply.json()
+            assert result["success"] and result["count"] == len(result["items"])
+            return [(r["market_user_id"], r["amount_cents"]) for r in result["items"]]
+
+        assert rows(first) == [(10, 10), (10, 0), (11, 11), (11, 0)]
+        assert opened == [(10, True), (11, True)]
+        opened.clear()
+        assert rows(first, market_user_id=12) == rows(first, market_user_id=13) == []
+        assert opened == []
+        assert rows(second) == [(12, 12), (12, 0)]
+        assert rows(first, market_user_id=11, limit=1) == [(11, 11)]
+        assert rows(first, track="token") == []
+        insert_invoices(tmp_path, [(10, -19), (11, 0), (12, 300), (13, 500), (10, 41)])
+        assert rows(first, limit=2) == [(10, 41), (11, 0)]
+        assert rows(first, market_user_id=11) == [(11, 0)]
+        assert rows(second) == [(12, 300)]
+        assert rows(first, market_user_id=12) == []
+        from app.db.models.user import User
+
+        with engine.begin() as conn:
+            conn.execute(
+                User.__table__.update().where(User.market_user_id == 11).values(is_active=False)
+            )
+        assert rows(first) == [(10, 41), (10, -19)]
+        assert rows(first, market_user_id=11) == []
+        transactions(
+            engine, [("manual", 7, 1, 10), ("token", 17, 2, 12), ("manual", 400, None, 10)]
+        )
+        assert rows(first) == [(10, 7)]
+        assert rows(second) == [(12, 17)]
+        assert rows(first, track="contract", limit=1) == [(10, 41)]
+        from app.db.models.user import Session as UserSession
+
+        with engine.begin() as conn:
+            conn.execute(
+                UserSession.__table__.delete().where(UserSession.session_id == "finance-fixture-10")
+            )
+        assert first.get(path).status_code == first.get(SUMMARY).status_code == 403
+
+
+@pytest.mark.parametrize("failure", ["archive", "crm", "file", "invoice", "payment"])
+def test_list_withholds_incomplete_or_unowned_records(tmp_path, monkeypatch, failure):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None) as engine, client_for(10) as client:
+        if failure == "archive":
+            insert_invoices(tmp_path, [(10, 77)])
+            with engine.begin() as conn:
+                conn.exec_driver_sql("DROP TABLE financial_transactions")
+        elif failure == "crm":
+            (tmp_path / "crm.db").write_bytes(b"invalid synthetic database")
+        else:
+            body = {
+                "market_user_id": 10,
+                "invoice": {"amount_cents": 19},
+                "payment": {"confirmed_at": "confirmed", "amount_cents": 0},
+            }
+            if failure == "file":
+                body["market_user_id"] = 12
+            else:
+                body[failure]["market_user_id"] = 12
+            (tmp_path / "pipeline" / "10.json").write_text(json.dumps(body))
+        reply = client.get("/api/finance/unified-ledger")
+        assert reply.status_code == 500 and reply.json()["items"] == []
+        assert reply.json()["success"] is False

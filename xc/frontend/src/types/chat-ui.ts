@@ -4,7 +4,7 @@ import type { AgentStepView, ChatNodeResultLike } from '@/utils/agentStepChain'
 import type { ChatTraceItem } from '@/composables/chat-orchestration/chatOrchestrationShared'
 import type { ChatModelRoute } from '@/utils/chatModelRoute'
 import type { ChatStatus } from 'ai'
-import type { AgentArtifactDownload } from '@/utils/agentArtifactDownloads'
+import type { AgentArtifactDownload, DraftArtifactDownload } from '@/utils/agentArtifactDownloads'
 import type { ChatFileSource } from '@/utils/chatFileSources'
 
 export interface ChatExecutionProgressItem {
@@ -98,6 +98,7 @@ export interface UiChatMessage {
   outputArtifacts?: AgentArtifactDownload[]
   /** Read from the active scoped run; never treated as the final delivery receipt. */
   intermediateArtifacts?: AgentArtifactDownload[]
+  draftArtifacts?: DraftArtifactDownload[]
   fileSources?: ChatFileSource[]
   /** XCAGI Business Harness 终态业务结果。 */
   businessResult?: Record<string, unknown>

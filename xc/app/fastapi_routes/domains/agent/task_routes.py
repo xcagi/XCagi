@@ -332,11 +332,14 @@ def _task_envelope(
         public_run_dict(
             project_execution_failure(run, executions.get(run.run_id)),
             read_run=orchestrator.get_run,
+            principal=viewer,
         )
         for run in runs
     ]
     payload["active_run"] = (
-        public_run_dict(active, read_run=orchestrator.get_run) if active is not None else None
+        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer)
+        if active is not None
+        else None
     )
     if include_runs and active is not None:
         payload["active_run"] = _with_related_artifacts(orchestrator, active, payload["active_run"])

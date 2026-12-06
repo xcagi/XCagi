@@ -698,6 +698,13 @@ class XiaoxToolBridge:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
         review, approval_preview = {}, ""
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
+
+        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
+            try:
+                draft_proposal(params)
+            except ValueError as exc:
+                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
             from app.application.super_employee.engineering_action import engineering_approval_preview
@@ -796,6 +803,8 @@ class XiaoxToolBridge:
         )
         if not created:
             return self._evidence(self.store.get(binding.run_id), call_id)
+        if call.get("draft_scope"):
+            approval_preview = f"发布第 {call['draft_scope']['version']} 版待验收草稿"
         context = self._child_context(binding, call)
         context.update(review)
         context["task_title"] = f"{spec.tool_id}.{spec.action}"

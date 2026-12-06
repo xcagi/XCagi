@@ -249,6 +249,10 @@ def goal_evidence_snapshot(
                 else {}
             ),
         }
+        from app.domain.office_draft import draft_action
+
+        if draft_action(row):
+            item["published_draft"] = True
         tracks_effect = not item["read_only"] and child not in repaired
         if (
             not child
@@ -280,7 +284,7 @@ def _verified_evidence(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {
         row["evidence_id"]: row
         for row in snapshot["evidence"]
-        if row["state"] == "completed"
+        if not row.get("published_draft") and row["state"] == "completed"
         and row["receipt"].get("status") == "completed"
         and row["receipt"].get("success") is True
         and row["receipt"].get("verified") is True
@@ -751,7 +755,7 @@ def validate_goal_review(
     successful_writes = {
         key
         for key, row in evidence.items()
-        if not row["read_only"] and row["receipt"].get("success") is True
+        if not row["read_only"] and not row.get("published_draft") and row["receipt"].get("success") is True
     }
     if source_batch is None and successful_writes - used_writes:
         errors.append("存在未被原始目标覆盖的写入回执")

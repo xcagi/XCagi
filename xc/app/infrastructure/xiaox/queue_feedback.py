@@ -87,7 +87,7 @@ def _require_active_feedback_window(
 
 
 def _verified_feedback_file(
-    store: XiaoxBindingStore, db: Any, parent: AgentRun, version: dict[str, Any]
+    store: XiaoxBindingStore, db: Any, parent: AgentRun, version: dict[str, Any], *, credential_current: bool | None = None
 ) -> dict[str, str]:
     from app.application.agent_orchestrator.artifact_files import read_owned_run_file
     from app.db.models.agent import AgentRunRecord
@@ -108,7 +108,21 @@ def _verified_feedback_file(
         row = db.get(AgentRunRecord, child_id, with_for_update=True)
         return store.repository._record_to_run(row) if row is not None else None
 
-    for item, child, artifact in intermediate_artifact_records(parent, read_child, version=version):
+    from itertools import chain
+
+    records = chain(
+        intermediate_artifact_records(parent, read_child, version=version),
+        intermediate_artifact_records(
+            parent,
+            read_child,
+            version=version,
+            drafts=True,
+            source_key=parent.metadata.get("runtime_current_request_key"),
+            locked_db=db,
+            credential_current=credential_current,
+        ),
+    )
+    for item, child, artifact in records:
         try:
             read_owned_run_file(child, artifact)
         except (OSError, ValueError, KeyError):
@@ -180,7 +194,9 @@ def accept_queue_feedback(
         if artifact_version is not None:
             if not source_turn:
                 raise XiaoxBindingError("binding_conflict", "文件版本反馈需要原轮次")
-            selected = _verified_feedback_file(store, db, current, artifact_version)
+            selected = _verified_feedback_file(
+                store, db, current, artifact_version, credential_current=credential_current
+            )
         identity = {"queued_feedback": message}
         if selected is not None:
             identity["artifact_version"] = artifact_version

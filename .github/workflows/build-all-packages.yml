@@ -98,7 +98,7 @@ jobs:
 
   server:
     name: Linux amd64 production server
-    needs: [candidate-version, frontend]
+    needs: [candidate-version, frontend, admin-console]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -109,9 +109,15 @@ jobs:
         with:
           name: xcagi-vue-dist
           path: xc/templates/vue-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-admin-console
+          path: xc/templates/admin-vue-dist
       - name: Build and verify the server archive locally
         env:
           PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+          ADMIN_ARCHIVE_ID: ${{ needs.admin-console.outputs.archive_id }}
+          ADMIN_ARCHIVE_SHA256: ${{ needs.admin-console.outputs.archive_sha256 }}
         run: bash scripts/package/build-server-candidate.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -120,7 +126,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-server-linux-amd64
           path: ${{ runner.temp }}/xcagi-server-package/
@@ -130,6 +135,9 @@ jobs:
   admin-console:
     needs: candidate-version
     name: 管理端
+    outputs:
+      archive_id: ${{ steps.archive.outputs.artifact-id }}
+      archive_sha256: ${{ steps.archive.outputs.artifact-digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -143,10 +151,22 @@ jobs:
         run: npm ci --prefix frontend
       - name: Build admin console
         run: npm run build --prefix admin-console
-      - uses: actions/upload-artifact@v4
+      - name: Stamp the built admin console with its original release identity
+        run: |
+          set -euo pipefail
+          root=templates/admin-vue-dist
+          test -s "$root/index.html"
+          python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --stamp-git-sha "$GITHUB_SHA"
+          # Only the reviewed release identity needs to be included as a hidden file.
+          test -z "$(find "$root" -name '.*' ! -path "$root/.release-identity.json" -print -quit)"
+          test -z "$(find "$root" -type l -print -quit)"
+      - id: archive
+        uses: actions/upload-artifact@v4
         with:
           name: xcagi-admin-console
-          path: xc/admin-console/dist
+          path: xc/templates/admin-vue-dist
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
 
   mobile-android:
@@ -250,6 +270,7 @@ jobs:
           grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
           grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
           printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
+          cp "$apk" "$output/XCAGI-Android-$EXPECTED_VERSION_NAME.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -422,7 +443,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed IPA in the private repository
-        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-ios-ipa
@@ -576,7 +596,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve signed HarmonyOS package in private candidate storage
-        if: github.event.repository.private == true && hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
+        if: hashFiles('xc/dist/XCAGI-harmony-signed.hap.sha256') != ''
         uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-signed-hap
@@ -694,7 +714,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-desktop-macos-arm64
           path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**
@@ -772,7 +791,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: github.event.repository.private == true
         with:
           name: xcagi-desktop-macos-x64
           path: xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**

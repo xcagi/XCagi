@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   quit: vi.fn(),
   showMessageBox: vi.fn(),
   downloadUpdate: vi.fn(),
+  assertSelfUpdateInstallSupported: vi.fn(),
   installUpdate: vi.fn(),
   forceRequired: vi.fn(),
   getPath: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('./updater', () => ({
   readLocalProductVersion: vi.fn(() => '1.0.0.0'),
 }))
 vi.mock('./desktop-install-update', () => ({
+  assertSelfUpdateInstallSupported: mocks.assertSelfUpdateInstallSupported,
   installUpdate: mocks.installUpdate,
 }))
 
@@ -66,6 +68,26 @@ describe('desktop resilience force-upgrade handler', () => {
     expect(mocks.downloadUpdate).not.toHaveBeenCalled()
   })
 
+  it('keeps an ineligible installation on the manual download path', async () => {
+    const reason = '此安装副本不支持在线更新'
+    mocks.assertSelfUpdateInstallSupported.mockImplementationOnce(() => { throw new Error(reason) })
+    const handler = createForceUpgradeHandler({
+      appName: 'XCAGI',
+      writeLog: vi.fn(),
+      beforeInstall: vi.fn(),
+      onInstallFailed: vi.fn(),
+      prepareQuit: vi.fn(),
+    })
+
+    await handler()
+
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled()
+    expect(mocks.installUpdate).not.toHaveBeenCalled()
+    expect(mocks.showMessageBox).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'error', detail: expect.stringContaining(reason) }),
+    )
+  })
+
   it('downloads and installs after explicit confirmation', async () => {
     const beforeInstall = vi.fn()
     const onInstallFailed = vi.fn()
@@ -80,6 +102,7 @@ describe('desktop resilience force-upgrade handler', () => {
 
     await handler()
 
+    expect(mocks.assertSelfUpdateInstallSupported).toHaveBeenCalledOnce()
     expect(mocks.downloadUpdate).toHaveBeenCalledOnce()
     expect(mocks.installUpdate).toHaveBeenCalledWith(beforeInstall, onInstallFailed, prepareQuit)
   })
