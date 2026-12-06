@@ -576,6 +576,13 @@ class StepExecution:
                         *execution_scope_claims(ctx, step.tool_id, step.action),
                     )
                 }
+                if (step.tool_id, step.action) == ("purchase", "approve_order"):
+                    from app.application.agent_orchestrator.approval_grant import (
+                        approval_scope_matches,
+                    )
+
+                    if approval_scope_matches(run, step):
+                        ctx["_tool_approval_scope"]["approved_by"] = receipt.get("approved_by")
             tool_call.metadata["idempotency_key"] = ctx["idempotency_key"]
             validation = self.dependencies.validate(step.tool_id, step.action, step.params)
             if not validation.ok:

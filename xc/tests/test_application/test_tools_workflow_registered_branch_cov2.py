@@ -392,7 +392,8 @@ class TestPurchaseRouter:
             result = _registered_router_purchase(
                 "approve_order", {"order_id": 1, "approver": "admin"}, _ctx(), "normal", ""
             )
-            assert result["success"] is True
+            assert result["success"] is False
+            mock_svc.approve_purchase_order.assert_not_called()
 
     def test_cancel_order(self) -> None:
         mock_svc = MagicMock()
