@@ -1533,7 +1533,9 @@ async def forward_responses(request: Request):
                             )
                     finally:
                         observe(
-                            "add_duration", "admission", (time.perf_counter() - admission_started) * 1000
+                            "add_duration",
+                            "admission",
+                            (time.perf_counter() - admission_started) * 1000,
                         )
                     await anyio.to_thread.run_sync(
                         lambda: _claim(
@@ -1556,9 +1558,13 @@ async def forward_responses(request: Request):
                     delay = retry_delay(3 - admission_retries_left, str(exc.retry_after))
                     will_retry = admission_retries_left > 0 and request_remaining(deadline) > delay
 
-                    def record_admission(run: Any, metadata: dict[str, Any]) -> None:
+                    def record_admission(run: Any, _metadata: dict[str, Any]) -> None:
                         run.add_event(
-                            "runtime.model.admission_deferred" if will_retry else "runtime.model.admission_denied",
+                            (
+                                "runtime.model.admission_deferred"
+                                if will_retry
+                                else "runtime.model.admission_denied"
+                            ),
                             "模型暂时无法准入，正在等待重试" if will_retry else "模型准入重试未获放行",
                             {
                                 "request_group": request_group,
@@ -1570,7 +1576,13 @@ async def forward_responses(request: Request):
                             },
                         )
 
-                    await anyio.to_thread.run_sync(lambda: store.update(binding.run_id, record_admission))
+                    await anyio.to_thread.run_sync(
+                        lambda: store.update(
+                            binding.run_id,
+                            record_admission,
+                            generation=binding.metadata.get("generation"),
+                        )
+                    )
                     if not will_retry:
                         raise
                     admission_retries_left -= 1
@@ -1579,8 +1591,8 @@ async def forward_responses(request: Request):
                         return Response(status_code=499)
                     continue
                 break
-            observe("attempt", request_id, attempt)
             claimed = True
+            observe("attempt", request_id, attempt)
             observed_requests.add(request_id)
             expected_active_route = route.identity
             if route.gateway_kind != "market":
