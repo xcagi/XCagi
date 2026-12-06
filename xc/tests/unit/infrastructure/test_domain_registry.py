@@ -67,7 +67,6 @@ def test_allowed_legacy_files_whitelist() -> None:
     assert (
         frozenset(
             {
-                "xcagi_compat.py",
                 "xcagi_compat_chat_helpers.py",
             }
         )

@@ -40,13 +40,11 @@ DOMAIN_TO_DIR: dict[str, str] = {
 }
 
 # 顶层允许保留的 legacy/compat 文件白名单。
-# - xcagi_compat.py：compat 聚合入口（misc 域文档指向它）。
 # - xcagi_compat_chat_helpers.py：仍被 mod_sdk / application /
 #   mods-admin-runtime 桥接实时引用的 compat 辅助模块，已在 arch_fitness/layer_ratchet
 #   baseline 中登记为已知债，待后续迁入 domains/conversation、domains/product 后移除。
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
-        "xcagi_compat.py",
         "xcagi_compat_chat_helpers.py",
     }
 )
@@ -100,7 +98,7 @@ LEGACY_ROUTE_REGISTRY: tuple[LegacyRoute, ...] = (
     _doc(
         "misc",
         "app.fastapi_routes.domains.misc.helpers",
-        "杂项 helpers；compat 聚合见 xcagi_compat.py",
+        "杂项 helpers；compat 聚合见 app.legacy.routes.xcagi_compat",
     ),
     _doc("product", "app.fastapi_routes.domains.product.product_routes", "产品/商品"),
     _doc("shipment", "app.fastapi_routes.domains.shipment.shipment_routes", "发货/物流"),
