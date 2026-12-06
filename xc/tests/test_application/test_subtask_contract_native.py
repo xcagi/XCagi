@@ -27,6 +27,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled
 from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -126,7 +127,9 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
             }
         ]
     state.reply = f"已读取{name}的原业务记录，客户编号为410。"
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    state.review = lambda prompt: cite_review_sources(
+        fixture_goal_review(prompt, kind="read"), prompt["source_batch"]
+    )
     arguments = {
         "task": task,
         "system_prompt": "通过原工具读取客户，然后用独立证据核验结果。",

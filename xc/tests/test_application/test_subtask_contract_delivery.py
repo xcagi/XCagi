@@ -16,6 +16,7 @@ from app.domain.task_lifecycle.subtask_contract import (
     validate_contract_output,
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -181,12 +182,19 @@ def test_native_assignment_passes_schema_to_sdk_and_keeps_real_sql_goal_verifica
     state.inventory_kind = "reply"
     valid = scenario not in {"malformed", "recover_malformed"}
     state.reply = '{"report":"合同指定的 JSON 报告"}' if valid else "没有 JSON 结构的报告"
-    state.review = lambda prompt: fixture_goal_review(
-        prompt,
-        kind="reply",
-        status="unmet" if scenario == "repair" and len(state.model_requests) == 1 else "satisfied",
-        feedback="补全原报告。",
-    )
+
+    def review_delivery(prompt):
+        report = fixture_goal_review(
+            prompt,
+            kind="reply",
+            status="unmet"
+            if scenario == "repair" and len(state.model_requests) == 1
+            else "satisfied",
+            feedback="补全原报告。",
+        )
+        return cite_review_sources(report, prompt["source_batch"])
+
+    state.review = review_delivery
     if scenario == "repair":
         state.script = lambda *_args: (
             state.reply if state.model_requests else '{"report":"尚待补全的原报告"}'
