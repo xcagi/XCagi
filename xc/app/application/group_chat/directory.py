@@ -24,11 +24,13 @@ class GroupDirectory:
         groups: GroupStore,
         *,
         mode: str,
+        assistant_name: str = "",
         load_employees: Callable[[], Rows],
         load_departments: Callable[[], Row],
     ) -> None:
         self.groups = groups
         self.mode = mode
+        self.assistant_name = assistant_name
         self.load_employees = load_employees
         self.load_departments = load_departments
 
@@ -143,7 +145,9 @@ class GroupDirectory:
             members_by_dept = {}
         seeded: list[dict[str, Any]] = []
         for key, label in pairs:
-            members = _with_required_group_members(members_by_dept.get(key, []))
+            members = _with_required_group_members(
+                members_by_dept.get(key, []), self.assistant_name
+            )
             roster_ids = sorted(
                 {
                     _member_employee_id(member)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ContractTransitionBody(BaseModel):
@@ -10,6 +10,13 @@ class ContractTransitionBody(BaseModel):
     status: str = Field(..., min_length=1)
     username: str = ""
     note: str = ""
+
+    @field_validator("status")
+    @classmethod
+    def manual_status(cls, value: str) -> str:
+        if value.strip().casefold() == "signed":
+            raise ValueError("已签状态需要原签署任务确认")
+        return value
 
 
 class EsignStartBody(BaseModel):
@@ -23,11 +30,3 @@ class EsignSignCompleteBody(BaseModel):
     token: str = Field(..., min_length=1)
     agree: bool = False
     signer_name: str = ""
-
-
-class EsignWebhookBody(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    signed: bool | None = None
-    market_user_id: int | None = None
-    task_id: str | None = None

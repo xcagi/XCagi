@@ -10,6 +10,7 @@ from typing import Any
 from app.application.group_chat.dispatch_targeting import DispatchTargeting
 from app.application.group_chat.message_formatting import ChatFormatting
 from app.application.group_chat.protocols import MessageFactory, MessageStore
+from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 GROUP_CONTRACT_PROTOCOL = "group.work_order.contract.v1"
@@ -22,9 +23,11 @@ class WorkDispatch:
         make_row: MessageFactory,
         *,
         runtime_context: dict[str, Any] | None = None,
+        assistant_name: str = "",
     ) -> None:
         self.messages = messages
         self.make_row = make_row
+        self.assistant_name = assistant_name or xiaoc_display_name()
         self.runtime_context = dict(runtime_context or {})
 
     async def dispatch_work(
@@ -287,7 +290,6 @@ class WorkDispatch:
 
     def _read_contract_reports(self, order: dict) -> list[dict[str, Any]]:
         """Read original SQL and independent evidence; group text cannot prove success."""
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.result_verification import (
             latest_step_call,
             pending_execution_receipt,
@@ -302,6 +304,9 @@ class WorkDispatch:
         from app.application.agent_orchestrator.verification_recovery import _read_context
         from app.application.employee_runtime.orchestrator import _project_collaboration_result
         from app.application.workflow.workflow_types import plan_from_dict
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
         from app.domain.task_lifecycle.results import execution_result_pending_state
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
@@ -477,7 +482,7 @@ class WorkDispatch:
                     group_id=group_id,
                     role="ai",
                     sender_id="xcagi-assistant",
-                    sender_name="小C助理",
+                    sender_name=self.assistant_name,
                     sender_avatar="",
                     body=ChatFormatting.format_work_acceptance_message(
                         work_order=order,

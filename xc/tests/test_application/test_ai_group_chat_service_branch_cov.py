@@ -229,7 +229,7 @@ class TestXiaocAssistantMember:
         member = _xiaoc_assistant_member()
         assert member["employee_id"] == "xcagi-assistant"
         assert member["mod_id"] == "xcagi-core-assistant"
-        assert member["name"] == "小C助理"
+        assert member["name"] == "小C"
         assert member["avatar"] == ""
         assert member["avatar_key"] == "assistant"
         assert "department_key" in member

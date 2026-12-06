@@ -45,7 +45,7 @@ class TestModelRouterRouting:
         decision = router.route(RoutingRequest(message="查询产品列表", intent="product_query"))
         assert decision.model_tier == "small"
         assert decision.model_name == "deepseek-chat"
-        assert "default" in decision.reason or "cost" in decision.reason
+        assert decision.reason == "default to small: no large-tier rule matched"
 
     def test_complex_intent_routes_to_large(self) -> None:
         """复杂意图（命中 large_intent_keywords）→ large。"""
@@ -126,11 +126,11 @@ class TestModelRouterRouting:
         assert "fast" in decision.reason
 
     def test_default_routes_to_small(self) -> None:
-        """无任何触发条件 → 默认 small（成本优先）。"""
+        """无任何触发条件 → 采用默认小模型。"""
         router = ModelRouter()
         decision = router.route(RoutingRequest(message="你好", intent="greeting"))
         assert decision.model_tier == "small"
-        assert "default" in decision.reason or "cost" in decision.reason
+        assert decision.reason == "default to small: no large-tier rule matched"
 
 
 class TestModelRouterTaskComplexity:

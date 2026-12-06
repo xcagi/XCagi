@@ -102,7 +102,7 @@ def push_pending_outbox_once() -> dict[str, Any]:
     from app.application.xcmax_sync_app import push_outbox
 
     result = push_outbox(
-        remote_host=os.environ.get("XCMAX_REMOTE_HOST", "119.27.178.147"),
+        remote_host=os.environ.get("XCMAX_REMOTE_HOST", ""),
         remote_port=int(os.environ.get("XCMAX_REMOTE_PORT", "9999")),
     )
     logger.info("sync outbox auto push: %s", result)

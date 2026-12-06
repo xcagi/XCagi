@@ -66,7 +66,7 @@ def test_course_catalog_uses_exact_targets_and_one_business_object_per_trace_ste
         "transfer-readonly-query",
     ]
     first_task_step = COURSES[0]["steps"][0]
-    assert first_task_step["location_label"] == "小C助理页面底部的输入区"
+    assert first_task_step["location_label"] == "小C对话页底部的输入区"
     assert first_task_step["guide_actions"][0] == {
         "instruction": "点击“新对话”。",
         "target_selector": "#newConversationBtn",

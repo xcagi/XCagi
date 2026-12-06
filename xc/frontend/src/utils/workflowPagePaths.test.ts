@@ -20,4 +20,10 @@ describe('workflowPagePaths', () => {
       '/mod/xcagi-workflow-visualization-bridge/workflow-visualization',
     )
   })
+  it('rejects unrelated and inherited property names even when the facade is on', () => {
+    localStorage.setItem(LS, '1')
+    for (const name of ['chat', 'constructor', 'toString', '__proto__', '']) {
+      expect(resolveWorkflowPageRedirectForRouteName(name)).toBeNull()
+    }
+  })
 })

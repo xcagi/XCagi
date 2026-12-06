@@ -781,7 +781,7 @@ extension_router.include_router(_ai_groups.router)
 
 _cs_contacts = ContactRoutes(
     ContactRoutesPorts(
-        mobile_group_mode=contracts.late_callback(lambda: _mobile_group_mode),
+        require_mobile_admin=contracts.late_callback(lambda: _require_mobile_admin),
         fixed_contacts=backends.fixed_contacts,
         mobile_request_user_id=contracts.late_callback(lambda: _mobile_request_user_id),
         im_service=backends.im_service,

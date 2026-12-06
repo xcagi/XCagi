@@ -31,6 +31,11 @@ export const WORKFLOW_EMPLOYEE_IDS = [
 
 export type WorkflowEmployeeId = (typeof WORKFLOW_EMPLOYEE_IDS)[number]
 
+/** 流程可视化 Mod 页面：导航和路由守卫的共同权威路径。 */
+export function workflowVisualizationModPath(): string {
+  return `/mod/${WORKFLOW_VIZ_BRIDGE_MOD_ID}/workflow-visualization`
+}
+
 export function workflowVizModStatusPath(): string {
   return `/api/mod/${WORKFLOW_VIZ_BRIDGE_MOD_ID}/status`
 }
