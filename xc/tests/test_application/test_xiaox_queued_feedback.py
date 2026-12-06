@@ -1,0 +1,211 @@
+"""Explicit corrections on the original SQL queue, through its authenticated HTTP entry."""
+
+from __future__ import annotations
+
+from app.application.agent_runtime import gateway
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
+from tests.test_application.test_xiaox_queued_runtime import create, worker
+
+
+def test_explicit_correction_without_question_stays_on_original_queue(runtime_entry):
+    state = runtime_entry
+    run_id = create(state)
+    assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
+    request = {"request_id": "feedback-before-start", "message": "剩余报表按客户分类"}
+    resumed = state.client.post(f"/api/agent/runs/{run_id}/resume", json=request)
+    assert resumed.status_code == 202, resumed.text
+    pending = state.repository.get(run_id).metadata["_xiaox_queued_request"]
+    assert pending["task"] == request["message"]
+    assert pending["answer_to_waiting_input"] is True
+    assert state.calls == state.servers == []
+    state.drain(run_id)
+    assert len(state.calls) == 1
+    assert state.calls[-1]["answer_to_waiting_input"] is True
+    assert state.calls[-1]["task"] == request["message"]
+    assert len(state.repository.list_recent()) == 1
+
+
+def test_feedback_before_first_claim_reopens_with_original_queue_and_receipt(
+    runtime_entry, monkeypatch
+):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+
+    state = runtime_entry
+    run_id = create(state)
+    initial = state.repository.get(run_id)
+    queue_before = state.queue.get(run_id).to_dict()
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    request = {"request_id": "queued-correction", "message": "请用中文为新员工解释"}
+    response = state.client.post(endpoint, json=request)
+    assert response.status_code == 202, response.text
+    receipt = response.json()["feedback_receipt"]
+    assert state.client.post(endpoint, json=request).json()["feedback_receipt"] == receipt
+    assert state.client.post(endpoint, json={**request, "message": "另一项要求"}).status_code == 409
+    assert state.client.post(endpoint, json={"message": "无固定请求标识"}).status_code == 409
+    worker_id = initial.metadata["_xiaox_queued_request"]["worker_turn_id"]
+    assert state.client.post(endpoint, json={**request, "request_id": worker_id}).status_code == 409
+
+    reopened = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory).get(run_id)
+    assert reopened.message == initial.message
+    assert reopened.status == "queued"
+    assert reopened.metadata["_xiaox_queued_request"] == initial.metadata["_xiaox_queued_request"]
+    assert (
+        reopened.metadata["runtime_current_request_key"]
+        == initial.metadata["runtime_current_request_key"]
+    )
+    assert goal_answers(reopened) == [
+        {
+            "source_id": "answer:" + receipt["event_id"],
+            "question": None,
+            "answer": request["message"],
+            "input_data": None,
+        }
+    ]
+    assert len([e for e in reopened.events if e.event_type == "observation.recorded"]) == 1
+    assert state.queue.get(run_id).to_dict() == queue_before
+    assert state.repository.latest_task_control(run_id) is None
+    assert not state.calls
+
+    execution = state.queue.claim("original-worker", lease_seconds=120)
+    assert execution.run_id == run_id
+    assert (
+        state.client.post(endpoint, json={**request, "request_id": "too-late"}).status_code == 409
+    )
+    assert goal_answers(state.repository.get(run_id)) == goal_answers(reopened)
+    assert state.repository.latest_task_control(run_id) is None
+    runtime_io = gateway.run_xiaox_agent
+    worker_answers = []
+
+    async def capture_original_worker(**kwargs):
+        worker_answers.extend(goal_answers(kwargs["binding_store"].get(kwargs["run_id"]).run))
+        return await runtime_io(**kwargs)
+
+    monkeypatch.setattr(gateway, "run_xiaox_agent", capture_original_worker)
+    worker(state, execution, "original-worker")
+    assert worker_answers == goal_answers(reopened)
+    assert len(state.calls) == 1
+    assert state.calls[0]["task"] == initial.message
+    assert state.calls[0]["run_id"] == run_id
+
+
+def test_concurrent_initial_queue_feedback_keeps_both_corrections(runtime_entry):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+
+    state = runtime_entry
+    run_id = create(state)
+    barrier = Barrier(3)
+
+    def submit(request_id):
+        barrier.wait(timeout=10)
+        response = state.client.post(
+            f"/api/agent/runs/{run_id}/resume",
+            json={"request_id": request_id, "message": "补充要求 " + request_id},
+        )
+        assert response.status_code == 202, response.text
+        return response.json()["feedback_receipt"]["event_id"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first, second, retry = pool.map(submit, ("one", "two", "one"))
+    assert first == retry and first != second
+    assert {a["answer"] for a in goal_answers(state.repository.get(run_id))} == {
+        "补充要求 one",
+        "补充要求 two",
+    }
+    assert state.repository.latest_task_control(run_id) is None
+    assert state.queue.get(run_id).execution_count == 0
+
+
+def test_initial_queue_feedback_requires_original_live_owner_and_queue_scope(
+    runtime_entry, trusted_actor
+):
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.user import Session as UserSession
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+
+    state = runtime_entry
+    run_id = create(state)
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    request = {"request_id": "scoped-feedback", "message": "请用中文"}
+    other = trusted_actor(tenant_id=state.actor.tenant_id + 1)
+    assert state.client.post(endpoint, json=request, headers=other.headers).status_code in {
+        403,
+        404,
+    }
+    with state.actor.factory.begin() as db:
+        db.get(AgentTaskExecutionRecord, run_id).tenant_id = str(other.tenant_id)
+    assert state.client.post(endpoint, json=request).status_code == 409
+    with state.actor.factory.begin() as db:
+        db.get(AgentTaskExecutionRecord, run_id).tenant_id = str(state.actor.tenant_id)
+        db.delete(db.get(UserSession, state.actor.session_row_id))
+    assert state.client.post(endpoint, json=request).status_code in {401, 403}
+    assert not goal_answers(state.repository.get(run_id))
+    assert state.repository.latest_task_control(run_id) is None
+    assert state.queue.get(run_id).execution_count == 0
+
+
+def test_chat_feedback_is_bound_to_its_queue_turn_and_cannot_resume_a_paused_task(runtime_entry):
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+
+    state = runtime_entry
+    run_id = create(state, request_id="original-turn")
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    body = {
+        "request_id": "feedback",
+        "message": "请用中文",
+        "runtime_context": {"queued_feedback_for_turn": "old-turn"},
+    }
+    before = state.repository.get(run_id).to_dict()
+    for wrong in ("old-turn", None, "", 9):
+        assert (
+            state.client.post(
+                endpoint, json={**body, "runtime_context": {"queued_feedback_for_turn": wrong}}
+            ).status_code
+            == 409
+        )
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.repository.latest_task_control(run_id) is None
+    body["runtime_context"] = {"queued_feedback_for_turn": "original-turn"}
+    response = state.client.post(endpoint, json=body)
+    assert response.status_code == 202, response.text
+    receipt = response.json()["feedback_receipt"]
+    assert state.client.post(endpoint, json=body).json()["feedback_receipt"] == receipt
+    assert len(goal_answers(state.repository.get(run_id))) == 1
+    assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
+    paused = state.repository.get(run_id).to_dict()
+    command = state.repository.latest_task_control(run_id).to_dict()
+    result = state.client.post(endpoint, json={**body, "request_id": "feedback-after-pause"})
+    assert result.status_code == 409 and result.json()["success"] is False
+    assert state.repository.get(run_id).to_dict() == paused
+    assert state.repository.latest_task_control(run_id).to_dict() == command
+    assert state.queue.get(run_id).execution_count == 0
+
+
+def test_chat_feedback_cannot_resume_an_unrelated_non_xiaox_run(runtime_entry):
+    from app.application.agent_orchestrator.run_models import AgentRun
+
+    state = runtime_entry
+    parent = AgentRun(
+        user_id=str(state.actor.user_id),
+        message="legacy task",
+        status="paused",
+        metadata={"runtime_context": state.actor.context},
+    )
+    state.repository.save(parent)
+    before = state.repository.get(parent.run_id).to_dict()
+    result = state.client.post(
+        f"/api/agent/runs/{parent.run_id}/resume",
+        json={
+            "request_id": "new",
+            "message": "改变目标",
+            "runtime_context": {"queued_feedback_for_turn": "original"},
+        },
+    )
+    assert result.status_code == 409
+    assert result.json()["error_code"] == "binding_conflict"
+    assert state.repository.get(parent.run_id).to_dict() == before
+    assert state.repository.latest_task_control(parent.run_id) is None

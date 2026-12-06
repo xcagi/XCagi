@@ -1542,6 +1542,7 @@
         "xc/tests/test_application/test_semantic_multiturn_deterministic.py",
         "xc/tests/test_application/test_workspace_resume_persistence.py",
         "xc/tests/test_application/test_xiaox_chat_delivery.py",
+        "xc/tests/test_application/test_xiaox_delivery_continuation.py",
         "xc/tests/test_ci/test_throttled_fetch.py",
         "xc/tests/test_mod_database_isolation.py",
         "xc/tests/test_phase1_p0_routes.py",
