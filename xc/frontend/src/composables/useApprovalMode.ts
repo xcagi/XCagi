@@ -15,10 +15,11 @@ function readState(): ApprovalModeState {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as { enabled?: unknown; mode?: unknown } | null
-      if (parsed && typeof parsed === 'object') {
+      // A saved preference cannot renew a retired owner's authorization.
+      if (parsed?.mode === 'manual' || parsed?.mode === 'auto') {
         return {
           enabled: parsed.enabled === true,
-          mode: parsed.mode === 'auto' || parsed.mode === 'full' ? 'auto' : 'manual',
+          mode: parsed.mode,
         }
       }
     }

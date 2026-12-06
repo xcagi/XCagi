@@ -28,21 +28,28 @@ describe('useApprovalMode', () => {
     expect(state.mode).toBe('manual')
   })
 
-  it('maps the retired full mode to policy-limited auto on fresh module load', async () => {
-    localStorage.setItem('xcagi_approval_mode', JSON.stringify({ enabled: true, mode: 'full' }))
+  it.each([
+    [true, 'full', false, 'manual'],
+    [false, 'full', false, 'manual'],
+    [true, 'unknown', false, 'manual'],
+    [true, 'auto', true, 'auto'],
+    [false, 'auto', false, 'auto'],
+    [true, 'manual', true, 'manual'],
+  ])('restores saved enabled=%s mode=%s as enabled=%s mode=%s', async (
+    enabled, mode, expectedEnabled, expectedMode,
+  ) => {
+    localStorage.setItem('xcagi_approval_mode', JSON.stringify({ enabled, mode }))
     const { vi } = await import('vitest')
     vi.resetModules()
-    const mod = await import('./useApprovalMode')
-    expect(mod.useApprovalMode().state).toEqual({ enabled: true, mode: 'auto' })
+    const { useApprovalMode } = await import('./useApprovalMode')
+    expect(useApprovalMode().state).toEqual({ enabled: expectedEnabled, mode: expectedMode })
+  })
 
-    localStorage.setItem('xcagi_approval_mode', JSON.stringify({ enabled: false, mode: 'auto' }))
-    vi.resetModules()
-    const modAuto = await import('./useApprovalMode')
-    expect(modAuto.useApprovalMode().state).toEqual({ enabled: false, mode: 'auto' })
-
+  it('uses disabled manual mode when saved JSON is malformed', async () => {
     localStorage.setItem('xcagi_approval_mode', '{invalid-json')
+    const { vi } = await import('vitest')
     vi.resetModules()
-    const modFallback = await import('./useApprovalMode')
-    expect(modFallback.useApprovalMode().state).toEqual({ enabled: false, mode: 'manual' })
+    const { useApprovalMode } = await import('./useApprovalMode')
+    expect(useApprovalMode().state).toEqual({ enabled: false, mode: 'manual' })
   })
 })
