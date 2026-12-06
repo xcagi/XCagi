@@ -412,14 +412,19 @@ class TestMobileHomeWithUser:
 class TestMobileSyncPushWithUser:
     @pytest.mark.asyncio
     async def test_empty_handshake_does_not_run_other_work(self, ext_mod):
+        user = _mock_user()
+        user.tenant_id = 11
         with (
+            patch("app.db.session.get_host_db") as host,
             patch("app.db.xcmax_sync.SyncDb") as store,
             patch("app.application.xcmax_sync_app.apply_inbox") as apply,
         ):
+            host.return_value.__enter__.return_value.get.return_value = user
             result = await ext_mod.mobile_sync_push(
-                body=ext_mod.SyncPushBody(items=[]), user=_mock_user()
+                body=ext_mod.SyncPushBody(items=[]), user=user
             )
         assert result["data"]["written"] == 0
+        host.return_value.__enter__.return_value.get.assert_called_once()
         store.assert_not_called()
         apply.assert_not_called()
 

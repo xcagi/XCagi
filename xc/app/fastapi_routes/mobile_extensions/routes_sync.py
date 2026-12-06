@@ -46,18 +46,28 @@ class SyncRoutes:
         self.router = router = APIRouter()
 
         def _mobile_sync_runtime_contract() -> dict[str, Any]:
+            # Enterprise life runtime policy, not a claim about the transport,
+            # device connectivity, or independent official cloud services.
             return {
-                "source": "cloud",
-                "sync_mode": "cloud",
-                "standalone_supported": True,
-                "desktop_required": False,
-                "executor_required": False,
-                "mobile_flow_parity": True,
+                "source": "host",
+                "sync_mode": "host",
+                "runtime_scope": "enterprise_life",
+                "standalone_supported": False,
+                "desktop_required": True,
+                "executor_required": True,
+                "mobile_flow_parity": False,
                 "offline_cache_supported": True,
                 "desktop_executor": {
-                    "required": False,
-                    "role": "optional_local_executor",
-                    "required_for": ["local_files", "local_cli", "local_printing", "lan_devices"],
+                    "required": True,
+                    "role": "primary_runtime",
+                    "required_for": [
+                        "life_runtime",
+                        "business_execution",
+                        "local_files",
+                        "local_cli",
+                        "local_printing",
+                        "lan_devices",
+                    ],
                 },
             }
 
@@ -184,6 +194,9 @@ class SyncRoutes:
                     ),
                     status_code=403,
                 )
+            scope = reader(user)
+            if isinstance(scope, JSONResponse):
+                return scope
             return format_mobile_response(data={"written": 0, "apply": {}})
 
         self.mobile_sync_push = mobile_sync_push
