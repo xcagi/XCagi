@@ -36,6 +36,7 @@ from app.application.agent_runtime.instructions import (
 from app.application.agent_runtime.instructions import goal_instructions as _goal_instructions
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
+from app.domain.office_draft import DRAFT
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
 )
@@ -92,6 +93,10 @@ _EMPLOYEE_CONTEXT = frozenset(
 def public_runtime_result(value: Any) -> Any:
     """Project public status, receipts and released text, not drafts or diagnostics."""
     if isinstance(value, dict):
+        proposal = value.get(DRAFT)
+        if isinstance(proposal, dict) and "paragraphs" in proposal:
+            # The approval card and released file are the only public views of this input.
+            return {}
         projected = {}
         for key, item in value.items():
             if str(key).startswith("_") or str(key).lower() in _PRIVATE_KEYS:

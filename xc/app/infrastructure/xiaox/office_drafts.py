@@ -188,13 +188,13 @@ def publish_approved_draft(params, context):
         prior = next(records, None)
         if prior is None or prior[0]["version"] + 1 != version:
             raise PermissionError("修订前版不可核对")
-    content, _ = build_docx_bytes(
+    content, name = build_docx_bytes(
         {
             "title": proposal["title"],
             "sections": [{"paragraphs": proposal["paragraphs"]}],
         }
     )
-    file = store_scoped_run_file(content, name=f"草稿-v{version}.docx", context=context)
+    file = store_scoped_run_file(content, name=name, context=context)
     file.update(artifact_type="office_document", source="generate_office_document")
     file["metadata"][DRAFT] = {
         **original["draft_scope"],

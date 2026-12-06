@@ -83,7 +83,7 @@ def office(trusted_actor, monkeypatch, tmp_path):
     def register(run, metadata):
         pin_planning_instructions(
             run,
-            "Review the original agenda and receipts.",
+            "Review this original task using its current host receipts.",
             source_sha=None,
             strategy_sha256=None,
         )
@@ -100,6 +100,7 @@ def office(trusted_actor, monkeypatch, tmp_path):
     try:
         yield SimpleNamespace(
             actor=actor,
+            goal_runtime=runtime,
             parent=parent,
             repository=repository,
             store=store,
@@ -243,8 +244,9 @@ def activate_worker(state):
     return repo
 
 
+@pytest.mark.parametrize("finish", [False, True], ids=["revocation", "final-delivery"])
 def test_revision_needs_existing_file_and_original_turn_feedback(
-    office, trusted_actor, monkeypatch, tmp_path
+    office, trusted_actor, monkeypatch, tmp_path, finish
 ):
     from app.application.agent_orchestrator.artifact_files import artifact_path
     from app.infrastructure.xiaox.binding import XiaoxBindingError
@@ -301,7 +303,9 @@ def test_revision_needs_existing_file_and_original_turn_feedback(
         from tests.fixtures.xiaox_runtime import event
 
         terminal = event(
-            "turn/completed", {"turn": {"id": "turn-one", "status": "completed"}}
+            "turn/completed",
+            {"turn": {"id": "turn-initial", "status": "completed"}},
+            turn_id="turn-initial",
         )
         assert state.store.record_runtime_event(
             parent_id,
@@ -338,6 +342,7 @@ def test_revision_needs_existing_file_and_original_turn_feedback(
             and files[1]["previous_version"] == previous
             and files[1]["version"] == 2
         )
+        assert files[0]["name"] == files[1]["name"] == "每周复盘会议议程.docx"
         assert len(v1.tool_calls) == len(v2.tool_calls) == 1
         response = client.get(files[1]["uri"])
         assert response.status_code == 200
@@ -350,6 +355,70 @@ def test_revision_needs_existing_file_and_original_turn_feedback(
             == files[1]["metadata"]["sha256"]
             != previous["sha256"]
         )
+        if finish:
+            from app.domain.shared_services.kitten_ai_document.generate import (
+                build_docx_bytes,
+            )
+            from tests.fixtures.xiaox_goal_review import complete_original_goal
+            from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+
+            text = "正式议程：各组先讨论十二分钟，再由记录人确认每项工作的负责人和截止日期。"
+            final_doc, _ = build_docx_bytes(
+                {"title": "周会正式议程", "sections": [{"paragraphs": [text]}]}
+            )
+            monkeypatch.setattr(
+                "app.application.tools.workflow_tools.adapters.generate_document",
+                lambda *args: (final_doc, "正式议程.docx"),
+            )
+            final_child = state.approve(
+                state.invoke(
+                    "deliver-final",
+                    {"user_request": "交付已修订的会议议程", "output_format": "docx"},
+                    *OFFICE_ACTION,
+                )
+            )
+            state.store.receipt_snapshot(parent_id)
+            second_terminal = event(
+                "turn/completed",
+                {"turn": {"id": "turn-two", "status": "completed"}},
+                turn_id="turn-two",
+            )
+            assert state.store.record_runtime_event(
+                parent_id,
+                second_terminal,
+                generation=state.store.get(parent_id).metadata["generation"],
+                host_attempt=2,
+            )
+
+            def independent_review(prompt):
+                report = fixture_goal_review(
+                    prompt, kind="write", evidence_ids=[final_child.run_id]
+                )
+                report["feedback_disposition"] = "none"
+                return report
+
+            final = complete_original_goal(
+                state, monkeypatch, output=text, reviewer=independent_review
+            )
+            assert final.parent.status == "completed", final.result.get("goal_coverage")
+            assert (
+                final.result["business_completed"]
+                and final.result["goal_coverage"]["completed"]
+            )
+            assert (
+                final.result["goal_coverage"]["verified"]
+                == final.result["goal_coverage"]["required"]
+                == 2
+            )
+            assert (
+                len(published_drafts(final.parent, restored.get, source_key=state.key))
+                == 2
+            )
+            assert [
+                item["run_id"]
+                for item in intermediate_artifacts(final.parent, restored.get)
+            ] == [final_child.run_id]
+            return
         another_login = trusted_actor(
             user_id=state.actor.user_id,
             tenant_id=state.actor.tenant_id,
@@ -398,6 +467,7 @@ def test_original_conversation_projection_and_separate_final_evidence(
 
     state = office
     initial = proposal(["各组按交付时间线回顾问题并登记负责人。"])
+    initial["user_request"] = "synthetic-office-routing-note"
     first = publish(state, "initial", initial)
     root = state.repository.get(state.parent.run_id)
     context = {
@@ -434,7 +504,9 @@ def test_original_conversation_projection_and_separate_final_evidence(
         restore_runtime_history_files(page, context)
         return json.loads(page["messages"][0]["metadata"])["ui"]
 
-    [draft] = public_run_dict(root, read_run=state.repository.get)["draft_artifacts"]
+    public = public_run_dict(root, read_run=state.repository.get)
+    assert initial["user_request"] not in json.dumps(public, ensure_ascii=False)
+    [draft] = public["draft_artifacts"]
     assert history(state.turn)["draftArtifacts"] == [draft]
     assert not history("another-turn").get("draftArtifacts")
     assert not history(state.turn).get("outputArtifacts")
@@ -519,3 +591,64 @@ def test_draft_honors_the_original_automatic_approval_policy(office):
             state.repository.get(state.parent.run_id), state.repository.get
         )
     ] == [child.run_id]
+
+
+def test_failed_native_turn_keeps_previously_published_files(office, monkeypatch):
+    from app.domain.shared_services.kitten_ai_document.generate import build_docx_bytes
+    from tests.fixtures.xiaox_goal_review import complete_original_goal
+    from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+    from tests.fixtures.xiaox_runtime import event
+
+    state = office
+    publish(state, "initial", proposal(["讨论本周风险；各负责人须列出风险触发条件。"]))
+    annex, _ = build_docx_bytes(
+        {
+            "title": "风险登记表",
+            "sections": [{"paragraphs": ["请在会前登记观察到的风险与责任人。"]}],
+        }
+    )
+    monkeypatch.setattr(
+        "app.application.tools.workflow_tools.adapters.generate_document",
+        lambda *args: (annex, "风险登记表.docx"),
+    )
+    child = state.approve(
+        state.invoke(
+            "annex",
+            {"user_request": "先交付会议附件", "output_format": "docx"},
+            *OFFICE_ACTION,
+        )
+    )
+    state.store.receipt_snapshot(state.parent.run_id)
+    monkeypatch.setattr(
+        "tests.fixtures.xiaox_runtime.completed",
+        lambda text: [
+            event("turn/started", {"turn": {"id": "turn-one", "status": "inProgress"}}),
+            event("turn/completed", {"turn": {"id": "turn-one", "status": "failed"}}),
+        ],
+    )
+    failed = complete_original_goal(
+        state,
+        monkeypatch,
+        output="",
+        reviewer=lambda prompt: fixture_goal_review(
+            prompt, kind="write", status="missing", evidence_ids=[]
+        ),
+    )
+    assert failed.parent.status in {"failed", "blocked"} and not failed.result.get(
+        "business_completed"
+    )
+    [draft] = published_drafts(
+        failed.parent, state.repository.get, source_key=state.key
+    )
+    [file] = intermediate_artifacts(failed.parent, state.repository.get)
+    assert file["run_id"] == child.run_id
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, headers=state.actor.headers) as client:
+        for item in (draft, file):
+            response = client.get(item["uri"])
+            assert response.status_code == 200
+            assert (
+                hashlib.sha256(response.content).hexdigest()
+                == item["metadata"]["sha256"]
+            )
