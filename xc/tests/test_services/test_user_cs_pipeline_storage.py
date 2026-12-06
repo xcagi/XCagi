@@ -4,6 +4,7 @@ import importlib.util
 import json
 import multiprocessing
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,9 @@ def test_legacy_record_without_id_is_readable_but_a_conflicting_record_is_preser
     path = pipelines._pipeline_file(51)
     path.write_text('{"stage":"quoted"}', encoding="utf-8")
     assert pipelines.load_pipeline(51)["market_user_id"] == 51
-    assert pipelines.save_pipeline({"market_user_id": " 51 ", "stage": "quoted"})["stage"] == "quoted"
+    assert (
+        pipelines.save_pipeline({"market_user_id": " 51 ", "stage": "quoted"})["stage"] == "quoted"
+    )
     for identity in (51.5, True):
         with pytest.raises(ValueError):
             pipelines.save_pipeline({"market_user_id": identity})
@@ -205,3 +208,105 @@ def test_registered_customer_read_reports_failure_and_preserves_existing_evidenc
         )
     assert response.status_code >= 500
     assert "owner-fixture" not in response.text and path.read_bytes() == raw
+
+
+def _pause_after_staging(root, uid, seq, ready):
+    os.environ["XCAGI_DATA_DIR"] = root
+    replace = os.replace
+
+    def pause(source, destination):
+        if Path(destination).name == f"{uid}.json":
+            ready.set()
+            time.sleep(30)
+            raise RuntimeError("writer was not terminated at the publication barrier")
+        return replace(source, destination)
+
+    os.replace = pause
+    pipelines.save_pipeline({"market_user_id": uid, "stage": "quoted", "sequence": seq})
+
+
+def _kill_staged_writer(root, uid, seq):
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    worker = ctx.Process(target=_pause_after_staging, args=(str(root), uid, seq, ready))
+    worker.start()
+    try:
+        assert ready.wait(15)
+        worker.kill()
+        worker.join(10)
+        assert worker.exitcode is not None and worker.exitcode != 0
+    finally:
+        if worker.is_alive():
+            worker.kill()
+        worker.join(10)
+
+
+def test_stopped_writes_leave_at_most_one_staging_file_and_keep_the_original(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    original = pipelines.load_pipeline(81)
+    primary = pipelines._pipeline_file(81)
+    before = primary.read_bytes()
+    for seq in range(3):
+        _kill_staged_writer(tmp_path, 81, seq)
+        assert primary.read_bytes() == before
+        remnants = list(primary.parent.glob(f"{primary.name}.*.tmp"))
+        assert len(remnants) == 1
+        assert json.loads(remnants[0].read_bytes())["sequence"] == seq
+    saved = pipelines.save_pipeline({**original, "sequence": 7})
+    assert json.loads(primary.read_bytes()) == saved
+    assert not list(primary.parent.glob(f"{primary.name}.*.tmp"))
+
+
+def test_first_interrupted_write_preserves_the_only_record_for_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    primary = pipelines._pipeline_file(82)
+    _kill_staged_writer(tmp_path, 82, 4)
+    remnants = list(primary.parent.glob(f"{primary.name}.*.tmp"))
+    assert len(remnants) == 1 and not primary.exists()
+    recoverable = remnants[0].read_bytes()
+    assert json.loads(recoverable)["sequence"] == 4
+    with pytest.raises(pipelines.PipelineStorageError):
+        pipelines.load_pipeline(82)
+    with pytest.raises(pipelines.PipelineStorageError):
+        pipelines.save_pipeline({"market_user_id": 82, "sequence": 5})
+    assert not primary.exists() and remnants[0].read_bytes() == recoverable
+    assert pipelines.load_pipeline(83)["stage"] == "idle"
+
+
+def test_legacy_uuid_files_are_reclaimed_only_with_a_valid_matching_primary(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    primary = pipelines._pipeline_file(84)
+    legacy = primary.with_name(primary.name + "." + "a" * 32 + ".tmp")
+    legacy.write_text('{"market_user_id":84,"sequence":9}')
+    unrelated = primary.with_name(primary.name + ".operator-note.tmp")
+    unrelated.write_text("keep")
+    other = primary.with_name("85.json." + "b" * 32 + ".tmp")
+    other.write_text("keep this original")
+    with pytest.raises(pipelines.PipelineStorageError):
+        pipelines.load_pipeline(84)
+    primary.write_bytes(b'{"market_user_id":85}')
+    with pytest.raises(pipelines.PipelineStorageError):
+        pipelines.save_pipeline({"market_user_id": 84})
+    assert json.loads(legacy.read_bytes())["sequence"] == 9
+    primary.write_bytes(legacy.read_bytes())
+    stored = pipelines.save_pipeline({"market_user_id": 84, "sequence": 10})
+    assert json.loads(primary.read_bytes()) == stored and not legacy.exists()
+    assert unrelated.read_text() == "keep" and other.read_text() == "keep this original"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="unprivileged temporary symlink creation")
+def test_abandoned_slot_never_follows_a_link_to_another_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    original = pipelines.load_pipeline(86)
+    primary = pipelines._pipeline_file(86)
+    other = pipelines._pipeline_file(87)
+    other.write_text('{"market_user_id":87,"sequence":12}')
+    legacy_link = primary.with_name(primary.name + "." + "c" * 32 + ".tmp")
+    legacy_link.symlink_to(other)
+    fixed_slot = primary.with_name(primary.name + ".pending.tmp")
+    fixed_slot.symlink_to(other)
+    with pytest.raises(pipelines.PipelineStorageError):
+        pipelines.save_pipeline({**original, "sequence": 8})
+    assert pipelines.load_pipeline(86) == original
+    assert fixed_slot.is_symlink() and legacy_link.is_symlink()
+    assert json.loads(other.read_bytes())["sequence"] == 12

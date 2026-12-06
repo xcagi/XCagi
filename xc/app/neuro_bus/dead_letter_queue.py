@@ -296,7 +296,8 @@ class DeadLetterQueue:
             (是否重播, 跳过原因) - 跳过原因为空字符串表示成功重播；
             找不到条目返回 (False, "entry_not_found")；
             已重播过返回 (False, "already_replayed")；
-        当前存在同库回放返回 (False, "replay_in_progress")
+        当前存在同库回放返回 (False, "replay_in_progress")；
+        未注册发布者返回 (False, "replay_publisher_unavailable")。
         """
         return self._delivery.replay(entry_id)
 

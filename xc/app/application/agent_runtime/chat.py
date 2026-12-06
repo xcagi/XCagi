@@ -20,6 +20,7 @@ from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
     execution_result_states,
 )
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 # RuntimePolicyError is supplied by the configured fixed runtime package.
 # After #3606 migration the same surface advertises Xiaox, not a retired Codex label.
@@ -89,7 +90,7 @@ def offline_unavailable_payload() -> dict[str, Any]:
 
 
 def _is_small_talk(message: str) -> bool:
-    """Reuse the product intent pipeline so greetings never enter business discovery."""
+    """Only standalone social phrases may drop the current chat history."""
     text = str(message or "").strip()
     if not text or len(text) > _SMALL_TALK_MAX_CHARS:
         return False
@@ -97,16 +98,12 @@ def _is_small_talk(message: str) -> bool:
         from app.domain.shared_services.intent_recognition_pipeline import (
             recognize_intents_impl,
         )
-        from app.utils.operational_errors import RECOVERABLE_ERRORS
+        from app.domain.shared_services.rule_engine import get_rule_engine
 
         intent = recognize_intents_impl(text)
+        return get_rule_engine().is_standalone_social_phrase(text, intent)
     except RECOVERABLE_ERRORS:  # 识别组件不可用时保持原有业务路径
         return False
-    return bool(
-        (intent.get("is_greeting") or intent.get("is_goodbye") or intent.get("is_help"))
-        and not intent.get("all_matched_tools")
-        and not intent.get("is_confirmation")
-    )
 
 
 def stream_runtime_event(event: dict[str, Any]) -> None:

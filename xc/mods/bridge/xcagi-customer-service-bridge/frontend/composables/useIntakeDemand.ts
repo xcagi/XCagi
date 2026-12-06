@@ -346,9 +346,6 @@ export function useIntakeDemand(ctx: WorkbenchCtx) {
         demandIntake.signedFormUrl = signed
         intakeQuickFormUrl.value = signed
       }
-      customerPipeline.intake_sent = true
-      customerPipeline.stage = 'intake'
-      if (selectedUserId.value) ctx.syncSummaryFromPipeline(selectedUserId.value)
       await ctx.loadPipelineForCustomer()
     } catch (e) {
       await appAlert(e instanceof Error ? e.message : String(e))

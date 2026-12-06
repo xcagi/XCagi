@@ -414,47 +414,82 @@ class TestUpdateTemplate:
 
 
 class TestDeleteTemplate:
-    def test_delete_nonexistent_returns_failure(self) -> None:
-        mock_db = MagicMock()
-        mock_result = MagicMock()
-        mock_result.fetchone.return_value = None
-        mock_db.execute.return_value = mock_result
-        with patch("app.db.session.get_db") as mock_get_db:
-            mock_get_db.return_value.__enter__.return_value = mock_db
-            mock_get_db.return_value.__exit__.return_value = False
-            result = tm.delete_template(999)
-        assert result["success"] is False
-        assert result["message"] == "模板不存在"
+    @pytest.fixture
+    def template_store(self, tmp_path, monkeypatch):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import NullPool
 
-    def test_delete_existing_returns_success(self) -> None:
-        mock_db = MagicMock()
-        mock_result = MagicMock()
-        mock_result.fetchone.return_value = MagicMock()
-        mock_db.execute.return_value = mock_result
-        with patch("app.db.session.get_db") as mock_get_db:
-            mock_get_db.return_value.__enter__.return_value = mock_db
-            mock_get_db.return_value.__exit__.return_value = False
-            result = tm.delete_template(1)
-        assert result["success"] is True
-        assert result["message"] == "模板删除成功"
-        # Should have 3 executes: SELECT, UPDATE is_active=0, INSERT log
-        assert mock_db.execute.call_count == 3
-        # Final commit
-        mock_db.commit.assert_called_once()
+        from app.db import session as db_session
+        from app.db.init_db import init_template_tables
+        from app.infrastructure.tenant_scope import tenant_scope
 
-    def test_delete_log_inserted_with_template_id(self) -> None:
-        mock_db = MagicMock()
-        mock_result = MagicMock()
-        mock_result.fetchone.return_value = MagicMock()
-        mock_db.execute.return_value = mock_result
-        with patch("app.db.session.get_db") as mock_get_db:
-            mock_get_db.return_value.__enter__.return_value = mock_db
-            mock_get_db.return_value.__exit__.return_value = False
+        path = tmp_path / "templates.sqlite"
+        init_template_tables(str(path))
+        engine = create_engine(f"sqlite:///{path}", poolclass=NullPool)
+        monkeypatch.setattr(db_session, "SessionLocal", sessionmaker(bind=engine))
+        try:
+            with engine.begin() as db:
+                db.exec_driver_sql(
+                    "INSERT INTO templates (id, tenant_id, template_name, is_active, updated_at) "
+                    "VALUES (?, 7, ?, 1, '2001-01-01 00:00:00')",
+                    [(42, "one"), (43, "two")],
+                )
+            with tenant_scope(7):
+                yield engine
+        finally:
+            engine.dispose()
+
+    def test_delete_nonexistent_returns_failure(self, template_store) -> None:
+        assert tm.delete_template(999) == {"success": False, "message": "模板不存在"}
+        with template_store.connect() as db:
+            assert db.exec_driver_sql("SELECT count(*) FROM template_usage_log").scalar_one() == 0
+            assert (
+                db.exec_driver_sql("SELECT count(*) FROM templates WHERE is_active=1").scalar_one()
+                == 2
+            )
+
+    def test_delete_existing_returns_success(self, template_store) -> None:
+        assert tm.delete_template(42) == {"success": True, "message": "模板删除成功"}
+        with template_store.connect() as db:
+            assert db.exec_driver_sql("SELECT id, is_active FROM templates ORDER BY id").all() == [
+                (42, 0),
+                (43, 1),
+            ]
+
+    def test_delete_log_inserted_with_template_id(self, template_store) -> None:
+        assert tm.delete_template(42)["success"]
+        with template_store.connect() as db:
+            updated = db.exec_driver_sql(
+                "SELECT updated_at FROM templates WHERE id=42"
+            ).scalar_one()
+        assert tm.delete_template(42)["success"]
+        with template_store.connect() as db:
+            assert (
+                db.exec_driver_sql("SELECT updated_at FROM templates WHERE id=42").scalar_one()
+                == updated
+            )
+            assert db.exec_driver_sql(
+                "SELECT template_id, action, result FROM template_usage_log"
+            ).all() == [
+                (42, "delete", "删除模板"),
+            ]
+
+    def test_delete_rolls_back_when_usage_log_cannot_be_written(self, template_store) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        with template_store.begin() as db:
+            db.exec_driver_sql(
+                "CREATE TRIGGER unavailable_log BEFORE INSERT ON template_usage_log "
+                "BEGIN SELECT RAISE(ABORT, 'fixture audit storage unavailable'); END"
+            )
+        with pytest.raises(IntegrityError, match="fixture audit storage unavailable"):
             tm.delete_template(42)
-        log_call = mock_db.execute.call_args_list[2]
-        sql_text = str(log_call.args[0])
-        assert "INSERT INTO template_usage_log" in sql_text
-        # action is a literal in SQL ('delete'), not a param
-        assert "'delete'" in sql_text
-        params = log_call.args[1]
-        assert params["template_id"] == 42
+        with template_store.connect() as db:
+            assert db.exec_driver_sql(
+                "SELECT is_active, updated_at FROM templates WHERE id=42"
+            ).one() == (
+                1,
+                "2001-01-01 00:00:00",
+            )
+            assert db.exec_driver_sql("SELECT count(*) FROM template_usage_log").scalar_one() == 0

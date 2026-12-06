@@ -294,6 +294,39 @@ def test_incomplete_promotion_cannot_overwrite_a_later_policy(tmp_path, monkeypa
     assert json.loads(policy.read_text())["w_cost"] == pytest.approx(0.9)
 
 
+@pytest.mark.parametrize(
+    "damage", ["invalid_json", "torn_tail", "non_object", "no_identity", "no_delimiter", "middle"]
+)
+def test_damaged_reflection_ledger_never_replays_an_earlier_promotion(tmp_path, damage):
+    engine = SelfReflectionEngine()
+    patch = engine.critique_and_propose(
+        target="soft_constraints", critique="", proposal={"w_cost": 0.6}
+    )
+    for stage in ("shadow", "canary"):
+        assert engine.advance(patch.patch_id, to_stage=stage)
+    ledger = tmp_path / "reflection.jsonl"
+    policy = tmp_path / "soft.json"
+    # A subsequent verified decision has changed the policy. The damaged
+    # record may have contained a rejection or an already applied promotion.
+    save_soft_constraints(SoftConstraints(w_cost=0.9), path=policy)
+    rejected = json.dumps({**patch.to_dict(), "stage": "rejected"})
+    rows = {
+        "invalid_json": rejected[:-1] + "\n",
+        "torn_tail": rejected[:30],
+        "non_object": "[]\n",
+        "no_identity": "{}\n",
+        "no_delimiter": rejected,
+        "middle": "{bad}\n" + rejected + "\n",
+    }
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(rows[damage])
+    originals = ledger.read_bytes(), policy.read_bytes()
+    reopened = SelfReflectionEngine()
+    assert reopened.get_patch(patch.patch_id) is None
+    assert reopened.advance(patch.patch_id, to_stage="promoted") is None
+    assert (ledger.read_bytes(), policy.read_bytes()) == originals
+
+
 @pytest.mark.parametrize("original", ["{", '["future"]', '{"w_cost":"invalid"}', '{"future":3}'])
 def test_invalid_existing_policy_is_preserved_during_promotion(tmp_path, original):
     engine = SelfReflectionEngine()
