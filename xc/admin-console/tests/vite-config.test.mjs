@@ -66,6 +66,8 @@ test('retired admin-only panels and metrics cannot be resolved through productio
   for (const file of ['admin-console/vite.config.js', 'frontend/vite.shared-alias.js', 'frontend/vitest.config.js']) {
     assert.doesNotMatch(fs.readFileSync(path.join(xc, file), 'utf8'), /marketOverviewMetrics|EntitlementFastLanePanel/, file)
   }
+  const client = fs.readFileSync(path.join(xc, 'admin-console/src/api/xcmaxAdmin.ts'), 'utf8')
+  assert.doesNotMatch(client, /EntitlementFastLane|entitlement-fast-lane/)
   for (const file of ['admin-console/src/components/admin/MarketOverviewPanel.vue', 'frontend/src/views/AdminEntitlementsView.vue', 'admin-console/src/api/xcmaxAdmin.ts']) {
     assert.equal(fs.existsSync(path.join(xc, file)), true, file)
   }
