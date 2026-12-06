@@ -1,0 +1,124 @@
+name: Read both the pinned split packages and current enterprise members on the same candidate
+on:
+  push:
+    branches: [verification/split-and-enterprise-members-cda8f76b]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: cda8f76b430a862cf5e9ed6d1361acde8497b74a
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Verify the pinned checkout
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = cda8f76b430a862cf5e9ed6d1361acde8497b74a
+          mkdir -p "$RUNNER_TEMP/receipts"
+          git rev-parse HEAD > "$RUNNER_TEMP/receipts/commit"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q tests/test_workflow_employee_blueprint_log_redaction.py --junitxml="$RUNNER_TEMP/receipts/workflow-employee.xml"
+          cat > tests/test_pinned_employee_readback_tmp.py <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          
+          import pytest
+          from fastapi import FastAPI
+          from fastapi.testclient import TestClient
+          from tests import test_workflow_employee_blueprint_log_redaction as source
+          
+          
+          @pytest.mark.parametrize("name", source.BLUEPRINTS)
+          def test_original_package_http_and_offline_cache(name, pytestconfig, monkeypatch, tmp_path):
+              def unexpected_network(*args, **kwargs):
+                  pytest.fail("a verified cached package should be usable offline")
+          
+              monkeypatch.setattr(source, "urlopen", unexpected_network)
+              module = source._load_blueprint(name, pytestconfig)
+              app = FastAPI()
+              module.register_fastapi_routes(app, name)
+              with TestClient(app) as client:
+                  status = client.get(f"/api/mod/{name}/status")
+                  roster = client.get(f"/api/mod/{name}/employees")
+              assert status.status_code == roster.status_code == 200
+              identity = status.json()["data"]
+              assert identity["mod_id"] == name and identity["employee_id"] == module.EMPLOYEE_ID
+              assert identity["role"] == "workflow_employee_single"
+              assert [row["id"] for row in roster.json()["data"]] == [identity["employee_id"]]
+              entry = Path(module.__file__)
+              package = entry.parents[1]
+              record = {
+                  "commit": source.XCMAX_COMMIT, "id": module.MOD_ID,
+                  "manifest": hashlib.sha256((package / "manifest.json").read_bytes()).hexdigest(),
+                  "entry": hashlib.sha256(entry.read_bytes()).hexdigest(),
+                  "employee": identity["employee_id"], "role": identity["role"],
+                  "http": [status.status_code, roster.status_code],
+              }
+              Path(os.environ["RUNNER_TEMP"], "receipts", name+".json").write_text(json.dumps(record, indent=2))
+              copy = tmp_path / name
+              shutil.copytree(package, copy)
+              with (copy / "backend/blueprints.py").open("ab") as out:
+                  out.write(b"\n")
+              monkeypatch.setenv("XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT", str(tmp_path))
+              with pytest.raises(AssertionError):
+                  source._load_blueprint(name, pytestconfig)
+          PY
+          uv run --no-sync pytest -q tests/test_pinned_employee_readback_tmp.py --junitxml="$RUNNER_TEMP/receipts/employee-http-readback.xml"
+          uv run --no-sync pytest -q tests/test_core_workflow_mod.py --junitxml="$RUNNER_TEMP/receipts/aggregate-original.xml"
+          cat > tests/test_current_employee_aggregate_readback_tmp.py <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          
+          from app.infrastructure.tenant_scope import tenant_scope
+          from tests.test_core_workflow_mod import EMPLOYEE_IDS, MOD_ID, REPO_ROOT, trusted_actor, workflow_api
+          
+          
+          def test_enterprise_stage_and_real_aggregate_routes(workflow_api):
+              env = workflow_api
+              split = ["xcagi-workflow-employee-" + n for n in ("label-print", "real-phone", "receipt-confirm", "shipment-mgmt")]
+              profile = json.loads((REPO_ROOT / "config/host_profiles/enterprise.json").read_text())
+              assert MOD_ID in profile["package_stage_ids"] and not (set(split) & set(profile["package_stage_ids"]))
+              root = REPO_ROOT / "mods/employees" / MOD_ID
+              manifest = json.loads((root / "manifest.json").read_text())
+              manifest_employees = {e["id"] for e in manifest["workflow_employees"]}
+              assert manifest_employees == set(EMPLOYEE_IDS) == {"label_print","shipment_mgmt","receipt_confirm"}
+              response = env.client.get(env.base)
+              assert response.status_code == 200
+              roster = [m["id"] for m in response.json()["data"]]
+              statuses = {}
+              for eid in [*EMPLOYEE_IDS, "real_phone", "wechat_msg"]:
+                  resp = env.client.get(env.base + "/" + eid + "/status", headers=env.actor.headers)
+                  statuses[eid] = {"http":resp.status_code,"success":resp.json().get("success")}
+              assert all(statuses[e] == {"http":200,"success":True} for e in EMPLOYEE_IDS)
+              assert statuses["wechat_msg"] == {"http":200,"success":False}
+              assert statuses["real_phone"]["http"] == 404
+              actions = {}
+              for eid, action in [("label_print","signal_ack"),("receipt_confirm","feedback_ack")]:
+                  response = env.client.post(env.base+"/"+eid+"/run", json={"action":action,"line":"fixture"}, headers={**env.actor.headers,"Idempotency-Key":eid+"-readback"})
+                  assert response.status_code == 200
+                  receipt = response.json()
+                  assert receipt["data"]["ok"] and receipt["data"]["meta"]["employee_id"] == eid
+                  with tenant_scope(7):
+                      run = env.repo.get(receipt["run_id"])
+                  assert [(c.tool_id,c.action) for c in run.tool_calls] == [("employee","execute")]
+                  actions[eid]={"run_id":run.run_id,"sql_state":run.status,"tool_calls":len(run.tool_calls),"output_id":receipt["data"]["meta"]["employee_id"]}
+              record={"enterprise_package_ids":profile["package_stage_ids"], "aggregate_id":MOD_ID, "manifest_employees":sorted(manifest_employees),"roster":roster,"member_statuses":statuses,"sql_acknowledgements":actions}
+              Path(os.environ["RUNNER_TEMP"],"receipts","aggregate-enterprise.json").write_text(json.dumps(record,indent=2))
+          PY
+          uv run --no-sync pytest -q tests/test_current_employee_aggregate_readback_tmp.py --junitxml="$RUNNER_TEMP/receipts/aggregate-readback.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: para-original-receipts
+          path: ${{ runner.temp }}/receipts/
