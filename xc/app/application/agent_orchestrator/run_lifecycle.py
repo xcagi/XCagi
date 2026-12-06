@@ -158,11 +158,16 @@ def continuation_conversation_error(
         return "恢复任务的会话标识不一致，拒绝使用旧上下文"
     from app.application.workflow.workflow_types import plan_from_dict
 
+    original = run.metadata.get("runtime_context")
+    if original is None:
+        original = {}
+    elif not isinstance(original, dict):
+        return "原任务冻结的会话范围无法读取，拒绝恢复旧上下文"
     plan = plan_from_dict(run.metadata.get("plan"))
     history_required = bool(
         (plan and any(node.tool_id == "conversation_history" for node in plan.nodes))
         or context.get("history")
-        or (run.metadata.get("runtime_context") or {}).get("history")
+        or original.get("history")
         or run.metadata.get("_xiaox_history")
     )
     task = run.metadata.get("task_context") or {}
@@ -197,7 +202,6 @@ def continuation_conversation_error(
     revision = context.get("_conversation_revision")
     if type(revision) is not int or revision < 0:
         return "恢复任务缺少原会话版本，不能使用旧上下文"
-    original = run.metadata.get("runtime_context") or {}
     if "_conversation_revision" in original and (
         original.get("session_id") or original.get("conversation_id")
     ):

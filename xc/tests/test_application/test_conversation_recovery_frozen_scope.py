@@ -54,3 +54,14 @@ def test_frozen_scope_changes_are_rejected_before_history_lookup(
 
     monkeypatch.setattr("app.db.session.get_db", must_not_open)
     assert "原任务冻结的会话范围" in continuation_conversation_error(run, {**context, **different})
+
+
+def test_malformed_persisted_context_is_not_treated_as_unscoped(frozen_conversation, monkeypatch):
+    run, context = frozen_conversation
+    run.metadata["runtime_context"] = []
+
+    def must_not_open(*args, **kwargs):
+        pytest.fail("a malformed original context cannot select a history store")
+
+    monkeypatch.setattr("app.db.session.get_db", must_not_open)
+    assert "原任务冻结的会话范围无法读取" in continuation_conversation_error(run, context)
