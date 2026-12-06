@@ -35,7 +35,6 @@ const adminModuleAliases = [
   'constants/adminOperatorNav.ts',
   'constants/personnelModApi.ts',
   'views/XCmaxAdminView.vue',
-  'views/AutomationPolicyView.vue',
   'views/DutyRosterGraphView.vue',
   'views/ServerFunctionsView.vue',
   'views/ApprovalHubView.vue',

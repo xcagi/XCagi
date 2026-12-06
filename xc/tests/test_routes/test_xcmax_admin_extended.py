@@ -456,6 +456,16 @@ class TestCoreModules:
     def test_core_modules_not_empty(self):
         assert len(CORE_MODULES) > 0
 
+    def test_kellai_has_one_canonical_registry_entry(self):
+        entries = [
+            m for m in CORE_MODULES
+            if m["module_id"] == "data-sources" or m["display_name"] == "客来来"
+        ]
+        assert len(entries) == 1
+        assert entries[0]["module_id"] == "data-sources"
+        assert entries[0]["display_name"] == "客来来"
+        assert entries[0]["route"] == "/kellai"
+
     def test_core_modules_have_required_keys(self):
         for mod in CORE_MODULES:
             assert "module_id" in mod
