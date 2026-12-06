@@ -43,6 +43,15 @@ class FileAnalysisPort(ABC):
 class VectorStorePort(ABC):
     """向量存储端口。"""
 
+    def replace_index(
+        self, index_id: str, name: str, source_file: str, chunks: list[dict[str, Any]]
+    ) -> int:
+        """Atomically publish an Excel index and its complete new chunk snapshot.
+
+        Incremental memory stores do not implement whole-index replacement.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def upsert_chunks(
         self,

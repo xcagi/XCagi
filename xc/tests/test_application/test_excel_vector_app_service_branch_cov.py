@@ -15,8 +15,7 @@ Focus:
   minimum (clamped to 5), exactly 5, large value, None vector_store (uses
   get_vector_store), None embedder (uses HashEmbedder).
 * ``ingest_excel`` — file not exists, empty excel (no chunks), successful
-  ingest with create_or_update_index absent, successful ingest with
-  create_or_update_index present, index_name fallback to path.stem, index_id
+  ingest through atomic index replacement, index_name fallback to path.stem, index_id
   fallback to uuid.
 * ``_build_chunks`` — df None, df empty, single row, multiple rows, row with
   all empty values (skipped), window with all empty rows (skipped), multiple
@@ -294,7 +293,7 @@ class TestIngestExcelBranches:
     @pytest.fixture
     def mock_store(self):
         store = MagicMock()
-        store.upsert_chunks.return_value = 5
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         return store
 
     @pytest.fixture
@@ -309,7 +308,7 @@ class TestIngestExcelBranches:
         assert result["success"] is False
         assert "不存在" in result["message"]
 
-    def test_successful_ingest_without_create_or_update_index(self, svc, mock_store, tmp_path):
+    def test_successful_ingest_without_legacy_index_api(self, svc, mock_store, tmp_path):
         # Ensure create_or_update_index is NOT present
         if hasattr(mock_store, "create_or_update_index"):
             delattr(mock_store, "create_or_update_index")
@@ -318,16 +317,15 @@ class TestIngestExcelBranches:
         df.to_excel(str(file_path), index=False)
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
-        assert result["chunk_count"] == 5
+        assert result["chunk_count"] == 3
 
-    def test_successful_ingest_with_create_or_update_index(self, svc, mock_store, tmp_path):
-        mock_store.create_or_update_index = MagicMock()
+    def test_successful_ingest_uses_replace_index(self, svc, mock_store, tmp_path):
         df = pd.DataFrame({"col": ["val1"]})
         file_path = tmp_path / "test.xlsx"
         df.to_excel(str(file_path), index=False)
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
-        mock_store.create_or_update_index.assert_called_once()
+        mock_store.replace_index.assert_called_once()
 
     def test_index_name_defaults_to_path_stem(self, svc, mock_store, tmp_path):
         df = pd.DataFrame({"col": ["val"]})
@@ -380,7 +378,7 @@ class TestBuildChunksBranches:
     @pytest.fixture
     def svc(self):
         store = MagicMock()
-        store.upsert_chunks.return_value = 0
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         store.create_or_update_index = MagicMock()
         return ExcelVectorIngestApplicationService(
             vector_store=store,
@@ -420,7 +418,7 @@ class TestBuildChunksBranches:
 
     def test_large_number_of_rows_multiple_windows(self, tmp_path):
         store = MagicMock()
-        store.upsert_chunks.return_value = 0
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         store.create_or_update_index = MagicMock()
         svc = ExcelVectorIngestApplicationService(
             vector_store=store,

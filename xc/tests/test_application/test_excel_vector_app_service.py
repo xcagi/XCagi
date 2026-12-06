@@ -104,7 +104,7 @@ class TestExcelVectorIngestApplicationService:
     @pytest.fixture
     def mock_store(self):
         store = MagicMock()
-        store.upsert_chunks.return_value = 5
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         return store
 
     @pytest.fixture
@@ -127,7 +127,7 @@ class TestExcelVectorIngestApplicationService:
 
         result = svc.ingest_excel(str(file_path), index_name="test-index")
         assert result["success"] is True
-        assert result["chunk_count"] == 5  # 2 row chunks + 1 window chunk + upsert returns 5
+        assert result["chunk_count"] == 3
         assert result["source_file"] == "test.xlsx"
 
     def test_ingest_with_custom_index_id(self, svc, mock_store, tmp_path):
@@ -148,15 +148,14 @@ class TestExcelVectorIngestApplicationService:
         assert result["success"] is False
         assert "没有可索引" in result["message"]
 
-    def test_ingest_with_create_or_update_index(self, svc, mock_store, tmp_path):
-        mock_store.create_or_update_index = MagicMock()
+    def test_ingest_uses_atomic_replace_index(self, svc, mock_store, tmp_path):
         df = pd.DataFrame({"col": ["val"]})
         file_path = tmp_path / "test.xlsx"
         df.to_excel(str(file_path), index=False)
 
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
-        mock_store.create_or_update_index.assert_called_once()
+        mock_store.replace_index.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +165,7 @@ class TestBuildChunks:
     @pytest.fixture
     def svc(self):
         store = MagicMock()
-        store.upsert_chunks.return_value = 0
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         store.create_or_update_index = MagicMock()
         return ExcelVectorIngestApplicationService(
             vector_store=store,
@@ -186,7 +185,7 @@ class TestBuildChunks:
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
         # 3 row chunks + 1 window chunk (3 rows fit in one window of 20)
-        # upsert_chunks was called, so we know chunks were built
+        # replace_index received the complete chunk snapshot.
 
     def test_multiple_sheets(self, svc, tmp_path):
         with pd.ExcelWriter(str(tmp_path / "multi.xlsx")) as writer:
@@ -198,7 +197,7 @@ class TestBuildChunks:
 
     def test_chunk_window_size(self, tmp_path):
         store = MagicMock()
-        store.upsert_chunks.return_value = 0
+        store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
         store.create_or_update_index = MagicMock()
 
         svc = ExcelVectorIngestApplicationService(
@@ -303,3 +302,98 @@ class TestDefaultVectorDbPath:
         monkeypatch.setenv("EXCEL_VECTOR_DB_PATH", env_path)
         result = _default_vector_db_path()
         assert os.path.isdir(os.path.dirname(env_path))
+
+
+@pytest.mark.parametrize("invalid", ["short", "mixed_dimension", "non_finite"])
+def test_excel_index_replacement_rejects_incomplete_embeddings(tmp_path, invalid):
+    from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
+
+    path = tmp_path / "vectors.db"
+    old = tmp_path / "old.xlsx"
+    new = tmp_path / "new.xlsx"
+    pd.DataFrame({"item": ["old"]}).to_excel(old, index=False)
+    pd.DataFrame({"item": ["new"]}).to_excel(new, index=False)
+    store = SQLiteVectorStore(str(path))
+    good = HashEmbedder(64)
+    svc = ExcelVectorIngestApplicationService(store, good)
+    assert svc.ingest_excel(str(old), index_id="scope")["success"]
+    before = store.list_indexes()
+    bad = MagicMock()
+    vectors = good.embed_texts(["a", "b"])
+    if invalid == "short":
+        vectors = vectors[:1]
+    elif invalid == "mixed_dimension":
+        vectors[1] = [1.0]
+    else:
+        vectors[1][0] = float("nan")
+    bad.embed_texts.return_value = vectors
+    assert not ExcelVectorIngestApplicationService(store, bad).ingest_excel(
+        str(new), index_id="scope"
+    )["success"]
+    reopened = SQLiteVectorStore(str(path))
+    assert reopened.list_indexes() == before
+    assert all("old" in row["content"] for row in reopened.query("scope", good.embed_query("old")))
+    assert svc.ingest_excel(str(new), index_id="scope")["success"]
+    assert all("new" in row["content"] for row in reopened.query("scope", good.embed_query("new")))
+    assert reopened.delete_index("scope")
+    assert SQLiteVectorStore(str(path)).query("scope", good.embed_query("new")) == []
+
+
+def test_excel_index_replace_rolls_back_metadata_and_chunks(tmp_path):
+    import sqlite3
+
+    from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
+
+    path = str(tmp_path / "vectors.db")
+    store = SQLiteVectorStore(path)
+    old = {"chunk_id": "old", "content": "old", "embedding": [1.0, 0.0]}
+    other = {"chunk_id": "other", "content": "other", "embedding": [1.0, 0.0]}
+    store.replace_index("scope", "old name", "old.xlsx", [old])
+    store.replace_index("other", "other", "other.xlsx", [other])
+    before = store.list_indexes()
+    with pytest.raises(sqlite3.IntegrityError):
+        store.replace_index("scope", "new name", "new.xlsx", [other])
+    reopened = SQLiteVectorStore(path)
+    assert reopened.list_indexes() == before
+    assert reopened.query("scope", [1.0, 0.0])[0]["chunk_id"] == "old"
+    assert reopened.query("other", [1.0, 0.0])[0]["chunk_id"] == "other"
+
+
+def test_excel_vector_filter_applies_before_top_k(tmp_path):
+    from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
+
+    store = SQLiteVectorStore(str(tmp_path / "vectors.db"))
+    store.replace_index(
+        "scope",
+        "scope",
+        "source.xlsx",
+        [
+            {
+                "chunk_id": "wrong",
+                "content": "wrong",
+                "embedding": [1.0, 0.0],
+                "metadata": {"sheet": "A", "flag": 1},
+            },
+            {
+                "chunk_id": "right",
+                "content": "right",
+                "embedding": [0.0, 1.0],
+                "metadata": {"sheet": "B", "flag": True},
+            },
+        ],
+    )
+    hits = store.query("scope", [1.0, 0.0], top_k=1, filters={"sheet": "B"})
+    assert hits[0]["chunk_id"] == "right"
+    hits = store.query("scope", [1.0, 0.0], top_k=1, filters={"flag": True})
+    assert hits[0]["chunk_id"] == "right"
+    assert store.query("scope", [1.0, 0.0], filters={"sheet": "absent"}) == []
+
+
+def test_excel_ingest_does_not_report_partial_store_receipt_as_success(tmp_path):
+    path = tmp_path / "items.xlsx"
+    pd.DataFrame({"item": ["new"]}).to_excel(path, index=False)
+    store = MagicMock()
+    store.replace_index.return_value = 1
+    result = ExcelVectorIngestApplicationService(store, HashEmbedder(64)).ingest_excel(str(path))
+    assert result["success"] is False
+    assert result["chunk_count"] == 1

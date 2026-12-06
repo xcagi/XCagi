@@ -51,6 +51,7 @@ from app.application.agent_orchestrator.task_models import (
     TaskControlAction,
     TaskControlCommand,
     acknowledge_task_projection,
+    assert_backfill_run_authority,
     control_stops_execution,
     mod_id_of_run,
     task_from_run,
@@ -1456,29 +1457,41 @@ class SQLAlchemyAgentRunRepository:
         preselects candidate runs before the mapper compares task identities.
         """
         self._ensure_schema()
-        wanted_task = str(task_id or "")
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentRunRecord
+            return self._list_task_runs_in_session(db, user_id=user_id, task_id=task_id)
 
-            query = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == str(user_id or ""))
-            if db.get_bind().dialect.name == "sqlite":
-                query = query.filter(
-                    _sqlite_identity_candidates(
-                        AgentRunRecord.payload_json, _TASK_ID_PATH, wanted_task
-                    )
+    def _list_task_runs_in_session(
+        self, db: Session, *, user_id: str, task_id: str, include_legacy_identity: bool = False
+    ) -> list[AgentRun]:
+        from app.db.models.agent import AgentRunRecord
+
+        wanted_task = str(task_id or "")
+        query = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == str(user_id or ""))
+        if db.get_bind().dialect.name == "sqlite":
+            identity = _sqlite_identity_candidates(
+                AgentRunRecord.payload_json, _TASK_ID_PATH, wanted_task
+            )
+            if include_legacy_identity:
+                identity = or_(identity, AgentRunRecord.run_id == wanted_task)
+            query = query.filter(identity)
+        records = query.order_by(
+            AgentRunRecord.created_at.asc(), AgentRunRecord.run_id.asc()
+        ).all()
+        runs: list[AgentRun] = []
+        for record in records:
+            run = self._record_to_run(record)
+            if run is None:
+                continue
+            context = run.metadata.get("task_context")
+            if include_legacy_identity:
+                matches = task_id_of_run(run) == wanted_task
+            else:
+                matches = (
+                    isinstance(context, dict) and str(context.get("task_id") or "") == wanted_task
                 )
-            records = query.order_by(
-                AgentRunRecord.created_at.asc(), AgentRunRecord.run_id.asc()
-            ).all()
-            runs: list[AgentRun] = []
-            for record in records:
-                run = self._record_to_run(record)
-                if run is None:
-                    continue
-                context = run.metadata.get("task_context")
-                if isinstance(context, dict) and str(context.get("task_id") or "") == wanted_task:
-                    runs.append(run)
-            return runs
+            if matches:
+                runs.append(run)
+        return runs
 
     def storage_identity(self) -> object:
         """Bind view caches to the actual database, including desktop DB switches."""
@@ -1635,6 +1648,27 @@ class SQLAlchemyAgentRunRepository:
                     task.task_id,
                 ):
                     raise ValueError("任务投影与原执行记录身份不一致")
+                existing = (
+                    db.query(AgentTaskRecord.id)
+                    .filter_by(
+                        tenant_id=projection.tenant_id,
+                        user_id=projection.user_id,
+                        task_id=projection.task_id,
+                    )
+                    .one_or_none()
+                )
+                if existing is None:
+                    # A presentation caller cannot elect an old or ambiguous
+                    # run as authority merely because the projection is absent.
+                    assert_backfill_run_authority(
+                        run,
+                        self._list_task_runs_in_session(
+                            db,
+                            user_id=projection.user_id,
+                            task_id=projection.task_id,
+                            include_legacy_identity=True,
+                        ),
+                    )
                 current = self._task_record_to_model(self._lock_task_record(db, projection))
             else:
                 # Historical task-only rows remain readable/acknowledgeable;

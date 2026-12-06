@@ -242,3 +242,56 @@ def test_delete_meta_preserves_corrupt_existing_database(db_path):
         xcmax_sync.SyncDb.delete_meta("key")
     assert db_path.read_bytes() == original
     assert list(db_path.parent.glob("*.incompatible-*")) == []
+
+
+def test_historical_inventory_identifies_candidates_without_mutation(db_path):
+    from scripts.audit_historical_sync import inbox_inventory, inventory
+
+    db = xcmax_sync.SyncDb()
+    db.enqueue_inbox([
+        {"entity_type": "personnel", "entity_id": "example", "operation": "delete"},
+        {"entity_type": "department", "entity_id": "other"},
+    ])
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, source_file TEXT, "
+            "model_number TEXT, name TEXT, unit TEXT, specification TEXT, price REAL, "
+            "owner_user_id INTEGER)"
+        )
+        conn.executemany(
+            "INSERT INTO products VALUES (?, ?, 'same', 'private-name', 'unit', '', 0, ?)",
+            [(1, "xcmax_sync", 1), (2, "xcmax_sync", 1),
+             (3, "xcmax_sync", 2), (4, "manual", 1)],
+        )
+        conn.commit()
+    original = db_path.read_bytes()
+    report = inventory(db_path)
+    assert report["status"] == "inventory_only"
+    assert report["tables"]["products"] == {
+        "status": "review_required",
+        "tagged_row_ids": [1, 2, 3],
+        "tagged_rows": 3,
+        "candidate_duplicate_groups": 1,
+        "candidate_excess_rows": 1,
+        "scope_columns": ["owner_user_id"],
+    }
+    assert report["tables"]["customers"] == {"status": "schema_unverified"}
+    assert "private-name" not in json.dumps(report)
+    assert inbox_inventory(db_path) == [
+        {"entity_type": "department", "operation": "sync", "status": "pending", "count": 1},
+        {"entity_type": "personnel", "operation": "delete", "status": "pending", "count": 1},
+    ]
+    assert db_path.read_bytes() == original
+
+
+def test_historical_inventory_never_creates_or_rebuilds_files(db_path):
+    from scripts.audit_historical_sync import inventory
+
+    with pytest.raises(FileNotFoundError):
+        inventory(db_path)
+    assert not db_path.exists()
+    original = b"invalid historical database"
+    db_path.write_bytes(original)
+    with pytest.raises(sqlite3.DatabaseError):
+        inventory(db_path)
+    assert db_path.read_bytes() == original
