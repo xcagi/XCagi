@@ -12,6 +12,16 @@ permissions:
 jobs:
   enterprise-autonomy-grants:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_autonomy_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_autonomy_test" --health-interval 5s --health-timeout 5s --health-retries 12
     timeout-minutes: 20
     defaults:
       run:
@@ -26,6 +36,8 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - name: Verify enterprise grants, revocation and runtime admission
+        env:
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_autonomy_test
         # The external store's activation evidence has its own pinned contract in mod-ecosystem.
         run: >-
           uv run --no-sync pytest -q

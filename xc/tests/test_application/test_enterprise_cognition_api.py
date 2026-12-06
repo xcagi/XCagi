@@ -788,7 +788,7 @@ def test_committed_order_signal_requires_live_owner_grant_and_reads_authority(
 
 
 def test_committed_journal_review_reuses_owner_gate_and_original_event(
-    enterprise_http, tmp_path, monkeypatch
+    trusted_actor, tmp_path, monkeypatch
 ):
     import time
     from datetime import date
@@ -800,16 +800,14 @@ def test_committed_journal_review_reuses_owner_gate_and_original_event(
     from app.db.models.tenant import Tenant
     from app.neuro_bus.events.events_base import EventMetadata, NeuroEvent
 
-    actor, _, _, _, _ = enterprise_http
+    actor = trusted_actor(role="enterprise-reader", permissions=["tool.finance.ledger_query"])
+    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
     with actor.factory.begin() as db:
         db.add(Tenant(
             id=actor.tenant_id, code="journal-tenant", name="Journal tenant",
             owner_user_id=actor.user_id, plan_id="saas-permanent-standard",
         ))
     with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
-        db.query(Role).filter_by(name="enterprise-reader").one().permissions = [
-            "tool.finance.ledger_query"
-        ]
         entry = JournalEntry(
             tenant_id=actor.tenant_id, entry_no="REVIEW-J-1", journal_date=date(2026, 12, 6),
             status="posted", debit_total=Decimal("10.00"), credit_total=Decimal("10.00"),

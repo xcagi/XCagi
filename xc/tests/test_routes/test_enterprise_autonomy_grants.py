@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.application import tenant_workspace_prefs as prefs
 from app.db.models import Tenant, UserPreference, UserSession
+from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 from app.fastapi_routes.workspace_prefs_routes import router
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
@@ -49,6 +50,9 @@ def test_legacy_selection_owner_grant_downgrade_and_revocation(trusted_actor, mo
         assert first.status_code == 200, first.text
         assert first.json()["authorized_autonomy_level"] == first.json()["effective_autonomy_level"] == 6
         assert first.json()["verified_autonomy_level"] is None
+        # Bind the member request after the shared company and its session exist.
+        member_context = request_runtime_context(member.request)
+        assert prefs.workspace_execution_level(member_context) == 6
         prefs.enforce_autonomy_for_actor(member.user_id, required_level=6)
         assert save(2, legacy["revision"]).status_code == 409
 
@@ -58,7 +62,7 @@ def test_legacy_selection_owner_grant_downgrade_and_revocation(trusted_actor, mo
         assert lower.status_code == 200, lower.text
         assert lower.json()["verified_autonomy_level"] == 6
         assert lower.json()["effective_autonomy_level"] == 2
-        assert prefs.workspace_execution_level(member.context) == 2
+        assert prefs.workspace_execution_level(member_context) == 2
         with pytest.raises(ValueError, match="autonomy_level_not_enabled"):
             prefs.enforce_autonomy_for_actor(member.user_id)
         revoked = save(None, lower.json()["revision"])
@@ -74,7 +78,7 @@ def test_legacy_selection_owner_grant_downgrade_and_revocation(trusted_actor, mo
         again = client.get(endpoint, headers=member.headers).json()
         assert again["effective_autonomy_level"] is None
         assert again["authorized_autonomy_level"] is None
-        assert prefs.workspace_execution_level(member.context) == 1
+        assert prefs.workspace_execution_level(member_context) == 1
         with pytest.raises(ValueError, match="enterprise_authorization_required"):
             prefs.enforce_autonomy_for_actor(member.user_id)
     with owner.factory() as db:
