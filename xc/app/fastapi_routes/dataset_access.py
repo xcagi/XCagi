@@ -12,13 +12,8 @@ from app.application.dataset_rag_app_service import (
     DatasetAccessContext,
 )
 from app.infrastructure.auth.dependencies import get_logged_in_user, resolve_session_user
-from app.infrastructure.auth.tenant_context import resolve_tenant_id
 from app.mod_sdk.product_skus import resolve_product_sku
-from app.utils.deployment import (
-    deployment_is_test,
-    env_flag,
-    is_desktop_mode,
-)
+from app.utils.deployment import is_desktop_mode
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _CLIENT_ACCESS_KEYS = frozenset(
@@ -39,12 +34,7 @@ def dataset_access_context_from_request(
     *,
     allow_local_default_read: bool = False,
 ) -> DatasetAccessContext | None:
-    """Resolve a dataset principal from session first, then trusted gateway headers.
-
-    Header compatibility remains for the existing gateway and route contract.
-    The resulting object only becomes trusted after this server-side function.
-    """
-
+    """Derive dataset ownership and permissions from an authenticated host session."""
     user = resolve_session_user(request)
     if user is not None:
         if not getattr(user, "is_active", True):
@@ -108,48 +98,6 @@ def dataset_access_context_from_request(
             source_authorization=_source_authorization(request, actor_id, tenant),
         )
 
-    if not _trusted_dataset_headers_enabled(request):
-        if allow_local_default_read and _local_default_access_enabled(request):
-            return DatasetAccessContext(
-                actor_id="local-desktop",
-                tenant_id="default",
-                permissions=frozenset({DATASET_READ_PERMISSION}),
-                is_admin=False,
-            )
-        return DatasetAccessContext()
-
-    headers = request.headers
-    tenant = (headers.get("X-Dataset-Tenant-ID") or headers.get("X-Tenant-ID") or "").strip()
-    if not tenant:
-        resolved_tenant = resolve_tenant_id(request)
-        tenant = str(resolved_tenant) if resolved_tenant is not None else ""
-    actor_id = (headers.get("X-Dataset-Actor-ID") or headers.get("X-User-ID") or "").strip()
-    permissions_raw = headers.get("X-Dataset-Permissions") or headers.get("X-Permissions") or ""
-    header_permissions = frozenset(
-        part.strip() for part in permissions_raw.replace(";", ",").split(",") if part.strip()
-    )
-    is_admin = headers.get("X-Dataset-Admin", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    if tenant or actor_id or header_permissions or is_admin:
-        return DatasetAccessContext(
-            actor_id=actor_id,
-            tenant_id=tenant,
-            permissions=header_permissions,
-            is_admin=is_admin,
-            mod_id=_gateway_mod_id(request),
-        )
-
-    if allow_local_default_read and _local_default_access_enabled(request):
-        return DatasetAccessContext(
-            actor_id="local-desktop",
-            tenant_id="default",
-            permissions=frozenset({DATASET_READ_PERMISSION}),
-            is_admin=False,
-        )
     return DatasetAccessContext()
 
 
@@ -167,15 +115,11 @@ def _source_authorization(request: Request, actor_id: str, tenant_id: str) -> di
     return {}
 
 
-def _gateway_mod_id(request: Request) -> str:
-    from app.request_active_mod_ctx import parse_active_mod_header
-
-    return parse_active_mod_header(request.headers)
-
-
 def _session_mod_id(request: Request) -> str:
     """A selected Mod is scoped only after the host checks this session's entitlement."""
-    mod_id = _gateway_mod_id(request)
+    from app.request_active_mod_ctx import parse_active_mod_header
+
+    mod_id = parse_active_mod_header(request.headers)
     if mod_id:
         from app.infrastructure.auth.agent_principal import require_agent_principal
 
@@ -223,18 +167,8 @@ def inject_trusted_dataset_access(
         for key, value in dict(runtime_context or {}).items()
         if key not in _CLIENT_ACCESS_KEYS
     }
-    access = dataset_access_context_from_request(request, allow_local_default_read=True)
+    access = dataset_access_context_from_request(request)
     if access is not None:
         clean["_dataset_access_context"] = access.to_dict()
         clean["_dataset_access_context_trusted"] = True
     return clean
-
-
-def _trusted_dataset_headers_enabled(request: Request) -> bool:
-    if is_desktop_mode():
-        return False
-    return deployment_is_test() or env_flag("XCAGI_TRUST_DATASET_ACCESS_HEADERS")
-
-
-def _local_default_access_enabled(request: Request) -> bool:
-    return deployment_is_test() and not is_desktop_mode()

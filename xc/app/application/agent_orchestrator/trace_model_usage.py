@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from app.application.agent_orchestrator.task_models import usage_scope_of_run
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .run_model_support import (
@@ -207,6 +208,7 @@ def _record_llm_usage_entry(run: AgentRun, call: LLMCall) -> dict[str, Any] | No
             source="agent_run.llm_trace",
             usage_key=f"{run.run_id}:{call.call_id}",
             metadata={
+                "usage_scope": usage_scope_of_run(run),
                 "llm_call_id": call.call_id,
                 "channel": run.metadata.get("channel"),
                 "source": run.metadata.get("source"),

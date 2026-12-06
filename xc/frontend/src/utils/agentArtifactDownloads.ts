@@ -36,6 +36,11 @@ export function readAgentArtifactDownloads(value: unknown, expectedRunId?: strin
   return [...files.values()]
 }
 
+/** Intermediate files must carry the original verifier digest, not a draft path. */
+export function readIntermediateArtifactDownloads(value: unknown): AgentArtifactDownload[] {
+  return readAgentArtifactDownloads(value).filter(file => Boolean(file.metadata?.sha256))
+}
+
 export function readRuntimeOutputDownloads(payload: unknown): AgentArtifactDownload[] {
   const result = asRecord(payload)
   return result.success === true ? readAgentArtifactDownloads(asRecord(result.data).output_artifacts) : []

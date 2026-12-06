@@ -89,7 +89,7 @@ def approval_http(request, monkeypatch):
     monkeypatch.setattr(service, "get_db", database)
     monkeypatch.setattr(session_manager, "get_host_db", database)
     monkeypatch.setattr(session_facade, "get_session_service", session_manager.SessionManager)
-    monkeypatch.delenv("FHD_ALLOW_X_USER_ID_HEADER", raising=False)
+    monkeypatch.setenv("FHD_ALLOW_X_USER_ID_HEADER", "1")
     monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
     app = FastAPI()
     app.add_middleware(CSRFMiddleware)
@@ -133,6 +133,11 @@ def test_session_required_on_both_surfaces(approval_http, identity, expected):
     for path in ("/requests", "/requests/1", "/flows", "/flows/1", "/users"):
         assert client.get(prefix + path).status_code == expected
     assert client.post(prefix + "/flows", json=_new_flow()).status_code == expected
+    for path, body in (
+        ("/requests", {"applicant_id": 2, "flow_key": "test"}),
+        ("/requests/cleanup", {"user_id": 2, "dry_run": False}),
+    ):
+        assert client.post(prefix + path, json=body).status_code == expected
     with Session(engine) as db:
         assert db.query(ApprovalFlow).count() == 1
 

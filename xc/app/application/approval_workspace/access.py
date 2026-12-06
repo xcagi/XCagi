@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -56,11 +55,6 @@ def single_step_policy_required() -> JSONResponse:
         },
         status_code=409,
     )
-
-
-def allow_x_user_id_header() -> bool:
-    """测试/e2e 专用；生产环境不信任自报 X-User-ID。"""
-    return os.environ.get("FHD_ALLOW_X_USER_ID_HEADER", "").strip().lower() in {"1", "true", "yes"}
 
 
 def node_has_reviewer(node: ApprovalFlowNode | None, user_id: int) -> bool:
@@ -194,21 +188,9 @@ def normalize_statuses(raw: Any) -> list[str]:
 
 
 def resolve_actor(
-    request: Request,
-    x_user_id: str | None,
-    fallback: int | None,
-    *,
-    session_user: Callable[[Request], User | None],
-    allow_header: Callable[[], bool],
+    request: Request, *, session_user: Callable[[Request], User | None]
 ) -> int | None:
     user = session_user(request)
-    if user is not None and getattr(user, "id", None) is not None:
-        return int(user.id)
-    if allow_header() and x_user_id and str(x_user_id).strip().isdigit():
-        return int(str(x_user_id).strip())
-    if fallback is not None:
-        try:
-            return int(fallback)
-        except (TypeError, ValueError):
-            return None
-    return None
+    if user is None or not getattr(user, "is_active", True) or getattr(user, "id", None) is None:
+        return None
+    return int(user.id)

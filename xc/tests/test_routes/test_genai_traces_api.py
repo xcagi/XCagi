@@ -69,8 +69,9 @@ class TestListTraces:
         client.app.dependency_overrides[get_logged_in_user] = lambda: admin
         assert client.get("/api/admin/genai/traces").json()["data"]["items"] == []
 
-    def test_missing_tenant_admin_is_not_a_global_observer(self, client):
-        admin = type("U", (), {"role": "admin", "username": "unscoped"})()
+    @pytest.mark.parametrize("role", ["admin", "superadmin"])
+    def test_missing_tenant_admin_is_not_a_global_observer(self, client, role):
+        admin = type("U", (), {"role": role, "username": "unscoped"})()
         client.app.dependency_overrides[get_logged_in_user] = lambda: admin
         assert client.get("/api/admin/genai/traces").json()["data"]["items"] == []
 

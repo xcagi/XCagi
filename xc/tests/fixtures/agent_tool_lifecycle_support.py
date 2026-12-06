@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from statistics import quantiles
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -47,6 +49,7 @@ def _p95(samples: list[float]) -> float:
 class Suite:
     def __init__(self, client: TestClient, holder: dict[str, int]) -> None:
         self.client = client
+        self.sessions: dict[str, SimpleNamespace] = {}
         self.holder = holder
         self.results: list[dict[str, Any]] = []
 
@@ -62,10 +65,11 @@ class Suite:
         tenant: int = 1,
     ) -> Any:
         self.holder["tenant"] = tenant
-        headers = {"X-Actor-Role": role, "X-Actor-Id": actor}
-        if role != "admin":
-            headers["X-Employee-Id"] = actor
-        response = self.client.request(method, path, json=body, params=params, headers=headers)
+        sid = uuid4().hex
+        self.sessions[sid] = SimpleNamespace(id=actor, role=role, tenant_id=tenant, is_active=True)
+        response = self.client.request(
+            method, path, json=body, params=params, headers={"X-Session-ID": sid}
+        )
         try:
             payload = response.json()
         except ValueError:

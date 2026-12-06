@@ -104,7 +104,7 @@ class NeuroBusSubscriptionsMixin:
     ) -> HandlerSubscription:
         """订阅事件；指定 domain 时路由到领域处理器。"""
         if domain:
-            return self.subscribe_to_domain(domain, event_type, handler, priority, is_async)
+            return self.subscribe_to_domain(domain, event_type, handler, priority, is_async, filter_fn)
         return self.subscribe(event_type, handler, priority, is_async, filter_fn)
 
     def subscribe_global(
@@ -122,6 +122,7 @@ class NeuroBusSubscriptionsMixin:
         handler: EventHandler | AsyncEventHandler,
         priority: int = 0,
         is_async: bool = True,
+        filter_fn: Callable[[NeuroEvent], bool] | None = None,
     ) -> HandlerSubscription:
         """订阅特定领域的事件"""
         subscription = HandlerSubscription(
@@ -129,6 +130,7 @@ class NeuroBusSubscriptionsMixin:
             handler=handler,
             priority=priority,
             is_async=is_async,
+            filter_fn=filter_fn,
         )
 
         self._domain_handlers[domain][event_type].append(subscription)
@@ -153,17 +155,28 @@ class NeuroBusSubscriptionsMixin:
         logger.debug("Global subscription: %s", handler.__name__)
         return subscription
 
+    def _subscription_list(self, subscription: HandlerSubscription) -> list[HandlerSubscription] | None:
+        event_type = subscription.event_type
+        flat = self._handlers.get(event_type)
+        if flat and subscription in flat:
+            return flat
+        if subscription in self._global_handlers:
+            return self._global_handlers
+        for handlers in self._domain_handlers.values():
+            scoped = handlers.get(event_type)
+            if scoped and subscription in scoped:
+                return scoped
+        return None
+
     def unsubscribe(self, subscription: HandlerSubscription) -> bool:
-        """取消订阅"""
-        if subscription.event_type in self._handlers:
-            if subscription in self._handlers[subscription.event_type]:
-                self._handlers[subscription.event_type].remove(subscription)
-                return True
-        return False
+        registrations = self._subscription_list(subscription)
+        if registrations is None:
+            return False
+        registrations.remove(subscription)
+        return True
 
     def has_subscription(self, subscription: HandlerSubscription) -> bool:
-        """Check the actual consumer, including removal during a runtime refresh."""
-        return subscription in self._handlers.get(subscription.event_type, ())
+        return self._subscription_list(subscription) is not None
 
     def get_stats(self) -> dict[str, Any]:
         """获取总线统计信息"""

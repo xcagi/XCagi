@@ -58,9 +58,7 @@ class TestResolveWsUserId:
         ws = MagicMock()
         ws.query_params = {}
         ws.cookies = {}
-        with patch(
-            "app.infrastructure.auth.dependencies._allow_x_user_id_header", return_value=False
-        ):
+        with patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}):
             result = _resolve_ws_user_id(ws)
             assert result is None
 
@@ -70,11 +68,9 @@ class TestResolveWsUserId:
         ws = MagicMock()
         ws.query_params = {"user_id": "123"}
         ws.cookies = {}
-        with patch(
-            "app.infrastructure.auth.dependencies._allow_x_user_id_header", return_value=True
-        ):
+        with patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "1"}):
             result = _resolve_ws_user_id(ws)
-            assert result == 123
+            assert result is None
 
     def test_x_user_id_header_non_digit(self):
         from app.fastapi_routes.im_routes import _resolve_ws_user_id
@@ -82,9 +78,7 @@ class TestResolveWsUserId:
         ws = MagicMock()
         ws.query_params = {"user_id": "abc"}
         ws.cookies = {}
-        with patch(
-            "app.infrastructure.auth.dependencies._allow_x_user_id_header", return_value=True
-        ):
+        with patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "1"}):
             result = _resolve_ws_user_id(ws)
             assert result is None
 
@@ -97,9 +91,7 @@ class TestResolveWsUserId:
         mock_user = MagicMock()
         mock_user.id = 5
         with (
-            patch(
-                "app.infrastructure.auth.dependencies._allow_x_user_id_header", return_value=False
-            ),
+            patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}),
             patch("app.application.facades.session_facade.get_session_service") as mock_get_ss,
         ):
             mock_ss = MagicMock()
@@ -115,9 +107,7 @@ class TestResolveWsUserId:
         ws.query_params = {}
         ws.cookies = {"session_id": "bad-sid"}
         with (
-            patch(
-                "app.infrastructure.auth.dependencies._allow_x_user_id_header", return_value=False
-            ),
+            patch.dict("os.environ", {"FHD_ALLOW_X_USER_ID_HEADER": "0"}),
             patch("app.application.facades.session_facade.get_session_service") as mock_get_ss,
         ):
             mock_ss = MagicMock()

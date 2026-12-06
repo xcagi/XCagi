@@ -97,7 +97,7 @@ class TestVerifyApiKeyExt:
             # but `got = (provided or "").strip()` so whitespace is stripped.
             assert verify_api_key("  rt_key_ws  ") is True
         finally:
-            saved.pop("rt_key_ws", None)
+            revoke_api_key("rt_key_ws")
 
 
 # ── generate_api_key — whitespace label ───────────────────────
@@ -105,20 +105,18 @@ class TestVerifyApiKeyExt:
 
 class TestGenerateApiKeyExt:
     def test_whitespace_label_stripped_to_default(self):
-        saved = AIOPEN_STATE.setdefault("runtime_keys", {})
         result = generate_api_key("   ")
         try:
             assert result["label"] == "未命名"
         finally:
-            saved.pop(result["key"], None)
+            revoke_api_key(result["key"])
 
     def test_label_with_surrounding_whitespace_stripped(self):
-        saved = AIOPEN_STATE.setdefault("runtime_keys", {})
         result = generate_api_key("  my-label  ")
         try:
             assert result["label"] == "my-label"
         finally:
-            saved.pop(result["key"], None)
+            revoke_api_key(result["key"])
 
 
 # ── revoke_api_key — whitespace key ───────────────────────────
@@ -133,7 +131,7 @@ class TestRevokeApiKeyExt:
             assert revoke_api_key("  ws_key  ") is True
             assert "ws_key" not in saved
         finally:
-            saved.pop("ws_key", None)
+            revoke_api_key("ws_key")
 
     def test_revoke_none_key_returns_false(self):
         assert revoke_api_key(None) is False
@@ -163,12 +161,11 @@ class TestListApiKeysExt:
                 assert result[0]["key_preview"] == "env:AIOPEN_API_KEY"
                 assert result[0]["label"] == "环境变量"
                 assert result[0]["created_at"] is None
-                # key_preview is key[:12] + "…"
-                assert result[1]["key_preview"] == "aiopen_rtkey…"
+                assert result[1]["key_preview"].startswith("服务 · ")
                 assert result[1]["label"] == "rt"
                 assert result[1]["created_at"] == 2.0
             finally:
-                saved.pop("aiopen_rtkey12345", None)
+                revoke_api_key("aiopen_rtkey12345")
 
     def test_runtime_key_missing_label_uses_empty(self):
         with patch.dict("os.environ", {}, clear=True):
@@ -182,7 +179,7 @@ class TestListApiKeysExt:
             assert len(result) == 1
             assert result[0]["label"] == ""
         finally:
-            saved.pop("aiopen_nolabel123", None)
+            revoke_api_key("aiopen_nolabel123")
 
     def test_runtime_key_missing_created_at_uses_none(self):
         with patch.dict("os.environ", {}, clear=True):
@@ -196,7 +193,7 @@ class TestListApiKeysExt:
             assert len(result) == 1
             assert result[0]["created_at"] is None
         finally:
-            saved.pop("aiopen_notime12345", None)
+            revoke_api_key("aiopen_notime12345")
 
 
 # ── build_mcp_url_config / stdio / remote — edge cases ────────

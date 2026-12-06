@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from app.utils.logging.audit_sanitizer import sanitize_audit_record
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -38,8 +37,6 @@ def write_audit_event(
 
     Audit failure is distinct from the outcome of the original business action.
     """
-    import hashlib
-    import json
 
     from sqlalchemy.exc import DBAPIError
 
@@ -51,44 +48,11 @@ def write_audit_event(
             except (TypeError, ValueError):
                 actor_id = None
 
-        from sqlalchemy import text
-
         from app.db.session import get_db
+        from app.domain.shared_services.ai_action_audit_service import write_ai_action
 
-        body = sanitize_audit_record(payload or {})
-        encoded = json.dumps(body, ensure_ascii=False, allow_nan=False)
-        if len(encoded) > 4096:
-            compact = {
-                "_audit_truncated": True,
-                "payload_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
-            }
-            for key in (
-                "tenant_id", "actor_id", "task_id", "run_id", "life_id", "mod_id",
-                "approval_id", "event_id", "trace_id", "conversation_id", "customer_id",
-                "draft_id", "customer_message_id", "reply_message_id", "source_draft_id",
-                "status", "outcome", "error_code",
-            ):
-                if key in body:
-                    candidate = {**compact, key: body[key]}
-                    if len(json.dumps(candidate, ensure_ascii=False)) <= 4096:
-                        compact = candidate
-            encoded = json.dumps(compact, ensure_ascii=False)
         with get_db() as db:
-            statement = (
-                "INSERT INTO ai_action_audit (actor, action, payload) "
-                "VALUES (:actor, :action, CAST(:payload AS jsonb))"
-                if db.get_bind().dialect.name == "postgresql"
-                else "INSERT INTO ai_action_audit (actor, action, payload) "
-                "VALUES (:actor, :action, :payload)"
-            )
-            db.execute(
-                text(statement),
-                {
-                    "actor": actor_id,
-                    "action": str(action or "").strip()[:200],
-                    "payload": encoded,
-                },
-            )
+            write_ai_action(db, actor_id, action, payload)
     except (DBAPIError,) + RECOVERABLE_ERRORS as exc:
         logger.warning("Mod audit persistence unconfirmed: %s", type(exc).__name__)
         return False

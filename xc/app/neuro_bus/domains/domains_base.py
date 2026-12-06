@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any
 
 from app.neuro_bus.bus import NeuroBus, get_neuro_bus
+from app.neuro_bus.bus_primitives import HandlerSubscription
 from app.neuro_bus.events.events_base import AsyncEventHandler, EventPriority, NeuroEvent
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class NeuroDomain(ABC):
 
     # 默认通道
     default_channel: DomainChannel = DomainChannel.STANDARD
+    _flat_subscriptions = False
 
     def __init__(self, bus: NeuroBus | None = None):
         if not self.domain_name:
@@ -64,6 +66,7 @@ class NeuroDomain(ABC):
 
         self._bus = bus or get_neuro_bus()
         self._handlers: list[DomainHandler] = []
+        self._subscriptions: list[HandlerSubscription] = []
         self._registered = False
 
         logger.info("NeuroDomain [%s] initialized", self.domain_name)
@@ -83,15 +86,19 @@ class NeuroDomain(ABC):
             logger.warning("Domain [%s] already registered", self.domain_name)
             return
 
-        for handler_def in self._handlers:
-            self._bus.subscribe_to_domain(
-                domain=self.domain_name,
-                event_type=handler_def.event_type,
-                handler=handler_def.handler,
-                priority=handler_def.priority,
-            )
-            logger.debug("Registered handler for %s.%s", self.domain_name, handler_def.event_type)
-
+        try:
+            for handler_def in self._handlers:
+                subscription = self._bus.subscribe_event(
+                    handler_def.event_type,
+                    handler_def.handler,
+                    priority=handler_def.priority,
+                    filter_fn=handler_def.filter_fn,
+                    domain=None if self._flat_subscriptions else self.domain_name,
+                )
+                self._subscriptions.append(subscription)
+        except Exception:
+            self.unregister()
+            raise
         self._registered = True
         logger.info(
             "Domain [%s] registered with %s handlers", self.domain_name, len(self._handlers)
@@ -99,7 +106,9 @@ class NeuroDomain(ABC):
 
     def unregister(self):
         """注销领域"""
-        # 目前总线不支持单个注销，需重新初始化
+        for subscription in self._subscriptions:
+            self._bus.unsubscribe(subscription)
+        self._subscriptions.clear()
         self._registered = False
         logger.info("Domain [%s] unregistered", self.domain_name)
 
@@ -223,8 +232,16 @@ class DomainRegistry:
 
     def register(self, domain: NeuroDomain):
         """注册领域实例"""
+        previous = self._domains.get(domain.domain_name)
+        if previous is not None and previous is not domain:
+            previous.unregister()
+        try:
+            domain.register()
+        except Exception:
+            if previous is not None and previous is not domain:
+                previous.register()
+            raise
         self._domains[domain.domain_name] = domain
-        domain.register()
 
     def get(self, domain_name: str) -> NeuroDomain | None:
         """获取领域实例"""

@@ -37,6 +37,41 @@ def request_kellai(
     """Never retry a write: lost responses must be reconciled by its request ID."""
     if not _PATH.fullmatch(path) or body is not None and path != "messages/send":
         raise KellaiRequestError("客来来请求路径无效", 422)
+    from app.application.kellai_binding_app_service import (
+        KellaiAuthorizationError,
+        ScopedConnection,
+        scoped_connection,
+    )
+    from app.domain.shared_services.kellai_binding_store import outbound_grant
+    from app.domain.shared_services.kellai_credentials import KellaiCredentialError
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    if path.startswith("messages/"):
+        scope = "messages.send"
+    elif path == "channels":
+        scope = "channels.read"
+    elif "/conversations" in path:
+        scope = "customer_conversations.read"
+    else:
+        scope = "customer_profiles.read"
+    try:
+        if (
+            not isinstance(connection, ScopedConnection)
+            or connection.get("authorized_scope") != scope
+        ):
+            raise KellaiRequestError("客来来操作需要有效的账号和逐项授权", 403)
+        live = scoped_connection(context=connection.context, scope=scope)
+        if live["connection_id"] != connection["connection_id"]:
+            raise KellaiRequestError("原客来来授权已失效", 403)
+        with outbound_grant(live, scope) as token:
+            return _dispatch(path, token, body, opener)
+    except (KellaiAuthorizationError, AgentModAuthorizationError):
+        raise KellaiRequestError("客来来授权已失效", 403) from None
+    except KellaiCredentialError as exc:
+        raise KellaiRequestError(str(exc)) from None
+
+
+def _dispatch(path, token, body, opener):
     receipt_id = (
         str((body or {}).get("client_request_id") or "")
         if path == "messages/send"
@@ -47,7 +82,7 @@ def request_kellai(
     request = urllib.request.Request(
         f"{_BASE}{path}",
         headers={
-            "Authorization": f"Bearer {connection['access_token']}",
+            "Authorization": f"Bearer {token}",
             "Accept": "application/json",
             "Content-Type": "application/json",
         },
@@ -75,7 +110,7 @@ def request_kellai(
             # A configuration change must not hide an earlier dispatch with
             # this ID. Read the ledger before declaring this request unsent.
             try:
-                request_kellai(f"messages/requests/{receipt_id}", connection, opener=opener)
+                _dispatch(f"messages/requests/{receipt_id}", token, None, opener)
             except KellaiRequestError as lookup_error:
                 if lookup_error.status_code != 404:
                     raise
@@ -95,6 +130,8 @@ def request_kellai(
                     "error": "此渠道需要在客来来桌面端执行，当前请求未外发",
                 },
             }
+        if isinstance(detail, str) and (token in detail or "bearer " in detail.lower()):
+            detail = None
         raise KellaiRequestError(
             detail if isinstance(detail, str) else "客来来拒绝了请求，请检查授权和连接状态",
             exc.code if 400 <= exc.code < 600 else 502,

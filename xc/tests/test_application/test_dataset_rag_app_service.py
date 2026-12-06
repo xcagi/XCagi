@@ -77,11 +77,6 @@ def _admitted_job(client, response):
     return call.output["job"]
 
 
-@pytest.fixture(autouse=True)
-def _explicit_gateway_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", "1")
-
-
 def _minimal_pdf_bytes() -> bytes:
     return b"""%PDF-1.4
 1 0 obj
@@ -1713,7 +1708,14 @@ def test_first_rebuild_status_http_get_never_initializes_or_repairs_storage(
     app.include_router(knowledge_router)
     client = TestClient(app)
     url = "/api/knowledge/v1/datasets/status/index/rebuild/job"
-    headers = {"X-Dataset-Tenant-ID": "reader", "X-Dataset-Permissions": "dataset.read"}
+    def as_reader(tenant_id, permissions):
+        access = DatasetAccessContext(tenant_id=tenant_id, permissions=frozenset(permissions))
+        monkeypatch.setattr(
+            "app.fastapi_routes.dataset_access.dataset_access_context_from_request",
+            lambda request: access,
+        )
+
+    as_reader("reader", {"dataset.read"})
 
     def forbidden(*args, **kwargs):
         pytest.fail("a status GET must not initialize, lock, recover, schedule or embed")
@@ -1738,20 +1740,22 @@ def test_first_rebuild_status_http_get_never_initializes_or_repairs_storage(
             (sqlite3, "connect"),
         ]:
             monkeypatch.setattr(target, name, forbidden)
-        result = client.get(url, headers=headers)
+        result = client.get(url)
         assert result.status_code == 200
         body = result.json()
         assert body["success"] is present
         if present:
             assert body["job"]["status"] == "running"  # Readback never recovers a dead owner.
             assert body["job"]["attempt_count"] == 1
-            cross = client.get(url, headers={**headers, "X-Dataset-Tenant-ID": "other"}).json()
+            as_reader("other", {"dataset.read"})
+            cross = client.get(url).json()
             assert cross["error_code"] == "dataset_permission_denied" and "job" not in cross
         else:
             assert body["error_code"] == "dataset_rebuild_readback_unavailable"
             assert not data.exists()
         monkeypatch.setattr(DatasetRepository, "read_rebuild_state", forbidden)
-        denied = client.get(url, headers={**headers, "X-Dataset-Permissions": ""}).json()
+        as_reader("reader", set())
+        denied = client.get(url).json()
         assert denied["error_code"] == "dataset_permission_denied" and "job" not in denied
         assert dataset_rag_module._dataset_rag_app_service is None
         after = {

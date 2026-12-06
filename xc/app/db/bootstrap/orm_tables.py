@@ -116,6 +116,7 @@ def table_group(name: GroupName, orm_table: Callable[[type[Base]], Table]) -> Ta
             m.PurchaseOrder,
             m.PurchaseOrderItem,
             m.PurchaseInbound,
+            m.PurchaseInboundEvent,
             m.PurchaseInboundItem,
             m.ShipmentRecord,
             m.FinancialTransaction,

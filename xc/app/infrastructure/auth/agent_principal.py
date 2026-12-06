@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -89,14 +88,6 @@ def _from_user(user: Any) -> AgentPrincipal | None:
     )
 
 
-def _test_header_enabled() -> bool:
-    return os.environ.get("FHD_ALLOW_X_USER_ID_HEADER", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-
 def _mobile_principal(payload: dict[str, Any]) -> AgentPrincipal:
     from app.db import HostSessionLocal
     from app.db.models.user import Session as UserSession
@@ -131,6 +122,16 @@ def _mobile_principal(payload: dict[str, Any]) -> AgentPrincipal:
     )
 
 
+def verified_mobile_principal(authorization: str) -> tuple[AgentPrincipal, str] | None:
+    """Require a signed access token and its current, matching session and account."""
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return None
+    payload = verify_mobile_jwt(authorization[7:].strip())
+    if not payload or payload.get("typ") != "access" or payload.get("user_id") is None:
+        return None
+    return _mobile_principal(payload), str(payload.get("session_id") or "")
+
+
 def require_agent_principal(
     request: Request,
     x_user_id: str | None = Header(default=None, alias="X-User-ID"),
@@ -154,19 +155,10 @@ def require_agent_principal(
                 )
         return _bind_mod(request, principal)
 
-    authorization = request.headers.get("authorization", "")
-    if authorization.startswith("Bearer "):
-        payload = verify_mobile_jwt(authorization[7:].strip())
-        if payload and payload.get("typ") == "access" and payload.get("user_id") is not None:
-            return _bind_mod(
-                request,
-                _mobile_principal(payload),
-                verified_session_id=str(payload.get("session_id") or ""),
-            )
-
-    # Explicitly test-only. Production cannot trust a caller-controlled identity header.
-    if _test_header_enabled() and str(x_user_id or "").strip():
-        return AgentPrincipal(user_id=str(x_user_id).strip())
+    mobile = verified_mobile_principal(request.headers.get("authorization", ""))
+    if mobile is not None:
+        principal, session_id = mobile
+        return _bind_mod(request, principal, verified_session_id=session_id)
 
     raise HTTPException(
         status_code=401,

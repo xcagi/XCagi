@@ -12,27 +12,12 @@ logger = logging.getLogger(__name__)
 
 class ShipmentNeuroDomain(NeuroDomain):
     domain_name = "shipment"
+    _flat_subscriptions = True  # Catalog clients also publish with the global domain.
     default_channel = DomainChannel.STANDARD
 
     def __init__(self, bus=None):
         super().__init__(bus)
         self._setup_handlers()
-
-    def register(self):
-        """出货事件多由兼容层以扁平 ``subscribe`` 注册；此处也用扁平订阅以免 ``metadata.domain`` 未设置时收不到事件。"""
-        if self._registered:
-            logger.warning("Domain [%s] already registered", self.domain_name)
-            return
-        for handler_def in self._handlers:
-            self._bus.subscribe(
-                handler_def.event_type,
-                handler_def.handler,
-                priority=handler_def.priority,
-            )
-        self._registered = True
-        logger.info(
-            "Domain [%s] registered (flat) with %d handlers", self.domain_name, len(self._handlers)
-        )
 
     def _setup_handlers(self):
         @self.on("shipment.created", priority=2, channel=DomainChannel.STANDARD)

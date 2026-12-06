@@ -23,14 +23,8 @@ def _facade():
 
 def _proactive_tenant(ws: WebSocket, uid: int) -> str | None:
     """Resolve the current tenant from the validated session, not socket arguments."""
-    from app.application.facades.session_facade import get_session_service
-
-    cookie_name = getattr(_facade().Config, "SESSION_COOKIE_NAME", "session_id")
-    sid = ws.cookies.get(cookie_name) or ws.query_params.get("session_id")
-    if not sid:
-        return None
-    user = get_session_service().validate_session(str(sid).strip())
-    if user is None or not getattr(user, "is_active", True) or int(user.id) != uid:
+    user = _facade()._resolve_ws_user(ws)
+    if user is None or int(user.id) != uid:
         return None
     tenant = getattr(user, "tenant_id", None)
     return str(tenant) if type(tenant) is int and tenant > 0 else None
@@ -52,9 +46,7 @@ async def _drain_proactive(ws: WebSocket, uid: int) -> None:
             if await run_in_threadpool(_proactive_tenant, ws, uid) != tenant:
                 return  # Unknown claim must not cross a changed account boundary.
             await ws.send_json(event)
-            await run_in_threadpool(
-                service.finish_in_app, event["event_id"], uid, delivered=True
-            )
+            await run_in_threadpool(service.finish_in_app, event["event_id"], uid, delivered=True)
     except RECOVERABLE_ERRORS:
         logger.warning("proactive outbox unavailable", exc_info=True)
 

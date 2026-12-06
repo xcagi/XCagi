@@ -82,11 +82,13 @@ def bind_verified_market_identity(
         tenant = db.get(Tenant, int(user.tenant_id)) if user.tenant_id else None
         if tenant is None or tenant.owner_user_id is not None:
             return
-        if _founder_fingerprint(db, tenant, user):
+        accepted = _founder_fingerprint(db, tenant, user)
+        tenant_id = tenant.id
+        if accepted:
             tenant.owner_user_id = int(user.id)
-            _audit_owner(user.id, tenant.id, True, "verified_founding_user")
-        else:
-            _audit_owner(user.id, tenant.id, False, "legacy_fingerprint_mismatch")
+    # A successful claim receipt must follow the host transaction's commit.
+    reason = "verified_founding_user" if accepted else "legacy_fingerprint_mismatch"
+    _audit_owner(user_id, tenant_id, accepted, reason)
 
 
 def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_username: str) -> dict:
@@ -124,14 +126,18 @@ def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_use
         db.flush()
         invite_id = invitation.id
         expires_at = invitation.expires_at.isoformat()
-    audit_logger.audit_log(
+    receipt = audit_logger.audit_log(
         "tenant_invite_created",
         inviter_user_id,
         "",
         {"tenant_id": tenant_id, "invite_id": invite_id},
         success=True,
     )
-    return {"code": code, "target_username": target, "expires_at": expires_at}
+    return {
+        "code": code, "target_username": target, "expires_at": expires_at,
+        "audit_persisted": receipt is not None,
+        "audit_id": str(receipt) if receipt is not None else None,
+    }
 
 
 def accept_verified_tenant_invitation(
@@ -199,11 +205,12 @@ def accept_verified_tenant_invitation(
         current.tenant_id = tenant.id
         current.market_user_id = market_user_id
         result = {"tenant_id": tenant.id, "tenant_name": tenant.name, "role": user.role}
-    audit_logger.audit_log(
+    receipt = audit_logger.audit_log(
         "tenant_invite_accepted",
         user_id,
         "",
         {"tenant_id": result["tenant_id"], "market_user_id": market_user_id},
         success=True,
     )
-    return result
+    return {**result, "audit_persisted": receipt is not None,
+            "audit_id": str(receipt) if receipt is not None else None}

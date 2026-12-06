@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from logging import Logger
 from typing import Any, Protocol
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -29,11 +29,6 @@ BINARY_CONTEXT_KEYS = frozenset(
 )
 
 
-class ConversationState(Protocol):
-    @property
-    def conversation_history(self) -> list[dict[str, Any]]: ...
-
-
 class PersonaService(Protocol):
     async def build_prompt_from_message(
         self,
@@ -47,9 +42,6 @@ class PersonaService(Protocol):
 
 
 class ConversationService(Protocol):
-    @property
-    def contexts(self) -> Mapping[str, ConversationState]: ...
-
     @property
     def persona_service(self) -> PersonaService | None: ...
 
@@ -170,59 +162,30 @@ def summarize_context_for_log(
     )
 
 
-def recent_history(service: ConversationService, user_id: str) -> list[dict[str, Any]]:
-    try:
-        contexts = getattr(service, "contexts", None)
-        context = contexts.get(user_id) if contexts else None
-        history = getattr(context, "conversation_history", None) if context else None
-        return list(history) if history else []
-    except RECOVERABLE_ERRORS:
+def resolve_persona_owner_id(request: Request) -> str:
+    from app.infrastructure.auth.dependencies import get_logged_in_user
+
+    return str(get_logged_in_user(request).id)
+
+
+def owned_recent_history(owner: str, body: XcagiCompatChatBody) -> list[dict[str, Any]]:
+    from app.application.task_conversation_store import task_conversation_store
+
+    context = body.context or {}
+    session = str(context.get("conversation_id") or context.get("session_id") or body.user_id or "")
+    if not session:
         return []
-
-
-def resolve_chat_user_id(request: Request, body: XcagiCompatChatBody) -> str:
-    if body.user_id:
-        return str(body.user_id)
-    try:
-        header = request.headers.get("X-User-Id") or request.headers.get("X-User-ID")
-        if header and str(header).strip():
-            return str(header).strip()
-    except RECOVERABLE_ERRORS:
-        pass
-    return "1"
-
-
-def resolve_persona_owner_id(request: Request, body: XcagiCompatChatBody) -> str:
-    """拟人 Persy 的持久化键：稳定账号 ID，而非按对话会话分片。
-
-    对话历史仍用会话级 ``body.user_id``（``web_normal_<session>``），避免串会话；
-    但人格必须跨会话、跨 Mod 持续积累，因此优先取登录会话里的本地用户 ID，
-    其次取显式 ``X-User-ID`` 头，最后才回退到旧行为。
-    """
-    try:
-        from app.infrastructure.auth.dependencies import resolve_session_user
-
-        user = resolve_session_user(request)
-        uid = getattr(user, "id", None)
-        if uid is not None and str(uid).strip():
-            return str(uid).strip()
-    except RECOVERABLE_ERRORS:
-        pass
-    try:
-        header = request.headers.get("X-User-Id") or request.headers.get("X-User-ID")
-        if header and str(header).strip().isdigit():
-            return str(header).strip()
-    except RECOVERABLE_ERRORS:
-        pass
-    return resolve_chat_user_id(request, body)
+    page = task_conversation_store.get_conversation(session_id=session, user_id=int(owner), limit=50)
+    return [
+        {"role": "assistant" if row["role"] == "ai" else row["role"], "content": row["content"]}
+        for row in page["messages"]
+    ]
 
 
 @dataclass(frozen=True)
 class PersonaEnricher:
     conversation: Callable[[], ConversationService]
-    user_id: Callable[[Request, XcagiCompatChatBody], str]
     industry: Callable[[Request], str]
-    history: Callable[[ConversationService, str], list[dict[str, Any]]]
     summarize: Callable[[Any], Any]
     logger: Logger
 
@@ -230,6 +193,12 @@ class PersonaEnricher:
         if body.system_prompt or not body.message:
             return
         try:
+            try:
+                persona_user_id = resolve_persona_owner_id(request)
+            except HTTPException as exc:
+                if exc.status_code in (401, 403):
+                    return
+                raise
             service = self.conversation()
             persona = getattr(service, "persona_service", None)
             self.logger.info(
@@ -239,12 +208,10 @@ class PersonaEnricher:
             )
             if persona is None:
                 return
-            user_id = self.user_id(request, body)
-            persona_user_id = resolve_persona_owner_id(request, body)
             context = body.context or {}
             industry = context.get("industry") if isinstance(context, dict) else None
             industry = industry or self.industry(request)
-            history = self.history(service, user_id)
+            history = owned_recent_history(persona_user_id, body)
             self.logger.info(
                 "persona_inject ctx=%s industry=%s history_len=%d",
                 self.summarize(context),

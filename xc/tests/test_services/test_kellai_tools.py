@@ -9,6 +9,7 @@ import pytest
 from app.application.tools import kellai
 from app.domain.shared_services import kellai_binding_store as store
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 
 PARAMS = {
     "customer_id": 7,
@@ -19,7 +20,7 @@ PARAMS = {
 
 
 @pytest.fixture
-def authorized(trusted_actor, monkeypatch, tmp_path):
+def authorized(trusted_actor, monkeypatch, tmp_path, kellai_keyring):
     actor = trusted_actor(permissions=[])
     monkeypatch.setattr(store, "_store_path", lambda: tmp_path / "binding.json")
 
@@ -361,7 +362,7 @@ def test_transport_cannot_follow_redirects_or_arbitrary_paths():
 
 
 @pytest.mark.parametrize("message_id", ["delivery-1", "provider%2Fmessage%3A1"])
-def test_transport_allows_exact_original_message_readback(message_id):
+def test_transport_allows_exact_original_message_readback(message_id, authorized):
     from io import BytesIO
 
     from app.infrastructure.kellai_client import request_kellai
@@ -373,7 +374,8 @@ def test_transport_allows_exact_original_message_readback(message_id):
         calls.append(request)
         return BytesIO(b'{"success":true,"data":{"customer_id":7,"messages":[]}}')
 
-    assert request_kellai(path, {"access_token": "private-token"}, opener=open_original)["success"]
+    grant = kellai._connection(authorized.context, "conversations")
+    assert request_kellai(path, grant, opener=open_original)["success"]
     assert len(calls) == 1 and calls[0].method == "GET"
     assert calls[0].full_url.endswith(path)
 

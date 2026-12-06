@@ -177,9 +177,13 @@ def test_owner_can_manage_tenant_roles_without_platform_privilege_or_cross_tenan
         svc.assign_user_role(owner_id, f"tenant:{other_tenant}:Auditor", tenant_id=tenant_id)
 
 
-def test_invitation_binds_only_target_market_identity_once_and_never_moves_other_workspace() -> (
-    None
-):
+def test_invitation_binds_only_target_market_identity_once_and_never_moves_other_workspace(
+    tmp_path, monkeypatch
+) -> None:
+    from app.domain.app_pure.audit_log_reader import read_audit_receipt
+
+    audit_path = tmp_path / "tenant-audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(audit_path))
     owner_id, tenant_id, _owner_name, _sid = _workspace()
     target = f"member-{uuid4().hex[:12]}"
     invite = create_tenant_invitation(
@@ -219,6 +223,10 @@ def test_invitation_binds_only_target_market_identity_once_and_never_moves_other
         session_id=sid,
     )
     assert accepted["tenant_id"] == tenant_id
+    for response, action in ((invite, "tenant_invite_created"), (accepted, "tenant_invite_accepted")):
+        assert response["audit_persisted"] is True
+        assert read_audit_receipt(int(response["audit_id"]))["action"] == action
+    assert invite["code"] not in audit_path.read_text(encoding="utf-8")
     with get_host_db() as db:
         member = db.get(User, member_id)
         assert (member.tenant_id, member.market_user_id, member.role) == (
@@ -252,3 +260,24 @@ def test_invitation_binds_only_target_market_identity_once_and_never_moves_other
     with get_host_db() as db:
         assert db.get(User, outsider_id).tenant_id == outsider_tenant
         assert db.get(Tenant, outsider_tenant).owner_user_id == outsider_id
+
+
+def test_existing_owner_session_loses_budget_authority_when_tenant_is_suspended(tmp_path, monkeypatch):
+    from app.fastapi_routes.model_payment import router as payment_router
+    from app.infrastructure.billing.tenant_budget import read_budget
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    owner, tenant, _name, sid = _workspace()
+    app = FastAPI()
+    app.include_router(payment_router)
+    path = "/api/model-payment/usage/budget"
+    with TestClient(app) as client:
+        client.cookies.set("session_id", sid)
+        approved = client.put(path, json={"expected_revision": 0, "limit_units": 4})
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["data"]["authorized_by"] == str(owner)
+        with get_host_db() as db:
+            db.get(Tenant, tenant).is_active = False
+        assert client.get(path).status_code == 403
+        assert client.put(path, json={"expected_revision": 1, "limit_units": 10}).status_code == 403
+        assert read_budget(str(tenant))["limit_units"] == 4

@@ -81,6 +81,14 @@ def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
     assert [e.data["sequence"] for e in _events(run)] == [1, 2, 3]
     assert all(e.data["run_id"] == run.run_id for e in _events(run))
     assert "private answer" not in repr([e.to_dict() for e in _events(run)])
+    summaries = [
+        e for e in _events(run) if e.data.get("stage_summary")
+    ]
+    assert len(summaries) == 1
+    assert summaries[0].event_type == "runtime.xiaox.turn.completed"
+    assert "阶段性总结" in summaries[0].data["stage_summary"]
+    assert "不代表业务成功" in summaries[0].data["stage_summary"]
+    assert summaries[0].event_id == _events(run)[-1].event_id
 
 
 @pytest.mark.parametrize(

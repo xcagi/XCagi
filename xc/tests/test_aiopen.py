@@ -812,3 +812,17 @@ def test_aiopen_usage_preserves_business_outcome(client, monkeypatch, payload, e
     assert mcp.status_code == 200
     assert mcp.json()["result"]["isError"] is (not expected_ok)
     assert usage == [("rest", expected_ok), ("mcp", expected_ok)]
+
+
+@pytest.mark.parametrize("path", ["/api/aiopen/openclaw/chat", "/api/ai/qclaw/openclaw/chat"])
+def test_retired_routes_read_the_current_key_decision(client, path):
+    key = aiopen_service.generate_api_key("retirement-readback")["key"]
+    headers = {"X-AIOPEN-Key": key}
+    assert client.post(path, headers=headers, json={"message": "hello"}).status_code == 410
+    assert aiopen_service.revoke_api_key(key)
+    denied = client.post(path, headers=headers, json={"message": "hello"})
+    assert (denied.status_code, denied.json()["code"]) == (401, "AIOPEN_KEY_INVALID")
+
+    expired = aiopen_service.generate_api_key("expired", expires_at=1)["key"]
+    denied = client.post(path, headers={"X-AIOPEN-Key": expired}, json={"message": "hello"})
+    assert (denied.status_code, denied.json()["code"]) == (401, "AIOPEN_KEY_EXPIRED")

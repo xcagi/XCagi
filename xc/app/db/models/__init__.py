@@ -75,6 +75,7 @@ from app.db.models.permission import Permission, Role, role_permissions
 from app.db.models.product import Product, UomCategory, UomUnit
 from app.db.models.purchase import (
     PurchaseInbound,
+    PurchaseInboundEvent,
     PurchaseInboundItem,
     PurchaseOrder,
     PurchaseOrderItem,
@@ -181,6 +182,7 @@ __all__ = [
     "PurchaseOrder",
     "PurchaseOrderItem",
     "PurchaseInbound",
+    "PurchaseInboundEvent",
     "PurchaseInboundItem",
     "PurchaseReturn",
     "PurchaseReturnItem",

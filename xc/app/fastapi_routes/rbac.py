@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from app.application.rbac_app_service import get_rbac_app_service
 from app.errors import AppError
 from app.infrastructure.auth.dependencies import get_logged_in_user, session_id_from_request
+from app.infrastructure.auth.tenant_context import is_platform_admin
 from app.schemas.rbac_schema import PermissionCreate, RoleCreate, RoleUpdate, UserRoleAssign
 
 logger = logging.getLogger(__name__)
@@ -26,14 +27,14 @@ router = APIRouter(prefix="/api/rbac", tags=["rbac"])
 
 def _require_platform_admin(request: Request):
     user = get_logged_in_user(request)
-    if user.role != "admin" or user.tier != "admin" or user.tenant_id is not None:
+    if not is_platform_admin(user):
         raise HTTPException(status_code=403, detail="仅平台管理员可管理全局权限")
     return user
 
 
 def _require_rbac_manager(request: Request):
     user = get_logged_in_user(request)
-    if user.role == "admin" and user.tier == "admin" and user.tenant_id is None:
+    if is_platform_admin(user):
         return user
     from app.application.facades.session_facade import get_auth_service
     from app.application.session_account_meta import load_session_account_meta
@@ -55,7 +56,7 @@ def _require_rbac_manager(request: Request):
 
 def _tenant_scope(request: Request, user) -> int | None:
     tenant_id = int(user.tenant_id) if user.tenant_id is not None else None
-    if tenant_id is None and not (user.role == "admin" and user.tier == "admin"):
+    if tenant_id is None and not is_platform_admin(user):
         raise HTTPException(status_code=403, detail="缺少企业租户范围")
     return tenant_id
 

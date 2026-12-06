@@ -13,6 +13,21 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 
+def build_domain_event(
+    event_type: str, payload: dict[str, Any], *, source: str, priority: EventPriority,
+    parent: NeuroEvent | None = None,
+) -> NeuroEvent:
+    if parent is not None and "task_id" in parent.payload:
+        payload = {"task_id": parent.payload["task_id"], **payload}
+    return NeuroEvent(
+        event_type=event_type,
+        payload=payload,
+        source=source,
+        priority=priority,
+        metadata=parent.metadata.child() if parent is not None else None,
+    ).with_source(source)
+
+
 def publish_domain_event(
     event_type: str,
     payload: dict[str, Any],
@@ -22,17 +37,13 @@ def publish_domain_event(
     bus_factory: Callable[[], Any],
     event_logger: logging.Logger,
     bus=None,
+    parent: NeuroEvent | None = None,
 ) -> str:
     """Publish through the existing bus; preserve the caller's source and failure policy."""
     try:
         if bus is None:
             bus = bus_factory()
-        event = NeuroEvent(
-            event_type=event_type,
-            payload=payload,
-            source=source,
-            priority=priority,
-        )
+        event = build_domain_event(event_type, payload, source=source, priority=priority, parent=parent)
         if not bus.publish(event):
             event_logger.warning("事件未入队 %s", event_type)
             return ""
@@ -50,6 +61,9 @@ class NeuroEventPublisherMixin:
         event_type: str,
         payload: dict[str, Any],
         priority: EventPriority | None = None,
+        *,
+        bus=None,
+        parent: NeuroEvent | None = None,
     ) -> str:
         if priority is None:
             priority = EventPriority.NORMAL
@@ -60,4 +74,6 @@ class NeuroEventPublisherMixin:
             priority=priority,
             bus_factory=get_neuro_bus,
             event_logger=logger,
+            bus=bus,
+            parent=parent,
         )

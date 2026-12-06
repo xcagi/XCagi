@@ -78,7 +78,21 @@ const token = credentialVault.getCredential('DEVFLEET_DEVICE_TOKEN', {
   taskId: 'agent-session', purpose: 'para_device_ws', fallback: resolveDeviceToken, required: true,
 });
 // Model children receive only their model authentication; prompt grants may only narrow it.
-const toolEnv = (prompt, tool) => credentialVault.childEnv(process.env, parseCredentialGrant(prompt), { tool });
+function readTaskGrant(prompt, taskId, purpose) {
+  try { return parseCredentialGrant(prompt); }
+  catch (error) {
+    credentialVault.audit('child_env', {
+      task_id: taskId, purpose, grant_status: 'invalid', outcome: 'denied',
+    });
+    throw error;
+  }
+}
+
+function toolEnv(prompt, tool, task, baseEnv = process.env) {
+  const taskId = String(task?.task_id || '');
+  const grant = readTaskGrant(prompt, taskId, `tool:${tool}`);
+  return credentialVault.childEnv(baseEnv, grant, { tool, taskId, task });
+}
 const workspaceTaskGrants = new WeakMap();
 const apiBase = (process.env.DEVFLEET_API_URL || 'http://localhost:3001').replace(/\/$/, '');
 const workspaceRoot = process.env.DEVFLEET_WORKSPACE_ROOT || '/tmp/devfleet-e2e/agent-workspace';
@@ -239,7 +253,7 @@ function codexAgentAvailable() {
   return true;
 }
 
-async function runCursorAgent(taskDir, prompt, log) {
+async function runCursorAgent(taskDir, prompt, log, env) {
   const agentBin = resolveCursorAgentBin();
   const run = execFileAsync(
     agentBin,
@@ -248,7 +262,7 @@ async function runCursorAgent(taskDir, prompt, log) {
       cwd: taskDir,
       maxBuffer: 10 * 1024 * 1024,
       timeout: toolCommandTimeoutMs,
-      env: toolEnv(prompt, 'cursor'),
+      env,
     },
   );
   streamCliOutput(run.child, 'cursor', log);
@@ -256,7 +270,7 @@ async function runCursorAgent(taskDir, prompt, log) {
   return cliResult(stdout) || stderr.trim();
 }
 
-async function runTraeAgent(taskDir, prompt, log) {
+async function runTraeAgent(taskDir, prompt, log, env) {
   const traeBin = resolveTraeAgentBin();
   const permMode = process.env.DEVFLEET_TRAE_PERMISSION_MODE?.trim() || 'bypass_permissions';
   const args = [
@@ -275,7 +289,7 @@ async function runTraeAgent(taskDir, prompt, log) {
       cwd: taskDir,
       maxBuffer: 10 * 1024 * 1024,
       timeout: toolCommandTimeoutMs,
-      env: toolEnv(prompt, 'trae'),
+      env,
     },
   );
   streamCliOutput(run.child, 'trae', log);
@@ -375,10 +389,9 @@ async function probeCodexModel(model, env, providerArgs = [], signal = agentShut
   return { ...result, executionStarted: false, receipt: { ...result.receipt, purpose: 'read_only_probe' } };
 }
 
-async function runCodexAgent(taskDir, prompt, log = () => {}, reportOnly = false, signal = agentShutdown.signal, onReceipt) {
+async function runCodexAgent(taskDir, prompt, codexEnv, log = () => {}, reportOnly = false, signal = agentShutdown.signal, onReceipt) {
   const isReportOnly = reportOnly || String(prompt || '').toLowerCase().includes('modstore_report_only=1');
   const execution = codexExecutionConfig({ prompt, reportOnly: isReportOnly });
-  const codexEnv = toolEnv(prompt, 'codex');
   const invoke = (model, env, providerArgs = []) => runCodexBudgetedAttempt({
     execution: { ...execution, args: [...execution.args, ...providerArgs] }, model, log,
     run: (args) => spawnCodexOnce(taskDir, prompt, { args, env, log, signal, onReceipt }),
@@ -485,14 +498,14 @@ function claudeAgentAvailable() {
 // 用本地 Claude Code CLI 在工作区自动改码（headless，自动接受文件编辑）。
 // 必须显式关 stdin：claude -p 默认 wait for stdin 3s 后 proceed without it，
 // 但 execFile 留着 pipe 开着 claude 会一直挂起；用 spawn + stdin.end() 立刻解锁。
-async function runClaudeAgent(taskDir, prompt, log) {
+async function runClaudeAgent(taskDir, prompt, log, env) {
   const claudeBin = resolveClaudeAgentBin();
   const permMode = process.env.DEVFLEET_CLAUDE_PERMISSION_MODE?.trim() || 'acceptEdits';
   return new Promise((resolve, reject) => {
     const child = spawn(
       claudeBin,
       ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permMode, '--', prompt],
-      { cwd: taskDir, env: toolEnv(prompt, 'claude_code'), stdio: ['pipe', 'pipe', 'pipe'] },
+      { cwd: taskDir, env, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let stdout = '';
     let stderr = '';
@@ -536,8 +549,9 @@ function toolAvailable(tool) {
   return false;
 }
 
-function runToolOnce(tool, taskDir, prompt, log, reportOnly, workspaceGrant, runAgent = runOpenCodeAgent,
+function runToolOnce(tool, task, taskDir, prompt, log, reportOnly, workspaceGrant, runAgent = runOpenCodeAgent,
   signal = agentShutdown.signal, onReceipt) {
+  const env = toolEnv(task.description, tool, task, workspaceGrant?.modelEnv);
   if (tool === 'opencode') {
     const remainingMs = workspaceGrant ? Date.parse(workspaceGrant.deadline) - Date.now() : Infinity;
     if (workspaceGrant && (!Number.isFinite(remainingMs) || remainingMs <= 0)) {
@@ -545,15 +559,15 @@ function runToolOnce(tool, taskDir, prompt, log, reportOnly, workspaceGrant, run
         { stderr: 'workspace_phase_deadline_expired', executionStarted: false });
     }
     return runAgent(taskDir, prompt, {
-      env: workspaceGrant?.modelEnv || toolEnv(prompt, tool),
+      env,
       timeoutMs: Math.min(toolCommandTimeoutMs, workspaceGrant?.timeoutMs ?? Infinity, remainingMs), reportOnly, log,
       preferFree: !workspaceGrant && process.platform === 'darwin',
     });
   }
-  if (tool === 'trae') return runTraeAgent(taskDir, prompt, log);
-  if (tool === 'claude_code') return runClaudeAgent(taskDir, prompt, log);
-  if (tool === 'cursor') return runCursorAgent(taskDir, prompt, log);
-  return runCodexAgent(taskDir, prompt, log, reportOnly, signal, onReceipt);
+  if (tool === 'trae') return runTraeAgent(taskDir, prompt, log, env);
+  if (tool === 'claude_code') return runClaudeAgent(taskDir, prompt, log, env);
+  if (tool === 'cursor') return runCursorAgent(taskDir, prompt, log, env);
+  return runCodexAgent(taskDir, prompt, env, log, reportOnly, signal, onReceipt);
 }
 
 // 失败摘要只取工具自己的 stdout/stderr 尾部，不取 err.message（execFile 会把整段 prompt 拼进去）。
@@ -615,7 +629,7 @@ async function runToolFallbackChain({ ws, task, taskDir, prompt, plan, requested
         taskExecutionStarted.add(task);
         taskExecutionReceipts.delete(task);
       }
-      const result = await runToolOnce(tool, taskDir, prompt, log, reportOnly, workspaceGrant, runAgent,
+      const result = await runToolOnce(tool, task, taskDir, prompt, log, reportOnly, workspaceGrant, runAgent,
         signal, result => {
           if (result.executionStarted) taskExecutionStarted.add(task);
           taskExecutionReceipts.set(task, result.receipt);
@@ -694,7 +708,10 @@ async function gitMaybe(cwd, args) {
 }
 
 async function postTaskReport(task, { progress = 0, status = 'running', content: rawContent, level = 'info' }) {
-  if (taskRuns.get(executionKey(task))?.cancellation && !['running', 'cancelled'].includes(status)) return;
+  if (taskRuns.get(executionKey(task))?.cancellation && !['running', 'cancelled'].includes(status)) {
+    throw new Error('remote_task_cancelled');
+  }
+  if (['completed', 'failed', 'cancelled'].includes(status)) credentialVault.finishAttempt(task);
   const receipt = taskExecutionReceipts.get(task);
   const reports = [];
   if (receipt && status !== 'running' && !taskExecutionReceiptsRecorded.has(task)) {
@@ -1349,6 +1366,12 @@ async function reportCodeIdentity(task, taskDir, baseHead, pushed, prUrl = '') {
 
 async function failTask(ws, task, content) {
   if (taskRuns.get(executionKey(task))?.cancellation) return;
+  try { credentialVault.finishAttempt(task); }
+  catch (error) {
+    await postTaskReport(task, { status: 'running', level: 'error',
+      content: 'credential_release_unconfirmed: 原执行结果待核对，禁止重放业务。' });
+    return;
+  }
   const message = String(content || 'E2E agent 执行失败').slice(0, 4000);
   send(ws, {
     type: 'task_log',
@@ -1374,7 +1397,6 @@ async function failTask(ws, task, content) {
     progress: 0,
     status: 'failed',
   });
-
 }
 
 async function checkTaskControl(task) {
@@ -1392,6 +1414,7 @@ async function reportCancellation(ws, task) {
   // Only the native adapter's awaited close, or never launching a native call,
   // proves stop. An aborted signal alone cannot acknowledge an executor stop.
   if (control && (notStarted || exited || finished)) {
+    credentialVault.finishAttempt(task);
     controlReceipts.record({ type: 'task_progress', task_id: task.task_id, subtask_id: task.subtask_id,
       status: 'cancelled', progress: 0, cancellation: {
         intent_id: control.intent_id, outcome: notStarted ? 'not_started' : 'process_exited',
@@ -1412,6 +1435,12 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
   const original = taskRuns.get(executionKey(task))?.signal || agentShutdown.signal;
   taskSignals.set(task, local ? AbortSignal.any([original, local]) : original);
   try {
+  const grant = readTaskGrant(task.description, task.task_id, 'claim_attempt');
+  if (!credentialVault.claimAttempt(task, grant)) {
+    await postTaskReport(task, { status: 'running', level: 'warn',
+      content: 'credential_attempt_requires_reconciliation: 已启动的授权尝试保留原回执，禁止重放业务。' });
+    return;
+  }
   await checkTaskControl(task);
   // Budget refusal precedes workspace fetches, credential grants and model probes.
   const reportOnly = isReportOnlyTask(task);
@@ -1718,7 +1747,6 @@ function drainToolQueue(tool) {
       taskExecutionStarted.delete(next.task);
       const subtaskId = String(next.task?.subtask_id || '').trim();
       if (subtaskId) knownSubtasks.delete(subtaskId);
-      credentialVault.revokeTask(String(next.task?.task_id || ''), 'task_finished');
       runningTools.delete(tool);
       runningTaskIdsByTool.delete(tool);
       publishToolStatus(next.ws);
