@@ -1455,3 +1455,20 @@ it.each([false, true])('cached chat startup owns its read without a DOM readines
     expect(wrapper.text()).toContain('ready navigation refresh')
   } finally { wrapper.unmount(); root.remove(); splash.teardownOnUnmount() }
 })
+
+
+describe('scoped intermediate artifact history', () => {
+  it('restores verified partial files separately from final delivery', () => {
+    const file = { run_id: 'child', artifact_id: 'file1', name: 'report.xlsx',
+      uri: '/api/agent/runs/child/artifacts/file1', artifact_type: 'file',
+      metadata: { sha256: 'a'.repeat(64) } }
+    const extras = chatMessageExtrasFromServerRow({ role: 'assistant', metadata: {
+      ui: { intermediateArtifacts: [file, { ...file, metadata: {} }] },
+    } })
+    expect(extras.intermediateArtifacts).toEqual([file])
+    expect(extras.outputArtifacts).toBeUndefined()
+    expect(chatMessageExtrasFromServerRow({ role: 'user', metadata: {
+      ui: { intermediateArtifacts: [file] },
+    } }).intermediateArtifacts).toBeUndefined()
+  })
+})
