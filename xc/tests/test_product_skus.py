@@ -102,12 +102,19 @@ def test_legacy_flat_exports_regenerate_and_detect_drift(tmp_path):
     import sys
     from pathlib import Path
 
+    from scripts.dev.mods_ssot import ON_DEMAND_EXPORT_MODS, find_source_dir
+
     root = Path(__file__).resolve().parents[1]
     script = tmp_path / "scripts/dev/mods_ssot.py"
     script.parent.mkdir(parents=True)
     shutil.copyfile(root / "scripts/dev/mods_ssot.py", script)
-    for name in ("attendance-industry", "tools/kellai"):
-        shutil.copytree(root / "mods" / name, tmp_path / "mods" / name)
+    sources = {}
+    for mod_id in sorted(ON_DEMAND_EXPORT_MODS):
+        source = find_source_dir(mod_id)
+        assert source is not None, mod_id
+        staged = tmp_path / source.relative_to(root)
+        shutil.copytree(source, staged)
+        sources[mod_id] = staged
 
     def run(*args):
         return subprocess.run([sys.executable, str(script), *args], capture_output=True)
@@ -123,9 +130,9 @@ def test_legacy_flat_exports_regenerate_and_detect_drift(tmp_path):
     assert run("check").returncode == 1
     assert run("sync").returncode == 0
     assert run("check").returncode == 0
-    for mod_id, source in (("attendance-industry", "attendance-industry"), ("kellai", "tools/kellai")):
+    for mod_id, source in sources.items():
         assert (output / mod_id / "manifest.json").read_bytes() == (
-            tmp_path / "mods" / source / "manifest.json"
+            source / "manifest.json"
         ).read_bytes()
     (output / "attendance-industry/frontend/routes.js").write_text("stale")
     assert run("check").returncode == 1
