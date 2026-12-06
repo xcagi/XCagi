@@ -1728,10 +1728,11 @@ async def run_xiaox_agent(
                         iterator = stream.__aiter__()
                         pending = asyncio.ensure_future(anext(iterator))
                         turn_id = ""
+                        terminal_readback_pending = False
                         try:
                             # The outer asyncio.timeout(remaining) keeps the original task deadline.
                             # Each 0.5s poll rechecks revocation without renewing that deadline.
-                            # EOF or turn/completed exits; finally cancels the pending read.
+                            # Only explicitly pending original snapshot readback may follow a terminal.
                             while True:
                                 done, _ = await asyncio.wait(
                                     {pending}, timeout=_CONTROL_POLL_SECONDS
@@ -1742,6 +1743,8 @@ async def run_xiaox_agent(
                                 try:
                                     event = pending.result()
                                 except StopAsyncIteration:
+                                    if terminal_readback_pending:
+                                        break
                                     raise XiaoxTransportError(
                                         "xiaox_native_stream_incomplete",
                                         "原生事件流结束但未收到轮次终态",
@@ -1768,6 +1771,14 @@ async def run_xiaox_agent(
                                 turn_id = turn_id or event_turn
                                 method, payload = event.get("method"), event.get("payload") or {}
                                 item = payload.get("item") or {}
+                                if terminal_readback_pending and (
+                                    method != "item/completed"
+                                    or event.get("observation_source") != "native_snapshot"
+                                    or item.get("type") != "agentMessage"
+                                ):
+                                    raise XiaoxBindingError(
+                                        "runtime_event_conflict", "终态后仅允许原生消息回读"
+                                    )
                                 if method in {
                                     "turn/started",
                                     "turn/completed",
@@ -1910,7 +1921,12 @@ async def run_xiaox_agent(
                                     terminal_metadata = store.get(run_id).metadata
                                     if not native_item_completion_missing(terminal_metadata):
                                         require_settled_runtime_attempt(terminal_metadata)
-                                    break
+                                    terminal_readback_pending = (
+                                        runtime_status == "completed"
+                                        and event.get("terminal_readback_pending") is True
+                                    )
+                                    if not terminal_readback_pending:
+                                        break
                                 pending = asyncio.ensure_future(anext(iterator))
                         finally:
                             if not pending.done():
