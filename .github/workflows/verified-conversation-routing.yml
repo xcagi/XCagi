@@ -1,0 +1,71 @@
+name: Verify merged conversation and routing changes
+on:
+  push:
+    branches: [verification/conversation-routing-sync-native]
+permissions:
+  contents: read
+jobs:
+  complete-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - product: e23fe99444857535d9a1950bb158a85e012728c3
+            scope: conversation
+            expected: '86'
+          - product: edcb0b9faff63a4ee48cb42579ae4bd01292f13f
+            scope: routing
+            expected: '236'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.product }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install precise project dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Install the CPU engine used by the reviewed routing contracts
+        if: matrix.scope == 'routing'
+        working-directory: xc
+        run: |
+          torch_version="$(python -c 'import tomllib; from pathlib import Path; print(next(p["version"] for p in tomllib.loads(Path("uv.lock").read_text())["package"] if p["name"] == "torch"))')"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+          .venv/bin/python -c 'import torch, torch.nn; assert torch.nn.Linear(2,1)(torch.ones(1,2)).shape == (1,1); print(torch.__version__)'
+      - name: Run each precise product scope and require pytest to exit normally
+        working-directory: xc
+        env:
+          PRODUCT: ${{ matrix.product }}
+          SCOPE: ${{ matrix.scope }}
+          EXPECTED: ${{ matrix.expected }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          git rev-parse HEAD > "$RUNNER_TEMP/revision.txt"
+          if [[ "$SCOPE" == "routing" ]]; then
+            suites=(tests/test_phase6_p24_backend.py tests/test_services/test_xcmax_sync_service.py tests/test_neuro_bus/test_cognitive_router.py tests/test_neuro_bus/test_replanning_experience.py::test_sql_root_pin_is_shared_by_retries_and_not_redrawn_by_release tests/test_application/test_xiaox_chat_delivery.py::test_delivery_and_business_write_use_same_host_then_mod_lock_order)
+          else
+            suites=(tests/test_phase1_p1_domains_routes.py tests/test_application/test_task_conversation_store.py tests/test_application/test_conversation_recovery_frozen_scope.py)
+          fi
+          uv run --no-sync python -m pytest -q -o addopts= "${suites[@]}" --junitxml="$RUNNER_TEMP/results.xml"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          cases = list(ElementTree.parse(Path(os.environ['RUNNER_TEMP']) / 'results.xml').iter('testcase'))
+          assert len(cases) == int(os.environ['EXPECTED'])
+          assert not any(case.find(tag) is not None for case in cases for tag in ('error','failure','skipped'))
+          PY
+      - name: Preserve unmodified JUnit even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.scope }}-${{ matrix.product }}
+          path: |
+            ${{ runner.temp }}/results.xml
+            ${{ runner.temp }}/revision.txt
+          if-no-files-found: error
