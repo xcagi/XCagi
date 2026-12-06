@@ -238,15 +238,12 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
     data["outcome_uncertain"] = run_outcome_uncertain(run)
     data["call_receipts"] = project_call_receipts(run)
     metadata = data.get("metadata") or {}
-    if (
+    native_runtime = (
         metadata.get("runtime_type") == "xiaox"
         or (metadata.get("runtime_context") or {}).get("source") == "xiaox_runtime"
-    ):
-        from app.application.agent_runtime.gateway import public_runtime_result
-
+    )
+    if native_runtime:
         from app.infrastructure.xiaox.receipts import intermediate_artifacts
-
-        data = public_runtime_result(data)
         # The original download endpoint rechecks authorization and file bytes.
         data["intermediate_artifacts"] = intermediate_artifacts(
             run, read_run or get_agent_run_repository().get
@@ -264,6 +261,11 @@ def public_run_dict(run: Any, *, read_run: Callable[[str], Any] | None = None) -
                     run, read_run or (lambda run_id: get_agent_run_repository().get(run_id))
                 )
             )
+    if native_runtime:
+        from app.application.agent_runtime.gateway import public_runtime_result
+
+        # Apply the public boundary after all fresh child and artifact readbacks.
+        data = public_runtime_result(data)
     return data
 
 

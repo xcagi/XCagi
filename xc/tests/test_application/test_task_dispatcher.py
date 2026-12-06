@@ -1459,6 +1459,58 @@ def test_dispatcher_retries_start_after_thread_creation_fails(monkeypatch):
         dispatcher.stop()
 
 
+def test_worker_start_failure_leaves_fenced_claim_recoverable_and_peers_available(monkeypatch):
+    repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
+    first = repository.save(AgentRun("u", "first"))
+    second = repository.save(AgentRun("u", "second"))
+    queue.enqueue(first, priority=1)
+    queue.enqueue(second, priority=2)
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=queue, run_repository=repository, max_workers=1
+    )
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    entered, release = threading.Event(), threading.Event()
+    executed = []
+    original_start = threading.Thread.start
+
+    def execute(execution, _owner):
+        executed.append(execution.run_id)
+        entered.set()
+        release.wait(3)
+
+    def fail_first(thread):
+        if thread.name == f"agent-task-{first.run_id[-10:]}":
+            raise RuntimeError("thread capacity exhausted")
+        original_start(thread)
+
+    monkeypatch.setattr(dispatcher, "_execute_claim", execute)
+    monkeypatch.setattr(threading.Thread, "start", fail_first)
+    try:
+        dispatcher._dispatch_available()
+        original = queue.get(first.run_id)
+        assert original.state == "running"
+        assert dispatcher.snapshot()["active_count"] == 0
+        assert not queue.lifecycle(first.run_id).get("effects")
+        assert not executed
+        dispatcher._dispatch_available()
+        assert entered.wait(2)
+        assert executed == [second.run_id]
+        recovered = queue.claim(
+            "replacement",
+            lease_seconds=15,
+            run_id=first.run_id,
+            now=original.lease_expires_at,
+        )
+        assert recovered is not None
+        assert recovered.execution_count == original.execution_count + 1
+        assert recovered.recovery_count == 1
+        assert recovered.run_id == first.run_id
+    finally:
+        release.set()
+        dispatcher.stop(timeout=2)
+
+
 def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch):
     repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
     run = repository.save(AgentRun("u", "original"))
