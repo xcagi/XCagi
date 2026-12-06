@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted } from 'vue';
+import { onMounted, onUnmounted, watch } from 'vue';
 import { fetchSessionMarketHandoff, persistMarketTokensFromHandoff } from '@/api/marketAccount';
 import { captureAuthSession } from '@/utils/authSessionCache';
 import { useMpOffline } from './useMpOffline'
@@ -23,12 +23,16 @@ export function assembleMpModelPayment() {
     forceRefreshAll: marketData.forceRefreshAll,
   })
 
+  watch(offline.isOffline, (isOffline) => {
+    if (!isOffline) void plans.loadMembershipPlans();
+  });
+
   onMounted(() => {
     const sessionCurrent = captureAuthSession()
     const current = () => sessionCurrent() && !handoffController.signal.aborted
     offline.setupOnlineListeners();
     offline.updateOnlineStatus();
-    void plans.loadMembershipPlans();
+    if (!offline.isOffline.value) void plans.loadMembershipPlans();
     if (marketData.restoreFromCache() && offline.isOffline.value) {
       offline.dataSource.value = 'cache';
       offline.cacheTimestamp.value = marketData.lastSyncTime.value;

@@ -76,6 +76,8 @@ class MobileConversationRuntime {
 class MobileConversationRuntimePolicy {
   const MobileConversationRuntimePolicy._();
 
+  static String assistantDisplayName(bool adminMode) => adminMode ? '小X' : '小C';
+
   static bool isAdminAccountKind(String accountKind) {
     return const {
       'admin',

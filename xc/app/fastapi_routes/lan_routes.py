@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import time
-from ipaddress import ip_address
 from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -21,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.security.lan_config import get_lan_config
 from app.security.lan_ip import get_client_ip
+from app.security.lan_ip import ip_in_admin_hosts as _ip_in_admin_hosts
 from app.security.lan_ip import ip_in_cidrs as _ip_in_cidrs
 from app.security.license_store import (
     create_access_request,
@@ -44,25 +44,6 @@ from app.security.license_token import TokenError, issue_token, parse_token
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/lan", tags=["lan"])
-
-
-def _ip_in_admin_hosts(ip: str | None, admin_hosts: tuple[str, ...]) -> bool:
-    if not ip:
-        return False
-    try:
-        addr = ip_address(ip)
-    except ValueError:
-        return False
-    for entry in admin_hosts:
-        e = (entry or "").strip()
-        if not e:
-            continue
-        try:
-            if addr == ip_address(e):
-                return True
-        except ValueError:
-            continue
-    return False
 
 
 def _set_token_cookie(response: Response, token: str, max_age: int) -> None:

@@ -24,7 +24,7 @@ COURSES: tuple[dict[str, Any], ...] = (
                 route_name="chat",
                 target_selector="#messageInput",
                 verifier="completed_readonly_task",
-                location_label="小C助理页面底部的输入区",
+                location_label="小C对话页底部的输入区",
                 completion_cue="在“工作区”里看到刚才的客户查询显示“已完成”。",
                 guide_actions=(
                     _guide("点击“新对话”。", "#newConversationBtn"),
@@ -47,7 +47,7 @@ COURSES: tuple[dict[str, Any], ...] = (
                 route_name="chat",
                 target_selector="[data-tutorial-id='task-workspace-list']",
                 verifier="task_evidence_viewed",
-                location_label="小C助理页面顶部的“工作区”",
+                location_label="小C对话页顶部的“工作区”",
                 completion_cue="看到任务状态、运行次数，以及“结果证据”。",
                 guide_actions=(
                     _guide("点击页面顶部的“工作区”。", "[aria-label='打开独立工作区列表']"),
@@ -69,7 +69,7 @@ COURSES: tuple[dict[str, Any], ...] = (
                 route_name="chat",
                 target_selector="#messageInput",
                 verifier="second_readonly_task",
-                location_label="小C助理页面底部的输入区",
+                location_label="小C对话页底部的输入区",
                 completion_cue="在“工作区”里看到第二项产品查询已完成，并能看到结果证据。",
                 guide_actions=(
                     _guide("点击“新对话”。", "#newConversationBtn"),
@@ -170,7 +170,7 @@ COURSES: tuple[dict[str, Any], ...] = (
                 route_name="chat",
                 target_selector="#messageInput",
                 verifier="sales_waiting_approval",
-                location_label="小C助理页面底部的输入区",
+                location_label="小C对话页底部的输入区",
                 completion_cue="看到任务正在等待审批，而且系统还没有创建订单。",
                 guide_actions=(
                     _guide(
@@ -321,7 +321,7 @@ COURSES: tuple[dict[str, Any], ...] = (
                 route_name="chat",
                 target_selector="[data-tutorial-id='task-workspace-list']",
                 verifier="trace_task",
-                location_label="小C助理页面顶部的“工作区”",
+                location_label="小C对话页顶部的“工作区”",
                 completion_cue="销售任务显示“已完成”，结果证据已经展开。",
                 guide_actions=(
                     _guide("点击顶部“工作区”。", "[aria-label='打开独立工作区列表']"),

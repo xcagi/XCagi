@@ -70,8 +70,8 @@ def test_download_resumes_valid_partial_response(tmp_path: Path) -> None:
     response.fp.raw._sock.settimeout.assert_called_once_with(60.0)
 
 
-def test_packaging_destination_reuses_verified_model(tmp_path: Path) -> None:
-    content = b"packaged-model"
+@pytest.mark.parametrize("content", [b"packaged-model", b"\x00\xff" * (512 * 1024 + 1)])
+def test_packaging_destination_reuses_verified_model(tmp_path: Path, content: bytes) -> None:
     target = tmp_path / "model.bin"
     target.write_bytes(content)
 

@@ -13,10 +13,10 @@ from app.application.mobile_extensions.protocols import (
     DatabaseCall,
     FixedContactsCall,
     ImServiceCall,
-    MobileGroupModeCall,
     MobilePrincipal,
     MobileRequestUserIdCall,
     ProcessCsMessageCall,
+    RequireMobileAdminCall,
     UserDependency,
 )
 from app.utils.device_system.mobile_api import format_mobile_response
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ContactRoutesPorts:
-    mobile_group_mode: MobileGroupModeCall
+    require_mobile_admin: RequireMobileAdminCall
     fixed_contacts: FixedContactsCall
     mobile_request_user_id: MobileRequestUserIdCall
     im_service: ImServiceCall
@@ -47,7 +47,7 @@ class ContactRoutes:
             """返回手机端联系人固定区(按端 SSOT 派生)。
 
             top/bottom 以平台员工为界:渲染顺序 = top + 平台员工(动态) + bottom。
-            管理端不含专属客服(由 surface SSOT 自动 gating);两端均含小C与超级员工。
+            客户侧展示小C与专属客服，平台管理侧展示小X与超级员工。
             """
             if user is None:
                 return JSONResponse(
@@ -55,9 +55,9 @@ class ContactRoutes:
                     status_code=401,
                 )
 
-            return format_mobile_response(
-                data=ports.fixed_contacts(ports.mobile_group_mode(request))
-            )
+            _, denied = ports.require_mobile_admin(request, user)
+            side = "admin" if denied is None else "enterprise"
+            return format_mobile_response(data=ports.fixed_contacts(side))
 
         self.get_mobile_fixed_contacts = get_mobile_fixed_contacts
 
