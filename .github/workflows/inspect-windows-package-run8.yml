@@ -1,4 +1,4 @@
-name: Install and retain synthetic data from the original Build All 8 Windows candidate
+name: Verify exact Windows smoke candidate on the original Build All 8 installer
 on:
   push:
     branches: [codex/inspect-windows-package-run8]
@@ -18,6 +18,18 @@ jobs:
           sparse-checkout: |
             xc/scripts/package
           sparse-checkout-cone-mode: true
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b67084cab85bb85c7b910bc3129e36fdd876035
+          path: validation-source
+          persist-credentials: false
+          sparse-checkout: |
+            /xc/scripts/package/smoke-installed-windows.ps1
+          sparse-checkout-cone-mode: false
+      - name: Confirm exact validation source
+        shell: pwsh
+        run: |
+          if((git -C validation-source rev-parse HEAD) -ne '8b67084cab85bb85c7b910bc3129e36fdd876035'){throw 'Incorrect test harness source'}
       - name: Confirm the immutable official archive source
         shell: pwsh
         env:
@@ -95,15 +107,57 @@ jobs:
           foreach($exe in @($app,$backend)){
             New-NetFirewallRule -DisplayName ('XCAGI isolated candidate '+[IO.Path]::GetFileName($exe)) -Program $exe -Direction Outbound -Action Block -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' -Profile Any | Out-Null
           }
-          $script=Join-Path $env:GITHUB_WORKSPACE 'xc/scripts/package/smoke-installed-windows.ps1'
+          $script=Join-Path $env:GITHUB_WORKSPACE 'validation-source/xc/scripts/package/smoke-installed-windows.ps1'
           $raw=Join-Path $env:RUNNER_TEMP 'private-smoke-output.txt'
           $env:XCAGI_UPDATE_URL='http://127.0.0.1:18765/'
-          & pwsh -NoProfile -File $script -ProductSku enterprise -InstalledExe $app -RestartApp -ReadyTimeoutSeconds 240 *> $raw
+          & pwsh -NoProfile -File $script -ProductSku enterprise -InstalledExe $app -RestartApp -ReadyTimeoutSeconds 240 -OfflinePairing *> $raw
           $code=$LASTEXITCODE
           $lines=@(Get-Content -LiteralPath $raw)
           $results=@(foreach($line in $lines){ if($line -match '^(PASS|FAIL) ([A-Za-z0-9.:_-]+)(?: |$)'){[ordered]@{name=$Matches[2];result=$Matches[1]}} })
           $stopCategory=if($lines -match 'Backend did not become ready'){'backend_not_ready'}elseif($lines -match 'Desktop did not become readyForUi'){'mods_not_ready'}else{'completed'}
           $denials=@(foreach($line in $lines){if($line -match '^PASS (compat-[^ ]+-anonymous-denied) code=(401|403)$'){[ordered]@{name=$Matches[1];http=[int]$Matches[2]}}})
+          $pair=@(foreach($line in $lines){if($line -match '^PASS mobile-pairing-unavailable-offline code=(503); issued=false
+          try {$live=(Invoke-RestMethod 'http://127.0.0.1:17500/api/health?lite=true' -TimeoutSec 3).git_sha} catch {}
+          $listeners=@(Get-NetTCPConnection -LocalPort 17500 -State Listen -ErrorAction SilentlyContinue)
+          $owned=$false
+          foreach($l in $listeners){$pr=Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue; if($pr.Path -eq $backend){$owned=$true}}
+          [ordered]@{exit=$code;startup=$stopCategory;runtime_source=$live;original_backend_owns_port=$owned;checks=$results;anonymous_permissions=$denials;offline_pairing=$pair;unexpected_pair_http=$pairError} | ConvertTo-Json -Depth 5 | Tee-Object -FilePath (Join-Path $env:XC_NATIVE_PROOF 'runtime-permissions.json')
+          if($code -ne 0 -or $live -ne 'e07fdd8e1bb60317adb33cda9d6e5256ff8056de' -or -not $owned -or $denials.Count -ne 2 -or $pair.Count -ne 1){throw 'Original installed runtime or authorization checks failed; inspect sanitized receipt'}
+      - name: Uninstall with the normal keep-data option and verify real same-user state
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-Process XCAGI,xcagi-backend -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $fixture=Join-Path $env:GITHUB_WORKSPACE 'xc/scripts/package/windows-lifecycle-fixtures.py'
+          $data=Join-Path $env:APPDATA 'XCAGI'
+          & python $fixture seed $data $env:XC_NATIVE_PROOF
+          if($LASTEXITCODE -ne 0){throw 'Isolated owned-state seed failed'}
+          $hasRuntimeDb=Test-Path -LiteralPath (Join-Path $data 'data/xcagi.db') -PathType Leaf
+          if($hasRuntimeDb){& python $fixture main-seed $data $env:XC_NATIVE_PROOF; if($LASTEXITCODE -ne 0){throw 'Existing original runtime DB seed failed'}}
+          $un=@(Get-ChildItem -LiteralPath $env:XC_NATIVE_DIR -Filter 'Uninstall*.exe' -File)
+          if($un.Count -ne 1){throw 'Expected one original uninstaller'}
+          $copy=Join-Path $env:RUNNER_TEMP 'xcagi-original-uninstall.exe'
+          Copy-Item -LiteralPath $un[0].FullName -Destination $copy
+          $p=Start-Process -FilePath $copy -ArgumentList @('/S','/KEEP_APP_DATA','/currentuser',("_?="+$env:XC_NATIVE_DIR)) -Wait -PassThru
+          if($p.ExitCode -ne 0 -or (Test-Path (Join-Path $env:XC_NATIVE_DIR 'XCAGI.exe'))){throw 'Normal uninstaller did not remove this isolated program'}
+          & python $fixture verify $data $env:XC_NATIVE_PROOF
+          if($LASTEXITCODE -ne 0){throw 'Same-user retained fixture bytes or private SQLite row changed'}
+          if($hasRuntimeDb){& python $fixture main-verify $data $env:XC_NATIVE_PROOF; if($LASTEXITCODE -ne 0){throw 'Same-user original runtime DB lost the seeded row'}}
+          [ordered]@{verified_files=@(Get-Content (Join-Path $env:XC_NATIVE_PROOF 'owned-fixtures.json') -Raw | ConvertFrom-Json).Count;uninstalled=$true;normal_keep_data=$true;long_path=261;integrity_and_private_row=$true;original_runtime_db_row=$hasRuntimeDb} | ConvertTo-Json | Tee-Object -FilePath (Join-Path $env:XC_NATIVE_PROOF 'uninstall-retention.json')
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        with:
+          name: windows-original-installation-receipt
+          path: |
+            ${{ runner.temp }}/official-clean-proof/installed.json
+            ${{ runner.temp }}/official-clean-proof/runtime-permissions.json
+            ${{ runner.temp }}/official-clean-proof/uninstall-retention.json
+          if-no-files-found: error
+          retention-days: 7
+){[ordered]@{http=[int]$Matches[1];issued=$false}}})
+          $pairError=@(foreach($line in $lines){ if($line -match 'Offline pairing returned HTTP (\d{3}) instead of 503'){[int]$Matches[1]} })
           $live=$null
           try {$live=(Invoke-RestMethod 'http://127.0.0.1:17500/api/health?lite=true' -TimeoutSec 3).git_sha} catch {}
           $listeners=@(Get-NetTCPConnection -LocalPort 17500 -State Listen -ErrorAction SilentlyContinue)
@@ -144,3 +198,66 @@ jobs:
             ${{ runner.temp }}/official-clean-proof/uninstall-retention.json
           if-no-files-found: error
           retention-days: 7
+  contract-controls:
+    name: Exercise default cloud and explicit offline gates with controlled local responses
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b67084cab85bb85c7b910bc3129e36fdd876035
+          persist-credentials: false
+          sparse-checkout: |
+            /xc/scripts/package/smoke-installed-windows.ps1
+          sparse-checkout-cone-mode: false
+      - name: Run original PowerShell assertions with strict single-variable controls
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -ne '8b67084cab85bb85c7b910bc3129e36fdd876035'){throw 'Wrong assertions'}
+          $file=Join-Path $env:GITHUB_WORKSPACE 'xc/scripts/package/smoke-installed-windows.ps1'
+          $errors=$null; $tokens=$null
+          $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'PowerShell parser failed'}
+          foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Invoke-XcagiJson','Get-EnvelopeData')},$true)){
+            . ([scriptblock]::Create($function.Extent.Text))
+          }
+          $branch=$ast.Find({param($node) $node -is [Management.Automation.Language.IfStatementAst] -and $node.Clauses[0].Item1.Extent.Text -eq '$OfflinePairing'},$true)
+          if(-not $branch){throw 'Missing product pairing assertions'}
+          $logic=[scriptblock]::Create($branch.Extent.Text)
+          function Invoke-Check([string]$Name,[scriptblock]$Body){
+            $script:observedName=$Name
+            $script:observedReceipt= & $Body
+          }
+          $server=Join-Path $env:RUNNER_TEMP 'local-pairing-contract-fixture.py'
+          @'
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class Endpoint(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  self.rfile.read(int(self.headers.get("Content-Length","0")))
+                  case=self.path.split("/")[1]
+                  status=401 if case=="unauthorized" else 200 if case in ("issued","short","bad_success") else 503
+                  body={"success":status==200,"code":status,"data":None}
+                  if case in ("issued","short","bad_success","leaked"): body["data"]={"shortCode":"12345" if case=="short" else "123456"}
+                  if case in ("bad_success","wrong_offline_flag"): body["success"]="invalid"
+                  if case=="missing": del body["data"]
+                  data=json.dumps(body).encode()
+                  self.send_response(status); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(data))); self.end_headers(); self.wfile.write(data)
+              def log_message(self,*args): pass
+          HTTPServer(("127.0.0.1",19437),Endpoint).serve_forever()
+          '@ | Set-Content $server
+          $p=Start-Process python -ArgumentList $server -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            foreach($x in @('cloud:issued:yes','cloud:short:no','cloud:bad_success:no','cloud:offline:no','offline:offline:yes','offline:issued:no','offline:unauthorized:no','offline:leaked:no','offline:missing:no','offline:wrong_offline_flag:no')){
+              $mode,$case,$want=$x.Split(':')
+              $OfflinePairing=$mode -eq 'offline'
+              $BaseUrl="http://127.0.0.1:19437/$case"
+              $script:observedReceipt=$null; $ok=$false
+              try { . $logic; $ok=$true } catch {}
+              if($ok -ne ($want -eq 'yes')){throw "Wrong outcome $mode / $case"}
+              if($ok -and $script:observedReceipt -match '\d{6}'){throw 'Receipt exposed a code'}
+              Write-Output "PASS $mode / $case -> $want"
+            }
+          } finally {Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
