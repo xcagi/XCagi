@@ -202,12 +202,78 @@ def test_postgres_primary_storage_failure_does_not_fall_back(tmp_path, monkeypat
         assert response.json()["summary"] is None and response.json()["success"] is False
 
 
-def test_explicit_zero_cents_are_valid_for_both_legacy_documents(tmp_path, monkeypatch):
-    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
-        (tmp_path / "pipeline" / "10.json").write_text(
-            '{"market_user_id":10,"invoice":{"amount_cents":0,"amount":75},'
-            '"payment":{"confirmed_at":"confirmed","contract_amount_cents":0,"amount_cents":400}}'
-        )
-        assert client.get(SUMMARY).json()["summary"] == {
-            "contract": {"count": 2, "amount_cents": 0}
+@pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgres"])
+@pytest.mark.parametrize(
+    ("invoice_cents", "payment_cents", "expected"),
+    [(0, 0, [0, 0]), (-5, "-7", [-5, -7]), ("5", None, [5, 400])],
+)
+def test_legacy_list_and_summary_read_the_same_declared_cents(
+    tmp_path, monkeypatch, postgres, invoice_cents, payment_cents, expected
+):
+    with (
+        ledger_storage(tmp_path, monkeypatch, postgres=postgres, tenant_id=None),
+        client_for(10) as client,
+    ):
+        voucher = {
+            "market_user_id": 10,
+            "invoice": {"amount_cents": invoice_cents, "amount": 75},
+            "payment": {
+                "confirmed_at": "confirmed",
+                "contract_amount_cents": payment_cents,
+                "amount_cents": 400,
+            },
         }
+        source = tmp_path / "pipeline" / "10.json"
+        source.write_text(json.dumps(voucher))
+        params = {"market_user_id": 10}
+        response = client.get("/api/finance/unified-ledger", params=params)
+        assert response.status_code == 200, response.text
+        rows = response.json()["items"]
+        assert [row["source_type"] for row in rows] == ["crm_invoice", "pipeline_payment"]
+        assert [row["amount_cents"] for row in rows] == expected
+        assert rows[0]["document_only"] and not rows[0]["settlement_verified"]
+        summary = client.get(SUMMARY, params=params)
+        assert summary.status_code == 200, summary.text
+        assert summary.json()["summary"] == {
+            "contract": {"count": 2, "amount_cents": sum(expected)}
+        }
+        assert json.loads(source.read_text()) == voucher
+
+
+@pytest.mark.parametrize("bad", [True, 3.75, "invalid", ""])
+@pytest.mark.parametrize("kind", ["invoice", "payment"])
+def test_invalid_declared_cents_do_not_display_a_legacy_substitute(
+    tmp_path, monkeypatch, bad, kind
+):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        record = (
+            {"amount_cents": bad, "amount": 75}
+            if kind == "invoice"
+            else {"confirmed_at": "confirmed", "contract_amount_cents": bad, "amount_cents": 400}
+        )
+        (tmp_path / "pipeline" / "10.json").write_text(
+            json.dumps({"market_user_id": 10, kind: record})
+        )
+        params = {"market_user_id": 10}
+        listing = client.get("/api/finance/unified-ledger", params=params)
+        assert listing.status_code == 500 and listing.json()["items"] == []
+        total = client.get(SUMMARY, params=params)
+        assert total.status_code == 500 and total.json()["summary"] is None
+
+
+def test_legacy_display_amount_is_not_a_confirmed_total(tmp_path, monkeypatch):
+    with ledger_storage(tmp_path, monkeypatch, tenant_id=None), client_for(10) as client:
+        source = tmp_path / "pipeline" / "10.json"
+        params = {"market_user_id": 10}
+        for invoice, expected in [({"amount": 75.0}, 75), ({"invoice_no": "synthetic"}, 0)]:
+            source.write_text(json.dumps({"market_user_id": 10, "invoice": invoice}))
+            listing = client.get("/api/finance/unified-ledger", params=params)
+            assert listing.status_code == 200, listing.text
+            (row,) = listing.json()["items"]
+            assert row["amount_cents"] == expected and row["settlement_verified"] is False
+            total = client.get(SUMMARY, params=params)
+            assert total.status_code == 500 and total.json()["summary"] is None
+
+        source.write_text(json.dumps({"market_user_id": 10, "payment": {"confirmed_at": "date"}}))
+        listing = client.get("/api/finance/unified-ledger", params=params)
+        assert listing.status_code == 500 and listing.json()["items"] == []
