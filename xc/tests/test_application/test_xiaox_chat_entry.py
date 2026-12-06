@@ -592,3 +592,56 @@ def test_chat_failure_copy_preserves_authoritative_control_and_specific_text(ove
         **overrides,
     }
     assert expected in chat.runtime_chat_payload(result)["response"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("你好", True), ("你好，帮我查询客户", False), ("不要生成发货单", False)],
+)
+def test_runtime_social_admission_uses_formal_intent_entry(monkeypatch, message, expected):
+    from app.domain.shared_services import intent_service
+
+    recognize = Mock(wraps=intent_service.recognize_intents)
+    monkeypatch.setattr(intent_service, "recognize_intents", recognize)
+
+    assert chat._is_small_talk(message) is expected
+    recognize.assert_called_once_with(message)
+
+
+def test_runtime_social_admission_preserves_history_when_recognition_fails(monkeypatch):
+    from app.domain.shared_services import intent_service
+
+    recognize = Mock(side_effect=OSError("intent configuration unavailable"))
+    monkeypatch.setattr(intent_service, "_recognize_intents_impl", recognize)
+
+    assert chat._is_small_talk("你好") is False
+    recognize.assert_called_once_with("你好")
+
+
+def test_production_rule_pipeline_is_private_to_intent_service():
+    import ast
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parents[2] / "app"
+    assert app.is_dir()
+    pipeline = "app.domain.shared_services.intent_recognition_pipeline"
+    facade = app / "domain/shared_services/intent_service.py"
+    violations = []
+    for path in app.rglob("*.py"):
+        if path == facade:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if "intent_recognition_pipeline" not in source:
+            continue
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if isinstance(node, ast.ImportFrom) and (
+                node.module == pipeline
+                or (node.module or "").endswith("intent_recognition_pipeline")
+                or any(alias.name == "intent_recognition_pipeline" for alias in node.names)
+            ):
+                violations.append(f"{path.relative_to(app)}:{node.lineno}")
+            elif isinstance(node, ast.Import) and any(
+                alias.name == pipeline for alias in node.names
+            ):
+                violations.append(f"{path.relative_to(app)}:{node.lineno}")
+    assert not violations, violations

@@ -655,3 +655,77 @@ def test_life_identity_reserved_store_and_scope_cannot_be_replaced(tmp_path, mon
             assert stored.preference_value == "corrupt-identity"
     finally:
         engine.dispose()
+
+
+def test_life_identity_anchor_rejects_valid_uuid_replacement_and_missing_personal_record(
+    tmp_path, monkeypatch
+):
+    from uuid import uuid4
+
+    import pytest
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from app import db as host_db
+    from app.application.tenant_workspace_prefs import workspace_life_identity
+    from app.db.db_base import Base
+    from app.db.models import UserPreference
+    from app.db.models.user import User
+    from app.domain.identity import (
+        LIFE_IDENTITY_ANCHOR_KEY,
+        LIFE_IDENTITY_KEY,
+        LIFE_IDENTITY_OWNER_PREFIX,
+    )
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'anchor.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(host_db, "HostSessionLocal", factory)
+    with factory.begin() as db:
+        db.add_all(
+            [
+                User(id=1, username="personal-a", password="unused", tier="personal"),
+                User(id=2, username="personal-b", password="unused", tier="personal"),
+            ]
+        )
+    account = f"{LIFE_IDENTITY_OWNER_PREFIX}1"
+
+    def record(db, key):
+        return db.scalar(
+            select(UserPreference).where(
+                UserPreference.user_id == account, UserPreference.preference_key == key
+            )
+        )
+
+    try:
+        original = workspace_life_identity(1)
+        assert workspace_life_identity(2)["life_id"] != original["life_id"]
+        with factory.begin() as db:
+            anchor = record(db, LIFE_IDENTITY_ANCHOR_KEY)
+            assert anchor.preference_value == original["life_id"]
+            db.delete(anchor)
+
+        # A complete legacy profile is adopted without regenerating its UUID.
+        assert workspace_life_identity(1) == original
+        with factory.begin() as db:
+            assert record(db, LIFE_IDENTITY_ANCHOR_KEY).preference_value == original["life_id"]
+            row = record(db, LIFE_IDENTITY_KEY)
+            replaced = dict(original, life_id=str(uuid4()))
+            row.preference_value = json.dumps(replaced)
+
+        # Schema-valid substitution is still a different life, not a repair.
+        with pytest.raises(ValueError, match="life_identity_anchor_conflict"):
+            workspace_life_identity(1)
+        with factory.begin() as db:
+            row = record(db, LIFE_IDENTITY_KEY)
+            assert json.loads(row.preference_value) == replaced
+            db.delete(row)
+
+        # A missing personal profile used to be interpreted as first boot.
+        with pytest.raises(ValueError, match="life_identity_record_missing"):
+            workspace_life_identity(1)
+        with factory() as db:
+            assert record(db, LIFE_IDENTITY_KEY) is None
+            assert record(db, LIFE_IDENTITY_ANCHOR_KEY).preference_value == original["life_id"]
+    finally:
+        engine.dispose()

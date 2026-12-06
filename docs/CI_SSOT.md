@@ -12,7 +12,7 @@ XCagi 从 `xc/config/release_train.json` 核验本仓发布列车。MODstore 部
 
 三方账号契约检查从当前仓库读取宿主和官网组件。运行 `python scripts/dev/ssot_plugins/account_system.py check` 时，通过 `MODSTORE_DEPLOY_ROOT` 或 `XCAGI_MODSTORE_CONTRACT_ROOT` 指定包含商店服务、市场前端与 Java 镜像文件的完整商店契约目录。宿主独立验收使用 `--host-only`。
 
-Web 全量回归使用 `xc/scripts/ci/fetch_dashboard_contract.py` 从已发布的全景站点读取 HTML 和 JS，校验提交中固定的 SHA-256 后写入指定测试目录。设置 `XCAGI_DASHBOARD_ASSETS_ROOT` 指向该目录，运行 `xc/frontend/tests/xcmaxDashboardStatusEvidence.test.ts`。网页宿主默认从 `/var/lib/xcagi-dashboard/current` 提供完整发布工件，可用同一环境变量指定其他发布目录。站点更新时须审阅文件版本并更新对应摘要。
+仪表盘 DOM 合约回归使用 `xc/scripts/ci/fetch_dashboard_contract.py` 从本仓 `xc/delivery/dashboard-contract/` 离线校验两份已公开原件的固定 SHA-256 后写入指定测试目录，不再实时下载公网文件或读取旧仓。设置 `XCAGI_DASHBOARD_ASSETS_ROOT` 指向该目录，运行 `xc/frontend/tests/xcmaxDashboardStatusEvidence.test.ts`。两份原件仅供原 DOM 回归，不是完整生产发布目录。网页宿主默认从 `/var/lib/xcagi-dashboard/current` 提供完整发布工件，可用同一环境变量指定其他发布目录。时间轨图同步须显式选择受信发布工作目录，禁止发现旧 checkout 或默认写入安装态。原件更新时须审阅文件版本、来源及授权并更新对应摘要。
 
 Mod 宿主独立回归先于外部取件执行，12 个原测试选择器仍全部运行并单独保存 `host-mod-ecosystem-junit`。外部商店及四个拆分员工包继续使用原固定版本，合同缺失仍使工程检查失败，不能以宿主结果替代跨服务结果。员工合同本地测试通过 `XCAGI_WORKFLOW_EMPLOYEE_MODS_ROOT` 指向已经取得的原包，或从本仓 `xc/mods/employees/` 读取对应包；保留原八个 SHA-256 校验，不再由 pytest 隐式访问旧仓。#338 仍跟踪外部原件迁移与授权问题。
 
