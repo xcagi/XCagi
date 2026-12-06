@@ -560,13 +560,20 @@ class StepExecution:
             if not isinstance(ctx.get("_actor_authorization"), dict):
                 execution_scope["user_id"] = run.user_id
             ctx.update(execution_scope)
+            purchase_approval = (step.tool_id, step.action) == ("purchase", "approve_order")
+            if purchase_approval:
+                # A resumed run must derive the signer from the original decision again.
+                ctx.pop("_tool_approval_scope", None)
             receipt = run.metadata.get("approval_receipt")
             if (
                 isinstance(receipt, dict)
                 and receipt.get("step_id") == step.step_id
                 and step.tool_id != "catalog_products_v1"
             ):
-                from app.application.agent_orchestrator.approval_grant import execution_scope_claims
+                from app.application.agent_orchestrator.approval_grant import (
+                    approval_scope_matches,
+                    execution_scope_claims,
+                )
 
                 ctx["_tool_approval_scope"] = {
                     key: receipt.get(key)
@@ -576,6 +583,8 @@ class StepExecution:
                         *execution_scope_claims(ctx, step.tool_id, step.action),
                     )
                 }
+                if purchase_approval and approval_scope_matches(run, step):
+                    ctx["_tool_approval_scope"]["approved_by"] = receipt.get("approved_by")
             tool_call.metadata["idempotency_key"] = ctx["idempotency_key"]
             validation = self.dependencies.validate(step.tool_id, step.action, step.params)
             if not validation.ok:

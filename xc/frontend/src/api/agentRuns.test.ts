@@ -158,6 +158,15 @@ describe('agentRunsApi', () => {
     expect(apiMock.get).toHaveBeenCalledWith(url, {}, { timeoutMs: 30_000, quiet: true, headers })
   })
 
+  it('sends the original file identity without client-supplied names, paths or scope', async () => {
+    const version = { run_id: 'original-child', artifact_id: 'version-1', sha256: 'a'.repeat(64) }
+    await agentRunsApi.sendQueuedFeedback('parent', 'turn', '更改列宽', 'request', version)
+    expect(apiMock.post.mock.calls[0][1]).toEqual({
+      request_id: 'request', message: '更改列宽',
+      runtime_context: { queued_feedback_for_turn: 'turn', artifact_version: version },
+    })
+  })
+
   it('controls agent run lifecycle', async () => {
     await agentRunsApi.pauseRun('run/1')
     await agentRunsApi.resumeRun('run/1', { source: 'resume-test' })

@@ -65,6 +65,7 @@ PUBLIC_AGENT_ERROR = "Agent 执行失败，详细信息已记录"
 PUBLIC_AGENT_SERVICE_ERROR = "Agent 服务暂时不可用，请稍后重试"
 PUBLIC_APPROVAL_ERROR = "approval_grant 无效、过期或与当前步骤不匹配"
 _XIAOX_CONTROL_MESSAGES = {
+    "artifact_version_unavailable": "原任务的该文件版本已不可用，请刷新文件回执",
     "reconciliation_required": "原任务执行结果尚需核对，暂不能恢复或重试",
     "owner_changed": "任务身份或授权已变化，请确认当前账号与原任务的业务范围",
     "identity_override": "续跑不能修改原任务的运行范围，请从原任务继续操作",
@@ -72,6 +73,7 @@ _XIAOX_CONTROL_MESSAGES = {
 }
 _INTERNAL_ERROR_KEYS = frozenset({"error", "exception", "stack_trace", "traceback"})
 _XIAOX_PUBLIC_CONTROL_CODES = {
+    "artifact_version_unavailable": "artifact_version_unavailable",
     "autonomy_level_denied": "autonomy_level_denied",
     "binding_conflict": "binding_conflict",
     "binding_missing": "binding_missing",
@@ -520,7 +522,7 @@ def control_xiaox_run(
         scoped_feedback = (
             action == "resume"
             and isinstance(feedback_context, dict)
-            and "queued_feedback_for_turn" in feedback_context
+            and bool({"queued_feedback_for_turn", "artifact_version"} & feedback_context.keys())
         )
         if not scoped_feedback:
             # A resume can start execution. An explicitly scoped correction only
@@ -559,7 +561,7 @@ def control_xiaox_run(
                 raise XiaoxBindingError("owner_changed", "原员工能力目录已变化，请重新发起任务")
         raw_context = data.get("runtime_context") or {}
         context_fields = (
-            {"turn_id", "queued_feedback_for_turn"} if action == "resume" else {"turn_id"}
+            {"turn_id", "queued_feedback_for_turn", "artifact_version"} if action == "resume" else {"turn_id"}
         )
         if not isinstance(raw_context, dict) or set(raw_context) - context_fields:
             raise XiaoxBindingError("identity_override", "续跑不能修改原任务的运行范围")
@@ -615,11 +617,17 @@ def control_xiaox_run(
                 or len(source_turn) > 160
             ):
                 raise XiaoxBindingError("invalid_request", "原排队轮次或文字反馈无效")
+            version = raw_context.get("artifact_version")
+            if "artifact_version" in raw_context and not isinstance(version, dict):
+                raise XiaoxBindingError("invalid_request", "文件版本引用无效")
             event_id = accept_queue_feedback(
-                store, run, request_id=request_id, message=message, source_turn=source_turn
+                store, run, request_id=request_id, message=message, source_turn=source_turn,
+                artifact_version=version,
             )
             response = run_response(run, principal=principal)
             response["feedback_receipt"] = {"event_id": event_id, "request_id": request_id}
+            if version is not None:
+                response["feedback_receipt"]["artifact_version"] = version
             return JSONResponse(response, status_code=202)
         duplicate = request_key in (run.metadata.get("runtime_requests") or {})
         if not duplicate:

@@ -96,6 +96,37 @@ jobs:
           path: xc/templates/vue-dist
           retention-days: 7
 
+  server:
+    name: Linux amd64 production server
+    needs: [candidate-version, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcagi-vue-dist
+          path: xc/templates/vue-dist
+      - name: Build and verify the server archive locally
+        env:
+          PRODUCT_VERSION: ${{ needs.candidate-version.outputs.version }}
+        run: bash scripts/package/build-server-candidate.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcagi-server-linux-amd64-receipt
+          path: ${{ runner.temp }}/xcagi-server-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
+        with:
+          name: xcagi-server-linux-amd64
+          path: ${{ runner.temp }}/xcagi-server-package/
+          if-no-files-found: error
+          retention-days: 7
+
   admin-console:
     needs: candidate-version
     name: 管理端
@@ -137,9 +168,11 @@ jobs:
           channel: stable
           cache: true
       - name: Build and verify candidate APK
+        id: assemble
         working-directory: xc/mobile-flutter-poc
         shell: bash
         env:
+          XCAGI_ANDROID_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           XCAGI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           XCAGI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -165,7 +198,10 @@ jobs:
           fi
           unset ANDROID_KEYSTORE_BASE64
           flutter pub get
-          flutter build apk --release
+          XCAGI_ANDROID_VERSION_CODE=$(date +%s)
+          export XCAGI_ANDROID_VERSION_CODE
+          flutter build apk --release --build-number="$XCAGI_ANDROID_VERSION_CODE"
+          printf 'version_code=%s\n' "$XCAGI_ANDROID_VERSION_CODE" >> "$GITHUB_OUTPUT"
           apk=build/app/outputs/flutter-apk/app-release.apk
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/candidate-signer.txt"
@@ -195,6 +231,25 @@ jobs:
           (cd "$(dirname "$source_apk")" && sha256sum app-release.apk) > "$output/SHA256SUMS"
           printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
           printf 'version=%s\nrun_id=%s\nrun_attempt=%s\n' "$PRODUCT_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$output/build-info.txt"
+      - name: Verify the archived APK package and version
+        working-directory: xc/mobile-flutter-poc
+        env:
+          EXPECTED_VERSION_NAME: ${{ needs.candidate-version.outputs.version }}
+          EXPECTED_VERSION_CODE: ${{ steps.assemble.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          output="$RUNNER_TEMP/android-candidate"
+          grep -Fxq "version=$EXPECTED_VERSION_NAME" "$output/build-info.txt" || { echo "::error::Archived Android receipt version mismatch"; exit 1; }
+          (cd "$(dirname "$apk")" && sha256sum --check "$output/SHA256SUMS")
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/android-candidate.badging"
+          IFS= read -r package < "$RUNNER_TEMP/android-candidate.badging"
+          [[ "$package" == "package: name='com.xiuci.xcagi.mobile.enterprise' "* ]] || { echo "::error::Archived Android application ID mismatch"; exit 1; }
+          grep -Fq " versionName='$EXPECTED_VERSION_NAME'" <<< "$package" || { echo "::error::APK versionName differs from the candidate"; exit 1; }
+          grep -Fq " versionCode='$EXPECTED_VERSION_CODE'" <<< "$package" || { echo "::error::APK versionCode differs from the build"; exit 1; }
+          printf 'application_id=com.xiuci.xcagi.mobile.enterprise\nversion_code=%s\n' "$EXPECTED_VERSION_CODE" >> "$output/build-info.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-android-apk
@@ -598,8 +653,14 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }
@@ -675,8 +736,14 @@ jobs:
       - name: Build signed macOS installer
         env:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SKIP_FRONTEND: "1"
         run: |
+          : "${APP_STORE_CONNECT_API_KEY_ID:?App notarization requires a key ID}"
+          : "${APP_STORE_CONNECT_API_ISSUER_ID:?App notarization requires an issuer}"
+          : "${APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64:?App notarization requires a private key}"
           CSC_NAME="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | sed -n 's/.*"\(.*\)"/\1/p' || true)"
           CSC_NAME="${CSC_NAME#Developer ID Application: }"
           test -n "${CSC_NAME}" || { security find-identity -v -p codesigning || true; exit 1; }

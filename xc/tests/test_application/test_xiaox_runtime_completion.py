@@ -538,20 +538,32 @@ def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime
         return await asyncio.wait_for(running, 1)
 
     result = asyncio.run(scenario())
-    assert result["ok"] is False and result["error_code"] == "owner_changed"
+    assert result["ok"] is False and result["native_failure_code"] == "owner_changed"
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]
     assert store.log.index("revoke") < store.log.index("interrupt")
 
 
-def test_foreign_thread_event_cannot_complete_this_run(setup_runtime):
+@pytest.mark.parametrize("open_item", [False, True])
+def test_foreign_thread_event_cannot_complete_this_run(setup_runtime, open_item):
     invoke, _ = setup_runtime
     store = Store(rows=[receipt()])
-    transport = Transport(
-        store,
-        events=[event("turn/completed", {"turn": {"status": "completed"}}, thread_id="foreign")],
-    )
-    result = asyncio.run(invoke(store, transport))
+    events = []
+    if open_item:
+        events.extend([
+            completed()[0],
+            event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}}),
+        ])
+    events.append(event("turn/completed", {"turn": {"status": "completed"}}, thread_id="foreign"))
+    result = asyncio.run(invoke(store, Transport(store, events)))
     assert result["ok"] is False and result["business_completed"] is False
-    assert result["error_code"] == "binding_conflict"
+    assert result["native_failure_code"] == "binding_conflict"
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] and not result["retryable"]
+    if open_item:
+        turn = store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"]["turn-one"]
+        assert turn["native_status"] == "inProgress"
+        assert turn["items"]["message-one"]["native_status"] == "inProgress"
 
 
 def test_final_message_replaces_delta_and_requires_terminal_event(setup_runtime):

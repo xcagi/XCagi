@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
@@ -85,6 +86,37 @@ def _require_active_feedback_window(
     store._validate_grant(current, metadata, window["generation"])
 
 
+def _verified_feedback_file(
+    store: XiaoxBindingStore, db: Any, parent: AgentRun, version: dict[str, Any]
+) -> dict[str, str]:
+    from app.application.agent_orchestrator.artifact_files import read_owned_run_file
+    from app.db.models.agent import AgentRunRecord
+    from app.infrastructure.xiaox.receipts import intermediate_artifact_records
+
+    invalid = XiaoxBindingError("artifact_version_unavailable", "原任务的这个文件版本已不可用")
+    if not isinstance(version, dict) or set(version) != {"run_id", "artifact_id", "sha256"}:
+        raise invalid
+    for key, pattern in (
+        ("run_id", r"[A-Za-z0-9_-]{1,160}"),
+        ("artifact_id", r"[A-Za-z0-9_-]{1,160}"),
+        ("sha256", r"[0-9a-f]{64}"),
+    ):
+        if not isinstance(version[key], str) or not re.fullmatch(pattern, version[key]):
+            raise invalid
+
+    def read_child(child_id: str) -> AgentRun | None:
+        row = db.get(AgentRunRecord, child_id, with_for_update=True)
+        return store.repository._record_to_run(row) if row is not None else None
+
+    for item, child, artifact in intermediate_artifact_records(parent, read_child, version=version):
+        try:
+            read_owned_run_file(child, artifact)
+        except (OSError, ValueError, KeyError):
+            raise invalid from None
+        return {**version, "name": item["name"], "uri": item["uri"]}
+    raise invalid
+
+
 def accept_queue_feedback(
     store: XiaoxBindingStore,
     parent: AgentRun,
@@ -92,6 +124,7 @@ def accept_queue_feedback(
     request_id: str,
     message: str,
     source_turn: str | None = None,
+    artifact_version: dict[str, Any] | None = None,
 ) -> str:
     """Serialize original-turn corrections against the queue lease and native turn boundary."""
     from app.application.agent_orchestrator.observation_contract import append_runtime_user_answer
@@ -103,7 +136,6 @@ def accept_queue_feedback(
 
     context = parent.metadata["runtime_context"]
     key = canonical_digest({"turn_id": request_id, "owner": parent.user_id})
-    digest = canonical_digest({"queued_feedback": message})
     with (
         api_key_execution_publication_scope(context) as credential_current,
         store.repository.transaction() as db,
@@ -144,6 +176,15 @@ def accept_queue_feedback(
             {"turn_id": source_turn, "owner": current.user_id}
         ):
             raise XiaoxBindingError("binding_conflict", "原回执与当前轮次不一致")
+        selected = None
+        if artifact_version is not None:
+            if not source_turn:
+                raise XiaoxBindingError("binding_conflict", "文件版本反馈需要原轮次")
+            selected = _verified_feedback_file(store, db, current, artifact_version)
+        identity = {"queued_feedback": message}
+        if selected is not None:
+            identity["artifact_version"] = artifact_version
+        digest = canonical_digest(identity)
         if key in requests:
             if receipt.get("digest") == digest and receipt.get("feedback_event_id"):
                 return receipt["feedback_event_id"]
@@ -170,7 +211,11 @@ def accept_queue_feedback(
             raise XiaoxBindingError("request_limit", "运行任务已达到反馈请求上限")
         previous = copy.deepcopy(current)
         event = append_runtime_user_answer(
-            current, question=None, answer=message, input_data=None, request_key=key
+            current,
+            question=None,
+            answer=message,
+            input_data={"artifact_version": selected} if selected else None,
+            request_key=key,
         )
         if not initial:
             metadata["user_feedback_window"]["received"] = True

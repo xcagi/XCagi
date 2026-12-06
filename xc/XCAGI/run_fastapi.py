@@ -217,6 +217,17 @@ def _verify_frozen_critical_runtime() -> None:
     ):
         raise RuntimeError("frozen JSON Schema IRI validation failed")
     print("[frozen-runtime-probe] JSON Schema IRI validation passed", flush=True)
+    from app.infrastructure.workflow.langgraph_assert import assert_vendored_sources
+    from langgraph.graph import END, START, StateGraph
+
+    assert_vendored_sources()
+    probe = StateGraph(dict)
+    probe.add_node("increment", lambda state: {"count": state["count"] + 1})
+    probe.add_edge(START, "increment")
+    probe.add_edge("increment", END)
+    if probe.compile().invoke({"count": 1}) != {"count": 2}:
+        raise RuntimeError("frozen LangGraph runtime failed its local graph probe")
+    print("[frozen-runtime-probe] vendored LangGraph execution passed", flush=True)
     verify_packaged_runtime()
     if sys.platform == "win32" and os.environ.get("XCAGI_BUNDLE_COMPUTER_USE") == "1":
         from importlib import import_module

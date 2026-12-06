@@ -325,16 +325,22 @@ def test_unexpected_task_error_finalizes_original_run_before_propagating(
     assert metadata["coordinator_active"] is False
     assert metadata["revoked"] is True
     assert "active_started_at" not in metadata
-    assert store.run.status == ("blocked" if uncertain else "failed")
+    # A callback failure precedes the native turn terminal even when no business call was made.
+    unresolved = uncertain or failure_stage == "callback"
+    assert store.run.status == ("blocked" if unresolved else "failed")
     result = store.run.final_output["xiaox_result"]
     assert result["ok"] is False and result["runtime_completed"] is False
-    assert result.get("reconciliation_required", False) is uncertain
+    assert result.get("reconciliation_required", False) is unresolved
+    if failure_stage == "callback":
+        assert result["native_failure_code"] == "xiaox_runtime_failed"
+        assert result["error_code"] == "runtime_event_reconciliation_required"
+        assert not result["retryable"]
     assert "private callback bug" not in json.dumps(result)
     if failure_stage == "verification":
         job = store.run.metadata["runtime_goal_verification_task"]
         assert job["state"] == result["verification_state"] == "blocked"
         assert job["error_code"] == "xiaox_runtime_failed" and result["retryable"] is False
-    if uncertain:
+    if unresolved:
         assert store.run.metadata["non_retryable"] is True
         assert released == []
     else:
