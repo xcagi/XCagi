@@ -238,13 +238,36 @@ jobs:
             -outFile dist/XCAGI-harmony-signed.hap \
             -keyPwd "${KEY_PASSWORD}" \
             -keystorePwd "${KEYSTORE_PASSWORD}"
+      - name: Verify HarmonyOS candidate evidence
+        run: |
+          python3 - dist/XCAGI-harmony-unsigned.hap <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+
+          hap = Path(sys.argv[1])
+          if hap.stat().st_size == 0:
+              raise SystemExit("HarmonyOS candidate HAP is empty")
+          with hap.open("rb") as data:
+              digest = hashlib.file_digest(data, "sha256").hexdigest()
+          checksum = hap.with_suffix(".hap.sha256").read_text(encoding="utf-8")
+          info = json.loads(hap.with_suffix(".hap.build-info.json").read_text(encoding="utf-8"))
+          if checksum != f"{digest}  {hap.name}\n" or info["sha256"] != digest:
+              raise SystemExit("HarmonyOS candidate digest evidence mismatch")
+          if (info["source_dirty"] is not False or info["source_commit"] != os.environ["GITHUB_SHA"]
+              or info["build_run_id"] != os.environ["GITHUB_RUN_ID"]
+              or (info["state"], info["signature"], info["acceptance"], info["target"])
+              != ("candidate", "unsigned", "pending", "ohos-arm64")):
+              raise SystemExit("HarmonyOS candidate build identity mismatch")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: xcagi-harmony-hap
           path: |
             xc/dist/XCAGI-harmony-unsigned.hap
+            xc/dist/XCAGI-harmony-unsigned.hap.sha256
+            xc/dist/XCAGI-harmony-unsigned.hap.build-info.json
             xc/dist/XCAGI-harmony-signed.hap
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
   desktop-windows:
