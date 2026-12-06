@@ -569,6 +569,31 @@ class TestXcagiChatHttpExc:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "error,expected_error", [("receipt_missing", "receipt_missing"), (None, "planner_failed")]
+)
+def test_partial_tool_success_preserves_failed_chat_reply(error, expected_error):
+    from app.fastapi_routes.domains.conversation import helpers
+
+    record = {"tool_id": "lookup", "tool_call_id": "call-1", "output": {"success": True}}
+    reply = {
+        "success": False,
+        "response": "查询已完成",
+        "message": "后续步骤未完成",
+        "legacy_tool_records": [record],
+    }
+    if error:
+        reply["error"] = error
+    for project in (ch._xcagi_compat_reply_payload, helpers._xcagi_compat_reply_payload):
+        result = project(reply, runtime_context_update={"turn_id": "t1"})
+        assert result["success"] is False
+        assert result["error"] == expected_error
+        assert result["message"] == reply["message"]
+        assert result["response"] == reply["response"]
+        assert result["data"]["legacy_tool_records"] == [record]
+        assert result["data"]["runtime_context"] == {"turn_id": "t1"}
+
+
 # ---------------------------------------------------------------------------
 # _extract_excel_paths_from_message
 # ---------------------------------------------------------------------------
@@ -672,11 +697,14 @@ class TestMergeRuntimeContextWithMessagePaths:
         assert len(ctx["excel_file_paths"]) == 2
 
     def test_same_basename_merged(self):
-        ctx, found = ch._merge_runtime_context_with_message_paths(
-            {"excel_file_path": "dir/test.xlsx"}, "分析 test.xlsx"
-        )
-        # Context path should be preferred when basename matches
-        assert len(ctx["excel_file_paths"]) >= 1
+        prior_paths = [r"uploads\TEST.XLSX", "archive/old.xls"]
+        original = {"excel_file_paths": prior_paths}
+        ctx, found = ch._merge_runtime_context_with_message_paths(original, "分析 test.xlsx")
+
+        assert found == ["test.xlsx"]
+        assert ctx["excel_file_path"] == "uploads/TEST.XLSX"
+        assert ctx["excel_file_paths"] == ["uploads/TEST.XLSX", "test.xlsx", "archive/old.xls"]
+        assert original == {"excel_file_paths": [r"uploads\TEST.XLSX", "archive/old.xls"]}
 
 
 @pytest.mark.parametrize(

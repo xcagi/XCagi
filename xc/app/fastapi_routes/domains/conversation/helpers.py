@@ -7,17 +7,13 @@ XCAGI 前端兼容 API — AI 聊天辅助函数与数据模型。
 from __future__ import annotations
 
 import hashlib
-import logging
 import os
 import re
 import threading
 import time
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request
-from openai import APIConnectionError, APIError, AuthenticationError, RateLimitError
+from fastapi import Request
 
 from app.application.agent_orchestrator.chat_trace import (
     attach_chat_trace_run as attach_chat_trace_run,
@@ -25,32 +21,35 @@ from app.application.agent_orchestrator.chat_trace import (
 from app.application.modstore_conversation_app import (
     create_modstore_openai_client_from_request as create_modstore_openai_client_from_request,
 )
-from app.application.workflow.multimodal_user_content import (
-    EmptyMultimodalResponseError,
-    UnsupportedMultimodalModelError,
-)
 from app.domain.ai.tier import runtime_context_with_tier as runtime_context_with_tier
 from app.domain.app_pure.chat_reply_safety import (
     sanitize_model_chat_reply as sanitize_model_chat_reply,
 )
+from app.domain.context import session_excel_context
 from app.domain.context.session_context import (
     planner_workflow_interrupt_reply as planner_workflow_interrupt_reply,
 )
 from app.domain.context.session_context import (
     runtime_context_after_workflow_interrupt as runtime_context_after_workflow_interrupt,
 )
+from app.fastapi_routes.domains.conversation.reply_helpers import (
+    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
+)
 from app.fastapi_routes.xcagi_compat_chat_models import (
     XcagiCompatChatBatchBody as XcagiCompatChatBatchBody,
 )
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody as XcagiCompatChatBody
 from app.fastapi_routes.xcagi_compat_chat_models import (
+    _market_connection_label as _market_connection_label,
+)
+from app.fastapi_routes.xcagi_compat_chat_models import (
     _model_upstream_http_exc as _model_upstream_http_exc,
+)
+from app.fastapi_routes.xcagi_compat_chat_models import (
+    _xcagi_chat_http_exc as _xcagi_chat_http_exc,
 )
 from app.infrastructure.auth.db_token import effective_db_read_token
 from app.infrastructure.llm.client import set_mode as set_llm_mode  # noqa: F401
-from app.infrastructure.modstore_transport import MarketModelError
-
-logger = logging.getLogger(__name__)
 
 _CHAT_DB_READ_GRACE_SEC = 5 * 60
 _chat_db_read_grace_lock = threading.Lock()
@@ -149,180 +148,11 @@ def _ensure_chat_db_read_authorized(
     return False, _chat_read_token_required_payload(message)
 
 
-def _market_connection_label() -> str:
-    raw = os.environ.get("XCAGI_MARKET_BASE_URL") or os.environ.get("MODSTORE_PLATFORM_URL") or ""
-    try:
-        return urlsplit(raw).hostname or "修茈市场"
-    except ValueError:
-        return "修茈市场"
-
-
-def _xcagi_chat_http_exc(exc: BaseException) -> HTTPException:
-    from app.infrastructure.llm.model_admission import (
-        ModelCircuitOpenError,
-        ModelConcurrencyLimitError,
-        ModelRateLimitError,
-    )
-    from app.utils.resilience.rate_limiter import RateLimitBackendError
-
-    if isinstance(exc, ModelRateLimitError):
-        return HTTPException(
-            status_code=429,
-            detail=str(exc),
-            headers={"Retry-After": str(exc.retry_after)},
-        )
-    if isinstance(exc, ModelConcurrencyLimitError):
-        return HTTPException(
-            status_code=429,
-            detail=str(exc),
-            headers={"Retry-After": str(exc.retry_after)},
-        )
-    if isinstance(exc, ModelCircuitOpenError):
-        return HTTPException(
-            status_code=503,
-            detail=str(exc),
-            headers={"Retry-After": str(exc.retry_after)},
-        )
-    if isinstance(exc, RateLimitBackendError):
-        return HTTPException(
-            status_code=503,
-            detail="模型限流服务暂不可用，本次模型请求已拒绝，请稍后重试。",
-            headers={"Retry-After": "5"},
-        )
-    if isinstance(exc, MarketModelError):
-        if exc.status_code == 402 or "余额不足" in str(exc):
-            return HTTPException(
-                status_code=402, detail="修茈市场模型余额不足，请在「模型支付」充值后重试。"
-            )
-        return HTTPException(status_code=exc.status_code, detail=str(exc))
-    if isinstance(exc, TimeoutError):
-        msg = str(exc).strip() or "大模型响应超时，请稍后重试。"
-        return HTTPException(status_code=504, detail=msg)
-    try:
-        import httpx
-
-        if isinstance(exc, httpx.HTTPStatusError):
-            mapped = _model_upstream_http_exc(exc.response.status_code)
-            if mapped is not None:
-                return mapped
-        if isinstance(exc, httpx.TimeoutException):
-            return HTTPException(status_code=504, detail="模型服务响应超时，请检查连接后重试。")
-        if isinstance(exc, httpx.ConnectError):
-            return HTTPException(
-                status_code=503,
-                detail=f"无法连接修茈平台 LLM（{_market_connection_label()}）",
-            )
-        if isinstance(exc, httpx.HTTPError):
-            return HTTPException(status_code=502, detail="修茈平台 LLM 请求失败")
-    except ImportError:
-        pass
-    upstream_status = getattr(exc, "status_code", None)
-    if isinstance(upstream_status, int):
-        mapped = _model_upstream_http_exc(upstream_status)
-        if mapped is not None:
-            return mapped
-    if isinstance(exc, AuthenticationError):
-        return HTTPException(status_code=401, detail=f"大模型鉴权失败: {exc}")
-    if isinstance(exc, RateLimitError):
-        return HTTPException(status_code=429, detail=f"大模型限流: {exc}")
-    if isinstance(exc, APIConnectionError):
-        return HTTPException(status_code=503, detail=f"无法连接大模型服务: {exc}")
-    if isinstance(exc, APIError):
-        return HTTPException(status_code=502, detail=f"大模型接口错误: {exc}")
-    if isinstance(exc, UnsupportedMultimodalModelError):
-        return HTTPException(status_code=422, detail=str(exc))
-    if isinstance(exc, EmptyMultimodalResponseError):
-        return HTTPException(status_code=502, detail=str(exc))
-    if isinstance(exc, RuntimeError):
-        return HTTPException(status_code=503, detail=str(exc))
-    if isinstance(exc, ValueError):
-        msg = str(exc).strip()
-        if "余额不足" in msg or "402" in msg:
-            return HTTPException(
-                status_code=402,
-                detail="修茈市场模型余额不足，请在「模型支付」充值后重试。",
-            )
-        if "平台错误" in msg:
-            return HTTPException(status_code=502, detail=msg)
-    logger.exception("xcagi ai chat compat unexpected error")
-    return HTTPException(status_code=500, detail=f"对话处理失败: {exc}")
-
-
-from app.fastapi_routes.domains.conversation.reply_helpers import (
-    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
+_extract_excel_paths_from_message = session_excel_context.extract_excel_paths_from_message
+_extract_excel_paths_from_context = session_excel_context.extract_excel_paths_from_context
+_merge_runtime_context_with_message_paths = (
+    session_excel_context.merge_runtime_context_with_message_paths
 )
-
-_EXCEL_PATH_PATTERN = re.compile(
-    r"@?([^\s'\"<>、，,;；:：]+?\.(?:xlsx|xlsm|xls))(?=$|[\s,，。.!！?？、;；])",
-    re.IGNORECASE,
-)
-
-
-def _extract_excel_paths_from_message(message: str) -> list[str]:
-    paths: list[str] = []
-    for m in _EXCEL_PATH_PATTERN.finditer(message or ""):
-        p = m.group(1).strip().strip("`\"'[](){}<>")
-        if not p:
-            continue
-        p = p.replace("\\", "/")
-        if p not in paths:
-            paths.append(p)
-    return paths
-
-
-def _extract_excel_paths_from_context(runtime_context: dict) -> list[str]:
-    paths: list[str] = []
-
-    def _push(raw: object) -> None:
-        s = str(raw or "").strip().replace("\\", "/")
-        if not s:
-            return
-        if not re.search(r"\.(xlsx|xlsm|xls)$", s, re.IGNORECASE):
-            return
-        if s not in paths:
-            paths.append(s)
-
-    existing_single = runtime_context.get("excel_file_path")
-    if isinstance(existing_single, str):
-        _push(existing_single)
-    existing_multi = runtime_context.get("excel_file_paths")
-    if isinstance(existing_multi, (list, tuple)):
-        for p in existing_multi:
-            _push(p)
-    excel_analysis = runtime_context.get("excel_analysis")
-    if isinstance(excel_analysis, dict):
-        _push(excel_analysis.get("file_path"))
-        preview = excel_analysis.get("preview_data")
-        if isinstance(preview, dict):
-            _push(preview.get("file_path"))
-    return paths
-
-
-def _merge_runtime_context_with_message_paths(
-    runtime_context: dict | None,
-    message: str,
-) -> tuple[dict, list[str]]:
-    merged_ctx = dict(runtime_context or {})
-    found = _extract_excel_paths_from_message(message)
-    ctx_paths = _extract_excel_paths_from_context(merged_ctx)
-    if not found and not ctx_paths:
-        return merged_ctx, []
-    all_paths: list[str] = []
-    message_basenames = {Path(p).name.lower(): p for p in found}
-    for cp in ctx_paths:
-        base = Path(cp).name.lower()
-        if base in message_basenames and cp not in all_paths:
-            all_paths.append(cp)
-    for p in found:
-        if p not in all_paths:
-            all_paths.append(p)
-    for cp in ctx_paths:
-        if cp not in all_paths:
-            all_paths.append(cp)
-    if all_paths:
-        merged_ctx["excel_file_path"] = all_paths[0]
-        merged_ctx["excel_file_paths"] = all_paths
-    return merged_ctx, found
 
 
 def _xcagi_chat_timeout_seconds() -> float:

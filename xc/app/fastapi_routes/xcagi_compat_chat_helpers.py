@@ -14,7 +14,6 @@ import os
 import re
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -32,11 +31,15 @@ from app.domain.ai.tier import runtime_context_with_tier as runtime_context_with
 from app.domain.app_pure.chat_reply_safety import (
     sanitize_model_chat_reply as sanitize_model_chat_reply,
 )
+from app.domain.context import session_excel_context
 from app.domain.context.session_context import (
     planner_workflow_interrupt_reply as planner_workflow_interrupt_reply,
 )
 from app.domain.context.session_context import (
     runtime_context_after_workflow_interrupt as runtime_context_after_workflow_interrupt,
+)
+from app.fastapi_routes.domains.conversation.reply_helpers import (
+    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
 )
 from app.infrastructure.auth.db_token import effective_db_read_token
 from app.infrastructure.chat_stream_lifetime import StreamLifetime, StreamWorker, current_lifetime
@@ -190,81 +193,12 @@ from app.fastapi_routes.xcagi_compat_chat_models import (
 from app.fastapi_routes.xcagi_compat_chat_models import (
     _xcagi_chat_http_exc as _xcagi_chat_http_exc,
 )
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
+
+_extract_excel_paths_from_message = session_excel_context.extract_excel_paths_from_message
+_extract_excel_paths_from_context = session_excel_context.extract_excel_paths_from_context
+_merge_runtime_context_with_message_paths = (
+    session_excel_context.merge_runtime_context_with_message_paths
 )
-
-_EXCEL_PATH_PATTERN = re.compile(
-    r"@?([^\s'\"<>、，,;；:：]+?\.(?:xlsx|xlsm|xls))(?=$|[\s,，。.!！?？、;；])",
-    re.IGNORECASE,
-)
-
-
-def _extract_excel_paths_from_message(message: str) -> list[str]:
-    paths: list[str] = []
-    for m in _EXCEL_PATH_PATTERN.finditer(message or ""):
-        p = m.group(1).strip().strip("`\"'[](){}<>")
-        if not p:
-            continue
-        p = p.replace("\\", "/")
-        if p not in paths:
-            paths.append(p)
-    return paths
-
-
-def _extract_excel_paths_from_context(runtime_context: dict) -> list[str]:
-    paths: list[str] = []
-
-    def _push(raw: object) -> None:
-        s = str(raw or "").strip().replace("\\", "/")
-        if not s:
-            return
-        if not re.search(r"\.(xlsx|xlsm|xls)$", s, re.IGNORECASE):
-            return
-        if s not in paths:
-            paths.append(s)
-
-    existing_single = runtime_context.get("excel_file_path")
-    if isinstance(existing_single, str):
-        _push(existing_single)
-    existing_multi = runtime_context.get("excel_file_paths")
-    if isinstance(existing_multi, (list, tuple)):
-        for p in existing_multi:
-            _push(p)
-    excel_analysis = runtime_context.get("excel_analysis")
-    if isinstance(excel_analysis, dict):
-        _push(excel_analysis.get("file_path"))
-        preview = excel_analysis.get("preview_data")
-        if isinstance(preview, dict):
-            _push(preview.get("file_path"))
-    return paths
-
-
-def _merge_runtime_context_with_message_paths(
-    runtime_context: dict | None,
-    message: str,
-) -> tuple[dict, list[str]]:
-    merged_ctx = dict(runtime_context or {})
-    found = _extract_excel_paths_from_message(message)
-    ctx_paths = _extract_excel_paths_from_context(merged_ctx)
-    if not found and not ctx_paths:
-        return merged_ctx, []
-    all_paths: list[str] = []
-    message_basenames = {Path(p).name.lower(): p for p in found}
-    for cp in ctx_paths:
-        base = Path(cp).name.lower()
-        if base in message_basenames and cp not in all_paths:
-            all_paths.append(cp)
-    for p in found:
-        if p not in all_paths:
-            all_paths.append(p)
-    for cp in ctx_paths:
-        if cp not in all_paths:
-            all_paths.append(cp)
-    if all_paths:
-        merged_ctx["excel_file_path"] = all_paths[0]
-        merged_ctx["excel_file_paths"] = all_paths
-    return merged_ctx, found
 
 
 _CHAT_TIMEOUT_CEILING_SECONDS = 600.0
