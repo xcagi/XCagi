@@ -31,7 +31,7 @@ class LocalRuntimeServer:
                 port=0,
                 access_log=False,
                 log_level="warning",
-                lifespan="off",
+                lifespan="on",
                 server_header=False,
                 timeout_graceful_shutdown=3,
             )
