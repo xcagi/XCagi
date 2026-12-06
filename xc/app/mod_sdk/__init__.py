@@ -63,9 +63,11 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from app.mod_sdk import (
     ai_helpers,
-    attendance,
     audit,
     comms,
     db,
@@ -79,6 +81,21 @@ from app.mod_sdk import (
     tts,
     workspace,
 )
+
+if TYPE_CHECKING:
+    from app.mod_sdk import attendance as attendance
+
+
+def __getattr__(name: str):
+    # An engine may be importing SDK error types before its parser is ready.
+    if name == "attendance":
+        return import_module(".attendance", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {"attendance"})
+
 
 __all__ = [
     "ai_helpers",
