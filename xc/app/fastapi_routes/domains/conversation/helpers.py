@@ -6,9 +6,7 @@ XCAGI 前端兼容 API — AI 聊天辅助函数与数据模型。
 
 from __future__ import annotations
 
-import hashlib
 import os
-import re
 import threading
 import time
 from typing import Any
@@ -35,6 +33,11 @@ from app.domain.context.session_context import (
 from app.fastapi_routes.domains.conversation.reply_helpers import (
     _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
 )
+from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    _chat_read_token_required_payload,
+    _chat_request_subject,
+    _message_requires_db_read_token,
+)
 from app.fastapi_routes.xcagi_compat_chat_models import (
     XcagiCompatChatBatchBody as XcagiCompatChatBatchBody,
 )
@@ -55,35 +58,6 @@ _CHAT_DB_READ_GRACE_SEC = 5 * 60
 _chat_db_read_grace_lock = threading.Lock()
 _chat_db_read_grace_until: dict[str, float] = {}
 
-_CHAT_DB_READ_ACTION_RE = re.compile(r"(查看|查询|检索|读取|看|浏览|导出)", re.IGNORECASE)
-_CHAT_RAW_DB_SUBJECT_RE = re.compile(
-    r"(数据库|数据表|表结构|schema|sql|SQL|raw|原始|全库|整库|数据库文件)",
-    re.IGNORECASE,
-)
-_CHAT_CONTROLLED_BUSINESS_DB_RE = re.compile(
-    r"(产品库|客户库|客户信息|购买单位|物料库|原材料|发货记录|出货记录|业务库)",
-    re.IGNORECASE,
-)
-_CHAT_RAW_DB_STRONG_RE = re.compile(
-    r"(原始|raw|SQL|sql|表结构|schema|全库|整库|数据表|数据库文件|导出数据库|备份数据库)",
-    re.IGNORECASE,
-)
-
-
-def _chat_request_subject(request: Request) -> str:
-    xff = str(request.headers.get("x-forwarded-for") or "").strip()
-    ip = xff.split(",")[0].strip() if xff else ""
-    if not ip:
-        client = getattr(request, "client", None)
-        ip = str(getattr(client, "host", "") or "").strip()
-    if not ip:
-        ip = "unknown"
-    ua = str(request.headers.get("user-agent") or "").strip()
-    ua_fingerprint = (
-        hashlib.sha1(ua.encode("utf-8"), usedforsecurity=False).hexdigest()[:12] if ua else "na"
-    )
-    return f"{ip}|{ua_fingerprint}"
-
 
 def _chat_db_read_grace_seconds_left(request: Request) -> int:
     now = time.time()
@@ -103,29 +77,6 @@ def _touch_chat_db_read_grace(request: Request) -> int:
     with _chat_db_read_grace_lock:
         _chat_db_read_grace_until[subject] = until
     return _CHAT_DB_READ_GRACE_SEC
-
-
-def _message_requires_db_read_token(message: str) -> bool:
-    text = str(message or "").strip()
-    if not text:
-        return False
-    # Controlled business reads (产品库/客户库/物料库等) are normal assistant
-    # capabilities and must not be blocked by the raw database token gate.
-    if _CHAT_CONTROLLED_BUSINESS_DB_RE.search(text) and not _CHAT_RAW_DB_STRONG_RE.search(text):
-        return False
-    if not _CHAT_DB_READ_ACTION_RE.search(text):
-        return False
-    return bool(_CHAT_RAW_DB_SUBJECT_RE.search(text))
-
-
-def _chat_read_token_required_payload(message: str) -> dict[str, Any]:
-    _ = message
-    return {
-        "requires_token": True,
-        "token_name": "DB_READ_TOKEN",
-        "token_description": "一级数据库查看令牌（授权后 5 分钟内可复用）",
-        "message": "该操作需要一级数据库查看令牌。请先完成一级令牌验证后重试。",
-    }
 
 
 def _ensure_chat_db_read_authorized(
