@@ -28,6 +28,9 @@ class MessageSender(Protocol):
 class PipelineRepository(Protocol):
     def load_pipeline(self, market_user_id: int, username: str = "") -> Payload: ...
     def save_pipeline(self, doc: Payload, **kwargs: Any) -> Payload: ...
+    def mutate_pipeline(
+        self, market_user_id: int, change: Callable[[Payload], bool], *, username: str = ""
+    ) -> tuple[Payload, bool]: ...
 
 
 class PipelineServices(Protocol):

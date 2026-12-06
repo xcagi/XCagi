@@ -78,3 +78,53 @@ def test_local_crm_sync_still_commits_its_own_record(crm_client):
     assert payload["data"]["crm"]["synced_at"] == persisted["crm_funnel_synced_at"]
     assert not persisted.get("external_crm_last_at")
     assert not persisted.get("external_crm_last_pull_at")
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "without-updated-at"])
+def test_local_crm_sync_preserves_payment_committed_by_another_writer(
+    crm_client, tmp_path, monkeypatch, legacy
+):
+    import json
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    from app.mod_sdk import host_services
+
+    uid = 7646
+    record = tmp_path / f"{uid}.json"
+    original = pipelines.load_pipeline(uid)
+    if legacy:
+        original.pop("updated_at")
+        record.write_text(json.dumps(original), encoding="utf-8")
+    observed, release, started = Event(), Event(), Event()
+    sync = host_services.sync_crm_from_pipeline_doc
+
+    def paused(doc):
+        observed.set()
+        assert release.wait(10)
+        return sync(doc)
+
+    def reconcile():
+        started.set()
+        return pipelines.record_reconciliation(uid, amount_yuan="6.50", order_ref="LOCAL-7646")
+
+    monkeypatch.setattr(host_services, "sync_crm_from_pipeline_doc", paused)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        response = executor.submit(crm_client.post, f"{PREFIX}/sync", json={"market_user_id": uid})
+        try:
+            assert observed.wait(5)
+            payment = executor.submit(reconcile)
+            assert started.wait(5)
+            # An independent customer can commit while this customer's sync is paused.
+            other = pipelines.record_reconciliation(uid + 1, amount_yuan="0.00", order_ref="LOCAL-7647")
+            assert other["reconciliation"]["order_ref"] == "LOCAL-7647"
+            wait([payment], timeout=1)
+        finally:
+            release.set()
+        confirmed = payment.result(timeout=5)["reconciliation"]
+        result = response.result(timeout=5)
+    assert result.status_code == 200 and result.json()["success"]
+    stored = json.loads(record.read_bytes())
+    assert stored["reconciliation"] == confirmed
+    assert stored["stage"] == "reconciled"
+    assert stored["crm_funnel_synced_at"]
