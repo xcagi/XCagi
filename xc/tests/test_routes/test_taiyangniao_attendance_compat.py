@@ -578,80 +578,43 @@ class TestResolvePersonnelRoster:
         assert tac._resolve_personnel_roster() == fallback
 
 
-class TestCandidateModRoots:
-    def test_env_roots_included(self, tmp_path, monkeypatch) -> None:
-        mods = tmp_path / "m1"
-        data = tmp_path / "data"
-        monkeypatch.setenv("XCAGI_MODS_ROOT", str(mods))
-        monkeypatch.setenv("XCAGI_DATA_DIR", str(data))
-        roots = tac._candidate_mod_roots()
-        assert mods.resolve() in roots
-        assert (data / "mods").resolve() in roots
+def test_host_conversion_requires_the_installed_attendance_industry(monkeypatch):
+    # Even after a successful import, an uninstalled provider cannot serve this route.
+    from app.infrastructure.mods import mod_manager
 
-    def test_empty_env_skipped(self, monkeypatch) -> None:
-        monkeypatch.setenv("XCAGI_MODS_ROOT", "")
-        monkeypatch.delenv("XCAGI_MODS_DIR", raising=False)
-        monkeypatch.delenv("XCAGI_BUNDLED_MODS_DIR", raising=False)
-        roots = tac._candidate_mod_roots()
-        assert all(str(r).strip() for r in roots)
+    monkeypatch.setattr(mod_manager, "_all_mods_roots", lambda primary: [])
+    with pytest.raises(ModuleNotFoundError, match="attendance-industry"):
+        tac._load_convert_attendance_file()
 
 
-class TestEnsureSunbirdBackendOnPath:
-    def test_found_inserts_sys_path(self, tmp_path, monkeypatch) -> None:
-        backend = tmp_path / "taiyangniao-pro" / "backend"
-        pkg = backend / "attendance_engine"
-        pkg.mkdir(parents=True)
-        (pkg / "convert.py").write_text("# stub", encoding="utf-8")
-        monkeypatch.setattr(tac, "_candidate_mod_roots", lambda: [tmp_path])
-        try:
-            found = tac._ensure_sunbird_backend_on_path()
-            assert found == backend
-            assert str(backend) in sys.path
-        finally:
-            if str(backend) in sys.path:
-                sys.path.remove(str(backend))
+def test_host_converts_and_downloads_the_original_synthetic_workbook(tmp_path, monkeypatch):
+    from openpyxl import load_workbook
 
-    def test_not_found_returns_none(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setattr(tac, "_candidate_mod_roots", lambda: [tmp_path])
-        assert tac._ensure_sunbird_backend_on_path() is None
-
-
-class TestLoadConvertAttendanceFile:
-    def test_loads_callable_from_fake_backend(self, tmp_path, monkeypatch) -> None:
-        backend = tmp_path / "taiyangniao-pro" / "backend"
-        pkg = backend / "attendance_engine"
-        pkg.mkdir(parents=True)
-        (pkg / "__init__.py").write_text("", encoding="utf-8")
-        (pkg / "convert.py").write_text(
-            "def convert_attendance_file(*a, **k):\n    return {'success': True}\n",
-            encoding="utf-8",
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic_attendance"
+    root = _setup_workspace(tmp_path, monkeypatch)
+    (root / DEFAULT_TEMPLATE_RELPATH).write_bytes(
+        (fixtures / "synthetic-attendance-template.xlsx").read_bytes()
+    )
+    with TestClient(_make_app()) as client:
+        response = client.post(
+            "/api/mod/taiyangniao-pro/attendance/convert-upload",
+            data={"use_personnel_roster": "0", "use_llm": "0", "month": "2026-03"},
+            files=_xlsx_upload(payload=(fixtures / "synthetic-dingtalk-source.xlsx").read_bytes()),
         )
-        monkeypatch.setattr(tac, "_candidate_mod_roots", lambda: [tmp_path])
-        monkeypatch.delitem(sys.modules, "attendance_engine.convert", raising=False)
-        monkeypatch.delitem(sys.modules, "attendance_engine", raising=False)
-        try:
-            fn = tac._load_convert_attendance_file()
-            assert callable(fn)
-            assert fn() == {"success": True}
-        finally:
-            if str(backend) in sys.path:
-                sys.path.remove(str(backend))
-
-    def test_non_callable_raises_runtime_error(self, tmp_path, monkeypatch) -> None:
-        backend = tmp_path / "taiyangniao-pro" / "backend"
-        pkg = backend / "attendance_engine"
-        pkg.mkdir(parents=True)
-        (pkg / "__init__.py").write_text("", encoding="utf-8")
-        (pkg / "convert.py").write_text("convert_attendance_file = 123\n", encoding="utf-8")
-        monkeypatch.setattr(tac, "_candidate_mod_roots", lambda: [tmp_path])
-        monkeypatch.delitem(sys.modules, "attendance_engine.convert", raising=False)
-        monkeypatch.delitem(sys.modules, "attendance_engine", raising=False)
-        try:
-            with pytest.raises(RuntimeError, match="不可用"):
-                tac._load_convert_attendance_file()
-        finally:
-            if str(backend) in sys.path:
-                sys.path.remove(str(backend))
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        assert result["rows_in"] > 0 and result["rows_stats"] > 0
+        download = client.get(
+            "/api/mod/taiyangniao-pro/attendance/download",
+            params={"relpath": result["output_relpath"]},
+        )
+        assert download.status_code == 200
+    workbook = load_workbook(BytesIO(download.content), read_only=True)
+    try:
+        assert workbook.sheetnames == result["output_sheet_names"]
+        assert len(workbook.sheetnames) >= 2
+    finally:
+        workbook.close()
 
 
 # ---------------------------------------------------------------------------
@@ -838,97 +801,3 @@ class TestLoadProductsPersonnelRosterFromHost:
 
         monkeypatch.setattr(db_session, "get_db", _ctx)
         assert tac._load_products_personnel_roster_from_host() == []
-
-
-class TestCandidateModRootsExtra:
-    def test_registry_and_manager_roots(self, tmp_path, monkeypatch) -> None:
-        import app.infrastructure.mods.mod_manager as mm
-        import app.infrastructure.mods.registry as reg
-
-        meta_path = tmp_path / "reg-root" / "taiyangniao-pro"
-        resolved = tmp_path / "mgr-root" / "taiyangniao-pro"
-        monkeypatch.setattr(
-            reg,
-            "get_mod_registry",
-            lambda: SimpleNamespace(
-                get_mod_metadata=lambda _mid: SimpleNamespace(mod_path=str(meta_path))
-            ),
-        )
-        monkeypatch.setattr(
-            mm,
-            "get_mod_manager",
-            lambda: SimpleNamespace(resolve_mod_directory=lambda _mid: str(resolved)),
-        )
-        roots = tac._candidate_mod_roots()
-        assert (tmp_path / "reg-root").resolve() in roots
-        assert (tmp_path / "mgr-root").resolve() in roots
-
-    def test_registry_failure_swallowed(self, monkeypatch) -> None:
-        import app.infrastructure.mods.registry as reg
-
-        def _boom():
-            raise OSError("registry broken")
-
-        monkeypatch.setattr(reg, "get_mod_registry", _boom)
-        # 不抛异常即通过
-        assert isinstance(tac._candidate_mod_roots(), list)
-
-    def test_desktop_data_dir_failure_swallowed(self, monkeypatch) -> None:
-        import app.desktop_runtime.desktop_runtime_paths as desktop_paths
-
-        def _boom():
-            raise OSError("no desktop dir")
-
-        monkeypatch.setattr(desktop_paths, "get_desktop_data_dir", _boom)
-        assert isinstance(tac._candidate_mod_roots(), list)
-
-    def test_manager_resolve_none_skipped(self, tmp_path, monkeypatch) -> None:
-        """registry 有 mod_path 但 manager resolve 返回 None → 只加 registry 根。"""
-        import app.infrastructure.mods.mod_manager as mm
-        import app.infrastructure.mods.registry as reg
-
-        meta_path = tmp_path / "reg-root" / "taiyangniao-pro"
-        monkeypatch.setattr(
-            reg,
-            "get_mod_registry",
-            lambda: SimpleNamespace(
-                get_mod_metadata=lambda _mid: SimpleNamespace(mod_path=str(meta_path))
-            ),
-        )
-        monkeypatch.setattr(
-            mm,
-            "get_mod_manager",
-            lambda: SimpleNamespace(resolve_mod_directory=lambda _mid: None),
-        )
-        roots = tac._candidate_mod_roots()
-        assert (tmp_path / "reg-root").resolve() in roots
-
-    def test_unresolvable_env_path_swallowed(self, monkeypatch) -> None:
-        """add() 内 Path 解析抛 OSError → 静默跳过（防御分支）。"""
-        real_path = tac.Path
-
-        def _path(raw, *args, **kwargs):
-            if raw == "BOOM":
-                raise OSError("bad path")
-            return real_path(raw, *args, **kwargs)
-
-        _path.cwd = real_path.cwd
-        monkeypatch.setattr(tac, "Path", _path)
-        monkeypatch.setenv("XCAGI_MODS_ROOT", "BOOM")
-        assert isinstance(tac._candidate_mod_roots(), list)
-
-
-class TestEnsureSunbirdBackendOnPathExtra:
-    def test_second_call_does_not_duplicate_sys_path(self, tmp_path, monkeypatch) -> None:
-        backend = tmp_path / "taiyangniao-pro" / "backend"
-        pkg = backend / "attendance_engine"
-        pkg.mkdir(parents=True)
-        (pkg / "convert.py").write_text("# stub", encoding="utf-8")
-        monkeypatch.setattr(tac, "_candidate_mod_roots", lambda: [tmp_path])
-        try:
-            tac._ensure_sunbird_backend_on_path()
-            tac._ensure_sunbird_backend_on_path()
-            assert sys.path.count(str(backend)) == 1
-        finally:
-            while str(backend) in sys.path:
-                sys.path.remove(str(backend))
