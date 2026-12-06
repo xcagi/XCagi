@@ -410,9 +410,21 @@ class XiaoxTransport:
         timeout: float | None = None,
         **kwargs: Any,
     ) -> Any:
+        def invoke() -> Any:
+            # StopIteration cannot safely cross an asyncio Future on all supported
+            # Python versions. Normalize EOF inside the SDK worker, not after await.
+            try:
+                return fn(*args, **kwargs)
+            except (StopIteration, EOFError) as exc:
+                raise XiaoxTransportError(
+                    "xiaox_connection_lost",
+                    "Xiaox transport reached EOF",
+                    outcome_unknown=outcome_unknown,
+                ) from exc
+
         try:
             async with asyncio.timeout(timeout or self.config.timeout_seconds):
-                return await asyncio.to_thread(fn, *args, **kwargs)
+                return await asyncio.to_thread(invoke)
         except TimeoutError:
             raise XiaoxTransportError(
                 "xiaox_timeout", "Xiaox request timed out", outcome_unknown=outcome_unknown
@@ -681,6 +693,12 @@ class XiaoxTransport:
                             outcome_unknown=True,
                             timeout=self.config.turn_timeout_seconds,
                         )
+                        if notice is None:
+                            raise XiaoxTransportError(
+                                "xiaox_connection_lost",
+                                "Xiaox notification stream reached EOF",
+                                outcome_unknown=True,
+                            )
                     except XiaoxTransportError as exc:
                         if exc.code not in {"xiaox_connection_lost", "xiaox_request_failed", "xiaox_timeout"}:
                             raise
@@ -792,6 +810,12 @@ class XiaoxTransport:
                         timeout=self.config.turn_timeout_seconds,
                         outcome_unknown=True,
                     )
+                    if notice is None:
+                        raise XiaoxTransportError(
+                            "xiaox_connection_lost",
+                            "Xiaox compaction notification stream reached EOF",
+                            outcome_unknown=True,
+                        )
                     payload = notice.payload
                     if hasattr(payload, "model_dump"):
                         payload = payload.model_dump(by_alias=True, mode="json")
