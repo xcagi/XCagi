@@ -1,0 +1,65 @@
+name: Business persistence post-merge receipts
+on:
+  push:
+    branches: [verify/business-postmerge-20261207]
+permissions:
+  contents: read
+jobs:
+  persistence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: xcagi_receipts
+          POSTGRES_USER: xcagi_test
+          POSTGRES_PASSWORD: ci_local_only
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U xcagi_test -d xcagi_receipts"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2d855227bceb130bed0045833817b2d2576eb86d
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Run original business, persistence and recovery suites
+        working-directory: xc
+        env:
+          SOURCE_SHA: 2d855227bceb130bed0045833817b2d2576eb86d
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_test:ci_local_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_receipts
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$SOURCE_SHA" --junitxml="$RUNNER_TEMP/receipt.xml" \
+            tests/test_routes/test_gdpr.py tests/test_security/test_gdpr_request_audit.py \
+            tests/test_neuro_bus/test_event_store_coverage.py tests/test_neuro_application_event_consumers.py \
+            tests/test_db/test_neuro_event_identity_migration.py tests/test_neuro_bus/test_event_correlation_contract.py \
+            tests/domain/test_audit_log.py tests/test_routes/test_admin_audit_logs.py \
+            tests/test_application/test_replanning_evolution.py tests/test_application/test_etl_attendance_confirmation.py \
+            tests/test_application/test_etl_llm_targets_branch_cov.py tests/test_application/test_conversation_app_service.py \
+            tests/test_application/test_conversation_app_service_branch_cov.py tests/test_db/test_inventory_review_recovery.py \
+            tests/test_db/test_inventory_source_observations.py
+          uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          report = Path(os.environ["RUNNER_TEMP"]) / "receipt.xml"
+          suite, = ElementTree.parse(report).iter("testsuite")
+          assert suite.get("name") == os.environ["SOURCE_SHA"]
+          assert int(suite.attrib["tests"]) == 349
+          assert all(int(suite.attrib[k]) == 0 for k in ("skipped", "failures", "errors"))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: business-persistence-2d855227bceb130bed0045833817b2d2576eb86d
+          path: ${{ runner.temp }}/receipt.xml
+          if-no-files-found: error
+          retention-days: 7
