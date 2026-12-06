@@ -45,24 +45,26 @@ def autonomy_facts(
     enterprise_active: bool,
     execution_level: int | None,
     verified_level: int | None = None,
+    personal: bool = False,
 ) -> dict:
     """Project host-verified certification separately from rights and preferences.
 
     Only the independent receipt verifier may supply verified_level in production.
     This projection is not a grant and does not replace execution checks.
     """
-    entitled = 6 if enterprise_active else 1
+    member_level = membership if type(membership) is int and 1 <= membership <= 6 else None
+    entitled = (member_level or 1) if personal else (6 if enterprise_active else 1)
     verified = verified_level if type(verified_level) is int and 1 <= verified_level <= 6 else None
     reason = None
     if execution_level is not None:
         if execution_level > entitled:
-            reason = "enterprise_license_inactive"
+            reason = "membership_level_insufficient" if personal else "enterprise_license_inactive"
         elif verified is None:
             reason = "independent_certification_missing"
         elif execution_level > verified:
             reason = "independent_certification_insufficient"
     return {
-        "subscription_level": membership,
+        "subscription_level": member_level,
         "entitled_autonomy_level": entitled,
         "verified_autonomy_level": verified,
         "execution_autonomy_level": execution_level,

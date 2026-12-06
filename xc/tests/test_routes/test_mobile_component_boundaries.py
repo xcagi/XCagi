@@ -604,7 +604,8 @@ async def test_independent_worklists_preserve_real_tenant_filter(database, tenan
             )
     port = _database_port(database)
     component = WorklistRoutes(
-        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda request, user: {}), _principal
+        WorklistRoutesPorts(database=port, employee_ssot_payload=lambda request, user: {}),
+        _principal,
     )
     with tenant_scope(tenant):
         customers = _payload(await component.mobile_customers(1, 20, Principal()))
@@ -801,7 +802,7 @@ async def test_contact_background_task_awaits_injected_async_processor():
     process = AsyncMock()
     component = ContactRoutes(
         ContactRoutesPorts(
-            mobile_group_mode=lambda request: "enterprise",
+            require_mobile_admin=lambda request, user: ({}, JSONResponse({}, status_code=403)),
             fixed_contacts=lambda mode: {},
             mobile_request_user_id=lambda request, user: 71,
             im_service=lambda db: service,

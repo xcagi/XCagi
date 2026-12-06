@@ -143,11 +143,21 @@ def _runtime_context_with_authenticated_actor(
     context["actor_id"] = int(context["user_id"])
     if context.get("tenant_id"):
         context["tenant_id"] = int(context["tenant_id"])
-        if not getattr(request.state, "tutorial_active", False):
-            from app.application.tenant_workspace_prefs import workspace_execution_level
+    if not getattr(request.state, "tutorial_active", False):
+        from app.application.tenant_workspace_prefs import workspace_execution_level
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+        from app.infrastructure.xiaox.binding import XiaoxBindingError
 
-            if (level := workspace_execution_level(context)) is not None:
-                context["execution_autonomy_level"] = level
+        try:
+            level = workspace_execution_level(context)
+        except AgentModAuthorizationError as exc:
+            raise HTTPException(
+                403, {"error_code": "owner_changed", "message": "登录授权已变化，请重新登录。"}
+            ) from exc
+        except XiaoxBindingError as exc:
+            raise HTTPException(403, {"error_code": exc.code, "message": str(exc)}) from exc
+        if level is not None:
+            context["execution_autonomy_level"] = level
     return context
 
 

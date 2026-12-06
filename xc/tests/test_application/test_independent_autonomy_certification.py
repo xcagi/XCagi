@@ -305,3 +305,172 @@ def test_certificate_expiry_and_v1_schema_rejected_even_with_independent_signatu
     signature = base64.b64encode(key.sign(cert.canonical_payload(payload))).decode()
     old_raw = json.dumps({"payload": payload, "signature": signature}).encode()
     assert _verify(old_raw, public, private) is None
+
+
+@pytest.mark.parametrize("entry", ["chat", "goal"])
+def test_personal_runtime_rechecks_current_contract_and_certification(
+    trusted_actor, monkeypatch, issued, tmp_path, entry
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from app import build_identity
+    from app.application.agent_runtime.goal_admission import trusted_runtime_context
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+    from app.fastapi_routes import market_account
+    from app.fastapi_routes.workspace_prefs_routes import router
+    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+        _runtime_context_with_authenticated_actor,
+    )
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    actor = trusted_actor(tenant_id=606, tier="personal")
+    with actor.factory.begin() as db:
+        db.add(Tenant(id=606, code="personal-runtime", owner_user_id=actor.user_id))
+        user = db.get(User, actor.user_id)
+        user.market_user_id = 606
+        session = db.get(UserSession, actor.session_row_id)
+        session.market_user_id = 606
+        session.market_access_token = "actor-market-token"
+    # Resolve a fresh live binding after attaching the market identity.
+    from app.fastapi_routes.domains.agent.route_support import request_runtime_context
+
+    def admitted():
+        if entry == "chat":
+            return _runtime_context_with_authenticated_actor(
+                actor.request, {"execution_autonomy_level": 6}
+            )
+        return trusted_runtime_context(
+            request_runtime_context(actor.request, {"turn_id": "personal-runtime"})
+        )[0]
+
+    def denied():
+        error = HTTPException if entry == "chat" else XiaoxBindingError
+        with pytest.raises(error) as exc:
+            admitted()
+        if entry == "chat":
+            assert exc.value.status_code == 403
+            assert exc.value.detail["error_code"] == "autonomy_level_denied"
+        else:
+            assert exc.value.code == "autonomy_level_denied"
+
+    now = datetime.now(UTC)
+    contract = {
+        "subscription_level": 4,
+        "authorization_status": "active",
+        "contract_version": "xcagi.membership.v1",
+        "owner_user_id": 606,
+        "source_order_id": "runtime-order",
+        "valid_from": (now - timedelta(days=1)).isoformat(),
+        "valid_until": (now + timedelta(days=1)).isoformat(),
+    }
+    upstream = AsyncMock(return_value={"membership": contract})
+    monkeypatch.setattr(market_account, "_proxy_json", upstream)
+    assert admitted()["execution_autonomy_level"] == 1
+    application = FastAPI()
+    application.include_router(router)
+    owner = f"session:{actor.user_id}"
+    with TestClient(application) as client:
+        changed = client.put(
+            "/api/workspace/intelligence",
+            headers=actor.headers,
+            json={
+                "expected_owner_id": owner,
+                "expected_revision": 0,
+                "level": 3,
+            },
+        )
+        assert changed.status_code == 200, changed.text
+    identity = changed.json()["life_identity"]
+    denied()  # The distributed build has no trusted independent receipt.
+    _, public, private, report = issued
+    report["provenance"].update(cert.validate_scope(identity))
+    raw = _issue_certificate(report, private_key_path=private, now=now, valid_hours=1)
+    path = tmp_path / "personal-certificate.json"
+    status = path.with_name(path.name + ".status.json")
+    path.write_bytes(raw)
+    status.write_bytes(_status(raw, private, now=now))
+    monkeypatch.setenv("XCAGI_INDEPENDENT_AUTONOMY_CERTIFICATE_PATH", str(path))
+    monkeypatch.setattr(cert, "TRUSTED_INDEPENDENT_AUDIT_KEYS_PEM", (public,))
+    monkeypatch.setattr(build_identity, "verified_autonomy_deployment_binding", lambda: BINDING)
+    assert admitted()["execution_autonomy_level"] == 3
+    from app.application.tenant_workspace_prefs import workspace_execution_level
+
+    context = request_runtime_context(actor.request, {})
+    context["execution_autonomy_level"] = 1
+    assert workspace_execution_level(context) == 1
+    upstream.reset_mock()
+    with pytest.raises(XiaoxBindingError, match="个人账号无企业业务写入权益"):
+        workspace_execution_level(context, business_write=True)
+    upstream.assert_not_called()
+    prefs.patch_workspace_prefs(owner, {prefs.PERSONAL_LEVEL_KEY: 4})
+    for prior in range(1, 7):
+        old_task = {
+            **context,
+            "execution_autonomy_level": prior,
+            "turn_id": "original-limited-task",
+        }
+        assert trusted_runtime_context(old_task)[0]["execution_autonomy_level"] == min(prior, 4)
+    prefs.patch_workspace_prefs(owner, {prefs.PERSONAL_LEVEL_KEY: 3})
+    upstream.side_effect = ConnectionError("isolated market unavailable")
+    denied()
+    upstream.side_effect = None
+    contract["subscription_level"] = 2
+    denied()
+    contract.update(subscription_level=4, authorization_status="revoked")
+    denied()
+    contract.update(authorization_status="active", owner_user_id=607)
+    denied()
+    contract.update(owner_user_id=606, valid_until=now.isoformat())
+    denied()
+    contract["valid_until"] = (now + timedelta(days=1)).isoformat()
+    status.write_bytes(_status(raw, private, now=now, state="revoked"))
+    denied()
+    status.write_bytes(_status(raw, private, now=now))
+
+    async def revoke_while_reading(*args, **kwargs):
+        from app.utils.time import utc_now_naive
+
+        with actor.factory.begin() as db:
+            db.get(UserSession, actor.session_row_id).expires_at = utc_now_naive() - timedelta(
+                seconds=2
+            )
+        return {"membership": contract}
+
+    upstream.side_effect = revoke_while_reading
+    denied()
+    assert prefs.get_workspace_prefs(owner)[prefs.PERSONAL_LEVEL_KEY] == 3
+
+
+def test_unattached_personal_runtime_uses_own_preference_without_inventing_a_tenant(trusted_actor):
+    from fastapi import HTTPException
+
+    from app.application.agent_runtime.goal_admission import trusted_runtime_context
+    from app.application.tenant_workspace_prefs import PERSONAL_LEVEL_KEY, patch_workspace_prefs
+    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+        _runtime_context_with_authenticated_actor,
+    )
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    actor = trusted_actor(tenant_id=None, tier="personal")
+    chat = _runtime_context_with_authenticated_actor(actor.request, {"tenant_id": 123})
+    assert chat["execution_autonomy_level"] == 1
+    assert not chat.get("tenant_id")
+    assert (
+        trusted_runtime_context({**actor.context, "turn_id": "personal"})[0][
+            "execution_autonomy_level"
+        ]
+        == 1
+    )
+    patch_workspace_prefs(f"session:{actor.user_id}", {PERSONAL_LEVEL_KEY: 2})
+    with pytest.raises(HTTPException) as denied:
+        _runtime_context_with_authenticated_actor(actor.request, {})
+    assert denied.value.status_code == 403
+    with pytest.raises(XiaoxBindingError) as denied_goal:
+        trusted_runtime_context({**actor.context, "turn_id": "personal"})
+    assert denied_goal.value.code == "autonomy_level_denied"

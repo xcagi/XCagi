@@ -20,10 +20,7 @@ abstract class _RepoHelpersBase extends _RepoPairingAuthBase {
   }) {
     return _sortConversationItems([
       ..._fixedConversationItems(
-        showCodex: adminMode,
-        showCursor: adminMode,
-        showClaude: adminMode,
-        showTrae: adminMode,
+        adminMode: adminMode,
         showCustomerService: enterpriseMode && !adminMode,
         states: _emptyConversationStates,
       ),

@@ -4,6 +4,7 @@ import '../../data/mobile_repository.dart';
 import '../../models/conversation.dart';
 import '../../policy/avatar_policy.dart';
 import '../../policy/pinned_ids.dart';
+import '../../policy/mobile_runtime_policy.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_avatar.dart';
 import '../chat/chat_screen.dart';
@@ -25,7 +26,10 @@ class FixedPartnerProfileScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final spec = FixedPartnerProfileSpec.fromKind(kind);
+    final spec = FixedPartnerProfileSpec.fromKind(
+      kind,
+      assistantName: repositoryConversation?.title,
+    );
     final colors = AppTheme.colors(context);
     return Scaffold(
       backgroundColor: colors.page,
