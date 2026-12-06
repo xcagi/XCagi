@@ -1,0 +1,58 @@
+name: Pinned native audit mirror and original access receipts
+on:
+  push:
+    branches: [verify/495-process-audit-ledger]
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: Native SQLite and JSONL plus original audit routes
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PROBE_SOURCE_SHA: 362e0624463479201126e1f64466209bfdf1e808
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/verification
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 362e0624463479201126e1f64466209bfdf1e808
+          persist-credentials: false
+          path: authority
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install pinned dependencies
+        working-directory: authority/xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Exercise native authority, recover missing commits and compare every byte record
+        working-directory: authority/xc
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROBE_SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/receipts"
+          PYTHONPATH="$PWD" uv run --no-sync python "$GITHUB_WORKSPACE/fixture/.github/verification/audit-495.py" "$RUNNER_TEMP/receipts/result.json" "$RUNNER_TEMP/receipts/isolated-native.zip"
+      - name: Exercise original audit module and operator access boundaries
+        working-directory: authority/xc
+        run: |
+          set -euo pipefail
+          uv run --no-sync pytest -q -o addopts= -o junit_suite_name="$PROBE_SOURCE_SHA" --junitxml="$RUNNER_TEMP/receipts/original.xml" tests/domain/test_audit_log.py tests/test_routes/test_admin_audit_logs.py
+          python - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          suite=ET.parse(pathlib.Path(os.environ['RUNNER_TEMP'])/'receipts'/'original.xml').getroot().find('testsuite')
+          assert suite.get('name') == os.environ['PROBE_SOURCE_SHA']
+          assert int(suite.get('tests')) >= 85 and all(int(suite.get(key)) == 0 for key in ('failures','errors','skipped'))
+          for name in ('test_admin_audit_logs_requires_auth','test_global_audit_requires_platform_scope','test_read_persisted_receipt_by_id','test_multiprocess_append_and_repair_do_not_duplicate'):
+              assert any(case.get('name').split('[')[0]==name for case in suite.iter('testcase'))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: audit-495-362e0624463479201126e1f64466209bfdf1e808
+          path: ${{ runner.temp }}/receipts/
+          if-no-files-found: error
+          retention-days: 14
