@@ -67,7 +67,7 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
 
     def script(binding, _text):
         strategy = "direct"
-        reason = "Use the original frozen obligation and current read capability"
+        reason = "Use the original request span and current read capability"
         if expected_event_id or withdrawn_event_id:
             plan_read = state.bridge.invoke(state.token, "task_plan_read", {})
             history = plan_read["strategy_history"]

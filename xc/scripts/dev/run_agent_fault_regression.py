@@ -111,6 +111,10 @@ CONTRACT_CASES = {
         "::test_original_local_outcome_writer_reaches_sql_feedback_without_routing_credit",
         "tests/test_neuro_bus/test_replanning_experience.py"
         "::test_original_local_outcome_loses_training_authority_when_original_source_is_removed",
+        "tests/test_neuro_bus/test_replanning_experience.py"
+        "::test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected",
+        "tests/test_neuro_bus/test_replanning_experience.py"
+        "::test_previous_review_credits_plan_sources_independently_of_reviewer_ids",
         "tests/test_neuro_bus/test_replanning_consumer.py",
     ),
 }
