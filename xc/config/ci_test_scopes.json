@@ -2,6 +2,34 @@
   "schema": 1,
   "groups": [
     {
+      "name": "admin-retirement-market-entitlement",
+      "reason": "Independently register the exact orphaned UI and metric retirement, including deleted original paths, archives and configuration aliases. Keep live market, user management and entitlement authorization tests; no broad fallback or mandatory control changes.",
+      "paths": [
+        "xc/admin-console/src/components/admin/EntitlementFastLanePanel.vue",
+        "xc/admin-console/src/utils/marketOverviewMetrics.ts",
+        "xc/frontend/src/utils/marketOverviewMetrics.test.ts",
+        "modules/entitlement-fast-lane/EntitlementFastLanePanel.vue",
+        "modules/market-overview-metrics/marketOverviewMetrics.ts",
+        "modules/market-overview-metrics/marketOverviewMetrics.test.ts",
+        "xc/admin-console/vite.config.js",
+        "xc/frontend/vite.shared-alias.js",
+        "xc/frontend/vitest.config.js",
+        "xc/admin-console/tests/vite-config.test.mjs",
+        "xc/admin-console/src/components/admin/MarketOverviewPanel.vue",
+        "xc/admin-console/src/api/xcmaxAdmin.ts",
+        "modules/entitlement-fast-lane/xcmaxAdmin.fast-lane.ts.txt"
+      ],
+      "frontend": [
+        "xc/frontend/src/components/MarketOverviewPanel.admin-console.test.ts",
+        "xc/frontend/src/views/AdminEntitlementsView.test.ts",
+        "xc/frontend/src/views/AdminEntitlementsView.functions.test.ts",
+        "xc/frontend/src/api/xcmaxAdmin.test.ts"
+      ],
+      "backend": [
+        "xc/tests/test_routes/test_xcmax_admin_entitlement_fast_lane.py"
+      ]
+    },
+    {
       "name": "admin-retirement-kellai-entry",
       "reason": "Independently map the first admin retirement and existing Kellai route-label reconciliation to their original frontend and backend tests; no bypass or broad fallback.",
       "paths": [

@@ -53,3 +53,22 @@ test('admin development and preview follow the web API independently of the ente
   process.env.VITE_API_BASE = 'https://web.example.test'
   await check('explicit-upstream', 'https://web.example.test')
 })
+
+test('retired admin-only panels and metrics cannot be resolved through production aliases', () => {
+  const xc = path.resolve(adminRoot, '..')
+  for (const file of [
+    'admin-console/src/components/admin/EntitlementFastLanePanel.vue',
+    'admin-console/src/utils/marketOverviewMetrics.ts',
+    'frontend/src/utils/marketOverviewMetrics.test.ts',
+  ]) {
+    assert.equal(fs.existsSync(path.join(xc, file)), false, file)
+  }
+  for (const file of ['admin-console/vite.config.js', 'frontend/vite.shared-alias.js', 'frontend/vitest.config.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(xc, file), 'utf8'), /marketOverviewMetrics|EntitlementFastLanePanel/, file)
+  }
+  const client = fs.readFileSync(path.join(xc, 'admin-console/src/api/xcmaxAdmin.ts'), 'utf8')
+  assert.doesNotMatch(client, /EntitlementFastLane|entitlement-fast-lane/)
+  for (const file of ['admin-console/src/components/admin/MarketOverviewPanel.vue', 'frontend/src/views/AdminEntitlementsView.vue', 'admin-console/src/api/xcmaxAdmin.ts']) {
+    assert.equal(fs.existsSync(path.join(xc, file)), true, file)
+  }
+})
