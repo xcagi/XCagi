@@ -11,11 +11,15 @@ def evaluate_issue_patch_case(case: dict[str, Any]) -> dict[str, Any]:
     """Evaluate one SWE-bench-style issue patch prediction."""
     expected_patch = str(case.get("gold_patch") or case.get("expected_patch") or "")
     predicted_patch = str(case.get("predicted_patch") or case.get("patch") or "")
-    test_results = {
-        str(key): value for key, value in dict(case.get("test_results") or {}).items()
-    }
-    fail_to_pass = [str(item) for item in case.get("fail_to_pass") or []]
-    pass_to_pass = [str(item) for item in case.get("pass_to_pass") or []]
+    raw_results = case.get("test_results")
+    test_results = raw_results if isinstance(raw_results, dict) else {}
+    fail_to_pass = _test_inventory(case.get("fail_to_pass"))
+    pass_to_pass = _test_inventory(case.get("pass_to_pass"))
+    valid_inventory = (
+        bool(fail_to_pass)
+        and bool(pass_to_pass)
+        and not set(fail_to_pass).intersection(pass_to_pass)
+    )
     expected_files = touched_files_from_patch(expected_patch)
     predicted_files = touched_files_from_patch(predicted_patch)
     fail_passed = [test for test in fail_to_pass if _passed(test_results.get(test))]
@@ -29,18 +33,14 @@ def evaluate_issue_patch_case(case: dict[str, Any]) -> dict[str, Any]:
         if expected_files
         else (1.0 if predicted_files else 0.0)
     )
-    resolved = (
-        has_patch
-        and not missing_fail_to_pass
-        and not regressed_tests
-        and (not expected_files or bool(overlap))
+    status = _case_status(
+        has_patch, valid_inventory, missing_fail_to_pass, regressed_tests, expected_files, overlap
     )
+    resolved = status == "resolved"
     return {
         "case_id": str(case.get("instance_id") or case.get("case_id") or ""),
         "repo": str(case.get("repo") or ""),
-        "status": _case_status(
-            has_patch, missing_fail_to_pass, regressed_tests, expected_files, overlap
-        ),
+        "status": status,
         "resolved": resolved,
         "has_patch": has_patch,
         "expected_files": expected_files,
@@ -83,10 +83,10 @@ def build_issue_patch_benchmark(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "regression_count": regression_count,
             "no_patch_count": no_patch_count,
             "fail_to_pass_pass_rate": (
-                round(fail_passed / fail_total, 4) if fail_total else 1.0
+                round(fail_passed / fail_total, 4) if fail_total else 0.0
             ),
             "pass_to_pass_pass_rate": (
-                round(pass_passed / pass_total, 4) if pass_total else 1.0
+                round(pass_passed / pass_total, 4) if pass_total else 0.0
             ),
             "average_patch_overlap": (
                 round(
@@ -124,8 +124,20 @@ def touched_files_from_patch(patch: str) -> list[str]:
     return files
 
 
+def _test_inventory(value: Any) -> list[str]:
+    """Require actual, unique test identifiers; an absent inventory is not a pass."""
+    if (
+        not isinstance(value, list)
+        or any(not isinstance(item, str) or not item or item != item.strip() for item in value)
+        or len(set(value)) != len(value)
+    ):
+        return []
+    return value
+
+
 def _case_status(
     has_patch: bool,
+    valid_inventory: bool,
     missing_fail_to_pass: list[str],
     regressed_tests: list[str],
     expected_files: list[str],
@@ -133,6 +145,8 @@ def _case_status(
 ) -> str:
     if not has_patch:
         return "no_patch"
+    if not valid_inventory:
+        return "invalid_test_inventory"
     if regressed_tests:
         return "regressed"
     if missing_fail_to_pass:
