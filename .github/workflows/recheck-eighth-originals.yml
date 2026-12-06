@@ -1,0 +1,149 @@
+name: Recheck immutable original backend failures on current main
+on:
+  push:
+    branches: [verification/backend-shard8-reds-4ecc5b86]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [8]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: [6379/tcp]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: xcagi_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: xcagi_agent_test
+        ports: [5432/tcp]
+        options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_agent_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      BACKEND_SHARD_INDEX: ${{ matrix.shard }}
+      BACKEND_SOURCE_SHA: 4ecc5b86105593045600dacbe4a82bcb68c03cec
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4ecc5b86105593045600dacbe4a82bcb68c03cec
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Set up the locked backend and frontend compiler
+        working-directory: xc
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev
+          cd frontend
+          bash ../scripts/ci/npm_ci_with_network_retry.sh --no-audit --no-fund
+      - name: Install Calc for the original workbook checks
+        run: |
+          if ! command -v soffice >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends libreoffice-calc
+          fi
+          soffice --version
+      - name: Recheck original nodes against current source and retain missing IDs
+        working-directory: xc
+        env:
+          READ_ACTIONS_TOKEN: ${{ github.token }}
+          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+          XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_agent_test
+        run: |
+          test "$(git rev-parse HEAD)" = "$BACKEND_SOURCE_SHA"
+          export EVIDENCE_DIR="$RUNNER_TEMP/xcagi-evidence"
+          mkdir -p "$EVIDENCE_DIR"
+          git rev-parse HEAD > "$EVIDENCE_DIR/tested-commit.txt"
+          cat > "$RUNNER_TEMP/xcagi_select_prior.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import pytest
+          @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+          def pytest_collection_modifyitems(config, items):
+              yield
+              out = Path(os.environ["EVIDENCE_DIR"])
+              original = set(json.loads((out/"original-red.json").read_text()))
+              kept = [item for item in items if item.nodeid in original]
+              others = [item for item in items if item.nodeid not in original]
+              current = [item.nodeid for item in kept]
+              missing = sorted(original-set(current))
+              (out/"current-selected.json").write_text(json.dumps(current))
+              (out/"missing-originals.json").write_text(json.dumps(missing))
+              print("CURRENT_SELECTION",len(current),"MISSING",len(missing),flush=True)
+              config.hook.pytest_deselected(items=others)
+              items[:] = kept
+          PY
+          export PYTHONPATH="$RUNNER_TEMP:$PWD"
+          uv run --no-sync python - <<'PY'
+          import collections
+          import hashlib
+          import io
+          import json
+          import os
+          import subprocess
+          import sys
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+          
+          out = Path(os.environ["EVIDENCE_DIR"])
+          req = urllib.request.Request("https://api.github.com/repos/xcagi/XCagi/actions/artifacts/15961025904/zip")
+          req.add_unredirected_header("Authorization", "Bearer " + os.environ.pop("READ_ACTIONS_TOKEN"))
+          data = urllib.request.urlopen(req, timeout=90).read()
+          assert hashlib.sha256(data).hexdigest() == "2380d123925332c71f004e5e11c0bf49d53a2e1380bb4f61ababdf90df610757"
+          def key(node):
+              main, sep, param = node.partition("[")
+              items = main.split("::")
+              items[0] = items[0].removesuffix(".py").replace("/", ".")
+              items[-1] += sep + param
+              return (".".join(items[:-1]), items[-1])
+          with zipfile.ZipFile(io.BytesIO(data)) as receipt:
+              summary = json.loads(receipt.read("summary.json"))
+              failed = json.loads(receipt.read("failed-nodes.json"))
+              real = [r for r in summary["attempts"] if r["accepted"]]
+              assert len(real) == 8 and summary["failed_distinct_nodes"] == 535
+              chosen = []
+              for rec in real:
+                  group = rec["group"]
+                  if group != int(os.environ["BACKEND_SHARD_INDEX"]):
+                      continue
+                  targets = {(r["class"],r["name"]) for r in failed if r["group"] == group}
+                  raw = receipt.read(str(rec["run"])+"-"+str(rec["artifact"])+".zip")
+                  assert "sha256:"+hashlib.sha256(raw).hexdigest() == rec["digest"]
+                  with zipfile.ZipFile(io.BytesIO(raw)) as inner:
+                      original = json.loads(inner.read("assigned-nodes.json"))
+                  selected = [v for v in original if key(v) in targets]
+                  assert len(selected) == len(targets)
+                  chosen.extend(selected)
+          assert len(chosen) == len(set(chosen)) == 56
+          (out / "original-red.json").write_text(json.dumps(chosen))
+          files = sorted({n.split("::",1)[0] for n in chosen})
+          existing = [p for p in files if Path(p).is_file()]
+          print("ORIGINAL_RED",len(chosen),len(files),"EXISTING_FILES",len(existing),flush=True)
+          args = [sys.executable,"-m","pytest","-q","-p","xcagi_select_prior",*existing,"--junitxml="+str(out/"rechecked.xml")]
+          raise SystemExit(subprocess.run(args).returncode)
+          PY
+          
+      - name: Preserve outcomes and original identities
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: current-red-4ecc5b86-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/xcagi-evidence
+          if-no-files-found: error
+          retention-days: 14
