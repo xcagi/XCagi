@@ -181,7 +181,6 @@ class TestReleaseTrainSnapshot:
         assert admin_routes._release_train_snapshot() == expected
 
 
-
 # ---------------------------------------------------------------------------
 # _collect_mod_modules / _collect_employee_pack_modules
 # ---------------------------------------------------------------------------
