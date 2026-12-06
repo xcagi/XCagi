@@ -19,7 +19,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
         (_lastSession.hasAuth ||
             _lastSession.hasIdentity ||
             _lastSession.cachedModInfos.isNotEmpty)) {
-      return _lastSession.mergePreferNonBlank(_configSession());
+      return _withConfigDefaults(_lastSession);
     }
     final stored = await _sessionStore.load().catchError(
           (_) => MobileSessionData.empty,
@@ -29,7 +29,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
       return loadSession(forceReload: forceReload);
     }
     if (generation != _authGeneration) return _lastSession;
-    final session = decodedStored.mergePreferNonBlank(_configSession());
+    final session = _withConfigDefaults(decodedStored);
     if (_externalConnectionChanged(session)) _beginAuthChange();
     _rememberSession(session);
     return session;
@@ -55,7 +55,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
             (_) => MobileSessionData.empty,
           );
       if (generation != _authGeneration) return;
-      final visibleCurrent = current.mergePreferNonBlank(_configSession());
+      final visibleCurrent = _withConfigDefaults(current);
       if (_externalConnectionChanged(visibleCurrent)) {
         final refreshed = await _decodeSavedCredential(visibleCurrent);
         if (generation != _authGeneration) return;
@@ -154,7 +154,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
   /// reply) silently overwrite each other.
   Future<void> saveSession(MobileSessionData session, {int? authGeneration}) =>
       _updateSession((stored) {
-        final current = stored.mergePreferNonBlank(_configSession());
+        final current = _withConfigDefaults(stored);
         if (session.accessToken != current.accessToken ||
             session.refreshToken != current.refreshToken ||
             session.sessionId != current.sessionId ||
@@ -347,7 +347,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     String? expectedBaseUrl,
   }) async {
     await _updateSession((stored) {
-      final current = stored.mergePreferNonBlank(_configSession());
+      final current = _withConfigDefaults(stored);
       if (expectedSession != null &&
           (current.serverMode != expectedSession.serverMode ||
               current.fhdHost != expectedSession.fhdHost ||
@@ -365,14 +365,20 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     }, authGeneration: authGeneration);
   }
 
-  MobileSessionData _configSession() {
-    return MobileSessionData(
+  MobileSessionData _withConfigDefaults(MobileSessionData session) {
+    // Bootstrap a new client only. An identified or switched session owns
+    // its credentials across services, including deliberately empty tokens.
+    if (_authGeneration != 0 || session.hasAuth || session.userId > 0 ||
+        session.username.trim().isNotEmpty || session.accountKind.trim().isNotEmpty ||
+        session.sessionId.trim().isNotEmpty || session.refreshToken.trim().isNotEmpty ||
+        session.marketRefreshToken.trim().isNotEmpty) return session;
+    return session.mergePreferNonBlank(MobileSessionData(
       accessToken: _config.accessToken,
       sessionId: _config.sessionId,
       marketAccessToken: _config.marketAccessToken,
       marketRefreshToken: _config.marketRefreshToken,
       localAvatarSource: _config.localAvatarSource,
       // A build hint is never an authenticated account's paired desktop.
-    );
+    ));
   }
 }

@@ -145,10 +145,7 @@ abstract class _ApiGroupsBase extends _ApiNavBase {
       conversationStates() async {
     final session = await loadSession();
     if (!session.hasAuth &&
-        session.sessionId.isEmpty &&
-        _config.accessToken.isEmpty &&
-        _config.marketAccessToken.isEmpty &&
-        _config.sessionId.isEmpty) {
+        session.sessionId.isEmpty) {
       // An unsigned client can still show its built-in directory and previews.
       return const MobileEnvelope(success: true, message: '', raw: {}, data: null);
     }

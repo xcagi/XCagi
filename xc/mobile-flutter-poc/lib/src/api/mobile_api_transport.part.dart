@@ -376,7 +376,6 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
       query: query,
       body: body,
       baseUrl: _config.modstoreBaseUrl,
-      authToken: _config.marketAccessToken,
       allowAuthRefresh: false,
     );
   }
@@ -390,7 +389,6 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
       path: path,
       query: query,
       baseUrl: _config.modstoreBaseUrl,
-      authToken: _config.marketAccessToken,
       allowAuthRefresh: false,
     );
   }
@@ -452,7 +450,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         );
       }
     }
-    final sessionId = _firstNonBlank([_config.sessionId, session.sessionId]);
+    final sessionId = session.sessionId.trim();
     if (sessionId.isNotEmpty) {
       request.headers.set('X-Session-ID', sessionId);
       request.headers.set(HttpHeaders.cookieHeader, 'session_id=$sessionId');
@@ -496,11 +494,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
   String _requestToken({required MobileSessionData session, required Uri url}) {
     return MobileAuthHeaderPolicy.selectBearer(
       url: url.toString(),
-      fhdToken: _firstNonBlank([_config.accessToken, session.accessToken]),
-      marketToken: _firstNonBlank([
-        _config.marketAccessToken,
-        session.marketAccessToken,
-      ]),
+      fhdToken: session.accessToken,
+      marketToken: session.marketAccessToken,
       modstoreBaseUrl: _config.modstoreBaseUrl,
       enterpriseFhdBaseUrl: XcagiMobileTopology.fhdApiBaseUrl,
     );
