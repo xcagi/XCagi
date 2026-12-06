@@ -1,0 +1,57 @@
+name: Inspect the original Build All 8 Windows candidate
+on:
+  push:
+    branches: [codex/inspect-windows-package-run8]
+    paths: ['.github/workflows/inspect-windows-package-run8.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Confirm the immutable official archive source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $artifact=gh api repos/xcagi/XCagi/actions/artifacts/16008843380 | ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $artifact.name -ne 'xcagi-desktop-windows' -or $artifact.workflow_run.id -ne 47699721674 -or $artifact.workflow_run.head_sha -ne 'e07fdd8e1bb60317adb33cda9d6e5256ff8056de' -or $artifact.digest -ne 'sha256:385fb6b0fcb162a1818421d46236d570ce2a1132958a13170abdb092cc56f34c'){throw 'Unexpected Windows artifact origin'}
+      - uses: actions/download-artifact@v4
+        with:
+          repository: xcagi/XCagi
+          github-token: ${{ github.token }}
+          run-id: 47699721674
+          artifact-ids: 16008843380
+          path: ${{ runner.temp }}/run8
+      - name: Read the raw installer's identity, PE machine, signature state and digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $version='1.0.0.9'
+          $source='e07fdd8e1bb60317adb33cda9d6e5256ff8056de'
+          $files=@(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'run8') -Recurse -File -Filter 'XCAGI-Enterprise-Setup-1.0.0.9-x64.exe')
+          if($files.Count -ne 1){throw "Expected one official installer, found $($files.Count)"}
+          $exe=$files[0]
+          $vi=$exe.VersionInfo
+          if($vi.ProductVersion -ne "$version+$source" -or $vi.FileVersion -ne $version){throw "Installer embedded version/source mismatch: $($vi.ProductVersion) / $($vi.FileVersion)"}
+          $reader=[IO.BinaryReader]::new([IO.File]::OpenRead($exe.FullName))
+          try {
+            if($reader.ReadUInt16() -ne 0x5a4d){throw 'Missing MZ header'}
+            $reader.BaseStream.Position=0x3c
+            $pe=$reader.ReadInt32()
+            $reader.BaseStream.Position=$pe
+            if($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664){throw 'Expected an AMD64 PE'}
+          } finally { $reader.Dispose() }
+          $signature=Get-AuthenticodeSignature -LiteralPath $exe.FullName
+          $hash=(Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $data=[ordered]@{source_sha=$source; build_run='47699721674';artifact_id='16008843380';filename=$exe.Name;bytes=$exe.Length;sha256=$hash;product_version=$vi.ProductVersion;file_version=$vi.FileVersion;machine='amd64';authenticode=$signature.Status.ToString()}
+          $data | ConvertTo-Json | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'windows-package-run8.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-archive-inspection
+          path: ${{runner.temp}}/windows-package-run8.json
+          if-no-files-found: error
+          retention-days: 7
