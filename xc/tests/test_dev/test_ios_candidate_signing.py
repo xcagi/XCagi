@@ -91,6 +91,7 @@ def test_ios_candidate_reuses_runner_only_signing_and_checks_real_ipa():
     assert steps["Build offline IPA"]["if"] == "inputs.ios_signing_mode == 'offline'"
     assert "if" not in steps["Verify signed IPA"]
     assert "--verify-embedded" in steps["Verify signed IPA"]["run"]
+    assert 'test "$signing_team" = "$IOS_TEAM_ID"' in steps["Verify signed IPA"]["run"]
     assert "fastlane ios distribute" not in ios
     for step in steps.values():
         if step is not managed:

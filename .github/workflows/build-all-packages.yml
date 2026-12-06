@@ -322,6 +322,10 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$IOS_MARKETING_VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD_NUMBER"
           codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2> "$RUNNER_TEMP/xcagi-codesign.txt"
+          signing_team=$(sed -n 's/^TeamIdentifier=//p' "$RUNNER_TEMP/xcagi-codesign.txt")
+          test -n "$signing_team"
+          test "$signing_team" = "$IOS_TEAM_ID"
           security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/xcagi-embedded.plist"
           python3 ../scripts/release/ios_candidate_signer.py "$RUNNER_TEMP/xcagi-embedded.plist" --verify-embedded
           shasum -a 256 "$ipa" | awk '{ print $1 "  XCAGI.ipa" }' > "$RUNNER_TEMP/ios-candidate.sha256"

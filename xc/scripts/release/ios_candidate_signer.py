@@ -1,5 +1,7 @@
 """Match an installed signing identity to the app's existing distribution profile."""
 
+from __future__ import annotations
+
 import datetime as dt
 import hashlib
 import os
