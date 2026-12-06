@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.domain.browser_policy import canonical_origin as _origin
-from app.domain.browser_policy import locator_strategy, receipt_url
+from app.domain.browser_policy import css_selector, locator_strategy, receipt_url
+from app.domain.autonomy.computer_use_policy import normalize_computer_effect
 from app.infrastructure.browser.locators import resolve_locator
 from app.infrastructure.browser.snapshot import (
     SCREENSHOT_MASK_SELECTOR,
@@ -55,10 +56,13 @@ class BrowserTarget(_Model):
     label: Name | None = None
     test_id: Name | None = None
     selector: Name | None = None
+    frame: Name | None = None
 
     @model_validator(mode="after")
     def one_locator(self) -> BrowserTarget:
-        locator_strategy(self.model_dump(exclude_none=True))
+        locator_strategy(self.model_dump(exclude_none=True, exclude={"frame"}))
+        if self.frame is not None:
+            css_selector(self.frame)
         return self
 
 
@@ -122,7 +126,10 @@ class BrowserPlan(_Model):
 
 
 def _locator(page: Page, target: BrowserTarget) -> Locator:
-    return cast("Locator", resolve_locator(page, target.model_dump(exclude_none=True)))
+    return cast(
+        "Locator",
+        resolve_locator(page, target.model_dump(exclude_none=True, exclude={"frame"}), target.frame),
+    )
 
 
 class _Cancelled(Exception):
@@ -426,4 +433,4 @@ class PlaywrightComputer:
                 message="浏览器执行未完成；已有动作不会自动重试",
             )
         result["outcome_unknown"] = in_action
-        return result
+        return normalize_computer_effect(result)

@@ -154,6 +154,7 @@ def test_registered_executor_persists_bound_screenshot_download_and_receipt(harn
                     "path": str(path),
                     "name": path.name,
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "size": path.stat().st_size,
                 }
                 for path in (png, download)
             ],
@@ -418,7 +419,7 @@ def test_upload_resolves_only_verified_owned_artifacts(harness, monkeypatch, sou
         assert result["success"] is False and not harness.calls
 
 
-@pytest.mark.parametrize("damage", ["escape", "symlink", "digest", "oversize"])
+@pytest.mark.parametrize("damage", ["escape", "symlink", "digest", "oversize", "size", "missing_size"])
 def test_invalid_runtime_artifacts_block_success_and_are_not_replayed(
     harness, monkeypatch, tmp_path, damage
 ):
@@ -443,6 +444,10 @@ def test_invalid_runtime_artifacts_block_success_and_are_not_replayed(
                     "sha256": "wrong"
                     if damage == "digest"
                     else hashlib.sha256(path.read_bytes()).hexdigest(),
+                    **(
+                        {} if damage == "missing_size"
+                        else {"size": path.stat().st_size + (1 if damage == "size" else 0)}
+                    ),
                 }
             ],
         }
