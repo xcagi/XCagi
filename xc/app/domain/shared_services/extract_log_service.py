@@ -46,8 +46,9 @@ class ExtractLogService(NeuroEventPublisherMixin):
         """
         try:
             with get_db() as db:
-                from sqlalchemy import text
+                from sqlalchemy import DateTime, bindparam, text
 
+                is_postgresql = db.get_bind().dialect.name == "postgresql"
                 result = db.execute(
                     text(
                         """
@@ -55,7 +56,8 @@ class ExtractLogService(NeuroEventPublisherMixin):
                         (file_name, file_path, data_type, total_rows, field_mapping, status, created_at)
                         VALUES (:file_name, :file_path, :data_type, :total_rows, :field_mapping, 'pending', :created_at)
                     """
-                    ),
+                        + (" RETURNING id" if is_postgresql else "")
+                    ).bindparams(bindparam("created_at", type_=DateTime())),
                     {
                         "file_name": file_name,
                         "file_path": file_path,
@@ -67,7 +69,7 @@ class ExtractLogService(NeuroEventPublisherMixin):
                         "created_at": datetime.now(),
                     },
                 )
-                log_id = result.lastrowid
+                log_id = result.scalar_one() if is_postgresql else result.lastrowid
                 db.commit()
                 logger.info("创建提取日志：id=%s, file=%s", log_id, file_name)
                 return cast("int", log_id)
