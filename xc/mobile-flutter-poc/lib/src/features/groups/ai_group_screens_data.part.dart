@@ -49,11 +49,10 @@ const _fixedSuperGroupCandidates = <AiGroupCandidate>[
 Future<List<AiGroupCandidate>> _mobileGroupMemberCatalog(
   MobileRepository repository,
 ) async {
-  final accountKind = await repository.client.loadSession()
-      .then((session) => session.accountKind)
-      .catchError((_) => '');
-  final adminMode = MobileConversationRuntimePolicy.isAdminAccountKind(accountKind);
   final employees = await repository.loadAiEmployees();
+  final adminMode = MobileConversationRuntimePolicy.isAdminAccountKind(
+    repository.client.authenticatedAccountKind,
+  );
   final catalog = <AiGroupCandidate>[
     _coreGroupCandidate(adminMode),
     ..._fixedSuperGroupCandidates,

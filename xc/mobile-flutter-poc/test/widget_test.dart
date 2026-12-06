@@ -4213,6 +4213,31 @@ void main() {
     });
   });
 
+  testWidgets('group catalog uses the current account without reloading the session', (
+    WidgetTester tester,
+  ) async {
+    final api = _GroupCatalogSessionApi();
+    addTearDown(api.dispose);
+    final repository = _FakeRealtimeRepository(client: api);
+    addTearDown(repository.dispose);
+    await api.loadSession();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: AiGroupCreateScreen(repository: repository),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('小X'), findsWidgets);
+    expect(api.sessionReads, 1);
+    api.beginLoginAttempt();
+    expect(api.authenticatedAccountKind, isEmpty);
+    await api.clearActiveAuth();
+    expect(api.authenticatedAccountKind, isEmpty);
+  });
+
   testWidgets('AI group create keeps Flutter required Xiaoc member', (
     WidgetTester tester,
   ) async {
@@ -5618,6 +5643,23 @@ const _fakeUnreadConversation = ConversationItem(
   isFollowed: true,
   isHidden: false,
 );
+
+class _GroupCatalogSessionApi extends MobileApiClient {
+  _GroupCatalogSessionApi()
+      : super(
+          sessionStore: MemoryMobileSessionStore(
+            const MobileSessionData(accountKind: 'admin_portal', accessToken: 'test-access'),
+          ),
+        );
+
+  int sessionReads = 0;
+
+  @override
+  Future<MobileSessionData> loadSession({bool forceReload = false}) {
+    sessionReads++;
+    return super.loadSession(forceReload: forceReload);
+  }
+}
 
 class _FakeRealtimeRepository extends MobileRepository {
   _FakeRealtimeRepository({super.client});
