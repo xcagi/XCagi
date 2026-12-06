@@ -20,9 +20,10 @@ class _LoopbackTransport extends HttpOverrides {}
 class _FeedbackRepository extends MobileRepository {
   _FeedbackRepository(MobileApiClient client, this.db) : super(client: client);
   final MobileOfflineStore db;
+  Future<MobileOfflineStore?> Function(String?)? onOpen;
   @override
   Future<MobileOfflineStore?> openOfflineStore({String? expectedScope}) async =>
-      db;
+      onOpen == null ? db : await onOpen!(expectedScope);
 }
 
 void main() {
@@ -36,6 +37,7 @@ void main() {
     var replyStatus = 202, ready = true;
     var lostReplies = 0;
     String? wrongEvent;
+    String? rejection;
     String? activeMod;
     late Map<String, dynamic> history, run;
 
@@ -45,6 +47,7 @@ void main() {
       ready = true;
       lostReplies = 0;
       wrongEvent = null;
+      rejection = null;
       activeMod = 'orders';
       replyStatus = 202;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -126,6 +129,12 @@ void main() {
             return;
           }
           req.response.statusCode = replyStatus;
+          if (rejection != null) {
+            req.response
+                .write(jsonEncode({'success': false, 'error_code': rejection}));
+            await req.response.close();
+            return;
+          }
           req.response.write(jsonEncode({
             'success': true,
             'data': {'run_id': 'root', 'status': run['data']['status']},
@@ -268,6 +277,109 @@ void main() {
       expect(paths.where((p) => p.endsWith('/events')), hasLength(3));
     });
 
+    test('host code point limit is checked before claiming or posting',
+        () async {
+      final db = MobileOfflineStore.forExecutor(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = _FeedbackRepository(api, db);
+      addTearDown(repo.dispose);
+      const conversation = ConversationItem(
+          id: room,
+          type: ConversationType.aiTask,
+          title: '员工',
+          subtitle: '',
+          timestampText: '');
+      final target = (await repo.chatFeedbackTarget(conversation, 't1'))!;
+      final long = List.filled(8001, 'e\u0301').join();
+      expect(long.runes.length, 16002);
+      await expectLater(repo.sendChatFeedback(target, long),
+          throwsA(isA<MobileApiException>()));
+      expect(bodies, isEmpty);
+      expect(
+          await repo.chatFeedbackTarget(conversation, 't1', pendingOnly: true),
+          isNull);
+      await repo.sendChatFeedback(target, List.filled(8000, 'e\u0301').join());
+      expect(bodies, hasLength(1));
+    });
+
+    for (final error in [
+      'invalid_request',
+      'owner_changed',
+      'wrong_status',
+      'prior_claim'
+    ]) {
+      test('only a fresh confirmed invalid_request releases the claim: $error',
+          () async {
+        final db = MobileOfflineStore.forExecutor(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = _FeedbackRepository(api, db);
+        addTearDown(repo.dispose);
+        const conversation = ConversationItem(
+            id: room,
+            type: ConversationType.aiTask,
+            title: '员工',
+            subtitle: '',
+            timestampText: '');
+        final target = (await repo.chatFeedbackTarget(conversation, 't1'))!;
+        if (error == 'prior_claim') {
+          ready = false;
+          await expectLater(repo.sendChatFeedback(target, '原文'),
+              throwsA(isA<MobileApiException>()));
+          ready = true;
+        }
+        rejection = error == 'owner_changed' ? error : 'invalid_request';
+        replyStatus = error == 'wrong_status' ? 403 : 409;
+        await expectLater(repo.sendChatFeedback(target, '原文'),
+            throwsA(isA<MobileApiException>()));
+        final pending = await repo.chatFeedbackTarget(conversation, 't1',
+            pendingOnly: true);
+        if (error == 'invalid_request') {
+          expect(pending, isNull);
+          rejection = null;
+          replyStatus = 202;
+          await repo.sendChatFeedback(target, '改短后');
+          expect(bodies.first['request_id'], isNot(bodies.last['request_id']));
+        } else {
+          expect(pending?.pendingRequestId, bodies.first['request_id']);
+        }
+      });
+    }
+
+    test(
+        'switching actor while the store opens leaves both namespaces untouched',
+        () async {
+      final oldDb = MobileOfflineStore.forExecutor(NativeDatabase.memory());
+      final newDb = MobileOfflineStore.forExecutor(NativeDatabase.memory());
+      addTearDown(oldDb.close);
+      addTearDown(newDb.close);
+      final repo = _FeedbackRepository(api, oldDb);
+      addTearDown(repo.dispose);
+      const conversation = ConversationItem(
+          id: room,
+          type: ConversationType.aiTask,
+          title: '员工',
+          subtitle: '',
+          timestampText: '');
+      final target = (await repo.chatFeedbackTarget(conversation, 't1'))!;
+      final opening = Completer<void>(), switched = Completer<void>();
+      repo.onOpen = (scope) async {
+        opening.complete();
+        await switched.future;
+        return newDb;
+      };
+      final send = repo.sendChatFeedback(target, '之前账号的要求');
+      final failed = expectLater(send, throwsA(isA<MobileApiException>()));
+      await opening.future;
+      await api.clearActiveAuth();
+      switched.complete();
+      await failed;
+      final key = jsonEncode(
+          [target.storageScope!.split(':').last, 'orders', room, 't1']);
+      expect(await oldDb.pendingFeedbackRequest(key), isNull);
+      expect(await newDb.pendingFeedbackRequest(key), isNull);
+      expect(bodies, isEmpty);
+    });
+
     for (final mismatch in [
       'actor-mod',
       'receipt-turn',
@@ -384,5 +496,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(reads, 1);
     expect(find.text('原任务已收到补充。'), findsOneWidget);
+  });
+  testWidgets('rejects overlong combining text without dispatch',
+      (tester) async {
+    var sent = false;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: ChatTaskFeedback(
+      status: ChatDeliveryStatus.pending,
+      resolve: () async => ChatFeedbackAction(submit: (_) async {
+        sent = true;
+      }),
+    ))));
+    await tester.pump();
+    await tester.tap(find.text('补充原任务'));
+    await tester.pump();
+    await tester.enterText(
+        find.byType(TextField), List.filled(8001, 'e\u0301').join());
+    await tester.tap(find.text('提交补充'));
+    await tester.pump();
+    expect(sent, isFalse);
+    expect(find.textContaining('当前为 16002 个'), findsOneWidget);
   });
 }

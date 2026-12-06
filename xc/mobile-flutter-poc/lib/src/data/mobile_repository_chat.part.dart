@@ -29,7 +29,8 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     return _client.originalFeedbackTarget(conversation.id, turnId,
         modId: mod,
         pendingRunId: pending?.runId,
-        pendingRequestId: pending?.requestId);
+        pendingRequestId: pending?.requestId, storageScope: account,
+        expectedGeneration: generation, expectedBase: base);
   }
 
   Future<({MobileOfflineStore store, String key})> _feedbackStorage(
@@ -40,6 +41,10 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     if (store == null) {
       throw const MobileApiException(
           statusCode: 503, message: '暂时无法保存补充的回执编号，请稍后重试', body: {});
+    }
+    await _requireChatScope(target.generation, target.baseUrl);
+    if (account.isEmpty || account != target.storageScope) {
+      throw const MobileApiException(statusCode: 409, message: '原任务账号已变更', body: {});
     }
     return (
       store: store,
@@ -75,11 +80,15 @@ abstract class _RepoChatBase extends _RepoRelayBase {
       throw const MobileApiException(
           statusCode: 409, message: '任务已结束，可核对原反馈回执', body: {});
     }
+    if (text.trim().isEmpty || text.runes.length > 16000) {
+      throw const MobileApiException(statusCode: 400, message: '补充要求须为 1 至 16000 个 Unicode 码点', body: {});
+    }
     final storage = await _feedbackStorage(target);
     final digest =
         base64Url.encode((await Sha256().hash(utf8.encode(text))).bytes);
     final id = 'mobile-feedback-${DateTime.now().microsecondsSinceEpoch}'
         '-${Random.secure().nextInt(1 << 32)}';
+    await _requireChatScope(target.generation, target.baseUrl);
     final pending = target.pendingRequestId == null
         ? await storage.store.claimFeedbackRequest(
             storage.key, (runId: target.runId, requestId: id, digest: digest))
@@ -95,6 +104,15 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     await _requireChatScope(target.generation, target.baseUrl);
     try {
       await _client.submitOriginalFeedback(target, text, pending.requestId);
+    } on MobileApiException catch (error) {
+      // The host emits this exact control rejection before validating the
+      // request against the queue or recording an event. Transport errors,
+      // auth changes, and previously unconfirmed claims retain their marker.
+      if (id == pending.requestId && error.statusCode == 409 &&
+          error.body['success'] == false && error.body['error_code'] == 'invalid_request') {
+        await storage.store.clearFeedbackRequest(storage.key, pending);
+      }
+      rethrow;
     } catch (error) {
       if (!isOfflineError(error)) rethrow;
       // An interrupted response can belong to a completed run. Replay this id only.

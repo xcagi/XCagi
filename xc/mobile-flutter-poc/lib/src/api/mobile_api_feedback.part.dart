@@ -11,11 +11,12 @@ class MobileTaskFeedbackTarget {
       this.generation,
       this.owner,
       this.acceptsFeedback,
-      this.pendingRequestId);
+      this.pendingRequestId,
+      this.storageScope);
   final String conversationId, turnId, runId, modId, baseUrl, owner;
   final int generation;
   final bool acceptsFeedback;
-  final String? pendingRequestId;
+  final String? pendingRequestId, storageScope;
 }
 
 extension MobileOriginalTaskFeedbackApi on MobileApiClient {
@@ -23,9 +24,16 @@ extension MobileOriginalTaskFeedbackApi on MobileApiClient {
       String conversationId, String turnId,
       {required String modId,
       String? pendingRunId,
-      String? pendingRequestId}) async {
+      String? pendingRequestId,
+      String? storageScope,
+      int? expectedGeneration,
+      String? expectedBase}) async {
     final generation = authGeneration;
     final base = await resolveSessionBaseUrl();
+    if ((expectedGeneration != null && generation != expectedGeneration) ||
+        (expectedBase != null && base != expectedBase)) {
+      return null;
+    }
     if (conversationId.isEmpty ||
         turnId.isEmpty ||
         (modId.isNotEmpty && !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(modId))) {
@@ -90,7 +98,7 @@ extension MobileOriginalTaskFeedbackApi on MobileApiClient {
       return null;
     }
     return MobileTaskFeedbackTarget._(conversationId, turnId, runId, modId,
-        base, generation, owner, accepts, pendingRequestId);
+        base, generation, owner, accepts, pendingRequestId, storageScope);
   }
 
   Future<String?> readOriginalFeedbackEvent(

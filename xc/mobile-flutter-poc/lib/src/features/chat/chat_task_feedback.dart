@@ -110,6 +110,11 @@ class _ChatTaskFeedbackState extends State<ChatTaskFeedback>
     if (_busy || target == null || message.isEmpty) {
       return;
     }
+    if (message.runes.length > 16000) {
+      setState(() =>
+          _notice = '补充要求最多 16000 个 Unicode 码点，当前为 ${message.runes.length} 个。');
+      return;
+    }
     setState(() => _busy = true);
     try {
       await target(message);
