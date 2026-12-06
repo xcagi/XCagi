@@ -16,7 +16,7 @@ Windows 候选使用上表四段产品版本。每次构建以源码 SHA、安�
 
 ## 🔗 必须同步的锚点
 
-完整锚点以 [`verify_version_anchors.py`](scripts/dev/verify_version_anchors.py) 的 `ANCHORS` 为准，由 `version_sync.py --apply` 同步。只编辑上表四段产品版本；工具链行、发布火车当前值、候选下载配置及桌面安装包名均为派生值。独立子工程保留自己的包版本。`build-info.json` 是构建身份回执，不随源码版本同步改写；必须由实际构建重新生成。已发布制品、Android 历史制品身份及历史验收记录保持原样。
+完整锚点以 [`verify_version_anchors.py`](scripts/dev/verify_version_anchors.py) 的 `ANCHORS` 为准，由 `version_sync.py --apply` 同步。产品线状态另执行 `python scripts/dev/product_lines_status.py generate` 同步。只编辑上表四段产品版本；工具链行、发布火车当前值、候选下载配置及桌面安装包名均为派生值。独立子工程保留自己的包版本。`build-info.json` 是构建身份回执，不随源码版本同步改写；必须由实际构建重新生成。已发布制品、Android 历史制品身份及历史验收记录保持原样。
 
 ## 🔒 稳定版规则（本文件即动态 SSOT）
 
