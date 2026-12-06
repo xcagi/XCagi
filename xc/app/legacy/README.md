@@ -10,7 +10,7 @@
 | 原路径 | 新路径 | 退役条件 | 负责模块 |
 |--------|--------|---------|---------|
 | `app/fastapi_routes/mounts/legacy_compat.py` | `app/legacy/routes/legacy_compat.py` | 前端从 `xcagi_compat` 历史契约迁移到新 domain API 契约、`register_legacy_compat_routes` 内的历史路由逐个迁入 `app/fastapi_routes/domains/` 后 | FastAPI Routes / Frontend Compat |
-| `app/fastapi_routes/mounts/legacy_gap.py` | `app/legacy/routes/legacy_gap.py` | 所有 domain routes 通过 `xcagi_compat`（SSOT）统一注册、移除 `XCAGI_REGISTER_LEGACY_ROUTES` opt-in gap mount 后 | FastAPI Routes |
+| `app/legacy/routes/legacy_gap.py` | `app/fastapi_routes/domains/optional_routes.py`（已退役旧模块） | 显式启用时保留五个域的补充接口；已由宿主提供的同方法、同路径接口仅注册一次。 | FastAPI Routes |
 | 发货单工作簿 | 已迁入 `app/infrastructure/documents/shipment_workbook.py` | 宿主直接调用原生生成器，旧资源文件只转发到同一实现；显式加载外部资源的兼容 API 由文档基础设施维护。 | Shipment Documents |
 | 发货领域值对象 | `app/domain/shipment/value_objects.py` | 已退役旧导入转发层 | Shipment Domain |
 | `app/mod_sdk/lan_compat.py` → `app/legacy/lan/lan_compat.py` | `app/application/lan_app_service.py`（已退役旧包） | 宿主与 Mod SDK 共享登记服务；原授权、路由和数据库仍保留 | LAN 授权 |
