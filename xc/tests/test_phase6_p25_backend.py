@@ -301,17 +301,20 @@ class TestIntentServiceUncoveredBranches:
 
     def test_recognize_intents_cache_hit_returns_cached(self):
         from app.services import intent_service as mod
+        from app.utils.performance.cache_manager import LRUCache
 
-        cached = {"primary_intent": "cached", "tool_key": "cached_tool"}
-        cache = MagicMock()
-        cache.get.return_value = cached
-        key = mod._make_intent_cache_key("hello")
-
+        cached = {"primary_intent": "cached", "tool_key": "cached_tool", "all_matched_tools": []}
+        cache = LRUCache()
+        cache.set(mod._make_intent_cache_key("hello"), cached)
         with patch.object(mod, "_intent_cache", cache):
             result = mod.recognize_intents("hello")
+            assert result == cached
+            result["all_matched_tools"].append(("other", "other_tool"))
+            again = mod.recognize_intents("hello")
 
-        assert result is cached
-        cache.get.assert_called_once_with(key)
+        assert cached["all_matched_tools"] == []
+        assert again == cached
+        assert cache.stats.hits == 2 and cache.stats.misses == 0
 
     def test_recognize_intents_reflex_exception_returns_unclear(self):
         from app.services import intent_service as mod
