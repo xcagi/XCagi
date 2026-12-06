@@ -616,6 +616,9 @@ jobs:
           tests/test_application/test_mcp_tools.py::test_cancelled_mcp_call_leaves_model_sdk_unloaded_in_fresh_process
           tests/test_application/test_mcp_tools.py::test_real_mcp_timeout_cancels_the_original_call_without_reconnect
           tests/test_application/test_mcp_tools.py::test_unknown_transport_outcome_cannot_reconnect_even_for_trusted_reads
+          tests/test_infrastructure/test_mcp_persistent_sessions.py::test_retiring_mcp_session_retains_capacity_until_owner_exits
+          tests/test_infrastructure/test_mcp_persistent_sessions.py::test_closed_mcp_tombstone_releases_loop_queue_and_cancel_scope
+          tests/test_infrastructure/test_mcp_persistent_sessions.py::test_repeated_real_stdio_mcp_sessions_reclaim_resources
           tests/test_application/test_model_request_reliability.py
           tests/neuro/test_intent_conscious_processor_path.py
           tests/test_neuro_plan.py
