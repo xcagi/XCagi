@@ -14,10 +14,9 @@ import { useAccountProfileStore } from '@/stores/accountProfile'
 import { apiFetch, DEFAULT_MOD_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
-type Snapshot = { owner_id: string; editable: boolean; level: number | null; revision: number; identity_id?: string }
+type Snapshot = { owner_id: string; editable: boolean; level: number | null; revision: number; entitled_autonomy_level?: number; identity_id?: string }
 type PlatformState = Pick<Snapshot, 'level' | 'revision' | 'identity_id'>
 const props = defineProps<{ platform?: boolean }>()
-const title = computed(() => props.platform ? '小 X 智能等级' : '企业智能等级')
 const levels = ['辅助智能', '执行智能', '工作智能', '自治智能', '进化智能', '经营智能']
 const descriptions = ['对话、分析与建议', '执行明确的任务，并主动建议下一步', '完成多步骤工作', '持续承担职责', '基于经验改进', '分析与推进经营目标']
 const profile = useAccountProfileStore()
@@ -26,12 +25,27 @@ const owner = computed(() => {
   if (props.platform) {
     return profile.isAdminAccount && profile.localUserId !== null ? `platform:${profile.localUserId}` : ''
   }
+  const ownPersonal = profile.accountKind === 'personal' || profile.personalPlan
+  if (ownPersonal && profile.localUserId && !profile.isAdminAccount &&
+      (!profile.userRole.startsWith('tenant:') || profile.tenantIsOwner)) return `session:${profile.localUserId}`
   return profile.tenantId && !profile.isAdminAccount &&
     (profile.accountKind === 'enterprise' || profile.userRole.startsWith('tenant:')) ? `tenant:${profile.tenantId}` : ''
 })
 const snapshot = ref<Snapshot | null>(null)
+const personal = computed(() => (snapshot.value?.owner_id ?? owner.value).startsWith('session:'))
+const title = computed(() => props.platform ? '小 X 智能等级' : personal.value ? '个人智能等级' : '企业智能等级')
+
+// A personal login may be a company member. The server resolves which preferences it returned.
+function matchesScope(received: string, expected: string): boolean {
+  if (received === expected) return true
+  if (props.platform || !expected) return false
+  if (expected.startsWith('session:')) return !!profile.tenantId && received === `tenant:${profile.tenantId}`
+  return !!profile.localUserId && received === `session:${profile.localUserId}`
+}
+const maxLevel = computed(() => snapshot.value?.entitled_autonomy_level ?? (personal.value ? 1 : levels.length))
 const level = computed(() => snapshot.value?.level ?? null)
-defineExpose({ level })
+const selectionBlocked = computed(() => !props.platform && level.value !== null && level.value > maxLevel.value)
+defineExpose({ level: computed(() => selectionBlocked.value ? null : level.value) })
 const saving = ref(false)
 const error = ref('')
 const open = ref(false)
@@ -39,7 +53,7 @@ const track = ref<HTMLElement | null>(null)
 const slider = shallowRef<API | null>(null)
 const preview = ref(1)
 const editable = computed(() => snapshot.value?.editable === true && !saving.value)
-const label = computed(() => level.value ? `L${level.value} · ${levels[level.value - 1]}` : '智能等级')
+const label = computed(() => level.value ? `L${level.value} · ${levels[level.value - 1]}${selectionBlocked.value ? '（当前不可用）' : ''}` : '智能等级')
 const endpoint = '/api/workspace/intelligence'
 const platformEndpoint = '/api/xcmax/market-proxy/agent/butler/life'
 const asPlatformSnapshot = (state: PlatformState, scope: string): Snapshot => ({
@@ -71,7 +85,7 @@ async function reload() {
   if (!scope) return
   try {
     const state = await readSnapshot(scope)
-    if (state.owner_id !== scope) throw new Error('owner_changed')
+    if (!matchesScope(state.owner_id, scope)) throw new Error('owner_changed')
     if (epoch === productReadAccountEpoch.value && owner.value === scope) snapshot.value = state
   } catch {
     if (epoch === productReadAccountEpoch.value && owner.value === scope) error.value = `${title.value}读取失败`
@@ -80,9 +94,15 @@ async function reload() {
 
 async function selectLevel(level: number) {
   const current = snapshot.value
-  if (!current?.editable || saving.value || current.level === level || owner.value !== current.owner_id) return
+  const scope = owner.value
+  if (!current?.editable || saving.value || current.level === level || !matchesScope(current.owner_id, scope)) return
+  if (level > maxLevel.value) {
+    error.value = `当前授权最高可选 L${maxLevel.value}`
+    slider.value?.set(current.level ?? 1)
+    return
+  }
   const epoch = productReadAccountEpoch.value
-  const stillCurrent = () => epoch === productReadAccountEpoch.value && owner.value === current.owner_id
+  const stillCurrent = () => epoch === productReadAccountEpoch.value && owner.value === scope && matchesScope(current.owner_id, scope)
   saving.value = true
   error.value = ''
   try {
@@ -159,7 +179,7 @@ watch([slider, level, editable], () => {
   <template v-if="owner">
     <PopoverRoot v-model:open="open">
       <PopoverTrigger as-child>
-        <button type="button" class="enterprise-level-trigger" :disabled="!snapshot" :aria-label="`${platform ? title : '本企业智能等级'} ${label}`">
+        <button type="button" class="enterprise-level-trigger" :disabled="!snapshot" :aria-label="`${platform || personal ? title : '本企业智能等级'} ${label}`">
           <span class="enterprise-level-meter" aria-hidden="true">
             <i v-for="(_, index) in levels" :key="index" :style="{ height: `${3 + index * 2}px` }" :data-filled="index < (level ?? 0)"></i>
           </span>
@@ -191,6 +211,8 @@ watch([slider, level, editable], () => {
               <template v-if="error">{{ error }}</template>
               <template v-else-if="saving">正在保存…</template>
               <template v-else-if="!snapshot?.editable">仅企业主账号可修改</template>
+              <template v-else-if="selectionBlocked">原选 L{{ level }} 已超出当前权益，可重新选择 L1 至 L{{ maxLevel }}。</template>
+              <template v-else-if="!platform && preview > maxLevel">当前授权最高可选 L{{ maxLevel }}</template>
               <template v-else-if="!platform && preview > 3">本环境未启用高阶自治运行</template>
             </p>
             <button v-if="level === null && editable" type="button" class="btn btn-sm btn-secondary" @click="selectLevel(preview)">应用 L{{ preview }}</button>

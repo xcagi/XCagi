@@ -10,28 +10,15 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.fastapi_routes.xcmax_admin_auth import (
+    require_admin_account_session as _require_admin_session,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _INVOICE_UNAVAILABLE = "发票服务暂时不可用，请稍后重试"
 
 router = APIRouter(prefix="/api/finance/invoices", tags=["finance-invoices"])
-
-
-def _require_admin_session(request: Request) -> JSONResponse | None:
-    from app.application.session_account_meta import load_session_account_meta
-    from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
-
-    sid = _session_id_from_request(request)
-    if not sid:
-        return JSONResponse({"success": False, "message": "请先登录"}, status_code=401)
-    meta = load_session_account_meta(sid) or {}
-    if meta.get("account_kind") != "admin":
-        return JSONResponse(
-            {"success": False, "message": "需要管理员账号登录后访问"},
-            status_code=403,
-        )
-    return None
 
 
 class CrmInvoiceIssueBody(BaseModel):

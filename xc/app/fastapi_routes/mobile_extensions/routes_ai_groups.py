@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -39,6 +39,9 @@ from app.fastapi_routes.mobile_extensions.models import (
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+if TYPE_CHECKING:
+    from app.application.ai_group_chat_service import AiGroupChatService
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,6 +64,15 @@ class GroupRoutesPorts:
 
 
 class GroupRoutes:
+    def _service(
+        self, request: Request, verified_meta: dict[str, Any], **options: Any
+    ) -> AiGroupChatService:
+        mode = self.ports.mobile_group_mode(request)
+        if str(verified_meta.get("account_kind") or "").strip().lower() == "admin_portal":
+            # A verified portal session uses the internal name with its existing group permissions.
+            options["assistant_side"] = "admin"
+        return self.ports.ai_group_service(mode=mode, **options)
+
     def __init__(self, ports: GroupRoutesPorts, get_user: UserDependency) -> None:
         self.ports = ports
         self.router = router = APIRouter()
@@ -108,7 +120,7 @@ class GroupRoutes:
             request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
             """列出当前用户的 AI 群聊（首次自动按 6 个部门种出 6 个群）。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -117,9 +129,7 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                groups = ports.ai_group_service(mode=ports.mobile_group_mode(request)).list_groups(
-                    user_id=uid
-                )
+                groups = self._service(request, meta).list_groups(user_id=uid)
                 return format_mobile_response(data={"groups": groups})
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_ai_groups_list")
@@ -135,7 +145,7 @@ class GroupRoutes:
             request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
             """可拉入群聊的 AI 员工候选（普通员工 + 超级员工）。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -144,9 +154,7 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                candidates = ports.ai_group_service(
-                    mode=ports.mobile_group_mode(request)
-                ).list_member_candidates()
+                candidates = self._service(request, meta).list_member_candidates()
                 return format_mobile_response(
                     data={
                         "candidates": candidates,
@@ -170,7 +178,7 @@ class GroupRoutes:
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             """创建自定义 AI 群聊。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -179,9 +187,7 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                group = ports.ai_group_service(mode=ports.mobile_group_mode(request)).create_group(
-                    user_id=uid, name=body.name
-                )
+                group = self._service(request, meta).create_group(user_id=uid, name=body.name)
                 return format_mobile_response(data={"group": group})
             except ValueError as exc:
                 return _group_value_error_response(exc)
@@ -202,7 +208,7 @@ class GroupRoutes:
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             """拉取某个 AI 群聊的历史消息。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -211,9 +217,9 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                messages = ports.ai_group_service(
-                    mode=ports.mobile_group_mode(request)
-                ).get_messages(user_id=uid, group_id=group_id, limit=limit)
+                messages = self._service(request, meta).get_messages(
+                    user_id=uid, group_id=group_id, limit=limit
+                )
                 return format_mobile_response(data={"messages": messages})
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_ai_group_messages")
@@ -232,7 +238,7 @@ class GroupRoutes:
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             """在 AI 群聊里发消息：群成员各回一条；@ 了具体成员则只有 TA 回复。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -247,8 +253,8 @@ class GroupRoutes:
                 if str(runtime_context.get("user_id")) != str(uid):
                     raise ValueError("group actor mismatch")
                 branch_context = _mobile_branch_context_from_body(body)
-                result = await ports.ai_group_service(
-                    mode=ports.mobile_group_mode(request), runtime_context=runtime_context
+                result = await self._service(
+                    request, meta, runtime_context=runtime_context
                 ).post_message(
                     user_id=uid,
                     group_id=group_id,
@@ -281,7 +287,7 @@ class GroupRoutes:
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             """把一个 AI 员工拉进群。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -290,7 +296,7 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                group = ports.ai_group_service(mode=ports.mobile_group_mode(request)).add_member(
+                group = self._service(request, meta).add_member(
                     user_id=uid,
                     group_id=group_id,
                     member={
@@ -321,7 +327,7 @@ class GroupRoutes:
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             """把一个 AI 员工移出群。"""
-            _, err = ports.require_mobile_admin_or_enterprise(request, user)
+            meta, err = ports.require_mobile_admin_or_enterprise(request, user)
             if err is not None:
                 return err
             uid = ports.mobile_group_uid(request, user)
@@ -330,7 +336,7 @@ class GroupRoutes:
                     format_mobile_response(None, "未授权", success=False, code=401), status_code=401
                 )
             try:
-                group = ports.ai_group_service(mode=ports.mobile_group_mode(request)).remove_member(
+                group = self._service(request, meta).remove_member(
                     user_id=uid, group_id=group_id, employee_id=employee_id
                 )
                 return format_mobile_response(data={"group": group})
@@ -426,7 +432,7 @@ class GroupRoutes:
         ],
         operation: str,
     ) -> object:
-        _, error = self.ports.require_mobile_admin_or_enterprise(request, user)
+        meta, error = self.ports.require_mobile_admin_or_enterprise(request, user)
         if error is not None:
             return error
         uid = self.ports.mobile_group_uid(request, user)
@@ -435,7 +441,7 @@ class GroupRoutes:
                 format_mobile_response(None, "未授权", success=False, code=401), status_code=401
             )
         try:
-            service = self.ports.ai_group_service(mode=self.ports.mobile_group_mode(request))
+            service = self._service(request, meta)
             if action == "toggle_pinned":
                 result = service.toggle_pinned(user_id=uid, group_id=group_id)
             elif action == "mark_unread":

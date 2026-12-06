@@ -56,7 +56,11 @@ class SuperEmployeePort(Protocol):
 
 class AiGroupChatServiceFactory(Protocol):
     def __call__(
-        self, *, mode: str, runtime_context: dict[str, Any] | None = None
+        self,
+        *,
+        mode: str,
+        runtime_context: dict[str, Any] | None = None,
+        assistant_side: str | None = None,
     ) -> AiGroupChatService: ...
 
 

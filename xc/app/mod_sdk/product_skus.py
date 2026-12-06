@@ -70,7 +70,7 @@ SKU_EXCLUDED_FROM_BUNDLE: frozenset[str] = frozenset(
     }
 )
 
-_ERP_BLOCKED_MESSAGE = "ERP 模块仅在企业版中提供，请下载 XCAGI 企业版安装包。"
+_ERP_BLOCKED_MESSAGE = "当前个人版不含 ERP 权益。使用可选 ERP 模块需具备企业软件及相应业务授权。"
 
 
 def normalize_product_sku(raw: str | None) -> ProductSku | None:

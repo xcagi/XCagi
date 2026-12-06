@@ -65,12 +65,13 @@ describe('FloatingChatAssistant', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
 
   it.each([
     ['.floating-chat-root', {}], ['.floating-chat-toggle', {}],
-    ['.floating-chat-toggle-label', { text: '小C助理' }],
-    ['.floating-chat-toggle', { 'aria-label': '小C助理' }],
+    ['.floating-chat-toggle-label', { text: '小C' }],
+    ['.floating-chat-toggle', { 'aria-label': '小C' }],
     ['.floating-chat-toggle-avatar img', { src: '/ai-butler-female-avatar-v1.png', draggable: 'false' }],
   ])('renders %s with its accessible defaults', (selector, expected) => {
     const element = mountAssistant().get(selector)
@@ -82,6 +83,13 @@ describe('FloatingChatAssistant', () => {
     expect(mountAssistant({ visible: false }).find('.floating-chat-root').exists()).toBe(false)
     expect(mountAssistant().find('.floating-chat-panel').exists()).toBe(false)
     expect(mountAssistant({ maleAvatar: true }).get('img').attributes('src')).toBe('/ai-butler-male-avatar-v1.jpg')
+  })
+
+  it('uses the internal name only in the platform console build', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const wrapper = await openAssistant()
+    expect(wrapper.get('.floating-chat-toggle').attributes('aria-label')).toBe('小X')
+    expect(wrapper.get('.floating-chat-title').text()).toBe('小X')
   })
 
   it('clicking toggle opens panel', async () => {
@@ -166,7 +174,7 @@ describe('FloatingChatAssistant', () => {
 
   it('renders panel header with title', async () => {
     const wrapper = await openAssistant()
-    expect(wrapper.find('.floating-chat-title').text()).toBe('小C助理')
+    expect(wrapper.find('.floating-chat-title').text()).toBe('小C')
     expect(wrapper.find('.floating-chat-subtitle').exists()).toBe(false)
   })
 
