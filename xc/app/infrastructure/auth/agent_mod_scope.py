@@ -118,6 +118,21 @@ def _actor_binding(
     return binding
 
 
+def company_control_session(binding: dict[str, Any] | None) -> bool:
+    """Inspect an actor binding just created or revalidated against host SQL."""
+    from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS, ADMIN_ROLES
+
+    if not binding:
+        return False
+    market = binding["market_authorization"]
+    return (
+        binding["role"] in ADMIN_ROLES
+        and market["account_kind"] in ADMIN_ACCOUNT_KINDS
+        and market["is_admin"] is True
+        and market["impersonating_owner_id"] is None
+    )
+
+
 def _check_actor_row(db: Any, row: Any, user_id: str) -> None:
     if row is None or str(row.user_id) != user_id or session_has_expired(db, row):
         raise AgentModAuthorizationError("任务绑定的登录会话已失效")

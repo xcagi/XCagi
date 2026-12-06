@@ -17,9 +17,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     return getJson(XcagiMobileEndpoints.rootHealth);
   }
 
-  /// Keep the mobile failover contract when an enterprise LAN is unavailable:
-  /// when enterprise LAN host is blank/unreachable, flip session to cloud so
-  /// subsequent API calls stop hammering a dead `192.168.x.x`.
+  /// An authenticated LAN session keeps its original desktop during an outage.
+  /// Before login, callers can still discover the cloud sign-in endpoint.
   Future<bool> preferCloudIfLanUnreachable() async {
     final generation = _authGeneration;
     final isEnterprise = MobileProductSkuConfig.isEnterprise(
@@ -48,7 +47,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     if (generation != _authGeneration) return false;
     _lastLanProbeAt = now;
     _lastLanProbeOk = reachable;
-    if (reachable) return false;
+    if (reachable || session.hasAuth || session.relayDesktopId.trim().isNotEmpty ||
+        session.relaySessionToken.trim().isNotEmpty) return false;
     await _updateSession((current) => current.copyWith(serverMode: 'cloud'),
         authGeneration: generation);
     _lastLanProbeAt = null;

@@ -79,8 +79,8 @@ def admin_approver_from_session(request: Request) -> str:
     return ""
 
 
-def require_platform_model_admin_session(request: Request) -> JSONResponse | None:
-    """Platform secrets require a live administrator, outside customer impersonation."""
+def require_live_market_admin_session(request: Request) -> JSONResponse | None:
+    """Bind privileged market operations to a live, non-impersonating administrator."""
     from app.application.session_account_meta import load_session_account_meta
     from app.infrastructure.auth.dependencies import get_logged_in_user, session_id_from_request
 
@@ -99,12 +99,16 @@ def require_platform_model_admin_session(request: Request) -> JSONResponse | Non
         return JSONResponse({"success": False, "message": "登录身份不一致"}, status_code=401)
     if meta.get("impersonating_market_user_id") is not None:
         return JSONResponse(
-            {"success": False, "message": "请退出代管用户后配置平台模型"}, status_code=403
+            {"success": False, "message": "请退出代管用户后执行此管理员操作"}, status_code=403
         )
     return None
 
 
+require_platform_model_admin_session = require_live_market_admin_session
+
+
 __all__ = [
+    "require_live_market_admin_session",
     "admin_approver_from_session",
     "require_market_admin_session",
     "require_platform_model_admin_session",

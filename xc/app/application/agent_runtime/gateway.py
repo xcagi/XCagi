@@ -56,6 +56,7 @@ from app.infrastructure.xiaox.policy import (
 )
 from app.infrastructure.xiaox.queued_runtime import admit_runtime_request
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
+from app.node_role import passive_node_enabled
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _CONTEXT_COMPARISON = (
@@ -298,6 +299,8 @@ async def run_runtime_task_async(
 ) -> dict[str, Any]:
     """Create or explicitly resume a durable host-owned runtime parent."""
     resolved_id = str(run_id or "")
+    if passive_node_enabled():
+        return _failure("desktop_host_required", "请连接主运行电脑以执行或恢复任务", run_id=resolved_id)
     store = None
     request_key = ""
     admitted = False

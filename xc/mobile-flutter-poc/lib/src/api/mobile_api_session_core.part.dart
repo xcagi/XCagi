@@ -372,7 +372,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
       marketAccessToken: _config.marketAccessToken,
       marketRefreshToken: _config.marketRefreshToken,
       localAvatarSource: _config.localAvatarSource,
-      relayDesktopId: _config.relayId,
+      // A build hint is never an authenticated account's paired desktop.
     );
   }
 }

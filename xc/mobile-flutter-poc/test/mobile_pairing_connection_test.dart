@@ -121,10 +121,10 @@ void main() {
         sessionStore: store,
         httpClient: http,
       );
-      expect(await client.preferCloudIfLanUnreachable(), redirect);
+      expect(await client.preferCloudIfLanUnreachable(), isFalse);
       expect(paths, ['/fhd-api/api/health']);
-      expect((await store.load()).serverMode, redirect ? 'cloud' : 'lan');
-      if (!redirect) expect(await client.resolveSessionBaseUrl(), base);
+      expect((await store.load()).serverMode, 'lan');
+      expect(await client.resolveSessionBaseUrl(), base);
     });
   }
 }

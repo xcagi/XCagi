@@ -1,10 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import MacControlPanel from '../../../admin-console/src/components/admin/MacControlPanel.vue'
 import { readFleet, readTasks, submitControlTask } from '@/api/macControl'
 
 vi.mock('@/api/macControl', () => ({ readFleet: vi.fn(), readTasks: vi.fn(), readTask: vi.fn(), cancelTask: vi.fn(), submitControlTask: vi.fn() }))
-beforeEach(() => { vi.clearAllMocks(); sessionStorage.clear() })
+beforeEach(() => {
+  vi.clearAllMocks()
+  sessionStorage.clear()
+  setRuntimeTenantStorageScopeInput({ tenantId: 3, localUserId: 17, accountKind: 'admin' })
+})
 
 it.each([['fresh', 'online', false], ['fresh', 'offline', true], ['stale', 'online', true]] as const)(
   'distinguishes the last tool report from current execution: fleet=%s device=%s', async (freshness, status, unverified) => {

@@ -31,6 +31,7 @@ from app.application.mobile_extensions.protocols import (
     TraeSuperEmployeeServiceFactory,
     UserDependency,
 )
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.fastapi_routes.mobile_extensions.models import (
     ClaudeSuperEmployeeMobileMessageBody,
     CodexSuperEmployeeMobileMessageBody,
@@ -368,6 +369,7 @@ class SuperEmployeeRoutes:
             _, err = ports.require_mobile_admin(request, user)
             if err is not None:
                 return err
+            require_execution_host(request)
             uid = ports.mobile_request_user_id(request, user)
             if uid <= 0:
                 return JSONResponse(
@@ -674,6 +676,7 @@ class SuperEmployeeRoutes:
         _, error = self.ports.require_mobile_admin(request, user)
         if error is not None:
             return error
+        require_execution_host(request)
         uid = self.ports.mobile_request_user_id(request, user)
         if uid <= 0:
             return JSONResponse(

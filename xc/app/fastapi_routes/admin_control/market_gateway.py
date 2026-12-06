@@ -15,10 +15,15 @@ from app.application.admin_control.protocols import (
     MarketProxy,
     MarketTransport,
 )
-from app.fastapi_routes.xcmax_admin_auth import require_platform_model_admin_session
+from app.fastapi_routes.xcmax_admin_auth import require_live_market_admin_session
 
 from .backends import bound_market_authorization
 from .common import read_json_object
+
+_DASHBOARD_MARKET_PATHS = {
+    "/api/admin/production-line/operations-health",
+    "/api/admin/production-line/webhook-outbox/process",
+}
 
 
 def _platform_config_path(path: str) -> bool:
@@ -82,10 +87,11 @@ class MarketGateway:
     ):
         """Proxy server-function calls through the market token bound to the local session."""
         sensitive = _platform_config_path(path)
-        if sensitive:
-            gate = require_platform_model_admin_session(request)
+        dashboard_market = path.partition("?")[0] in _DASHBOARD_MARKET_PATHS
+        if sensitive or dashboard_market:
+            gate = require_live_market_admin_session(request)
             if gate is not None:
-                return _platform_config_response(gate)
+                return _platform_config_response(gate) if sensitive else gate
         elif require_admin_session:
             gate = self._gate(request)
             if gate is not None:
@@ -118,11 +124,13 @@ class MarketGateway:
             return JSONResponse(
                 {"success": False, "message": "市场账号代理不可用"}, status_code=500
             )
-        if sensitive:
+        if sensitive or dashboard_market:
             try:
                 authorization = await bound_market_authorization(request)
             except self._errors.recoverable():
-                return _platform_config_response(None, 503)
+                if sensitive:
+                    return _platform_config_response(None, 503)
+                return JSONResponse({"success": False, "message": "市场会话暂时不可用"}, status_code=503)
         else:
             body_for_auth = json_body if isinstance(json_body, dict) else {}
             authorization = transport.authorization_header(authorization_override)
@@ -158,8 +166,8 @@ class MarketGateway:
             except self._errors.recoverable():
                 return _platform_config_response(None, 502)
             return _platform_config_response(payload)
-        maintenance_command = method.upper() == "POST" and path.startswith(
-            "/api/ops/self-maintenance/"
+        single_attempt = method.upper() == "POST" and (
+            path.startswith("/api/ops/self-maintenance/") or dashboard_market
         )
         payload = await transport.request(
             method,
@@ -167,7 +175,7 @@ class MarketGateway:
             json_body=json_body,
             authorization=authorization,
             return_error_payload=True,
-            **({"retries": 1} if maintenance_command else {}),
+            **({"retries": 1} if single_attempt else {}),
         )
         if isinstance(payload, JSONResponse):
             if require_admin_session and payload.status_code == 401:
@@ -214,7 +222,7 @@ class MarketGateway:
             return _platform_config_response(None, 400)
         api_path = f"/api/{str(subpath or '').lstrip('/')}"
         if _platform_config_path(api_path):
-            gate = require_platform_model_admin_session(request)
+            gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate)
         method = request.method.upper()
@@ -225,6 +233,6 @@ class MarketGateway:
             if request.url.query:
                 api_path += "?" + request.url.query
             return await self._maintenance(request, method, api_path, json_body=json_body)
-        if api_path == "/api/admin/catalog" and request.url.query:
+        if request.url.query and (api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS):
             api_path += "?" + request.url.query
         return await self._proxy(request, method, api_path, json_body=json_body)

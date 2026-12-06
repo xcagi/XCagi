@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, TypeVar, cast
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from app.application.agent_orchestrator import AgentOrchestrator
@@ -41,6 +42,7 @@ from app.application.agent_orchestrator.unified_task import (
 )
 from app.application.agent_orchestrator.worker_repository import task_state_snapshot
 from app.domain.task_lifecycle.adapters import canonical_execution_state, canonicalize
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.infrastructure.xiaox.binding import (
     XiaoxBindingError,
@@ -51,6 +53,13 @@ from app.infrastructure.xiaox.binding import (
 from app.utils.json_safe import json_safe
 
 logger = logging.getLogger(__name__)
+
+
+async def require_host_for_task_write(request: Request) -> None:
+    """The desktop and native task surfaces must apply commands on the active host."""
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        require_execution_host(request)
+
 
 PUBLIC_AGENT_ERROR = "Agent 执行失败，详细信息已记录"
 PUBLIC_AGENT_SERVICE_ERROR = "Agent 服务暂时不可用，请稍后重试"

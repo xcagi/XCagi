@@ -8,12 +8,30 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from app.runtime_integrity import record_runtime_component
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def require_execution_host(request: Request) -> None:
+    """Reject core actions on peers and with credentials issued for cloud relay only."""
+    from app.node_role import company_platform_host, passive_node_enabled
+    from app.security.mobile_jwt import mobile_bearer_requires_desktop
+
+    if passive_node_enabled() or mobile_bearer_requires_desktop(
+        request.headers.get("authorization", "")
+    ):
+        raise HTTPException(status_code=503, detail="desktop_host_required")
+    if company_platform_host():
+        from app.infrastructure.auth.agent_mod_scope import company_control_session
+        from app.infrastructure.auth.agent_principal import require_agent_principal
+
+        principal = require_agent_principal(request, x_user_id=None)
+        if not company_control_session(principal.actor_authorization):
+            raise HTTPException(status_code=503, detail="desktop_host_required")
 
 
 def is_ci_strict() -> bool:

@@ -614,6 +614,10 @@ def cancel(*, user_id, task_id, context, relay_service) -> dict[str, Any] | None
     # finished concurrently. Its existing queue preserves unknown once claimed.
     receipt = (controlled.steps[0].output.get("external_receipt") or {}).get("dispatch") or {}
     if receipt.get("task_id"):
-        task = relay_service.cancel_task(user_id=user_id, task_id=receipt["task_id"])
+        # The host has already stopped this run. Fence its transport even if
+        # the desktop disconnected before receiving the stop.
+        task = relay_service.cancel_task(
+            user_id=user_id, task_id=receipt["task_id"], require_online=False
+        )
         return project_existing(task)
     return project(controlled, relay_service=relay_service)

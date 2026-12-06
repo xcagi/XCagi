@@ -16,7 +16,12 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 
 from app.application.mobile_relay_ports import RelayDesktopOffline, RelayTaskConflict, TaskPorts
-from app.domain.shared_services.mobile_relay_utils import _json_dumps, _row_dict, _utc_now
+from app.domain.shared_services.mobile_relay_utils import (
+    _json_dumps,
+    _row_dict,
+    _token_hash,
+    _utc_now,
+)
 
 ENVELOPE_ALG = "x25519-hkdf-sha256-aesgcm"
 DESKTOP_ONLINE_LEASE_SECONDS = 30
@@ -187,7 +192,7 @@ class RelayTaskQueue:
                           AND desktop_public_key = :desktop_public_key
                           AND (
                             :canonical = 1
-                            OR (last_seen_at >= :online_since AND last_seen_at <= :created_at)
+                            OR (last_seen_at >= :online_since AND last_seen_at <= CAST(:created_at AS VARCHAR(64)))
                           )
                         """
                     ),
@@ -257,33 +262,20 @@ class RelayTaskQueue:
             )
             return _row_dict(row) if row else None
 
-    def cancel_task(self, *, user_id: int, task_id: str) -> dict[str, Any] | None:
-        """Only an unclaimed task can be cancelled without a desktop receipt."""
+    def cancel_task(
+        self, *, user_id: int, task_id: str, require_online: bool = True
+    ) -> dict[str, Any] | None:
+        """Apply a phone cancellation only under the paired desktop's live lease."""
         now = _utc_now()
+        params = {
+            "task_id": task_id.strip(),
+            "user_id": int(user_id),
+            "now": now,
+            "require_online": int(require_online),
+            "online_since": _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS),
+        }
         with self.ports.database() as db:
             self.ports.ensure_tables(db)
-            row = (
-                db.execute(
-                    text(
-                        """
-                        SELECT t.* FROM mobile_relay_tasks t
-                        JOIN mobile_relay_desktops d ON d.relay_id = t.relay_id
-                        WHERE t.task_id = :task_id
-                          AND t.created_by_user_id = :user_id
-                          AND d.mobile_user_id = :user_id
-                          AND d.status = 'paired'
-                        """
-                    ),
-                    {"task_id": task_id.strip(), "user_id": int(user_id)},
-                )
-                .mappings()
-                .first()
-            )
-            if not row:
-                return None
-            cur_status = str(row.get("status") or "").strip()
-            if cur_status not in {"queued", "running"}:
-                return _row_dict(row)
             db.execute(
                 text(
                     """
@@ -297,12 +289,13 @@ class RelayTaskQueue:
                         SELECT 1 FROM mobile_relay_desktops d
                         WHERE d.relay_id = mobile_relay_tasks.relay_id
                           AND d.mobile_user_id = :user_id AND d.status = 'paired'
+                          AND (:require_online = 0 OR d.last_seen_at BETWEEN :online_since AND CAST(:now AS VARCHAR(64)))
                       )
                     """
                 ),
-                {"task_id": task_id.strip(), "user_id": int(user_id), "now": now},
+                params,
             )
-            updated = (
+            row = (
                 db.execute(
                     text(
                         "SELECT t.* FROM mobile_relay_tasks t "
@@ -310,12 +303,16 @@ class RelayTaskQueue:
                         "WHERE t.task_id = :task_id AND t.created_by_user_id = :user_id "
                         "AND d.mobile_user_id = :user_id AND d.status = 'paired'"
                     ),
-                    {"task_id": task_id.strip(), "user_id": int(user_id)},
+                    params,
                 )
                 .mappings()
                 .first()
             )
-            return _row_dict(updated) if updated else None
+            if row is None:
+                return None
+            if require_online and row["status"] in {"queued", "running"}:
+                raise RelayDesktopOffline("desktop offline: cancellation was not applied")
+            return _row_dict(row)
 
     def _purge_expired(self, db) -> None:
         """Expire ciphertext while retaining stable request identities and confirmed outcomes."""
@@ -383,6 +380,26 @@ class RelayTaskQueue:
             )
             if not desktop:
                 return None
+            # Renew and lock the same binding before changing any of its work.
+            owner = desktop.get("mobile_user_id")
+            renewed = db.execute(
+                text(
+                    """
+                    UPDATE mobile_relay_desktops SET last_seen_at = :now, updated_at = :now
+                    WHERE relay_id = :relay_id AND desktop_token_hash = :token_hash
+                      AND status = :status AND COALESCE(mobile_user_id, -1) = COALESCE(:user_id, -1)
+                    """
+                ),
+                {
+                    "now": now,
+                    "relay_id": relay_id.strip(),
+                    "token_hash": _token_hash(desktop_token),
+                    "user_id": owner,
+                    "status": desktop["status"],
+                },
+            )
+            if cast(CursorResult[Any], renewed).rowcount != 1:
+                return None
             # Apply retention before lease cancellation changes updated_at.
             self._purge_expired(db)
             online_since = _lease_cutoff(now, DESKTOP_ONLINE_LEASE_SECONDS)
@@ -393,24 +410,17 @@ class RelayTaskQueue:
                 UPDATE mobile_relay_tasks
                 SET status = 'cancelled', completed_at = :now, updated_at = :now
                 WHERE relay_id = :relay_id AND status = 'queued'
-                  AND (created_at < :online_since OR :previous_seen < :online_since)
+                  AND created_by_user_id = :user_id
+                  AND (created_at NOT BETWEEN :online_since AND CAST(:now AS VARCHAR(64))
+                       OR :previous_seen NOT BETWEEN :online_since AND CAST(:now AS VARCHAR(64)))
             """),
                 {
                     "relay_id": relay_id.strip(),
                     "now": now,
                     "online_since": online_since,
                     "previous_seen": str(desktop.get("last_seen_at") or ""),
+                    "user_id": owner,
                 },
-            )
-            db.execute(
-                text(
-                    """
-                    UPDATE mobile_relay_desktops
-                    SET last_seen_at = :now, updated_at = :now
-                    WHERE relay_id = :relay_id
-                    """
-                ),
-                {"now": now, "relay_id": relay_id.strip()},
             )
             # A missing desktop receipt cannot prove that a side effect did not happen.
             # Keep the same task addressable; process-local _INFLIGHT is not a replay fence.
@@ -425,10 +435,15 @@ class RelayTaskQueue:
                     UPDATE mobile_relay_tasks
                     SET status = 'unknown', updated_at = :now
                     WHERE relay_id = :relay_id AND status = 'running'
-                      AND claimed_at IS NOT NULL AND claimed_at < :stale_before
+                      AND created_by_user_id = :user_id AND claimed_at < :stale_before
                     """
                 ),
-                {"relay_id": relay_id.strip(), "now": now, "stale_before": stale_before},
+                {
+                    "relay_id": relay_id.strip(),
+                    "now": now,
+                    "stale_before": stale_before,
+                    "user_id": owner,
+                },
             )
             rows = (
                 db.execute(
@@ -487,7 +502,9 @@ class RelayTaskQueue:
                 task["claimed_at"] = now
                 tasks.append(redact_result_key(task))
         return {
-            "desktop": self.ports.public_desktop(desktop),
+            "desktop": self.ports.public_desktop(
+                {**desktop, "last_seen_at": now, "updated_at": now}
+            ),
             "tasks": tasks,
             "task_count": len(tasks),
         }
@@ -519,14 +536,30 @@ class RelayTaskQueue:
                 return None
             from app.application.super_employee.relay import ORIGIN_KEY, result_matches
 
-            task_lookup = text(
-                "SELECT * FROM mobile_relay_tasks WHERE task_id = :task_id AND relay_id = :relay_id"
-            )
-            identity = {"task_id": task_id.strip(), "relay_id": relay_id.strip()}
+            # A receipt belongs to the task creator and the current paired desktop.
+            # Keep that condition on both the write and terminal receipt readback.
+            owned = """
+                task_id = :task_id AND relay_id = :relay_id AND created_by_user_id = :user_id
+                AND EXISTS (
+                    SELECT 1 FROM mobile_relay_desktops d
+                    WHERE d.relay_id = mobile_relay_tasks.relay_id
+                      AND d.mobile_user_id = :user_id AND d.status = 'paired'
+                      AND d.desktop_token_hash = :token_hash
+                )
+            """
+            task_lookup = text("SELECT * FROM mobile_relay_tasks WHERE " + owned)
+            identity = {
+                "task_id": task_id.strip(),
+                "relay_id": relay_id.strip(),
+                "user_id": desktop.get("mobile_user_id"),
+                "token_hash": _token_hash(desktop_token),
+            }
             original = db.execute(task_lookup, identity).mappings().first()
-            task = _row_dict(original) if original else None
+            if original is None:
+                return None
+            task = _row_dict(original)
             wire_result = result
-            if task and ORIGIN_KEY in (task.get("payload") or {}):
+            if ORIGIN_KEY in (task.get("payload") or {}):
                 if not result_matches(task, result, desktop):
                     raise ValueError("relay result does not match its original desktop claim")
                 wire_result = dict(result or {})
@@ -546,9 +579,9 @@ class RelayTaskQueue:
                         result_json = :result_json,
                         completed_at = :completed_at,
                         updated_at = :now
-                    WHERE task_id = :task_id AND relay_id = :relay_id
-                      AND status NOT IN ('completed', 'failed', 'cancelled')
+                    WHERE status NOT IN ('completed', 'failed', 'cancelled') AND
                     """
+                    + owned
                 ),
                 {
                     "status": final_status,
@@ -557,8 +590,7 @@ class RelayTaskQueue:
                     "completed_at": now
                     if final_status in {"completed", "failed", "cancelled"}
                     else None,
-                    "task_id": task_id.strip(),
-                    "relay_id": relay_id.strip(),
+                    **identity,
                 },
             )
             changed = cast(CursorResult[Any], updated).rowcount == 1
