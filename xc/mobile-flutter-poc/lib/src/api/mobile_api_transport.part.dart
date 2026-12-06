@@ -260,6 +260,7 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
     String? expectedConnectionBase,
     int? expectedAuthGeneration,
     String activeModId = '',
+    int? expectedStatus,
   }) async {
     final generation = expectedAuthGeneration ?? _authGeneration;
     Future<Map<String, Object?>> perform() async {
@@ -308,7 +309,8 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         request.contentLength = bytes.length;
         request.add(bytes);
       }
-      final response = await _readJsonResponse(request);
+      final response =
+          await _readJsonResponse(request, expectedStatus: expectedStatus);
       final responseBase =
           expectedConnectionBase == null ? null : await resolveSessionBaseUrl();
       if (generation != _authGeneration ||
@@ -506,8 +508,9 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
   }
 
   Future<Map<String, Object?>> _readJsonResponse(
-    HttpClientRequest request,
-  ) async {
+    HttpClientRequest request, {
+    int? expectedStatus,
+  }) async {
     final response = await request.close().timeout(_config.timeout);
     final text = await utf8.decodeStream(response).timeout(_config.timeout);
     final status = response.statusCode;
@@ -526,6 +529,9 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         retryAfterSeconds:
             _retryAfterSeconds(response.headers.value('retry-after'), body),
       );
+    }
+    if (expectedStatus != null && status != expectedStatus) {
+      throw const MobileApiException(statusCode: 502, message: '原任务返回了未确认的回执', body: {});
     }
     return body;
   }

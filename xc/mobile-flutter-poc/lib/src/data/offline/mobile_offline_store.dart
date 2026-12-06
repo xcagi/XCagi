@@ -8,6 +8,8 @@ import 'package:drift_flutter/drift_flutter.dart';
 
 import '../../models/conversation.dart';
 
+typedef PendingTaskFeedback = ({String runId, String requestId, String digest});
+
 /// 移动端离线存储：消息缓存、会话列表状态、进行中任务与待发送队列。
 ///
 /// 这些数据此前混在会话 JSON 文件里，导致每次会话写入都要重写整份聊天记录。
@@ -402,6 +404,45 @@ class MobileOfflineStore {
       'DELETE FROM meta WHERE key = ?',
       variables: [Variable<String>(_approvalOutcomeKey(approvalId))],
     );
+  }
+
+  Future<PendingTaskFeedback?> pendingFeedbackRequest(String scope) async {
+    final row = await _db.customSelect('SELECT value FROM meta WHERE key = ?',
+        variables: [
+          Variable<String>('original-task-feedback:$scope')
+        ]).getSingleOrNull();
+    if (row == null) return null;
+    final data = jsonDecode(row.read<String>('value')) as Map<String, dynamic>;
+    return (
+      runId: data['run'] as String,
+      requestId: data['id'] as String,
+      digest: data['digest'] as String
+    );
+  }
+
+  Future<PendingTaskFeedback> claimFeedbackRequest(
+      String scope, PendingTaskFeedback proposed) {
+    return _db.transaction(() async {
+      await _db.customUpdate(
+          'INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)',
+          variables: [
+            Variable<String>('original-task-feedback:$scope'),
+            Variable<String>(_feedbackValue(proposed))
+          ]);
+      return (await pendingFeedbackRequest(scope))!;
+    });
+  }
+
+  String _feedbackValue(PendingTaskFeedback value) => jsonEncode(
+      {'run': value.runId, 'id': value.requestId, 'digest': value.digest});
+
+  Future<void> clearFeedbackRequest(
+      String scope, PendingTaskFeedback request) async {
+    await _db.customUpdate('DELETE FROM meta WHERE key = ? AND value = ?',
+        variables: [
+          Variable<String>('original-task-feedback:$scope'),
+          Variable<String>(_feedbackValue(request))
+        ]);
   }
 
   // ── 进行中的中继任务 ────────────────────────────────────────
