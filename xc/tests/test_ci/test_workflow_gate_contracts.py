@@ -454,7 +454,7 @@ def test_android_candidate_signer_requires_matching_debug_certificate(
         ("release", b"test public certificate", "CN=Android Debug", False),
         ("release", b"test public certificate", "", False),
         ("release", b"test public certificate", "   ", False),
-        ("release", b"test public certificate", "\nSigner #2 certificate DN: CN=Other", False),
+        ("release", b"test public certificate", "CN=Enterprise Test\nSigner #2 certificate DN: CN=Other", False),
         ("debug", b"test public certificate", "CN=Enterprise Test", False),
     ],
 )
