@@ -376,7 +376,6 @@ class ProjectionService:
             db.commit()
             return True
 
-
     def is_current_event(
         self, *, tenant_id, mod_id, entity_type, entity_id, event_id, event_at, source
     ) -> bool:
@@ -384,7 +383,7 @@ class ProjectionService:
         if not event_id or not 0 < event_at <= self.clock() + 300:
             return False
         with self.session_factory() as db:
-            return db.scalar(
+            generation = db.scalar(
                 select(EnterpriseEventCursor.generation).where(
                     EnterpriseEventCursor.tenant_id == tenant_id,
                     EnterpriseEventCursor.mod_id == mod_id,
@@ -395,7 +394,8 @@ class ProjectionService:
                     EnterpriseEventCursor.source == source,
                     EnterpriseEventCursor.generation > 0,
                 )
-            ) is not None
+            )
+            return generation is not None
 
 
 def get_projection_service() -> ProjectionService:
