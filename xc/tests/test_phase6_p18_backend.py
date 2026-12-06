@@ -473,11 +473,11 @@ class TestProductRepositoryBatchOps:
 
     @patch("app.infrastructure.repositories.product_repository_impl.get_db")
     def test_batch_create_bulk_insert_fallback(self, mock_get_db, repo):
-        """bulk_insert_mappings raises SQLAlchemyError → fallback to single insert."""
-        from sqlalchemy.exc import SQLAlchemyError
+        """A known integrity rejection permits fallback to single insert."""
+        from sqlalchemy.exc import IntegrityError
 
         mock_db = MagicMock()
-        mock_db.bulk_insert_mappings.side_effect = SQLAlchemyError("bulk failed")
+        mock_db.bulk_insert_mappings.side_effect = IntegrityError("insert", {}, Exception("duplicate"))
         mock_product = MagicMock()
         mock_product.id = 1
         mock_db.add.return_value = None
@@ -485,12 +485,86 @@ class TestProductRepositoryBatchOps:
         mock_get_db.return_value = _mock_db_ctx(mock_db)
 
         with patch(
-            "app.infrastructure.repositories.product_repository_impl.Product"
+            "app.infrastructure.repositories.product_repository_impl.ProductModel"
         ) as MockProduct:
             MockProduct.return_value = mock_product
             result = repo.batch_create([{"product_name": "产品1"}])
 
         assert result["success"] is True
+
+    def test_batch_create_real_sqlite_receipt_and_rejected_indices(self, repo):
+        from sqlalchemy import create_engine, select
+        from sqlalchemy.orm import Session
+        from app.db.models.product import Product, UomCategory, UomUnit
+
+        engine = create_engine("sqlite://")
+        try:
+            for model in (UomCategory, UomUnit, Product):
+                model.__table__.create(engine)
+
+            @contextmanager
+            def isolated_db():
+                with Session(engine) as db:
+                    yield db
+
+            with (
+                patch("app.infrastructure.repositories.product_repository_impl.get_db", isolated_db),
+                patch("app.infrastructure.repositories.product_repository_impl.tenant_id_for_write", return_value=101),
+            ):
+                result = repo.batch_create([
+                    {"name": "first", "model_number": "sku-1"},
+                    {"name": ""},
+                    {"name": "duplicate", "model_number": "sku-1"},
+                    {"name": "last", "model_number": "sku-2"},
+                ])
+
+            assert result["success"] is False
+            assert result["success_count"] == 2
+            assert result["failed_count"] == 2
+            assert [row["index"] for row in result["failed_products"]] == [1, 2]
+            with Session(engine) as db:
+                rows = db.scalars(select(Product).order_by(Product.id)).all()
+                assert [(row.name, row.tenant_id) for row in rows] == [
+                    ("first", 101), ("last", 101),
+                ]
+                assert result["product_ids"] == [row.id for row in rows]
+        finally:
+            engine.dispose()
+
+    def test_batch_create_real_sqlite_500_products(self, repo):
+        from sqlalchemy import create_engine, event, func, select
+        from sqlalchemy.orm import Session
+        from app.db.models.product import Product, UomCategory, UomUnit
+
+        engine = create_engine("sqlite://")
+        try:
+            for model in (UomCategory, UomUnit, Product):
+                model.__table__.create(engine)
+            commits = []
+            event.listen(engine, "commit", lambda conn: commits.append(1))
+
+            @contextmanager
+            def isolated_db():
+                with Session(engine) as db:
+                    yield db
+
+            with (
+                patch("app.infrastructure.repositories.product_repository_impl.get_db", isolated_db),
+                patch("app.infrastructure.repositories.product_repository_impl.tenant_id_for_write", return_value=101),
+            ):
+                result = repo.batch_create([
+                    {"name": f"product-{i}", "model_number": f"sku-{i}"}
+                    for i in range(500)
+                ])
+
+            assert result["success"] is True
+            assert result["success_count"] == 500
+            assert result["failed_count"] == 0
+            assert len(commits) == 5
+            with Session(engine) as db:
+                assert db.scalar(select(func.count()).select_from(Product).where(Product.tenant_id == 101)) == 500
+        finally:
+            engine.dispose()
 
     def test_batch_delete_empty_ids_returns_error(self, repo):
         result = repo.batch_delete([])
