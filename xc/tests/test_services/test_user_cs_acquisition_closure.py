@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -161,29 +162,19 @@ def test_demand_intake_failure_does_not_mark_pipeline(tmp_path, monkeypatch):
     assert saved["stage"] == "intake_done"
 
 
-def test_demand_intake_success_marks_sent_without_stage_regression(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("stage", "already_sent"), [("connected", False), ("intake_done", False), ("intake_done", True)]
+)
+def test_demand_intake_draft_preserves_delivery_record(tmp_path, monkeypatch, stage, already_sent):
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     uid = 9202
     doc = load_pipeline(uid)
-    doc["stage"] = "intake_done"
+    doc.update(stage=stage, intake_sent=already_sent)
+    if already_sent:
+        doc["timeline"].append({"stage": "intake", "source": "intake_notice"})
     save_pipeline(doc)
-    module, client = _bridge_client("user_cs_bridge_success_test")
-
-    async def fake_employee(payload: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "success": True,
-            "data": {
-                "ok": True,
-                "items": [
-                    {
-                        "message_text": f"请填写 {payload['form_url']}",
-                        "form_url": payload["form_url"],
-                    }
-                ],
-            },
-        }
-
-    monkeypatch.setattr(module, "_run_user_cs_employee", fake_employee)
+    before = load_pipeline(uid)
+    _, client = _bridge_client("user_cs_bridge_success_test")
     res = client.post(
         "/api/mod/xcagi-customer-service-bridge/user-cs/demand-intake",
         json={
@@ -199,5 +190,7 @@ def test_demand_intake_success_marks_sent_without_stage_regression(tmp_path, mon
     assert body["success"] is True
     assert body["data"]["form_url"].startswith("https://xiu-ci.com/contact.html?")
     assert "market_user_id=9202" in body["data"]["form_url"]
-    assert saved["intake_sent"] is True
-    assert saved["stage"] == "intake_done"
+    assert body["data"]["status"] == "drafted"
+    assert body["data"]["items"][0]["message_text"]
+    assert body["data"]["ready_for_send"] and body["data"]["side_effects"] == []
+    assert saved == before
