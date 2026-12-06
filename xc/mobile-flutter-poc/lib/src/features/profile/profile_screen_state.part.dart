@@ -12,6 +12,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   var _profilePage = const MobileProfilePageConfig.disabled();
   var _syncing = false;
   var _syncSummary = '';
+  int? _syncGeneration;
+  late final StreamSubscription<Object?> _sessionChanges;
   var _syncConflicts = const <Map<String, Object?>>[];
   var _hasLocalDisplayName = false;
   var _hasLocalAvatar = false;
@@ -23,11 +25,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _api = widget.api ??
         MobileRepositoryScope.maybeRead(context)?.client ??
         MobileApiClient();
+    _sessionChanges = _api.sessionChanges.listen((_) {
+      if (mounted && _syncGeneration != null && _syncGeneration != _api.authGeneration) {
+        setState(() {
+          _syncGeneration = null;
+          _syncSummary = '';
+          _syncConflicts = const [];
+        });
+      }
+    });
     _imagePicker = ImagePicker();
     _walletFuture = _loadWallet();
     _loadCachedProfile();
     _refreshMe();
     _refreshAppConfig();
+  }
+
+  @override
+  void dispose() {
+    _sessionChanges.cancel();
+    super.dispose();
   }
 
   @override
@@ -319,20 +336,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _runDataSync() async {
-    var text = '';
+    final generation = _api.authGeneration;
     try {
       final result = await runMobileSync(_api);
-      _syncConflicts = result.conflicts;
-      text = result.summary;
+      if (!mounted || generation != _api.authGeneration) return;
+      setState(() {
+        _syncGeneration = generation;
+        _syncConflicts = result.conflicts;
+        _syncSummary = result.summary;
+      });
     } catch (error) {
-      text = '同步失败，点「同步」重试';
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text(mobileErrorText(error))),
-        );
-      }
+      if (!mounted || generation != _api.authGeneration) return;
+      setState(() {
+        _syncGeneration = generation;
+        _syncSummary = '同步失败，点「同步」重试';
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(mobileErrorText(error))),
+      );
     }
-    if (mounted) setState(() => _syncSummary = text);
   }
 
   void _openConnectPc() {

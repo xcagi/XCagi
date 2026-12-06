@@ -46,7 +46,7 @@ def test_profile_database_failure_is_private_and_success_keeps_identity_mapping(
     assert result["data"]["alice"]["tier"] == "personal"
 
 
-def test_sync_failure_stays_visible_without_exposing_database_error():
+def test_sync_failure_stays_visible_without_exposing_database_error(monkeypatch):
     sync = Synchronization(
         gate=lambda request: None,
         errors=ERRORS,
@@ -69,7 +69,12 @@ def test_sync_failure_stays_visible_without_exposing_database_error():
         async def connected():
             return False
 
-        events = sync._sync_sse_generator(SimpleNamespace(is_disconnected=connected), 17)
+        subscriber = (7, 11, True)
+        monkeypatch.setattr(sync, "_stream_subscriber", lambda _request: subscriber)
+        request = SimpleNamespace(
+            is_disconnected=connected, state=SimpleNamespace(sync_subscriber=subscriber)
+        )
+        events = sync._sync_sse_generator(request, 17)
         assert json.loads((await anext(events))[6:])["cursor"] == 17
         event = json.loads((await anext(events))[6:])
         await events.aclose()

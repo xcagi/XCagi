@@ -1,5 +1,7 @@
 import { ref } from 'vue'
 import { api } from '@/api'
+import { apiUrl } from '@/utils/apiBase'
+import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { appAlert } from '@/utils/appDialog'
 
 export function useXcmaxSync({ recentErrors }) {
@@ -89,23 +91,32 @@ export function useXcmaxSync({ recentErrors }) {
     if (syncEventSource) return
     syncStreamActive = true
     const cursorParam = syncStatus.value.localCursor ?? 0
-    const url = `/api/xcmax/sync/stream?since_cursor=${cursorParam}`
-    const source = new EventSource(url)
+    const url = apiUrl(`/api/xcmax/sync/stream?view=status&since_cursor=${cursorParam}`)
+    const source = new AuthenticatedEventStream(url)
     syncEventSource = source
     syncStreamCreatedAt = Date.now()
-    source.onmessage = (e) => {
+    source.addEventListener('message', (e) => {
       if (source !== syncEventSource || !syncStreamActive) return
       try {
         const data = JSON.parse(e.data)
         if (data?.type === 'connected') {
           syncStreamReconnectDelay = 3000
         }
+        if (data?.type === 'error') {
+          ++statusRevision
+          syncStatus.value = statusSnapshot({}, 'error')
+        }
         if (data?.type === 'heartbeat' && typeof data?.status?.healthy === 'boolean') {
           ++statusRevision
           syncStatus.value = data.status.note ? statusSnapshot({}, 'error') : statusSnapshot(data.status, 'ready')
         }
       } catch { /* Ignore malformed events or an already closed stream. */ }
-    }
+    })
+    source.addEventListener('stream.unauthorized', () => {
+      if (source !== syncEventSource || !syncStreamActive) return
+      stopSyncStream()
+      syncStatus.value = statusSnapshot({}, 'error')
+    })
     source.onerror = () => {
       if (source !== syncEventSource || !syncStreamActive) return
       ++statusRevision
