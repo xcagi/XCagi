@@ -307,3 +307,43 @@ def test_remote_publication_rechecks_live_approval_after_coding(
     _approve_and_dispatch(chat, child)
     assert decisions == ["revoked"]
     assert chat.repository.get(child.run_id).status != "completed"
+
+
+def test_management_native_patch_stays_in_original_approved_run(engineering_chat, monkeypatch):
+    from app.application.super_employee import engineering
+
+    chat = engineering_chat
+    patch = (
+        "diff --git a/total.py b/total.py\n"
+        "--- a/total.py\n+++ b/total.py\n@@ -1,2 +1,2 @@\n"
+        " def total(items):\n-    return 0\n+    return sum(items)\n"
+    )
+    monkeypatch.setattr(engineering, "_edit", lambda *args: pytest.fail("delegated to another agent"))
+
+    def check(cli, cwd, command, output):
+        return subprocess.run(
+            command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+        ).returncode
+
+    monkeypatch.setattr(engineering, "_verify_process", check)
+    params = {**_PARAMS, "patch": patch}
+    args = {**_ACTION, "call_id": "native-patch", "params": params}
+    receipt = _invoke(chat.bridge, chat.token, "execute_action", args)
+    assert receipt["pending_approval"] and not receipt["verified"]
+    child = chat.repository.get(receipt["run_id"])
+    assert child.steps[0].params == params
+    assert chat.queue.claim("engineering-worker", lease_seconds=60) is None
+    _approve_and_dispatch(chat, child)
+    observed = chat.bridge.invoke(chat.token, "task_evidence", {"call_id": args["call_id"]})
+    assert observed["verified"] is True, observed
+    assert _invoke(chat.bridge, chat.token, "execute_action", args)["run_id"] == child.run_id
+    [record] = (chat.project / ".git" / "xcagi-engineering").glob("*/receipt.json")
+    result = json.loads(record.read_text())["result"]
+    assert engineering.verify_engineering(
+        workspace_id="xcmax",
+        request_id=result["request_id"],
+        result=result,
+        publish=False,
+        patch=patch,
+    )
+    assert (chat.project / "total.py").read_text() == "def total(items):\n    return 0\n"
