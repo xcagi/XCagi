@@ -5,9 +5,10 @@
     </button>
     <form v-if="open && available" @submit.prevent="submit">
       <label>补充要求
-        <textarea v-model="message" maxlength="16000" rows="2" :readonly="busy || !!submittedText" />
+        <textarea v-model="message" rows="2" :aria-invalid="tooLong" :readonly="busy || !!submittedText" />
       </label>
-      <button type="submit" class="btn btn-primary btn-sm" :disabled="busy || !message.trim()">
+      <p v-if="tooLong" role="alert">补充要求最多 16000 个字符，请缩短后再提交。</p>
+      <button type="submit" class="btn btn-primary btn-sm" :disabled="busy || tooLong || !message.trim()">
         {{ busy ? '提交中…' : requestId ? '重试此次补充' : '提交补充' }}
       </button>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="open = false">收起</button>
@@ -17,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { agentRunsApi } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
 import { createTraceId } from '@/utils/networkStability'
@@ -28,6 +29,8 @@ const open = ref(false)
 const busy = ref(false)
 const available = ref(true)
 const message = ref('')
+// The host measures the submitted text in Unicode code points.
+const tooLong = computed(() => Array.from(message.value.trim()).length > 16_000)
 const submittedText = ref('')
 const notice = ref('')
 // The parent keys this instance by account, Mod, conversation, turn and run.
@@ -49,7 +52,7 @@ function remember(id: string) {
 
 async function submit() {
   const text = message.value.trim()
-  if (!text || busy.value || !available.value) return
+  if (!text || tooLong.value || busy.value || !available.value) return
   const currentAccount = captureAuthSession()
   const current = () => active && currentAccount()
   const id = requestId.value || 'feedback_' + createTraceId()
