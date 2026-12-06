@@ -72,5 +72,5 @@ jobs:
         run: |
           set -eu
           python -m venv "$RUNNER_TEMP/notary-tests"
-          "$RUNNER_TEMP/notary-tests/bin/python" -m pip install --disable-pip-version-check --quiet pytest==9.1.1 PyYAML==6.0.3
+          "$RUNNER_TEMP/notary-tests/bin/python" -m pip install --disable-pip-version-check --quiet pytest==9.1.1 pytest-asyncio==1.4.0 PyYAML==6.0.3
           "$RUNNER_TEMP/notary-tests/bin/python" -m pytest -q --noconftest -o addopts= tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_build_all_candidate_version.py
