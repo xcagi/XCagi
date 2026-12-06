@@ -803,6 +803,25 @@ def test_mirror_repair_refuses_torn_history(tmp_path, monkeypatch):
     assert path.read_bytes() == b'{"id":'
 
 
+@pytest.mark.parametrize("damage", ["duplicate", "whitespace_tail", "bare_carriage_return"])
+def test_reconcile_refuses_invalid_mirror_without_rewriting_history(damage):
+    from app.domain.autonomy.audit_log import reconcile_autonomy_audit_mirror
+
+    append_autonomy_audit({"action_id": "known-row"})
+    path = _jsonl_path()
+    history = path.read_bytes()
+    if damage == "duplicate":
+        history += history.splitlines(keepends=True)[-1]
+    elif damage == "whitespace_tail":
+        history += b"  "
+    else:
+        history = history[:-1] + b"\r"
+    path.write_bytes(history)
+    with pytest.raises(ValueError):
+        reconcile_autonomy_audit_mirror()
+    assert path.read_bytes() == history
+
+
 
 def test_multiprocess_append_and_repair_do_not_duplicate(tmp_path):
     import os

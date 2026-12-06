@@ -238,6 +238,38 @@ def _migration_cli(root, entry, *, version="upgrade", backup=True):
 
 
 @pytest.mark.parametrize("entry", ["updater", "helper"])
+@pytest.mark.parametrize("local_file", [False, True])
+def test_postgresql_migration_never_issues_a_local_backup_receipt(tmp_path, entry, local_file):
+    from app.desktop_runtime.database_profile import save_profile
+
+    save_profile(
+        tmp_path,
+        {
+            "mode": "remote",
+            "remote": {"enabled": True, "database_url": "postgresql+psycopg://127.0.0.1:1/test"},
+        },
+    )
+    database = tmp_path / "data" / "xcagi.db"
+    if local_file:
+        database.parent.mkdir()
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("CREATE TABLE local_history (id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO local_history VALUES (42)")
+        before = database.read_bytes()
+
+    result = _migration_cli(tmp_path, entry)
+
+    assert result.returncode != 0
+    assert "back up PostgreSQL" in result.stderr
+    assert "XCAGI_MIGRATION_BACKUP=" not in result.stdout
+    assert not list((tmp_path / "backups").glob("*.db"))
+    if local_file:
+        assert database.read_bytes() == before
+    else:
+        assert not database.exists()
+
+
+@pytest.mark.parametrize("entry", ["updater", "helper"])
 @pytest.mark.parametrize("backup_fails", [False, True])
 def test_migration_cli_preserves_header_or_refuses_before_schema_write(
     tmp_path, entry, backup_fails

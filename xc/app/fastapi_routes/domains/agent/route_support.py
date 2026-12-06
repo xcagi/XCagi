@@ -551,6 +551,21 @@ def control_xiaox_run(
             # current ownership, expiry and bytes again before any model request.
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
+        existing = (run.metadata.get("runtime_requests") or {}).get(request_key) or {}
+        if action == "resume" and message and (
+            (run.status == "queued" and binding.metadata.get("generation") == 0)
+            or existing.get("feedback_event_id")
+        ):
+            from app.infrastructure.xiaox.queued_runtime import accept_initial_queue_feedback
+
+            if not (data.get("request_id") or raw_context.get("turn_id")):
+                raise XiaoxBindingError("invalid_request", "排队反馈需要可重试的请求标识")
+            event_id = accept_initial_queue_feedback(
+                store, run, request_id=request_id, message=message
+            )
+            response = run_response(run, principal=principal)
+            response["feedback_receipt"] = {"event_id": event_id, "request_id": request_id}
+            return JSONResponse(response, status_code=202)
         duplicate = request_key in (run.metadata.get("runtime_requests") or {})
         if not duplicate:
             if (

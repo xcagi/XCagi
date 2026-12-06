@@ -104,15 +104,20 @@ def delete_owned_conversation(
         )
     except (ConversationRevisionError, PermissionError):
         return False
-    db.query(AIConversation).filter(AIConversation.session_id == session_id).delete(
+    tombstone_locked_conversation(db, session)
+    db.commit()
+    return previous is not None
+
+
+def tombstone_locked_conversation(db: Session, session: AIConversationSession) -> None:
+    """Erase one locked transcript and fence stale writers within the caller’s transaction."""
+    db.query(AIConversation).filter(AIConversation.session_id == session.session_id).delete(
         synchronize_session=False
     )
     session.revision = int(session.revision or 0) + 1
     session.deleted_at = datetime.now()
     session.message_count = 0
     session.title = session.summary = None
-    db.commit()
-    return previous is not None
 
 
 class _MessageTitleParser(HTMLParser):

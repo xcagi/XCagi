@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.agent_runtime import recall_knowledge_context
 from app.application.agent_runtime.goal_admission import (
     attach_context_evidence,
     prepare_runtime_goal,
@@ -70,6 +71,16 @@ def test_goal_recall_uses_persisted_dataset_and_live_acl(
         role="knowledge-reader" if permissions else "knowledge-denied",
         permissions=permissions,
     )
+    legacy = recall_knowledge_context(
+        query="policycode", dataset_id="shared-name", runtime_context=actor.context
+    )
+    if expected:
+        assert legacy["status"] == "completed"
+        assert any(expected in row["text"] for row in legacy["chunks"])
+    else:
+        assert legacy["status"] == "failed" and legacy["chunks"] == []
+    assert forbidden not in str(legacy)
+
     run = AgentRun(user_id=str(actor.user_id), message="解释这份知识记录 policycode")
     run.metadata.update(
         runtime_context={**actor.context, "knowledge_dataset_id": "shared-name"},

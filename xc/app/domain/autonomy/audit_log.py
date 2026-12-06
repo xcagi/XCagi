@@ -235,18 +235,20 @@ def reconcile_autonomy_audit_mirror() -> int:
             rows[item["id"]] = item
         seen = set()
         try:
-            with _jsonl_path().open("r", encoding="utf-8") as stream:
+            with _jsonl_path().open("r", encoding="utf-8", newline="\n") as stream:
                 for line in stream:
-                    if not line.strip():
-                        continue
                     if not line.endswith("\n"):
                         raise ValueError("incomplete autonomy audit mirror")
+                    if not line.strip():
+                        continue
                     item = json.loads(line)
                     if not isinstance(item, dict):
                         raise ValueError("invalid autonomy audit mirror record")
                     row_id = item.get("id")
                     if type(row_id) is not int or row_id not in rows:
                         continue  # historical evidence outside this SQL ledger
+                    if row_id in seen:
+                        raise ValueError("duplicate autonomy audit mirror identity")
                     if any(item.get(key) != value for key, value in rows[row_id].items()):
                         raise ValueError("conflicting autonomy audit mirror identity")
                     seen.add(row_id)
