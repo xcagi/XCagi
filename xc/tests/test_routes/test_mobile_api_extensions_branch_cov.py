@@ -2577,7 +2577,9 @@ class TestMobileRelayBindAccount:
     async def test_uid_zero_returns_401(self, m):
         body = SimpleNamespace(relay_id="r1", pairing_code="123456")
         with patch.object(m, "_mobile_user_identity", return_value=(0, "")):
-            result = await m.mobile_relay_bind_account(body=body, user=_user(uid=0))
+            result = await m.mobile_relay_bind_account(
+                body=body, request=Request({"type": "http", "headers": []}), user=_user(uid=0)
+            )
         assert result.status_code == 401
 
     @pytest.mark.asyncio
@@ -2589,7 +2591,9 @@ class TestMobileRelayBindAccount:
             patch.object(m, "_pairing_rate_allowed", return_value=True),
         ):
             svc_cls.return_value.bind_mobile_by_account.return_value = None
-            result = await m.mobile_relay_bind_account(body=body, user=_user(uid=5))
+            result = await m.mobile_relay_bind_account(
+                body=body, request=Request({"type": "http", "headers": []}), user=_user(uid=5)
+            )
         assert result.status_code == 404
 
     @pytest.mark.asyncio
@@ -2603,7 +2607,9 @@ class TestMobileRelayBindAccount:
             patch.object(m, "_pairing_rate_allowed", return_value=True),
         ):
             svc_cls.return_value.bind_mobile_by_account.return_value = desktop
-            result = await m.mobile_relay_bind_account(body=body, user=_user(uid=5))
+            result = await m.mobile_relay_bind_account(
+                body=body, request=Request({"type": "http", "headers": []}), user=_user(uid=5)
+            )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -2616,7 +2622,9 @@ class TestMobileRelayBindAccount:
             patch.object(m, "_pairing_rate_allowed", return_value=True),
         ):
             svc_cls.return_value.bind_mobile_by_account.side_effect = err_class("fail")
-            result = await m.mobile_relay_bind_account(body=body, user=_user(uid=5))
+            result = await m.mobile_relay_bind_account(
+                body=body, request=Request({"type": "http", "headers": []}), user=_user(uid=5)
+            )
         assert result.status_code == 500
 
 

@@ -60,6 +60,7 @@ def _relay_mobile_auth_payload(
             binding["session_token"] = binding_token
         return {**binding, "auth_mode": "retain_active_session"}
 
+    token_kind = "personal" if user_public.get("account_kind") == "personal" else "enterprise"
     scope = "cloud" if desktop is not None else "local"
     session_id = f"mobile-relay-{scope}-{uuid.uuid4().hex}"
     return {
@@ -68,11 +69,11 @@ def _relay_mobile_auth_payload(
         "session_token": str(
             relay.get("session_token") or user_public.get("session_token") or session_id
         ).strip(),
-        "account_kind": "enterprise",
+        "account_kind": token_kind,
         **issue_mobile_tokens(
             user_id=uid,
             session_id=session_id,
-            account_kind="enterprise",
+            account_kind=token_kind,
             username=username,
         ),
         "expires_in": 24 * 3600,

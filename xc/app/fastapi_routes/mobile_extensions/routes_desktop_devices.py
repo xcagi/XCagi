@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.application.mobile_extensions.protocols import MobilePrincipal, UserDependency
+from app.fastapi_routes.mobile_extensions.presence import mobile_presence_scope
 from app.utils.device_system.mobile_api import format_mobile_response
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -23,6 +24,7 @@ class DesktopHeartbeatCall(Protocol):
         *,
         user_id: int,
         tenant_id: str,
+        presence_scope: str,
         device_id: str,
         label: str,
         platform: str,
@@ -32,14 +34,16 @@ class DesktopHeartbeatCall(Protocol):
 
 
 class WebSessionCountCall(Protocol):
-    def __call__(self, *, user_id: int, tenant_id: str, online_within_seconds: int) -> int: ...
+    def __call__(
+        self, *, user_id: int, tenant_id: str, presence_scope: str, online_within_seconds: int
+    ) -> int: ...
 
 
 @dataclass(frozen=True)
 class DesktopDeviceRoutesPorts:
     upsert_heartbeat: DesktopHeartbeatCall
     active_web_sessions: WebSessionCountCall
-    paired_desktops: Callable[[int], list[dict[str, Any]]]
+    paired_desktops: Callable[[int, str], list[dict[str, Any]]]
 
 
 def _session_payload(device: dict[str, Any]) -> dict[str, Any]:
@@ -77,6 +81,7 @@ class DesktopDeviceRoutes:
 
         @router.post("/devices/desktop/heartbeat", response_model=None)
         async def desktop_device_heartbeat(
+            request: Request,
             body: dict[str, Any] = Body(default_factory=dict),
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
@@ -89,11 +94,15 @@ class DesktopDeviceRoutes:
                     status_code=400,
                 )
             user_id, tenant_id = _scope(user)
+            scope = mobile_presence_scope(request, user)
+            if not scope:
+                return _unauthorized()
             capabilities = (body or {}).get("capabilities")
             try:
                 device = ports.upsert_heartbeat(
                     user_id=user_id,
                     tenant_id=tenant_id,
+                    presence_scope=scope,
                     device_id=device_id,
                     label=str((body or {}).get("label") or "").strip(),
                     platform=str((body or {}).get("platform") or "desktop").strip() or "desktop",
@@ -111,16 +120,21 @@ class DesktopDeviceRoutes:
 
         @router.get("/devices/desktop", response_model=None)
         async def desktop_device_list(
+            request: Request,
             user: MobilePrincipal | None = Depends(get_user),
         ) -> object:
             if user is None:
                 return _unauthorized()
             user_id, tenant_id = _scope(user)
+            scope = mobile_presence_scope(request, user)
+            if not scope:
+                return _unauthorized()
             try:
-                devices = ports.paired_desktops(user_id)
+                devices = ports.paired_desktops(user_id, scope)
                 web_sessions = ports.active_web_sessions(
                     user_id=user_id,
                     tenant_id=tenant_id,
+                    presence_scope=scope,
                     online_within_seconds=ONLINE_WINDOW_SECONDS,
                 )
             except RECOVERABLE_ERRORS:

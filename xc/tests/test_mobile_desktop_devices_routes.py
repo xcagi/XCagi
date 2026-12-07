@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +16,7 @@ from app.fastapi_routes.mobile_extensions.routes_desktop_devices import (
     DesktopDeviceRoutes,
     DesktopDeviceRoutesPorts,
 )
+from app.security.mobile_jwt import issue_mobile_tokens
 
 
 class _FakeUser:
@@ -24,11 +24,16 @@ class _FakeUser:
     tenant_id = "tenant-a"
 
 
+def _bearer(uid, kind):
+    token = issue_mobile_tokens(user_id=uid, session_id=f"presence-{kind}", account_kind=kind)
+    return {"Authorization": "Bearer " + token["access_token"]}
+
+
 def _client(ports: DesktopDeviceRoutesPorts) -> TestClient:
     app = FastAPI()
     routes = DesktopDeviceRoutes(ports, lambda: _FakeUser())
     app.include_router(routes.router, prefix="/api/mobile/v1")
-    return TestClient(app)
+    return TestClient(app, headers=_bearer(39, "enterprise"))
 
 
 def test_heartbeat_records_device_for_current_account() -> None:
@@ -50,7 +55,7 @@ def test_heartbeat_records_device_for_current_account() -> None:
         DesktopDeviceRoutesPorts(
             upsert_heartbeat=_heartbeat,
             active_web_sessions=lambda **_: 0,
-            paired_desktops=lambda _: [],
+            paired_desktops=lambda *_: [],
         )
     )
     response = client.post(
@@ -80,7 +85,7 @@ def test_heartbeat_requires_device_id() -> None:
         DesktopDeviceRoutesPorts(
             upsert_heartbeat=lambda **_: {},
             active_web_sessions=lambda **_: 0,
-            paired_desktops=lambda _: [],
+            paired_desktops=lambda *_: [],
         )
     )
     response = client.post("/api/mobile/v1/devices/desktop/heartbeat", json={})
@@ -105,13 +110,49 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
             yield db
             db.commit()
 
+    monkeypatch.setattr(ext, "_pairing_rate_allowed", lambda *_: True)
     monkeypatch.setattr(relay, "get_db", database)
     monkeypatch.setattr(ext.backends, "database", database)
-    user = SimpleNamespace(id=39, tenant_id="tenant-a", is_active=True, username="presence")
+    # The host authenticates two account kinds for the very same user ID and role.
+    from sqlalchemy import create_engine as host_engine
+
+    import app.db as hosts
+    from app.db.models.user import Session, User
+    from app.utils.time import utc_now_naive
+
+    host = host_engine(f"sqlite:///{tmp_path / 'identity.db'}")
+    User.__table__.create(host)
+    Session.__table__.create(host)
+    identities = sessionmaker(bind=host)
+    monkeypatch.setattr(hosts, "HostSessionLocal", identities)
+    with identities.begin() as db:
+        db.add_all(
+            [
+                User(
+                    id=uid,
+                    tenant_id=17,
+                    username=f"u{uid}",
+                    password="unused",
+                    is_active=True,
+                    role="user" if uid == 41 else "admin",
+                )
+                for uid in (39, 40, 41)
+            ]
+        )
+        db.add_all(
+            [
+                Session(
+                    session_id=f"presence-{kind}",
+                    user_id=39,
+                    account_kind=kind,
+                    expires_at=utc_now_naive() + timedelta(hours=1),
+                )
+                for kind in ("admin", "enterprise")
+            ]
+        )
     app = FastAPI()
     app.include_router(ext.extension_router, prefix="/api/mobile/v1")
-    app.dependency_overrides[ext.get_mobile_user] = lambda: user
-    client = TestClient(app, client=("127.0.0.1", 50000))
+    client = TestClient(app, client=("127.0.0.1", 50000), headers=_bearer(39, "enterprise"))
     prefix = "/api/mobile/v1"
 
     def post(path, body, expected=200):
@@ -174,12 +215,38 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
     post("/relay/mobile/bind-account", binding)
     assert observed() == (1, 1, 1)
 
-    user.id = 40
+    client.headers.update(_bearer(40, "enterprise"))
     assert observed() == (0, 0, 0)
-    user.id = 39
-    user.tenant_id = ""
-    assert presence()["active_web_session_count"] == 0
-    user.tenant_id = "tenant-a"
+    client.headers.update(_bearer(39, "admin"))
+    assert observed() == (0, 0, 0)
+    assert client.get(prefix + "/relay/mobile/desktops").json()["data"]["items"] == []
+    post("/relay/mobile/bind-account", binding, expected=404)
+    post("/devices/desktop/heartbeat", page)
+    assert observed() == (0, 0, 1)
+    del client.headers["Authorization"]
+    client.headers["X-Session-ID"] = "presence-enterprise"
+    assert observed() == (1, 1, 1)
+    client.headers["X-Session-ID"] = "presence-admin"
+    assert observed() == (0, 0, 1)
+    del client.headers["X-Session-ID"]
+    client.headers.update(_bearer(39, "enterprise"))
+    with identities.begin() as db:
+        db.get(User, 39).tenant_id = 18
+    assert observed() == (0, 0, 0)
+    post("/relay/mobile/bind-account", binding, expected=404)
+    with identities.begin() as db:
+        db.get(User, 39).tenant_id = 17
+    assert observed() == (1, 1, 1)
+    # A row predating scope persistence requires a valid pairing code and a fresh poll.
+    with database() as db:
+        db.execute(text("ALTER TABLE mobile_relay_desktops DROP COLUMN presence_scope"))
+        db.execute(text("ALTER TABLE desktop_devices DROP COLUMN presence_scope"))
+    assert observed() == (0, 0, 0)
+    post("/devices/desktop/heartbeat", page)
+    post("/relay/mobile/bind-account", binding)
+    assert observed() == (1, 0, 1)
+    post(poll, creds)
+    assert observed() == (1, 1, 1)
     # There is no public relay unbind route. Exercise its persisted revoked state.
     with database() as db:
         db.execute(text("UPDATE mobile_relay_desktops SET status = 'revoked'"))
@@ -190,4 +257,23 @@ def test_paired_executor_and_page_presence_through_the_mobile_router(
             {DesktopDeviceRecord.last_seen_at: datetime.now() - timedelta(seconds=121)}
         )
     assert observed() == (0, 0, 0)
+    service = relay.MobileRelayService()
+    for unknown in ("", None):
+        assert service.list_presence_desktops(user_id=39, presence_scope=unknown) == []
+    client.headers.update(_bearer(41, "personal"))
+    personal = post(
+        "/relay/desktop/register",
+        {
+            "label": platform,
+            "device_id": "personal",
+            "relay_base_url": "https://relay.example.test",
+        },
+    )
+    paired = post("/relay/mobile/bind-account", {"pairing_code": personal["pairing_code"]})
+    assert paired["account_kind"] == "personal"
+    client.headers["Authorization"] = "Bearer " + paired["access_token"]
+    assert observed() == (1, 0, 0)
+    client.headers.update(_bearer(41, "enterprise"))
+    assert observed() == (0, 0, 0)
+    host.dispose()
     engine.dispose()

@@ -158,6 +158,7 @@ class RelayPairing:
         username: str,
         relay_id: str = "",
         pairing_code: str = "",
+        presence_scope: str = "",
     ) -> dict[str, Any] | None:
         """Bind a desktop relay to the authenticated mobile account.
 
@@ -203,8 +204,9 @@ class RelayPairing:
                     """
                     UPDATE mobile_relay_desktops
                     SET last_seen_at = CASE WHEN status = 'paired' AND mobile_user_id = :user_id
+                                            AND presence_scope = :scope
                                             THEN last_seen_at ELSE NULL END,
-                        status = 'paired',
+                        status = 'paired', presence_scope = :scope,
                         mobile_user_id = :user_id,
                         mobile_username = :username,
                         updated_at = :updated_at
@@ -212,6 +214,7 @@ class RelayPairing:
                       AND pairing_code = :pairing_code
                       AND status IN ('pending', 'paired')
                       AND expires_at >= :updated_at
+                      AND (presence_scope = '' OR presence_scope = :scope)
                       AND (mobile_user_id IS NULL OR mobile_user_id = 0
                            OR mobile_user_id = :user_id)
                     """
@@ -221,12 +224,17 @@ class RelayPairing:
                     "pairing_code": clean_code,
                     "user_id": int(user_id),
                     "username": username.strip()[:200],
+                    "scope": presence_scope,
                     "updated_at": now,
                 },
             )
             if cast(CursorResult[Any], updated).rowcount != 1:
                 return None
-            if data.get("status") != "paired" or owner_id != int(user_id):
+            if (
+                data.get("status") != "paired"
+                or owner_id != int(user_id)
+                or data.get("presence_scope") != presence_scope
+            ):
                 data["last_seen_at"] = None
             data.update(
                 {

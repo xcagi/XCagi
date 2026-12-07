@@ -81,6 +81,17 @@ class MobileRelayService:
             project=lambda data: self._public_desktop(data),
         )
 
+    def list_presence_desktops(
+        self, *, user_id: int, presence_scope: str | None
+    ) -> list[dict[str, Any]]:
+        return repository.list_presence_desktops(
+            user_id=user_id,
+            presence_scope=presence_scope,
+            database=lambda: get_db(),
+            ensure_schema=lambda db: self.ensure_tables(db),
+            project=lambda data: self._public_desktop(data),
+        )
+
     @staticmethod
     def _notify_task_creator(task: dict[str, Any]) -> None:
         """CLI 执行类任务(*.invoke)到达终态时推送创建者。
@@ -192,7 +203,13 @@ class MobileRelayService:
         )
 
     def bind_mobile_by_account(
-        self, *, user_id: int, username: str, relay_id: str = "", pairing_code: str = ""
+        self,
+        *,
+        user_id: int,
+        username: str,
+        relay_id: str = "",
+        pairing_code: str = "",
+        presence_scope: str = "",
     ) -> dict[str, Any] | None:
         """Bind a desktop relay to the authenticated mobile account.
 
@@ -203,7 +220,11 @@ class MobileRelayService:
         return cast(
             dict[str, Any] | None,
             self._pairing.bind_mobile_by_account(
-                user_id=user_id, username=username, relay_id=relay_id, pairing_code=pairing_code
+                user_id=user_id,
+                username=username,
+                relay_id=relay_id,
+                pairing_code=pairing_code,
+                presence_scope=presence_scope,
             ),
         )
 

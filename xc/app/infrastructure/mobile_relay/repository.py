@@ -20,6 +20,7 @@ from app.domain.shared_services.mobile_relay_utils import (
     _token_hash,
     _utc_now,
 )
+from app.infrastructure.mobile_relay.presence import ensure_presence_scope
 
 
 def _ensure_public_key_column(db: Session) -> None:
@@ -79,6 +80,7 @@ def ensure_tables(db: Session) -> None:
                 capabilities_json TEXT NOT NULL DEFAULT '{}',
                 desktop_public_key VARCHAR(256) NOT NULL DEFAULT '',
                 last_seen_at VARCHAR(64),
+                presence_scope TEXT NOT NULL DEFAULT '',
                 expires_at VARCHAR(64) NOT NULL,
                 created_at VARCHAR(64) NOT NULL,
                 updated_at VARCHAR(64) NOT NULL
@@ -120,27 +122,53 @@ def ensure_tables(db: Session) -> None:
     )
     _ensure_public_key_column(db)
     _ensure_request_key_column(db)
+    ensure_presence_scope(db, "mobile_relay_desktops")
 
 
 def list_desktops(
     *, user_id: int, database: Database, ensure_schema: Schema, project: Projection
 ) -> list[dict[str, Any]]:
+    """Original account-level routing lookup used by the host's dispatch workers."""
+    return _read_desktops(
+        """SELECT * FROM mobile_relay_desktops
+           WHERE mobile_user_id = :user_id AND status = 'paired' ORDER BY updated_at DESC""",
+        {"user_id": user_id},
+        database,
+        ensure_schema,
+        project,
+    )
+
+
+def list_presence_desktops(
+    *,
+    user_id: int,
+    presence_scope: str | None,
+    database: Database,
+    ensure_schema: Schema,
+    project: Projection,
+) -> list[dict[str, Any]]:
+    if not presence_scope:
+        return []
+    return _read_desktops(
+        """SELECT * FROM mobile_relay_desktops WHERE mobile_user_id = :user_id
+           AND status = 'paired' AND presence_scope = :scope ORDER BY updated_at DESC""",
+        {"user_id": user_id, "scope": presence_scope},
+        database,
+        ensure_schema,
+        project,
+    )
+
+
+def _read_desktops(
+    statement: str,
+    params: dict[str, Any],
+    database: Database,
+    ensure_schema: Schema,
+    project: Projection,
+) -> list[dict[str, Any]]:
     with database() as db:
         ensure_schema(db)
-        rows = (
-            db.execute(
-                text(
-                    """
-                    SELECT * FROM mobile_relay_desktops
-                    WHERE mobile_user_id = :user_id AND status = 'paired'
-                    ORDER BY updated_at DESC
-                    """
-                ),
-                {"user_id": int(user_id)},
-            )
-            .mappings()
-            .all()
-        )
+        rows = db.execute(text(statement), params).mappings().all()
         return [project(_row_dict(row)) for row in rows]
 
 
