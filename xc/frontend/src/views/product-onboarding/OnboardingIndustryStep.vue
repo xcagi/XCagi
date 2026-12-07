@@ -16,13 +16,14 @@
       </button>
     </div>
     <button v-if="hiddenCount > 0" type="button" class="btn text" @click="$emit('expand')">查看另外 {{ hiddenCount }} 个行业</button>
-    <p v-if="query.trim() === '考勤'" class="lead">考勤是通用业务模块，请选择企业所属行业，之后按需安装考勤模块。</p>
-    <button v-else-if="query.trim()" type="button" class="btn text" @click="$emit('custom', query)">使用「{{ query.trim() }}」作为行业</button>
+    <p v-if="query.trim() === '考勤' || query.trim() === 'attendance-industry'" class="lead">考勤是通用业务模块，请选择企业所属行业，之后按需安装考勤模块。</p>
+    <button v-else-if="isCompanyIndustryChoice(query)" type="button" class="btn text" @click="$emit('custom', query)">使用「{{ query.trim() }}」作为行业</button>
     <div class="industry-understanding" role="status"><strong>已选：{{ selectedName }}</strong><span>{{ hasSpecialPlan ? '可按账号授权准备对应行业功能' : '将准备通用业务能力，行业名称不会增加授权' }}</span></div>
     <div class="actions"><button type="button" class="btn ghost" @click="$emit('back')">返回公司名称</button><button v-if="!loginRequired" type="button" class="btn primary" :disabled="busy || !selected" @click="$emit('continue')">{{ busy ? '正在保存…' : '生成我的配置方案' }}</button></div>
   </div>
 </template>
 <script setup lang="ts">
+import { isCompanyIndustryChoice } from '@/constants/onboardingIndustryCatalog'
 import type { CatalogChipRow } from './useProductOnboardingState'
 const props = defineProps<{ companyName: string; query: string; category: string; categories: readonly { id: string; label: string }[]; options: CatalogChipRow[]; hiddenCount: number; selected: string; selectedName: string; hasSpecialPlan: boolean; busy: boolean; loginRequired: boolean }>()
 const emit = defineEmits<{ 'update:query': [value: string]; category: [value: string]; select: [value: string]; custom: [value: string]; expand: []; continue: []; back: [] }>()
@@ -30,7 +31,7 @@ function confirmInput(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || props.busy) return
   event.preventDefault()
   const value = props.query.trim()
-  if (value === '考勤') return
+  if (value && !isCompanyIndustryChoice(value)) return
   if (value) {
     const exact = props.options.find(item => item.name === value || item.id === value)
     if (exact) emit('select', exact.id)

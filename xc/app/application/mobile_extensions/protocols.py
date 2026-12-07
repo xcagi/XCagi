@@ -561,9 +561,6 @@ class SessionMarketTokenCall(Protocol):
     def __call__(self, sid: str) -> str: ...
 
 
-class SetAccountIndustryCall(Protocol):
-    def __call__(self, username: str, industry_id: str) -> None: ...
-
 
 class SyncCircleCall(Protocol):
     async def __call__(self) -> object: ...

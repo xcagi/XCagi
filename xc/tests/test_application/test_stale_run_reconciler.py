@@ -586,12 +586,16 @@ def test_reconcile_failure_does_not_block_dispatcher_start(monkeypatch) -> None:
     monkeypatch.setattr(
         task_dispatcher,
         "get_agent_task_dispatcher",
-        lambda: types.SimpleNamespace(start=lambda: calls.append("start")),
+        lambda: types.SimpleNamespace(
+            start=lambda: calls.append("start"),
+            remember_startup_handoff_retry=lambda cutoff: calls.append(("retry", cutoff)),
+        ),
     )
+    monkeypatch.setattr(task_dispatcher, "utc_now_iso", lambda: "2026-12-08T00:00:00+00:00")
 
     task_dispatcher.start_agent_task_dispatcher()
 
-    assert calls == ["start"]
+    assert calls == [("retry", "2026-12-08T00:00:00+00:00"), "start"]
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, get_db
 from modstore_server.asset_installation_presenter import serialize_install_command
+from modstore_server.catalog_publication_policy import is_market_product_artifact
 from modstore_server.db.billing import Entitlement
 from modstore_server.db.catalog import CatalogItem, Purchase
 from modstore_server.db.delivery_commerce import (
@@ -27,7 +28,6 @@ from modstore_server.models import User
 router = APIRouter(prefix="/api/asset-installations", tags=["asset-installations"])
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_INSTALLABLE_ARTIFACTS = frozenset({"mod", "employee_pack", "bundle"})
 
 
 class QueueAssetInstallBody(BaseModel):
@@ -72,7 +72,7 @@ def _has_verifiable_artifact(item: CatalogItem) -> bool:
 
 
 def _is_desktop_installable(item: CatalogItem) -> bool:
-    return str(item.artifact or "mod").strip().lower() in _INSTALLABLE_ARTIFACTS
+    return is_market_product_artifact(item.artifact or "mod")
 
 
 def queue_install_command(

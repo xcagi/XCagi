@@ -132,6 +132,11 @@ def api_admin_review_catalog_item(
             item.pkg_id
         ):
             raise HTTPException(403, "员工岗位已退役")
+        if action in {"approve", "restore"}:
+            from modstore_server.catalog_publication_policy import is_market_product_artifact
+
+            if not is_market_product_artifact(item.artifact):
+                raise HTTPException(409, "历史素材不能重新上架，请归入模块或员工商品")
         note = (body.note or "").strip()
         updates: dict[str, str | bool | float]
         if action == "approve":

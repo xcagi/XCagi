@@ -52,44 +52,9 @@ export const PRODUCT_FLOW_STEPS: ProductFlowStepMeta[] = [
   { id: 'done', index: 4, title: '开始使用', subtitle: '工作空间已准备好' },
 ]
 
-/** 引导「行业定型」当前开放可选（其余仅展示）；运行时以服务器 catalog 为准 */
-export const ONBOARDING_OPEN_INDUSTRY_IDS = ['涂料'] as const
-
-export type OnboardingOpenIndustryId = (typeof ONBOARDING_OPEN_INDUSTRY_IDS)[number]
-
-let runtimeOpenIndustryIds: readonly string[] | null = null
-
-export function setRuntimeOnboardingOpenIndustryIds(ids: string[] | null | undefined): void {
-  const selectable = ids?.filter((id) => id.trim() !== '考勤')
-  runtimeOpenIndustryIds = selectable?.length ? selectable : null
-}
-
-export function readRuntimeOnboardingOpenIndustryIds(): readonly string[] {
-  return runtimeOpenIndustryIds ?? ONBOARDING_OPEN_INDUSTRY_IDS
-}
-
-export function isOnboardingIndustryOpen(industryId: string): boolean {
-  const id = String(industryId || '').trim()
-  return readRuntimeOnboardingOpenIndustryIds().includes(id)
-}
-
-export function defaultOnboardingIndustryId(): OnboardingOpenIndustryId {
-  return '涂料'
-}
-
-/** @deprecated 用 industry-baseline API summary；保留作离线兜底 */
-export function industryBaselineHint(industryId: string): string {
-  const id = String(industryId || '').trim() || '通用'
-  const hints: Record<string, string> = {
-    通用: '通用场景：工作流员工、Planner 工具、企微与局域网入口等基础线，用到哪补哪即可。',
-    涂料: '涂料/批发类：在通用基础线上，出货、客户、标签打印等行业 Mod 可按需从扩展市场安装。',
-    批发: '批发分销：基础线装齐后，库存与客户相关 Mod 建议从扩展市场按需加载。',
-    考勤: '考勤排班：准备考勤功能后，在考勤工作区核对部门和人员名单；定制转换功能按账号开通情况使用。',
-    电商: '电商零售：基础线装齐后，订单与 SKU 相关 Mod 可按需安装。',
-    餐饮: '餐饮门店：基础线装齐后，食材与订货 Mod 可按需安装。',
-    物流: '物流运单：基础线装齐后，运单与客户 Mod 可按需安装。',
-  }
-  return hints[id] || hints['通用']
+/** Default for a company without a persisted industry. */
+export function defaultOnboardingIndustryId(): string {
+  return '通用'
 }
 
 export function readProductFlowCompleted(): boolean {

@@ -9,6 +9,7 @@ export interface CatalogItem {
   description?: string
   price?: number
   artifact?: string
+  product_type?: 'module' | 'employee' | null
   material_category?: string
   material_category_label?: string
   license_scope?: string

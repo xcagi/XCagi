@@ -293,6 +293,8 @@ def test_reconnect_reads_original_handoff_after_target_goes_offline(handoff_env,
         (True, "revoke_during_outage"),
         (True, "cancel_during_outage"),
         (True, "advance_during_outage"),
+        (False, "startup_db_unavailable"),
+        (True, "startup_db_advance"),
     ],
 )
 def test_startup_recovers_original_read_under_registered_bridge(
@@ -386,6 +388,8 @@ def test_startup_recovers_original_read_under_registered_bridge(
             "revoke_during_outage",
             "cancel_during_outage",
             "advance_during_outage",
+            "startup_db_unavailable",
+            "startup_db_advance",
         }:
             import threading
             import time
@@ -405,6 +409,19 @@ def test_startup_recovers_original_read_under_registered_bridge(
             monkeypatch.setattr(task_dispatcher, "get_agent_task_dispatcher", lambda: dispatcher)
             monkeypatch.setattr(task_dispatcher, "_HANDOFF_RETRY_SECONDS", 0.05, raising=False)
             monkeypatch.setattr(startup, "utc_now_iso", lambda: now)
+            monkeypatch.setattr(task_dispatcher, "utc_now_iso", lambda: now)
+            if control.startswith("startup_db_"):
+                original_scan = startup.reconcile_stale_running_runs
+                first_scan = True
+
+                def fail_initial_scan(**kwargs):
+                    nonlocal first_scan
+                    if first_scan:
+                        first_scan = False
+                        raise PoolTimeout("initial task ledger scan unavailable")
+                    return original_scan(**kwargs)
+
+                monkeypatch.setattr(startup, "reconcile_stale_running_runs", fail_initial_scan)
             monkeypatch.setattr(queue, "claim", lambda *a, **kw: None)
             monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
             observe = dispatcher._recover_outcome
@@ -422,7 +439,7 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 if online.is_set():
                     return HostSessionLocal()
                 calls.append(threading.get_ident())
-                if len(set(calls)) > 1:
+                if control.startswith("startup_db_") or len(set(calls)) > 1:
                     retried.set()
                 raise PoolTimeout("host database pool unavailable")
 
@@ -442,7 +459,7 @@ def test_startup_recovers_original_read_under_registered_bridge(
                         db.get(User, 11).is_active = False
                 if control == "cancel_during_outage":
                     repo.request_task_control(parent_id, "cancel", requested_by=parent.user_id)
-                if control == "advance_during_outage":
+                if control in {"advance_during_outage", "startup_db_advance"}:
                     changed = repo.get(child_id)
                     changed.metadata["new_evidence"] = "original worker resumed"
                     repo.save(changed)
@@ -456,7 +473,7 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 else:
                     pytest.fail("original deferred row did not settle after host restoration")
                 assert repo.get(other.run_id).status == "running"
-                if control == "advance_during_outage":
+                if control in {"advance_during_outage", "startup_db_advance"}:
                     assert repo.get(child_id).to_dict() == changed.to_dict()
                     with repo.transaction(read_only=True) as db:
                         assert db.query(AgentTaskExecutionRecord).count() == 0
@@ -465,7 +482,10 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 dispatcher.stop()
         else:
             startup.reconcile_stale_running_runs(now=now)
-        assert order == ([child_id, parent_id] if reverse else [parent_id, child_id])
+        assert order == (
+            [child_id] if control.startswith("startup_db_")
+            else ([child_id, parent_id] if reverse else [parent_id, child_id])
+        )
         assert {
             r.run_id
             for r in repo.list_task_runs(user_id="11", task_id=handoff_env.context["task_id"])
@@ -475,7 +495,7 @@ def test_startup_recovers_original_read_under_registered_bridge(
                 (r.run_id, r.state, r.lease_owner) for r in db.query(AgentTaskExecutionRecord).all()
             ]
         recovered = repo.get(child_id)
-        if control and control != "host_unavailable":
+        if control and control not in {"host_unavailable", "startup_db_unavailable"}:
             assert not queued and recovered.status != "completed"
             if control == "unsettled_effect":
                 assert recovered.status == "unknown"

@@ -110,7 +110,6 @@ def test_onboarding_industry_catalog_neutral_names():
         for p in [*cat["open_packages"], *cat["preview_packages"]]
     }
     assert "考勤" not in all_names
-    assert "考勤" not in cat["open_industry_ids"]
     assert all_names["饰品包装"] == "饰品包装行业包"
     # 开放引导行业全部可选(含通用清爽起步)；仅非引导项(如管理端)保留为预览不可选
     general = next(p for p in cat["open_packages"] if p["industry_id"] == "通用")
@@ -310,7 +309,7 @@ async def test_onboarding_catalog_request_uses_authorization_session(monkeypatch
 
     assert called["sync"] is True
     assert catalog["enterprise_filter_applied"] is True
-    # Legacy attendance rows must not reappear after entitlement filtering.
+    # 考勤是系统 Mod，旧目录不得将它恢复为新的行业选项。
     assert catalog["open_industry_ids"] == ["涂料"]
 
 
@@ -361,3 +360,16 @@ def test_account_custom_skip_gate_for_admin():
     )
     assert data["account_custom_ready"] is True
     assert data["missing_account_custom_mod_ids"] == []
+
+
+def test_attendance_is_not_a_new_industry_identity():
+    from types import SimpleNamespace
+
+    from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+
+    current = SimpleNamespace(industry_id="电商")
+    legacy = SimpleNamespace(industry_id="考勤")
+    assert not is_new_industry_choice_allowed("考勤", current)
+    assert not is_new_industry_choice_allowed("attendance-industry", current)
+    assert is_new_industry_choice_allowed("考勤", legacy)
+    assert is_new_industry_choice_allowed("制造业", current)

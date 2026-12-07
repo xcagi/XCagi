@@ -110,14 +110,16 @@ def test_admin_market_upload_download_and_corruption(client, auth_headers, monke
     )
 
 
-def test_graph_template_needs_snapshot_not_archive(client, auth_headers):
+def test_legacy_template_hidden_but_historical_purchase_still_installs(client, auth_headers):
     pkg_id = f"graph-template-{uuid.uuid4().hex[:10]}"
+    user_id = int(decode_access_token(auth_headers["Authorization"].split()[-1])["sub"])
     with get_session_factory()() as db:
         item = CatalogItem(
             pkg_id=pkg_id,
             version="1.0.0",
             name=pkg_id,
             artifact="workflow_template",
+            material_category="workflow_template",
             is_public=True,
             compliance_status="approved",
             price=0,
@@ -126,24 +128,61 @@ def test_graph_template_needs_snapshot_not_archive(client, auth_headers):
         db.add(item)
         db.commit()
         item_id = item.id
-    user_id = int(decode_access_token(auth_headers["Authorization"].split()[-1])["sub"])
+    assert client.get("/api/market/catalog", params={"q": pkg_id}).json()["total"] == 0
+    assert client.get(f"/api/market/catalog/{item_id}").status_code == 404
+    assert client.get(f"/api/templates/{item_id}").status_code == 404
+    assert client.post(f"/api/market/catalog/{item_id}/buy", headers=auth_headers).status_code == 404
+    assert client.post(f"/api/templates/{item_id}/install", headers=auth_headers).status_code == 404
+    with get_session_factory()() as db:
+        db.add(Purchase(user_id=user_id, catalog_id=item_id, amount=0))
+        db.commit()
+    assert client.get(f"/api/market/catalog/{item_id}", headers=auth_headers).status_code == 200
+    assert client.get(f"/api/templates/{item_id}", headers=auth_headers).status_code == 200
+    assert client.post(f"/api/templates/{item_id}/install", headers=auth_headers).status_code == 200
+    assert "workflow_template" not in client.get("/api/market/facets").json()["material_categories"]
     with get_session_factory()() as db:
         db.get(User, user_id).is_admin = True
         db.commit()
-    for action in ("delist", "restore"):
-        response = client.post(
-            f"/api/admin/catalog/{item_id}/review", headers=auth_headers, json={"action": action}
-        )
-        assert response.status_code == 200, response.text
-    assert client.get("/api/market/catalog", params={"q": pkg_id}).json()["total"] == 1
-    assert client.get(f"/api/market/catalog/{item_id}").status_code == 200
-    assert (
-        client.post(f"/api/market/catalog/{item_id}/buy", headers=auth_headers).status_code == 200
+    response = client.post(
+        f"/api/admin/catalog/{item_id}/review", headers=auth_headers, json={"action": "restore"}
     )
+    assert response.status_code == 409, response.text
     with get_session_factory()() as db:
-        db.query(CatalogItem).filter(CatalogItem.id == item_id).one().graph_snapshot = "{}"
-        db.commit()
-    assert client.get("/api/market/catalog", params={"q": pkg_id}).json()["total"] == 0
+        assert db.query(Purchase).filter(Purchase.catalog_id == item_id).count() == 1
+
+
+def test_market_product_type_is_consistent_with_legacy_employee_mod():
+    from modstore_server.market_shared import _normalize_material_category, market_product_type
+
+    assert market_product_type("employee_pack", "worker", "page_style") == "employee"
+    assert market_product_type("mod", "chart-pie-employee") == "employee"
+    assert market_product_type("mod", "inventory") == "module"
+    assert market_product_type("bundle", "inventory") == "module"
+    assert market_product_type("surface", "layout", "ai_employee") is None
+    assert market_product_type("workflow_template", "template", "ai_employee") is None
+    assert _normalize_material_category("page_style", "mod", "inventory") == "mod_asset"
+    assert _normalize_material_category("", "mod", "chart-pie-employee") == "ai_employee"
+
+
+def test_semantic_market_search_rejects_stale_or_unlisted_versions():
+    from modstore_server.api.catalog_public_routes import _public_semantic_results
+
+    def hit(pkg_id, version):
+        return {"metadata": {"pkg_id": pkg_id, "version": version}}
+
+    public = [
+        {"id": "inventory", "version": "1.0.0"},
+        {"id": "accountant", "version": "1.0.1"},
+    ]
+    rows = [
+        hit("template", "1.0.0"),
+        hit("inventory", "0.9.0"),
+        hit("inventory", "1.0.0"),
+        hit("accountant", "1.0.1"),
+    ]
+    assert _public_semantic_results(rows, public, 2) == rows[2:]
+    assert _public_semantic_results(rows, [], 2) == []
+    assert _public_semantic_results(rows, public, 1) == [rows[2]]
 
 
 def test_admin_catalog_review_lists_statuses_and_updates_listing(

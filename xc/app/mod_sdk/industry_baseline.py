@@ -17,9 +17,6 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _installed_mod_ids = mods.installed_mod_ids
 
-# Attendance is a cross-industry capability; retain its old baseline for existing accounts.
-_LEGACY_ONLY_INDUSTRY_IDS = frozenset({"考勤"})
-
 
 def _load_json(path):
     import json
@@ -57,6 +54,20 @@ def _dedupe(seq: list[str]) -> list[str]:
         seen.add(mid)
         out.append(mid)
     return out
+
+
+def is_legacy_only_industry(industry_id: str) -> bool:
+    """Legacy industry bindings may be read, but are not new industry choices."""
+    doc = load_industry_baseline_document()
+    return str(industry_id or "").strip() in (doc.get("legacy_only_industry_ids") or ["考勤"])
+
+
+def is_new_industry_choice_allowed(industry_id: str, user: Any) -> bool:
+    """Do not allow a system Mod to become a new business identity."""
+    iid = str(industry_id or "").strip()
+    if iid in (load_industry_baseline_document().get("system_mod_ids") or ["attendance-industry"]):
+        return False
+    return not is_legacy_only_industry(iid) or _user_industry_id(user) == iid
 
 
 def _industry_row(industry_id: str) -> dict[str, Any]:
@@ -229,7 +240,7 @@ def industry_entitled_for_client_mods(industry_id: str, entitled_mod_ids: set[st
     )
 
     iid = str(industry_id or "").strip()
-    if not iid:
+    if not iid or is_legacy_only_industry(iid):
         return False
     # 开放引导行业(涂料等中性行业包随产品分发)在引导期始终可选，
     # 不受"市场客户 Mod 权益"限制——否则新注册企业账号选不到自己注册的行业。
@@ -270,7 +281,7 @@ def filter_onboarding_catalog_for_entitlements(
         if not isinstance(pkg, dict):
             continue
         iid = str(pkg.get("industry_id") or "").strip()
-        if iid in _LEGACY_ONLY_INDUSTRY_IDS:
+        if is_legacy_only_industry(iid):
             continue
         row = dict(pkg)
         if industry_entitled_for_client_mods(iid, entitled):
@@ -288,7 +299,7 @@ def filter_onboarding_catalog_for_entitlements(
             preview_pkgs.append(pkg)
             continue
         iid = str(pkg.get("industry_id") or "").strip()
-        if iid in _LEGACY_ONLY_INDUSTRY_IDS:
+        if is_legacy_only_industry(iid):
             continue
         row = dict(pkg)
         if iid and iid not in open_by_id and industry_entitled_for_client_mods(iid, entitled):
@@ -364,17 +375,19 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
         uid_industry = delivery_industry or _user_industry_id(user)
         if uid_industry:
             forced_ids.add(uid_industry)
+            if is_legacy_only_industry(uid_industry):
+                meta["selected_industry_id"] = uid_industry
         owner_id = resolve_workspace_owner_id(request, user)
         if owner_id:
             meta["owner_id"] = owner_id
             prefs = get_workspace_prefs(owner_id)
             selected = delivery_industry or str(prefs.get("selected_industry_id") or "").strip()
-            if selected:
+            if selected and (not is_legacy_only_industry(selected) or selected == uid_industry):
                 meta["selected_industry_id"] = selected
                 forced_ids.add(selected)
 
     def _finish(cat: dict[str, Any]) -> dict[str, Any]:
-        return {**_ensure_industries_selectable(cat, forced_ids - _LEGACY_ONLY_INDUSTRY_IDS), **meta}
+        return {**_ensure_industries_selectable(cat, forced_ids), **meta}
 
     if not enterprise_mod_filter_active():
         return _finish(catalog)
@@ -400,7 +413,7 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
         [
             str(x)
             for x in (doc.get("onboarding_open_industry_ids") or [])
-            if x and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
+            if x and not is_legacy_only_industry(str(x))
         ]
     )
 
@@ -426,10 +439,11 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
         preset_ids = list((presets or {}).keys())
     preview_ids = _dedupe(
         [
-            str(x) for x in preset_ids
+            str(x)
+            for x in preset_ids
             if str(x or "").strip()
             and str(x).strip() not in open_ids
-            and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
+            and not is_legacy_only_industry(str(x))
         ]
     )
     preview_packages = [

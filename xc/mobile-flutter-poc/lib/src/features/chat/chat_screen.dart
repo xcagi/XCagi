@@ -237,7 +237,7 @@ class _ChatScreenState extends _ChatStateActions
       final base = await client.resolveSessionBaseUrl();
       if (!selectionIsCurrent()) return;
       final scope = await _currentToolScope();
-      if (!selectionIsCurrent()) return;
+      if (!mounted || !selectionIsCurrent()) return;
       final mode = await showDialog<String>(context: context, builder: (dialog) => SimpleDialog(
         title: const Text('下一轮审批方式'),
         children: [
@@ -246,7 +246,7 @@ class _ChatScreenState extends _ChatStateActions
         ],
       ));
       if (mode == null || !selectionIsCurrent()) return;
-      if (scope != await _currentToolScope() || !selectionIsCurrent()) return;
+      if (scope != await _currentToolScope() || !mounted || !selectionIsCurrent()) return;
       if (mode == 'full') {
         final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
           title: const Text('确认本轮全权限自动？'),
@@ -276,7 +276,9 @@ class _ChatScreenState extends _ChatStateActions
       if (!mounted || !_chatScopeCurrent || generation != client.authGeneration ||
           base != await client.resolveSessionBaseUrl()) return;
       final platform = MobileConversationRuntimePolicy.isAdminAccountKind(session.accountKind);
-      if (platform && session.userId <= 0) throw StateError('无法确认管理端账号');
+      if (platform && session.userId <= 0) {
+        throw StateError('无法确认管理端账号');
+      }
       final path = platform
           ? 'api/xcmax/market-proxy/agent/butler/life'
           : 'api/workspace/intelligence';

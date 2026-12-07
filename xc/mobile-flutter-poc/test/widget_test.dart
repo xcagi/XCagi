@@ -11,9 +11,7 @@ import 'package:xcagi_flutter_poc/src/api/mobile_models.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_session_store.dart';
 import 'package:xcagi_flutter_poc/src/data/offline/mobile_offline_store.dart';
 import 'package:xcagi_flutter_poc/src/platform/credential_cipher.dart';
-import 'package:xcagi_flutter_poc/src/data/ai_group_snapshot.dart';
 import 'package:xcagi_flutter_poc/src/data/ai_employee_profile.dart';
-import 'package:xcagi_flutter_poc/src/data/demo_data.dart';
 import 'package:xcagi_flutter_poc/src/data/duty_roster_ssot.dart';
 import 'package:xcagi_flutter_poc/src/data/mobile_repository.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
@@ -55,6 +53,9 @@ import 'package:xcagi_flutter_poc/src/theme/design_tokens.generated.dart';
 import 'package:xcagi_flutter_poc/src/widgets/app_avatar.dart';
 import 'package:xcagi_flutter_poc/src/widgets/group_grid_avatar.dart';
 import 'package:xcagi_flutter_poc/src/widgets/we_ui.dart';
+
+import 'fixtures/ai_group_snapshot.dart';
+import 'fixtures/demo_data.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

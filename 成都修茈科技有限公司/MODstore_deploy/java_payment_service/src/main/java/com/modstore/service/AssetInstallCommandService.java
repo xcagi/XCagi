@@ -15,14 +15,11 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AssetInstallCommandService {
-
-    private static final Set<String> INSTALLABLE_ARTIFACTS = Set.of("mod", "employee_pack", "bundle");
 
     private final AssetInstallCommandRepository commandRepository;
     private final CatalogItemRepository catalogItemRepository;
@@ -37,7 +34,7 @@ public class AssetInstallCommandService {
         CatalogItem item = catalogItemRepository.findById(order.getItemId()).orElse(null);
         String artifact = item == null || item.getArtifact() == null
                 ? "mod" : item.getArtifact().trim().toLowerCase();
-        if (!INSTALLABLE_ARTIFACTS.contains(artifact)) {
+        if (!CatalogItem.supportsMarketProductArtifact(artifact)) {
             log.info("paid asset is download-only; install not queued order={} artifact={}",
                     order.getOutTradeNo(), artifact);
             return Optional.empty();
