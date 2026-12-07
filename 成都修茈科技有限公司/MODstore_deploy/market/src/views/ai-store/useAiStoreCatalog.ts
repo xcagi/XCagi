@@ -173,7 +173,7 @@ export function useAiStoreCatalog() {
 
   const facetIndustries = computed(() => facets.value.industries || [])
   const facetArtifacts = computed(() => (facets.value.artifacts || []).filter(artifact => marketType.value === 'employee' ? ['mod', 'bundle', 'employee_pack'].includes(artifact) : ['mod', 'bundle'].includes(artifact)))
-  const facetMaterialCategories = computed(() => (facets.value.material_categories || []).filter(category => marketType.value === 'employee' ? category === 'ai_employee' : category !== 'ai_employee'))
+  const facetMaterialCategories = computed(() => (facets.value.material_categories || []).filter(category => marketType.value === 'employee' ? category === 'ai_employee' : category === 'mod_asset'))
   const facetLicenseScopes = computed(() => facets.value.license_scopes || [])
   const _facetSecurityLevels = computed(() => facets.value.security_levels || [])
 
@@ -214,7 +214,7 @@ export function useAiStoreCatalog() {
       const seen = new Map<number | string, AiStoreItem>()
       for (let offset = 0; ; ) {
         const res = await api.catalog(query, artifact, pageSize, offset, industry, securityLevel,
-          materialCategory, licenseScope, cacheBust, collection)
+          materialCategory || (type === 'employee' ? 'ai_employee' : 'mod_asset'), licenseScope, cacheBust, collection)
         if (generation !== loadGeneration) return
         const page = (res.items || []) as AiStoreItem[]
         for (const item of page) seen.set(item.id, item)

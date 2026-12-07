@@ -169,6 +169,9 @@ public class OrderService {
         if (itemId != null && itemId > 0) {
             CatalogItem item = catalogItemRepository.findById(itemId)
                     .orElseThrow(() -> new IllegalArgumentException("商品不存在"));
+            if (!item.supportsNewMarketSale()) {
+                throw new IllegalArgumentException("商品已下架或不属于模块/员工，无法新购");
+            }
             if (checkoutUser != null
                     && entitlementService.hasPurchasedOrActiveEntitlement(checkoutUser, item.getId())) {
                 throw new IllegalArgumentException("您已购买过该商品，无需重复支付");

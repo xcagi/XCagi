@@ -38,6 +38,8 @@ export const SECURITY_LABELS = {
   confidential: '保密',
 }
 
+type MarketProductType = 'module' | 'employee'
+
 export interface AiStoreItem {
   id: number | string
   pkg_id?: string
@@ -45,6 +47,7 @@ export interface AiStoreItem {
   version?: string
   industry?: string
   artifact?: string
+  product_type?: MarketProductType | null
   store_collection?: string
   material_category?: string
   material_category_label?: string

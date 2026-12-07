@@ -6,7 +6,11 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Set
 
-from modstore_server.catalog_publication_policy import is_market_product_artifact, is_private_package
+from modstore_server.catalog_publication_policy import (
+    MARKET_PRODUCT_ARTIFACTS,
+    is_market_product_artifact,
+    is_private_package,
+)
 from modstore_server.catalog_store import load_store, norm_pkg_id, norm_version
 from modstore_server.duty_roster import (
     all_planned_employee_ids,
@@ -20,6 +24,8 @@ logger = logging.getLogger(__name__)
 def _public_pkg_ids_from_db() -> Set[str] | None:
     """返回已上架 pkg_id；数据库不可用时返回 None。"""
     try:
+        from sqlalchemy import func
+
         from modstore_server.models import CatalogItem, get_session_factory
 
         sf = get_session_factory()
@@ -29,6 +35,7 @@ def _public_pkg_ids_from_db() -> Set[str] | None:
                 .filter(
                     CatalogItem.is_public == True,  # noqa: E712
                     CatalogItem.compliance_status == "approved",
+                    func.lower(func.trim(CatalogItem.artifact)).in_(MARKET_PRODUCT_ARTIFACTS),
                 )
                 .all()
             )
@@ -68,6 +75,8 @@ def package_row_eligible_for_public_index(
 
 
 def project_index_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    from modstore_server.market_shared import market_product_type
+
     pid = row.get("id")
     ver = row.get("version")
     return {
@@ -75,6 +84,9 @@ def project_index_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "version": ver,
         "name": row.get("name"),
         "artifact": row.get("artifact") or "mod",
+        "product_type": market_product_type(
+            row.get("artifact") or "mod", pid, row.get("material_category")
+        ),
         "sha256": row.get("sha256"),
         "download_url": row.get("download_url")
         or (f"/v1/packages/{pid}/{ver}/download" if row.get("stored_filename") else None),

@@ -289,6 +289,29 @@ class OrderServiceTest {
         }
 
         @Test
+        void rejectsLegacyOrUnapprovedNewCatalogCheckout() {
+            CatalogItem item = new CatalogItem();
+            item.setId(42L);
+            item.setName("Legacy asset");
+            item.setPrice(new BigDecimal("29.90"));
+            when(catalogItemRepository.findById(42L)).thenReturn(Optional.of(item));
+
+            for (String artifact : List.of("workflow_template", "surface", "skill")) {
+                item.setArtifact(artifact);
+                assertThatThrownBy(() -> orderService.resolveCheckoutFields(Map.of("item_id", 42), user))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("无法新购");
+            }
+            item.setArtifact("mod");
+            item.setPublicItem(false);
+            assertThatThrownBy(() -> orderService.resolveCheckoutFields(Map.of("item_id", 42), user))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("无法新购");
+            item.setPublicItem(true);
+            item.setComplianceStatus("restricted");
+            assertThatThrownBy(() -> orderService.resolveCheckoutFields(Map.of("item_id", 42), user))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("无法新购");
+        }
+
+        @Test
         void itemIdResolvesToItemPrice() {
             CatalogItem item = new CatalogItem();
             item.setId(42L);

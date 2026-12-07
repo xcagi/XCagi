@@ -36,6 +36,7 @@ from modstore_server.api.catalog_public_helpers import (
 )
 from modstore_server.catalog_public_index import (
     _public_pkg_ids_from_db,
+    build_public_index_packages,
     package_row_eligible_for_public_index,
 )
 from modstore_server.catalog_publication_policy import (
@@ -139,6 +140,9 @@ def api_promote_package(
     pid = (pkg_id or "").strip()
     if not pid:
         raise HTTPException(400, "pkg_id 无效")
+    draft = get_package(pid, body.from_version.strip())
+    if draft and not is_market_product_artifact(draft.get("artifact") or "mod"):
+        raise HTTPException(409, "历史素材不能晋升为市场商品，请归入模块或员工")
     try:
         saved = promote_draft_to_stable(pid, body.from_version.strip())
     except ValueError as e:
@@ -371,6 +375,18 @@ def api_get_industries():
     return {"industries": get_industry_tree()}
 
 
+def _public_semantic_results(results: list, public_rows: list[dict], limit: int) -> list:
+    """Recheck exact package/version against the public catalog; vector entries are not authority."""
+    keys = {(str(row["id"]), str(row["version"])) for row in public_rows}
+    allowed = []
+    for result in results:
+        metadata = result.get("metadata") or {}
+        key = (str(metadata.get("pkg_id") or ""), str(metadata.get("version") or ""))
+        if key in keys:
+            allowed.append(result)
+    return allowed[:limit]
+
+
 @router.get("/catalog/search-semantic", summary="语义搜索商品")
 def api_search_semantic(
     q: str = Query(..., description="搜索查询文本"),
@@ -384,8 +400,12 @@ def api_search_semantic(
     if industry:
         filter_meta["industry"] = industry
 
-    results = query_similar(q, limit=limit, filter_meta=filter_meta if filter_meta else None)
-    return {"results": results, "total": len(results)}
+    public_rows = build_public_index_packages()
+    if not public_rows:
+        return {"results": [], "total": 0}
+    results = query_similar(q, limit=min(limit * 4, 400), filter_meta=filter_meta if filter_meta else None)
+    visible = _public_semantic_results(results, public_rows, limit)
+    return {"results": visible, "total": len(visible)}
 
 
 @router.get("/catalog/recommend-similar", summary="相似商品推荐")
@@ -397,17 +417,18 @@ def api_recommend_similar(
     if not item_id:
         raise HTTPException(400, "id 参数不能为空")
 
-    pkg = get_package(item_id, "")
-    if not pkg:
-        rows, _ = list_packages(limit=500, offset=0)
-        pkg = next((r for r in rows if r.get("id") == item_id), None)
-
+    public_rows = build_public_index_packages()
+    public_versions = [row for row in public_rows if row.get("id") == item_id]
+    if not public_versions:
+        raise HTTPException(404, "未找到商品")
+    pkg = get_package(item_id, str(public_versions[-1]["version"]))
     if not pkg:
         raise HTTPException(404, "未找到商品")
 
     text = f"{pkg.get('name', '')} {pkg.get('description', '')}"
-    results = query_similar(text, limit=limit + 1)
-
-    current_id = pkg.get("id")
-    filtered = [r for r in results if r.get("metadata", {}).get("pkg_id") != current_id]
-    return {"results": filtered[:limit], "total": len(filtered[:limit])}
+    results = query_similar(text, limit=min((limit + 1) * 4, 400))
+    filtered = [
+        r for r in results if (r.get("metadata") or {}).get("pkg_id") != item_id
+    ]
+    visible = _public_semantic_results(filtered, public_rows, limit)
+    return {"results": visible, "total": len(visible)}

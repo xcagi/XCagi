@@ -127,8 +127,8 @@ defineExpose({ difficultyLabel })
   <main class="tpl">
     <header class="tpl__head">
       <div>
-        <h1 class="tpl__title">工作流模板市场</h1>
-        <p class="tpl__sub">挑一个最贴合业务场景的模板，<strong>一键安装到你的工作流</strong>，再去 v2 画布上改细节。</p>
+        <h1 class="tpl__title">我的工作流模板</h1>
+        <p class="tpl__sub">查看本人保存或历史已购的模板，<strong>复制到你的工作流</strong>后继续编辑。</p>
       </div>
       <input v-model="filters.q" type="search" placeholder="搜索模板名称、用途…" class="tpl__search" />
     </header>
@@ -190,7 +190,7 @@ defineExpose({ difficultyLabel })
               <strong>{{ t.install_count }}</strong> 次安装
             </span>
             <span class="tpl-card__metric tpl-card__price">
-              {{ t.price > 0 ? `¥ ${t.price.toFixed(2)}` : '免费' }}
+              {{ t.price > 0 ? '历史已购' : '已保存 / 已领取' }}
             </span>
             <span class="tpl-card__spacer" />
             <button class="tpl-card__btn" type="button" @click="openDetail(t)">查看</button>
