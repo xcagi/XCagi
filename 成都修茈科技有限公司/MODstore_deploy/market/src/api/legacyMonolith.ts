@@ -1,4 +1,4 @@
-// 兼容 façade：实现已按职责域拆分至 ./legacy-monolith/，导出面与原单体完全一致。
+// 兼容 façade：只保留尚未清退的职责域；LLM 与 Butler 由模块化 API 唯一提供。
 import { clearAuthTokens } from '../infrastructure/storage/tokenStore'
 import { setTokensFromAuthResponse } from './legacy-monolith/shared'
 import { authEndpoints } from './legacy-monolith/auth'
@@ -13,13 +13,11 @@ import { developerEndpoints } from './legacy-monolith/developer'
 import { templateEndpoints } from './legacy-monolith/templates'
 import { notificationEndpoints } from './legacy-monolith/notifications'
 import { employeeEndpoints } from './legacy-monolith/employees'
-import { llmEndpoints } from './legacy-monolith/llm'
 import { workbenchEndpoints } from './legacy-monolith/workbench'
 import { studioAssetEndpoints } from './legacy-monolith/studioAssets'
 import { knowledgeEndpoints } from './legacy-monolith/knowledge'
 import { openApiEndpoints } from './legacy-monolith/openApi'
 import { customerServiceEndpoints } from './legacy-monolith/customerService'
-import { butlerEndpoints } from './legacy-monolith/butler'
 
 /** @deprecated Prefer modular exports from `./api/index`; kept for endpoints not yet migrated. */
 export const legacyApi = {
@@ -35,13 +33,11 @@ export const legacyApi = {
   ...templateEndpoints,
   ...notificationEndpoints,
   ...employeeEndpoints,
-  ...llmEndpoints,
   ...workbenchEndpoints,
   ...studioAssetEndpoints,
   ...knowledgeEndpoints,
   ...openApiEndpoints,
   ...customerServiceEndpoints,
-  ...butlerEndpoints,
 }
 
 export { setTokensFromAuthResponse, clearAuthTokens }

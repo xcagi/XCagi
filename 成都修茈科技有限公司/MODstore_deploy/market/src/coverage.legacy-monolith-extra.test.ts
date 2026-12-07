@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { legacyApi } from './api/legacyMonolith'
+import { llm } from './api/llm'
+import { butler } from './api/workbench'
 
 const mocks = vi.hoisted(() => ({
   clearAuthTokens: vi.fn(),
@@ -130,12 +132,12 @@ describe('legacyMonolith focused branch coverage', () => {
 
   it('refreshes wallet after billed LLM chat and maps PPTX blob responses', async () => {
     mocks.requestJson.mockResolvedValueOnce({ billed: true, charge_amount: 0, content: 'ok' })
-    await expect(legacyApi.llmChat('deepseek', 'deepseek-chat', [{ role: 'user', content: 'hi' }])).resolves.toMatchObject({
+    await expect(llm.llmChat('deepseek', 'deepseek-chat', [{ role: 'user', content: 'hi' }])).resolves.toMatchObject({
       content: 'ok',
     })
     const request = mocks.requestJson.mock.calls[mocks.requestJson.mock.calls.length - 1]?.[1]
     expect(request?.body).toBeDefined()
-    expect(JSON.parse(request.body)).not.toHaveProperty('allow_failover')
+    expect(JSON.parse(request.body)).toHaveProperty('allow_failover', true)
     expect(JSON.parse(request.body)).toHaveProperty('client_request_id')
 
     const jsonError = new TextEncoder().encode(JSON.stringify({ detail: 'ppt rejected' })).buffer
@@ -154,9 +156,21 @@ describe('legacyMonolith focused branch coverage', () => {
       })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(legacyApi.llmGeneratePptxBlob('标题', '# 内容')).rejects.toThrow('ppt rejected')
-    const blob = await legacyApi.llmGeneratePptxBlob('标题', '# 内容')
+    await expect(llm.llmGeneratePptxBlob('标题', '# 内容')).rejects.toThrow('ppt rejected')
+    const blob = await llm.llmGeneratePptxBlob('标题', '# 内容')
     expect(blob.type).toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+  })
+
+  it('retires the old model and public Butler API while keeping the live guest route', async () => {
+    expect('llmChat' in legacyApi).toBe(false)
+    expect('agentCorpChat' in legacyApi).toBe(false)
+    const guest = { messages: [{ role: 'user', content: '产品介绍' }], visitor_id: 'guest' }
+    mocks.requestJson.mockResolvedValueOnce({ success: true, content: '公开咨询' })
+    await expect(butler.agentCorpChat(guest)).resolves.toMatchObject({ success: true })
+    expect(mocks.requestJson).toHaveBeenCalledWith('/api/agent/butler/corp-chat', {
+      method: 'POST',
+      body: JSON.stringify(guest),
+    })
   })
 
   it('sends studio asset metadata and knowledge collection owner query parameters', async () => {
