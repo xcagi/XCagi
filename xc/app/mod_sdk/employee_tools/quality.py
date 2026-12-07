@@ -82,6 +82,7 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
         check_invocation_deadline,
         remaining_invocation_seconds,
     )
+    from app.utils.host_interpreter import InterpreterIdentityError
 
     attempted = False
     try:
@@ -106,6 +107,11 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
         os.close(descriptor)
         check_invocation_deadline()
         configuration = development_pytest_configuration(ctx, create=True)
+        approval = contract.get("host_interpreter")
+        if not isinstance(approval, dict) or not approval:
+            raise InterpreterIdentityError(
+                "original pytest approval has no host interpreter identity"
+            )
         attempted = True
         result = await ports.run(
             [
@@ -132,6 +138,7 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
             ],
             cwd=root,
             timeout=timeout,
+            approved_interpreter=approval,
             env={
                 "PYTEST_ADDOPTS": "",
                 "PYTEST_PLUGINS": "",
@@ -153,6 +160,9 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
         evidence = development_observation(
             ctx, report_path=relative, returncode=result["returncode"]
         )
+        if result.get("host_interpreter") != approval:
+            raise ValueError("native pytest did not return its approved host interpreter identity")
+        evidence["host_interpreter"] = result["host_interpreter"]
         return _ok(
             "原 pytest 与完整收集集合已执行，等待独立读回",
             returncode=result["returncode"],
@@ -162,6 +172,8 @@ async def _development_pytest(ports: QualityPorts, params: Payload, ctx: Payload
             development_evidence=evidence,
         )
     except (OSError, ValueError, TypeError, KeyError) as exc:
+        if isinstance(exc, InterpreterIdentityError):
+            attempted = False
         return _err(
             str(exc),
             retryable=False,
