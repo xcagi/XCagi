@@ -20,8 +20,10 @@ describe('industryPresets constants and functions', () => {
   })
 
   describe('INDUSTRY_PRESET_IDS', () => {
-    it('contains 9 preset ids', () => {
-      expect(INDUSTRY_PRESET_IDS).toHaveLength(9)
+    it('contains 8 active vocabulary ids and excludes retired attendance', () => {
+      expect(INDUSTRY_PRESET_IDS).toHaveLength(8)
+      expect(INDUSTRY_PRESET_IDS).not.toContain('考勤')
+      expect(getIndustryPreset('考勤').id).toBe('考勤')
     })
 
     it('contains 通用', () => {
@@ -67,7 +69,7 @@ describe('industryPresets constants and functions', () => {
     })
 
     it('returns API-provided ids when available', () => {
-      industryPresetIds.value = ['custom-1', 'custom-2']
+      industryPresetIds.value = ['custom-1', '考勤', 'custom-2']
       expect(listIndustryPresetIdList()).toEqual(['custom-1', 'custom-2'])
     })
   })
