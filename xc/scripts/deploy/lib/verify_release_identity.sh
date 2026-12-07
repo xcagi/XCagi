@@ -96,3 +96,23 @@ verify_release_health_identity() {
   verify_release_identity_payload \
     "$payload" "$expected_git_sha" "$expected_image_digest" "$expected_artifact_sha256" "$expected_admin_console_sha256" health
 }
+
+# The recovered service must report the previous complete identity, including
+# runtime readiness. A first deployment may have no prior verifiable identity.
+verify_restored_release_health() {
+  local url="$1" git_sha="$2" image="$3" artifact="$4" admin="$5"
+  local attempt retries="${FHD_HEALTH_RETRIES:-30}" interval="${FHD_HEALTH_INTERVAL:-2}"
+  if [[ ! "$git_sha" =~ ^[0-9a-f]{40}$ || ! "$artifact" =~ ^[0-9a-f]{64}$ || ! "$admin" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "[identity] previous release identity is incomplete; recovery unconfirmed" >&2
+    return 1
+  fi
+  [[ "$retries" =~ ^[1-9][0-9]*$ ]] || { echo "[identity] invalid recovery retry count" >&2; return 1; }
+  for ((attempt=1; attempt<=retries; attempt++)); do
+    if verify_release_health_identity "$url" "$git_sha" "$image" "$artifact" "$admin"; then
+      return 0
+    fi
+    if (( attempt < retries )); then sleep "$interval"; fi
+  done
+  echo "[identity] restored service did not confirm its previous release and runtime readiness" >&2
+  return 1
+}

@@ -193,6 +193,13 @@ rollback_from_backup() {
   fhd_restore_release_identity "$DEPLOY_ROOT" "$BACKUP" || return $?
   systemctl restart "$SERVICE" || return $?
   systemctl is-active --quiet "$SERVICE" || return 1
+  local old_sha="" old_artifact="" old_admin=""
+  [[ ! -f "$BACKUP/.deploy-git-sha" ]] || old_sha="$(<"$BACKUP/.deploy-git-sha")"
+  [[ ! -f "$BACKUP/.deploy-sha256" ]] || old_artifact="$(<"$BACKUP/.deploy-sha256")"
+  [[ ! -f "$BACKUP/.deploy-admin-console-sha256" ]] || old_admin="$(<"$BACKUP/.deploy-admin-console-sha256")"
+  verify_restored_release_health \
+    "http://127.0.0.1:${HEALTH_PORT}${FHD_HEALTH_PATH:-/api/health}?lite=true" \
+    "$old_sha" "" "$old_artifact" "$old_admin" || return $?
   FHD_SERVICE_QUIESCED=0
 }
 

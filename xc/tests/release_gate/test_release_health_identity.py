@@ -1,9 +1,12 @@
 """Exercise the release health gate over actual loopback HTTP, without deployment."""
 import json
+import os
+import re
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -73,3 +76,34 @@ def test_identity_only_contract_and_retry(health_server):
     assert call("verify_release_health_identity", url, "").returncode != 0
     assert call("verify_release_health_identity", url, "").returncode == 0
     assert call("verify_release_health_identity", url, "").returncode != 0
+
+@pytest.mark.parametrize("mode", ["compose", "systemd"])
+@pytest.mark.parametrize("result", ["retry", "blocked", "wrong_sha", "missing_identity"])
+def test_restored_service_checks_previous_release(health_server, mode, result):
+    url, replies = health_server
+    healthy = {"status": "healthy", "runtime": {"status": "healthy", "blockers": []}, "build": BUILD}
+    blocked = {**healthy, "runtime": {"status": "unhealthy", "blockers": ["scheduler"]}}
+    restore = {"retry": healthy, "blocked": blocked, "wrong_sha": {
+        **healthy, "build": {**BUILD, "git_sha": "e" * 40}
+    }}.get(result)
+    if restore:
+        replies.extend([(200, blocked), (200, restore)])
+    source = (HELPER.parents[1] / "fhd-apply-release-compose.sh").read_text()
+    func = re.search(r"^rollback_" + mode + r"\(\) \{\n.*?^\}", source, re.M | re.S).group()
+    # Exercise the deployed rollback functions. Containers/process control are
+    # substitutes; the retry loop, health transport and receipt validation are real.
+    script = "\n".join([
+        'set -eu', 'source "$1"', 'autonomy_evaluate_action() { return 0; }',
+        'docker() { return 0; }', 'systemctl() { return 0; }', 'log() { :; }',
+        'COMPOSE_OPTS=() FHD_API_IMAGE=fixture FHD_GIT_SHA=candidate',
+        func,
+        'if rollback_' + mode + ' "$2"; then exit 0; else exit $?; fi',
+    ])
+    env = {**os.environ, "HEALTH_PORT": str(urlsplit(url).port),
+           "FHD_HEALTH_RETRIES": "2", "FHD_HEALTH_INTERVAL": "0",
+           "PREV_GIT_SHA": BUILD["git_sha"], "PREV_ARTIFACT_SHA256": BUILD["artifact_sha256"],
+           "PREV_ADMIN_CONSOLE_SHA256": "" if result == "missing_identity" else BUILD["admin_console_sha256"]}
+    run = subprocess.run(["bash", "-c", script, "bash", str(HELPER), BUILD["image_digest"]],
+                         env=env, capture_output=True, text=True, timeout=12)
+    assert (run.returncode == 0) is (result == "retry"), run.stderr
+    assert not replies
