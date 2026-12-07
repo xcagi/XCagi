@@ -16,6 +16,7 @@ from typing import Callable
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+from app.application.agent_orchestrator.run_models import utc_now_iso
 from app.application.agent_orchestrator.run_repository import (
     AgentRunRepository,
     get_agent_run_repository,
@@ -146,6 +147,7 @@ class AgentTaskDispatcher:
         self._coordinator: threading.Thread | None = None
         self._outcome_workers: dict[str, _RecoveryObserver] = {}
         self._deferred_handoffs: dict[str, str] = {}
+        self._startup_handoff_cutoff: str | None = None
         self._recovery_reads: dict[tuple[str, str], threading.Thread] = {}
         self._xiaox_resume_cursor: dict[str, str] = {}
         self._chat_delivery_cursor: dict[str, str] = {}
@@ -496,7 +498,7 @@ class AgentTaskDispatcher:
                 ),
             )
         with self._active_lock:
-            if self._deferred_handoffs:
+            if self._deferred_handoffs or self._startup_handoff_cutoff is not None:
                 scans += (("handoff", None, "_retry_deferred_handoffs", None),)
             for kind, module, function, cursor in scans:
                 observer = self._outcome_workers.setdefault(kind, _RecoveryObserver())
@@ -533,13 +535,31 @@ class AgentTaskDispatcher:
                 "handoff", _RecoveryObserver(finished_at=time.monotonic())
             )
 
+    def remember_startup_handoff_retry(self, cutoff: str) -> None:
+        """Keep the original startup boundary until its missed handoffs are observed."""
+        with self._active_lock:
+            if self._startup_handoff_cutoff is None:
+                self._startup_handoff_cutoff = cutoff
+
     def _retry_deferred_handoffs(
         self, *, repository: AgentRunRepository, stopped: Callable[[], bool]
     ) -> None:
         from app.application.agent_orchestrator.stale_run_reconciler import (
+            collect_startup_handoff_witnesses,
             reconcile_stale_running_runs,
         )
 
+        with self._active_lock:
+            cutoff = self._startup_handoff_cutoff
+        if cutoff is not None and not stopped():
+            observed = collect_startup_handoff_witnesses(
+                repository=repository, cutoff=cutoff, stopped=stopped
+            )
+            with self._active_lock:
+                if not stopped() and self._startup_handoff_cutoff == cutoff:
+                    for run_id, witness in observed.items():
+                        self._deferred_handoffs.setdefault(run_id, witness)
+                    self._startup_handoff_cutoff = None
         with self._active_lock:
             batch = list(islice(self._deferred_handoffs.items(), 8))
         for run_id, witness in batch:
@@ -1040,7 +1060,11 @@ def get_agent_task_dispatcher() -> AgentTaskDispatcher:
         return _dispatcher
 
 
-def reconcile_interrupted_runs(*, deferred_handoffs: dict[str, str] | None = None) -> int:
+def reconcile_interrupted_runs(
+    *,
+    deferred_handoffs: dict[str, str] | None = None,
+    on_failure: Callable[[], None] | None = None,
+) -> int:
     """启动对账：收敛上一进程遗留的 running 任务（M15）。"""
     from app.application.agent_orchestrator.stale_run_reconciler import reconcile_stale_running_runs
 
@@ -1050,8 +1074,10 @@ def reconcile_interrupted_runs(*, deferred_handoffs: dict[str, str] | None = Non
         if deferred_handoffs is not None:
             deferred_handoffs.update(observed)
         return result
-    except RECOVERABLE_ERRORS as exc:
+    except _DISPATCH_CYCLE_ERRORS as exc:
         logger.warning("agent run startup reconciliation skipped: %s", exc)
+        if on_failure is not None:
+            on_failure()
         return 0
 
 
@@ -1063,7 +1089,11 @@ def start_agent_task_dispatcher() -> AgentTaskDispatcher:
     dispatcher = get_agent_task_dispatcher()
     # Business state stays in SQL. Startup rediscovers these exact snapshots after restart.
     pending: dict[str, str] = {}
-    reconciled = reconcile_interrupted_runs(deferred_handoffs=pending)
+    cutoff = utc_now_iso()
+    reconciled = reconcile_interrupted_runs(
+        deferred_handoffs=pending,
+        on_failure=lambda: dispatcher.remember_startup_handoff_retry(cutoff),
+    )
     if pending:
         dispatcher.remember_deferred_handoffs(pending)
     if reconciled:
