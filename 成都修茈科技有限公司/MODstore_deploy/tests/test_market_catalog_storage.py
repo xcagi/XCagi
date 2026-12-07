@@ -164,6 +164,27 @@ def test_market_product_type_is_consistent_with_legacy_employee_mod():
     assert _normalize_material_category("", "mod", "chart-pie-employee") == "ai_employee"
 
 
+def test_semantic_market_search_rejects_stale_or_unlisted_versions():
+    from modstore_server.api.catalog_public_routes import _public_semantic_results
+
+    def hit(pkg_id, version):
+        return {"metadata": {"pkg_id": pkg_id, "version": version}}
+
+    public = [
+        {"id": "inventory", "version": "1.0.0"},
+        {"id": "accountant", "version": "1.0.1"},
+    ]
+    rows = [
+        hit("template", "1.0.0"),
+        hit("inventory", "0.9.0"),
+        hit("inventory", "1.0.0"),
+        hit("accountant", "1.0.1"),
+    ]
+    assert _public_semantic_results(rows, public, 2) == rows[2:]
+    assert _public_semantic_results(rows, [], 2) == []
+    assert _public_semantic_results(rows, public, 1) == [rows[2]]
+
+
 def test_admin_catalog_review_lists_statuses_and_updates_listing(
     client, auth_headers, monkeypatch, tmp_path
 ):

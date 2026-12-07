@@ -111,8 +111,6 @@ def _owned_templates(db: Session, user: User | None):
     query = db.query(CatalogItem).filter(CatalogItem.artifact == ARTIFACT_TEMPLATE)
     if user is None:
         return query.filter(false())
-    if user.is_admin:
-        return query
     purchased = db.query(Purchase.id).filter(
         Purchase.user_id == user.id, Purchase.catalog_id == CatalogItem.id
     ).exists()

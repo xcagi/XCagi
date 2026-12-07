@@ -48,7 +48,6 @@ from modstore_server.catalog_store import (
     PackageConflictError,
     append_package,
     get_package,
-    list_packages,
     list_versions,
     load_store,
     promote_draft_to_stable,
@@ -403,7 +402,9 @@ def api_search_semantic(
     public_rows = build_public_index_packages()
     if not public_rows:
         return {"results": [], "total": 0}
-    results = query_similar(q, limit=min(limit * 4, 400), filter_meta=filter_meta if filter_meta else None)
+    results = query_similar(
+        q, limit=min(limit * 4, 400), filter_meta=filter_meta if filter_meta else None
+    )
     visible = _public_semantic_results(results, public_rows, limit)
     return {"results": visible, "total": len(visible)}
 

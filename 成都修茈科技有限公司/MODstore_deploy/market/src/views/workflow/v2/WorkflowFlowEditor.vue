@@ -166,7 +166,7 @@ const {
               取消
             </button>
             <button class="wf2-tb-btn wf2-tb-btn--primary" type="button" :disabled="saveAsTemplateModal.busy" @click="submitSaveAsTemplate">
-              {{ saveAsTemplateModal.busy ? '发布中…' : '发布' }}
+              {{ saveAsTemplateModal.busy ? '保存中…' : '保存' }}
             </button>
           </footer>
         </div>
