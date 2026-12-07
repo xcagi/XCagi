@@ -983,3 +983,65 @@ def test_registry_initialization_and_cache_follow_configured_database(tmp_path, 
         finally:
             connection.close()
         assert store._cached(("same-tool",), lambda: {"database": name}) == {"database": name}
+
+def test_existing_tool_history_database_gets_tenant_pagination_index(tmp_path):
+    from app.application import agent_tool_registry_store as store
+    from app.application.agent_tool_history import read_calls
+
+    path = str(tmp_path / "legacy-history.sqlite3")
+    store.reset_for_tests(path)
+    actor = Actor("admin-1", "admin", None, 1)
+    foreign = Actor("admin-2", "admin", None, 2)
+    try:
+        conn = store._connect()
+        try:
+            conn.execute("DROP INDEX idx_calls_tool_tenant")
+            conn.executemany(
+                "INSERT INTO calls (id,tenant_id,tool_id,version_id,definition_json,"
+                "args_json,status,actor_id,started_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    (
+                        str(i), 1 if i % 2 == 0 else 2,
+                        "target" if i % 2 == 0 else "other", "v",
+                        "{}", "{}", "completed", "admin-1", str(2000 - i),
+                    )
+                    for i in range(2000)
+                ),
+            )
+            conn.execute("ANALYZE")
+            before = [read_calls(conn, actor, "target", p, 100) for p in (1, 2)]
+        finally:
+            conn.close()
+        # Simulate opening the existing registry with the new DDL after restart.
+        store.reset_for_tests(path)
+        conn = store._connect()
+        try:
+            conn.execute("ANALYZE")
+            indexes = {row["name"] for row in conn.execute("PRAGMA index_list(calls)")}
+            assert "idx_calls_tool_tenant" in indexes
+            assert "idx_calls_tool" in indexes
+            after = [read_calls(conn, actor, "target", p, 100) for p in (1, 2)]
+            assert after == before
+            assert after[0][1] == 1000
+            assert [row["id"] for row in after[0][0]][:3] == ["0", "2", "4"]
+            assert read_calls(conn, foreign, "target", 1, 100) == ([], 0)
+            count_plan = " ".join(
+                row["detail"] for row in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM calls "
+                    "WHERE tenant_id=? AND tool_id=?", (1, "target")
+                )
+            )
+            page_plan = " ".join(
+                row["detail"] for row in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT id,version_id,definition_json,args_json,"
+                    "status,started_at FROM calls WHERE tenant_id=? AND tool_id=? "
+                    "ORDER BY rowid ASC LIMIT ? OFFSET ?", (1, "target", 100, 0)
+                )
+            )
+            assert "COVERING INDEX idx_calls_tool_tenant" in count_plan
+            assert "idx_calls_tool_tenant" in page_plan
+            assert "TEMP B-TREE" not in page_plan
+        finally:
+            conn.close()
+    finally:
+        store.reset_for_tests(None)
