@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -428,23 +428,15 @@ def poll_waiting_owner(factory, monkeypatch):
         assert worker.outcome == "ok", (worker.outcome, worker.error_type)
 
 
-@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "signed-inbox"])
-@pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
-def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
-    live_gateway, platform, authorized, monkeypatch, tmp_path, automatic
-):
+@contextmanager
+def paired_owner_host(authorized, monkeypatch, tmp_path, platform):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
 
-    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_execution_sql_repository import (
         SQLAlchemyTaskExecutionRepository,
     )
-    from app.application.workflow.clarification_node import build_clarify_node
-    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
     from app.db.models.tenant import Tenant
     from app.fastapi_routes.domains.agent import agent_routes, route_support
     from app.fastapi_routes.kellai_binding import router as binding_router
@@ -454,14 +446,20 @@ def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
         db.add(
             Tenant(id=authorized.tenant_id, code="owner-question", owner_user_id=authorized.user_id)
         )
-    engine = create_engine(f"sqlite:///{tmp_path / 'original-run.sqlite'}")
-    factory = sessionmaker(bind=engine)
+    factory = authorized.factory
     runs = SQLAlchemyAgentRunRepository(session_factory=factory)
     queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
     for component in [agent_routes, route_support]:
         monkeypatch.setattr(component, "get_agent_run_repository", lambda: runs)
         monkeypatch.setattr(component, "get_task_execution_repository", lambda: queue)
     monkeypatch.setattr(agent_routes, "notify_agent_task_dispatcher", lambda: None)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: runs
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.task_execution_repository.get_task_execution_repository",
+        lambda: queue,
+    )
     headers = {
         "X-XCMAX-Client-Shell": "enterprise",
         "X-Kellai-Local-Pairing": "1",
@@ -496,6 +494,26 @@ def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
             json={"challenge_id": prompt["challenge_id"], "provider_id": 190},
         )
         assert confirm.status_code == 200, confirm.text
+        yield client, runs, queue, factory, reply
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "signed-inbox"])
+@pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
+def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
+    live_gateway, platform, authorized, monkeypatch, tmp_path, automatic
+):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.workflow.clarification_node import build_clarify_node
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from tests.test_services.test_kellai_tools import approved_send
+
+    with paired_owner_host(authorized, monkeypatch, tmp_path, platform) as (
+        client,
+        runs,
+        queue,
+        factory,
+        reply,
+    ):
         plan = PlanGraph(
             plan_id="question-fixture",
             intent="create",
@@ -591,4 +609,206 @@ def test_bound_owner_replies_to_second_approved_question_on_original_sql_run(
         else:
             assert client.post(url, json=event).status_code == 400
         assert len(platform.writes) == 2 and runs.get(work.run_id).to_dict() == result.to_dict()
-    engine.dispose()
+
+
+def execute_notice_claim(runs, queue, run_id, monkeypatch, tmp_path):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
+    from tests.fixtures.kellai_notification_worker import LoopbackKellaiExecutor
+
+    worker_id = "fixture-dispatcher"
+    claim = queue.claim(worker_id, lease_seconds=180)
+    assert claim.run_id == run_id
+    monkeypatch.setenv("XCAGI_KELLAI_TEST_DIRECTORY", str(tmp_path))
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs,
+        execution_repository=queue,
+        orchestrator_factory=lambda repository: AgentOrchestrator(
+            repository=repository, tool_executor=LoopbackKellaiExecutor()
+        ),
+    )
+    dispatcher._execute_claim(claim, worker_id)
+    return runs.get(run_id)
+
+
+@pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
+def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_readback(
+    live_gateway, platform, authorized, monkeypatch, tmp_path
+):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+
+    with paired_owner_host(authorized, monkeypatch, tmp_path, platform) as (
+        client,
+        runs,
+        queue,
+        _,
+        _,
+    ):
+        orchestrator = AgentOrchestrator(repository=runs)
+        source = orchestrator.start_task_from_plan(
+            user_id=str(authorized.user_id),
+            message="等待原步骤审批",
+            runtime_context=authorized.context,
+            plan=PlanGraph(
+                plan_id="owner-notification-proof",
+                intent="create",
+                nodes=[
+                    WorkflowNode(
+                        node_id="create",
+                        tool_id="customers",
+                        action="create",
+                        params={"unit_name": "隔离测试"},
+                    )
+                ],
+            ),
+        )
+        event = next(e for e in source.events if e.event_type == "task.approval_required")
+        url = f"/api/agent/runs/{source.run_id}/events/{event.event_id}/notify-owner"
+        assert client.post(url, json={"content": "任务已完成"}).status_code == 400
+        assert (
+            client.post(url.replace(event.event_id, source.events[0].event_id)).status_code == 409
+        )
+        proposed_by_agent = kellai.execute_kellai(
+            "prepare_owner_notification",
+            {"run_id": source.run_id, "event_id": event.event_id},
+            authorized.context,
+        )
+        assert proposed_by_agent.get("success") is True, proposed_by_agent
+        assert "approval" not in proposed_by_agent["data"]
+        prepared = client.post(url)
+        assert prepared.status_code == 200, prepared.text
+        offer = prepared.json()
+        notice_id = offer["data"]["run_id"]
+        assert notice_id == proposed_by_agent["data"]["notification_run_id"]
+        assert offer["data"]["status"] == "waiting_user"
+        assert client.post(url).json()["data"]["run_id"] == notice_id
+        assert len(platform.writes) == 1 and queue.get(notice_id) is None
+        approve = client.post(
+            f"/api/agent/runs/{notice_id}/continue",
+            json={"approval_grant": offer["approval"]["grant"]},
+        )
+        assert approve.status_code == 202, approve.text
+        assert queue.get(notice_id).state == "queued" and len(platform.writes) == 1
+        notice = execute_notice_claim(runs, queue, notice_id, monkeypatch, tmp_path)
+        assert len(platform.writes) == 2, (
+            notice.status,
+            notice.error,
+            notice.steps[0].output,
+            notice.tool_calls,
+        )
+        assert "等待审批" in platform.message["content"]
+        assert "owner_notification" not in platform.writes[-1]
+        assert client.post(url).json()["data"]["run_id"] == notice_id
+        assert queue.claim("fixture-dispatcher", lease_seconds=180) is None
+        assert len(platform.writes) == 2
+        platform.message["status"] = "read"
+        checked = client.post(f"/api/agent/runs/{notice_id}/verify")
+        assert checked.status_code == 200, checked.text
+        verified = runs.get(notice_id)
+        assert any(
+            (call.metadata.get("verification") or {}).get("status") == "verified"
+            for call in verified.tool_calls
+        ), checked.text
+        recursive = next(
+            (e for e in verified.events if e.event_type == "run.completed"), verified.events[-1]
+        )
+        assert (
+            client.post(
+                f"/api/agent/runs/{notice_id}/events/{recursive.event_id}/notify-owner"
+            ).status_code
+            == 403
+        )
+        cmd = runs.request_task_control(source.run_id, "cancel", requested_by=source.user_id)
+        assert client.post(url).status_code == 409
+        assert len(platform.writes) == 2
+        runs.mark_task_control(cmd.command_id, "superseded")
+        assert client.delete("/api/kellai/binding/owner-contact").status_code == 200
+        assert client.post(url).status_code in {403, 409}
+        assert len(platform.writes) == 2
+
+
+@pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
+def test_completion_notice_requires_verified_original_and_has_its_own_receipt(
+    live_gateway, platform, authorized, monkeypatch, tmp_path
+):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+
+    with paired_owner_host(authorized, monkeypatch, tmp_path, platform) as (
+        client,
+        runs,
+        queue,
+        _,
+        _,
+    ):
+        unproved = AgentRun(
+            user_id=str(authorized.user_id),
+            status="completed",
+            message="已完成",
+            metadata={"runtime_context": authorized.context},
+        )
+        unproved.add_event("run.completed", "已验收完成", {"accepted": True})
+        runs.save(unproved)
+        assert (
+            client.post(
+                f"/api/agent/runs/{unproved.run_id}/events/{unproved.events[0].event_id}/notify-owner"
+            ).status_code
+            == 409
+        )
+        plan = PlanGraph(
+            plan_id="original-business-delivery",
+            intent="发送原业务消息",
+            nodes=[
+                WorkflowNode(
+                    node_id="business",
+                    tool_id="kellai",
+                    action="send",
+                    params={**PARAMS, "content": "隔离环境的原始业务消息"},
+                    risk="high",
+                    idempotent=False,
+                )
+            ],
+        )
+        source = AgentOrchestrator(repository=runs).start_task_from_plan(
+            user_id=str(authorized.user_id),
+            message=plan.intent,
+            plan=plan,
+            runtime_context=authorized.context,
+        )
+        original_path = f"/api/agent/runs/{source.run_id}"
+        grant = client.get(original_path).json()["approval"]["grant"]
+        accepted = client.post(original_path + "/continue", json={"approval_grant": grant})
+        assert accepted.status_code == 202, accepted.text
+        source = execute_notice_claim(runs, queue, source.run_id, monkeypatch, tmp_path)
+        assert len(platform.writes) == 2, (source.status, source.error, source.steps[0].output)
+        platform.message["status"] = "read"
+        report = client.post(original_path + "/verify")
+        assert report.status_code == 200, report.text
+        finalized = client.post(original_path + "/retry")
+        assert finalized.status_code in {200, 202}, finalized.text
+        source = runs.get(source.run_id)
+        assert source.status == "completed", source.error
+        assert len(platform.writes) == 2
+        event = next(e for e in source.events if e.event_type == "run.completed")
+        url = f"{original_path}/events/{event.event_id}/notify-owner"
+        offer = client.post(url)
+        assert offer.status_code == 200, offer.text
+        proposed = offer.json()
+        notice_id = proposed["data"]["run_id"]
+        approved = client.post(
+            f"/api/agent/runs/{notice_id}/continue",
+            json={"approval_grant": proposed["approval"]["grant"]},
+        )
+        assert approved.status_code == 202, approved.text
+        notice = execute_notice_claim(runs, queue, notice_id, monkeypatch, tmp_path)
+        assert len(platform.writes) == 3, (notice.status, notice.error, notice.steps[0].output)
+        assert "独立核实" in platform.message["content"]
+        platform.message["status"] = "read"
+        readback = client.post(f"/api/agent/runs/{notice_id}/verify")
+        assert readback.status_code == 200, readback.text
+        assert runs.get(notice_id).tool_calls[0].metadata["verification"]["status"] == "verified"
+        assert client.post(url).json()["data"]["run_id"] == notice_id
+        assert queue.claim("fixture-dispatcher", lease_seconds=120) is None
+        assert len(platform.writes) == 3
