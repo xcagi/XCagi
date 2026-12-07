@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from modstore_server.agent_butler_api import ButlerMessageDTO, CorpChatDTO, butler_corp_chat
 from modstore_server.models import CatalogItem, User
-from modstore_server.solution_advisor_catalog import advisor_catalog_items
+from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, advisor_catalog_items
 
 
 def test_public_price_uses_current_listing_and_excludes_unavailable_packages(tmp_path, monkeypatch):
@@ -64,3 +64,10 @@ async def test_price_request_on_advisor_surface_uses_public_quote_without_model(
     result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
     assert result["catalog_items"] == [] and "待确认" in result["content"]
     credentials.assert_not_called()
+
+
+def test_catalog_failure_is_not_empty_result():
+    broken = Mock()
+    broken.query.side_effect = RuntimeError("storage unavailable")
+    with pytest.raises(CatalogLookupUnavailable):
+        advisor_catalog_items(broken, ["库存盘点"])
