@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import contains_eager
 
 from app.db.models.finance import FinancialTransaction
 from app.db.models.purchase import PurchaseOrder, Supplier
@@ -222,7 +223,8 @@ class FinanceAppService:
 
             total = q.count()
             orders = (
-                q.order_by(PurchaseOrder.order_date.desc())
+                q.options(contains_eager(PurchaseOrder.supplier))
+                .order_by(PurchaseOrder.order_date.desc())
                 .offset((page - 1) * per_page)
                 .limit(per_page)
                 .all()

@@ -377,6 +377,18 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
             if refund_timeout:
                 refund_timeout = False
                 raise httpx.ReadTimeout("response lost after refund", request=request)
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "refund": {
+                        "hold_no": payload["hold_no"],
+                        "amount": refunds[payload["idempotency_key"]],
+                        "status": "refunded",
+                        "refund_transaction_id": 8,
+                    },
+                },
+            )
         if inject_fault and operation == endpoint:
             inject_fault = False
             if fault == "timeout":
@@ -384,9 +396,7 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
             if fault == "503":
                 return httpx.Response(503, json={"message": "upstream reply lost"})
             return httpx.Response(200, text="incomplete reply")
-        return httpx.Response(
-            200, json={"hold": {"hold_no": "H"}, "balance": "9.93", "refund": {"id": "R"}}
-        )
+        return httpx.Response(200, json={"ok": True, "hold": {"hold_no": "H"}, "balance": "9.93"})
 
     client_type = httpx.Client
     monkeypatch.setattr(
@@ -540,3 +550,85 @@ def test_desktop_locator_is_atomic_once_per_path_and_not_written_for_bad_migrati
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(other))
     usage.get_model_wallet("u")
     assert json.loads(marker.read_text())["ledger_path"] == str(other.resolve())
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"ok": False},
+        {"ok": True},
+        {"refund": None},
+        {"status": "held"},
+        {"hold_no": "wrong"},
+        {"amount": "0.074"},
+        {"amount": "NaN"},
+        {"refund_transaction_id": None},
+        {"refund_transaction_id": True},
+        {"refund_transaction_id": 0},
+    ],
+)
+def test_incomplete_market_refund_stays_recoverable(ledger, monkeypatch, bad):
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+    remote = ledger.with_name("remote.sqlite")
+    with closing(sqlite3.connect(remote)) as db:
+        db.execute("CREATE TABLE refunds(key TEXT UNIQUE, hold TEXT, amount TEXT)")
+    keys = []
+
+    def dispatch(request):
+        body = json.loads(request.content)
+        if not request.url.path.endswith("/refund"):
+            return httpx.Response(200, json={"ok": True, "hold": {"hold_no": "H"}})
+        keys.append(body["idempotency_key"])
+        with closing(sqlite3.connect(remote)) as db:
+            db.execute(
+                "INSERT OR IGNORE INTO refunds VALUES(?,?,?)",
+                (keys[-1], body["hold_no"], body["refund_amount"]),
+            )
+            db.commit()
+            tx, hold, amount = db.execute(
+                "SELECT rowid, hold, amount FROM refunds WHERE key=?", (keys[-1],)
+            ).fetchone()
+        receipt = {
+            "hold_no": hold,
+            "amount": amount,
+            "status": "refunded",
+            "refund_transaction_id": tx,
+        }
+        result = {"ok": True, "refund": receipt}
+        if len(keys) == 1:
+            result = (
+                bad
+                if not bad or "ok" in bad or "refund" in bad
+                else {"ok": True, "refund": {**receipt, **bad}}
+            )
+        return httpx.Response(200, json=result)
+
+    client_type = httpx.Client
+    monkeypatch.setattr(
+        usage.httpx,
+        "Client",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(dispatch), **kwargs),
+    )
+    usage.record_model_usage(user_id="u", usage_key="reconcile", cost_units=7)
+    pending = usage.refund_tool_usage(usage_key="reconcile", refund_key="original")
+    assert pending["refund_status"] == "refund_pending"
+    with pytest.raises(RuntimeError, match="Pending market refunds"):
+        usage.export_model_usage_ledger(ledger, retire_database=True)
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "different-owner")
+    assert usage.refund_tool_usage(usage_key="reconcile")["refund_status"] == "refund_pending"
+    assert keys == ["original"]
+    monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
+    fixed = usage.refund_tool_usage(usage_key="reconcile", refund_key="another")
+    assert fixed["refund_status"] == "refunded" and keys == ["original", "original"]
+    assert fixed["refund"].get("outcome_unknown") is None
+    usage.export_model_usage_ledger(ledger, retire_database=True)
+    assert (
+        json.loads(ledger.read_text())["entries"][0]["refund"]["refund"]["refund_transaction_id"]
+        == 1
+    )
+    with closing(sqlite3.connect(remote)) as db:
+        assert db.execute("SELECT key, hold, amount FROM refunds").fetchall() == [
+            ("original", "H", "0.07")
+        ]

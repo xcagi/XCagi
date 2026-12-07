@@ -246,7 +246,7 @@ def test_agent_orchestrator_refunds_market_wallet_when_charged_tool_fails(monkey
         FakeMarketResponse(
             {
                 "ok": True,
-                "refund": {"hold_no": "AIH-MARKET", "amount": "0.02", "status": "refunded"},
+                "refund": {"hold_no": "AIH-MARKET", "amount": "0.02", "status": "refunded", "refund_transaction_id": 3},
                 "balance": "10.00",
             }
         ),
