@@ -464,3 +464,122 @@ def test_customer_pg_insert_mocked(mock_ei: MagicMock, mock_fetch: MagicMock) ->
     mock_fetch.return_value = {"id": 7, "unit_name": "甲公司"}
     out = _customer_pg_insert("甲公司", "张三", "138", "成都")
     assert out["id"] == 7
+
+@pytest.mark.parametrize("mode", ["", "attendance_detail"])
+def test_excel_upload_does_not_block_other_async_requests(
+    configured_excel_workspace: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    import asyncio
+    import threading
+
+    import httpx
+
+    from app.fastapi_routes import excel_extract
+
+    if mode:
+        rows = [["部门", "性质", "姓名"], [], [], ["研发", "正式", "甲"]]
+        parser_name = "_extract_attendance_detail_roster"
+    else:
+        rows = [["产品", "单价"], ["漆", 99]]
+        parser_name = "_extract_from_excel"
+    workbook_path = _write_xlsx(configured_excel_workspace / "source.xlsx", rows)
+    workbook = workbook_path.read_bytes()
+    original = getattr(excel_extract, parser_name)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        released = threading.Event()
+        observations = []
+        request_thread = threading.get_ident()
+
+        def checked_parser(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            observations.append((threading.get_ident(), released.wait(timeout=5)))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(excel_extract, parser_name, checked_parser)
+        app = FastAPI()
+        app.include_router(excel_extract.router)
+
+        @app.get("/ping")
+        async def ping():
+            released.set()
+            return {"ok": True}
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            upload = asyncio.create_task(
+                client.post(
+                    "/api/excel/data/extract/upload",
+                    data={"parse_mode": mode},
+                    files={"excel_file": ("source.xlsx", workbook)},
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), timeout=10)
+                assert (await client.get("/ping")).json() == {"ok": True}
+            finally:
+                released.set()
+                result = await upload
+        assert result.status_code == 200
+        assert result.json()["total_rows"] == 1
+        assert len(observations) == 1
+        worker_thread, ping_during_parse = observations[0]
+        assert worker_thread != request_thread
+        assert ping_during_parse
+        assert not list((configured_excel_workspace / "temp_excel").iterdir())
+
+    asyncio.run(exercise())
+
+
+def test_excel_upload_concurrent_same_filename_isolated(
+    configured_excel_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import threading
+
+    import httpx
+
+    from app.fastapi_routes import excel_extract
+
+    original = excel_extract._extract_from_excel
+    barrier = threading.Barrier(2)
+    paths = []
+
+    def checked_parser(file_path, *args):
+        paths.append(Path(file_path))
+        barrier.wait(timeout=5)
+        return original(file_path, *args)
+
+    monkeypatch.setattr(excel_extract, "_extract_from_excel", checked_parser)
+    data = [
+        _write_xlsx(configured_excel_workspace / f"source-{i}.xlsx", [["value"], [i]])
+        .read_bytes()
+        for i in (1, 2)
+    ]
+
+    async def exercise():
+        app = FastAPI()
+        app.include_router(excel_extract.router)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            results = await asyncio.gather(
+                *(
+                    client.post(
+                        "/api/excel/data/extract/upload",
+                        files={"excel_file": ("same.xlsx", body)},
+                    )
+                    for body in data
+                )
+            )
+        assert all(response.status_code == 200 for response in results)
+        assert [response.json()["rows"] for response in results] == [
+            [{"value": 1}], [{"value": 2}]
+        ]
+        assert len(set(paths)) == 2
+        assert not list((configured_excel_workspace / "temp_excel").iterdir())
+
+    asyncio.run(exercise())

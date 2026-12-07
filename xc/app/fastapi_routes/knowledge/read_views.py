@@ -331,41 +331,69 @@ class DatasetViews:
     ) -> dict[str, Any]:
         """Query across all datasets visible to the caller (admin = full platform)."""
         access = self._access(request)
-        service = self._service()
-        overview = service.status(access_context=access)
-        datasets = overview.get("datasets") if isinstance(overview, dict) else {}
-        merged: list[dict[str, Any]] = []
-        if isinstance(datasets, dict):
-            per_ds = max(1, min(int(req.top_k), 20))
-            for dataset_id in datasets:
-                result = service.query(
-                    dataset_id=str(dataset_id),
-                    query=req.query,
-                    top_k=per_ds,
-                    access_context=access,
-                    rerank=True,
-                )
-                if not result.get("success"):
-                    continue
-                for chunk in result.get("chunks") or []:
-                    if not isinstance(chunk, dict):
-                        continue
-                    item = dict(chunk)
-                    item["dataset_id"] = str(dataset_id)
-                    merged.append(item)
-        merged.sort(key=lambda item: float(item.get("score") or 0.0), reverse=True)
-        top = merged[: max(1, min(int(req.top_k), 50))]
-        return {
-            "success": True,
+        receipt: dict[str, Any] = {
+            "success": False,
             "query": req.query,
-            "chunks": top,
+            "chunks": [],
             "citations": [],
             "rag_enabled": rag_enabled(),
             "omniscient": True,
-            "dataset_hits": len(
-                {str(c.get("dataset_id") or "") for c in top if c.get("dataset_id")}
-            ),
+            "dataset_hits": 0,
+            "complete": False,
+            "partial": False,
+            "failed_dataset_count": 0,
         }
+        if not req.query.strip():
+            return {**receipt, "error_code": "empty_query", "message": "query is required"}
+        service = self._service()
+        overview = service.status(access_context=access)
+        if not isinstance(overview, dict) or overview.get("success") is not True:
+            denied = (
+                isinstance(overview, dict)
+                and overview.get("error_code") == "dataset_permission_denied"
+            )
+            return {
+                **receipt,
+                "error_code": "dataset_permission_denied" if denied else "dataset_overview_unavailable",
+            }
+        datasets = overview.get("datasets")
+        if not isinstance(datasets, dict):
+            return {**receipt, "error_code": "dataset_overview_unavailable"}
+        merged: list[dict[str, Any]] = []
+        failed = 0
+        per_ds = max(1, min(int(req.top_k), 20))
+        for dataset_id in datasets:
+            result = service.query(
+                dataset_id=str(dataset_id),
+                query=req.query,
+                top_k=per_ds,
+                access_context=access,
+                rerank=True,
+            )
+            if not isinstance(result, dict) or result.get("success") is not True:
+                failed += 1
+                continue
+            for chunk in result.get("chunks") or []:
+                if not isinstance(chunk, dict):
+                    continue
+                item = dict(chunk)
+                item["dataset_id"] = str(dataset_id)
+                merged.append(item)
+        merged.sort(key=lambda item: float(item.get("score") or 0.0), reverse=True)
+        top = merged[: max(1, min(int(req.top_k), 50))]
+        receipt.update(
+            success=failed == 0 or failed < len(datasets),
+            complete=failed == 0,
+            partial=0 < failed < len(datasets),
+            failed_dataset_count=failed,
+            chunks=top,
+            dataset_hits=len({str(c.get("dataset_id") or "") for c in top if c.get("dataset_id")}),
+        )
+        if failed:
+            receipt["error_code"] = (
+                "dataset_query_incomplete" if receipt["partial"] else "dataset_query_failed"
+            )
+        return receipt
 
     def snapshot(
         self,
