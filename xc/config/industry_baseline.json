@@ -1,12 +1,19 @@
 {
   "schema_version": 2,
-  "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
+  "core_mod_ids": [
+    "xcagi-planner-bridge",
+    "xcagi-neuro-bus-bridge"
+  ],
   "custom_employee_extension_mod_ids": [
     "xcagi-core-workflow-employees",
     "xcagi-office-employee-pack-bridge"
   ],
-  "system_mod_ids": ["attendance-industry"],
-  "legacy_only_industry_ids": ["考勤"],
+  "system_mod_ids": [
+    "attendance-industry"
+  ],
+  "legacy_only_industry_ids": [
+    "考勤"
+  ],
   "onboarding_open_industry_ids": [
     "通用",
     "饰品包装",
@@ -25,7 +32,8 @@
     "饰品包装": {
       "mod_id": "accessories-packaging-industry",
       "product_name": "饰品包装行业包",
-      "note": "饰品包装行业壳；太阳鸟考勤能力由通用 attendance-industry 模块提供"
+      "note": "饰品包装行业壳；太阳鸟考勤能力由通用 attendance-industry 模块提供",
+      "initialization_profile": true
     },
     "考勤": {
       "mod_id": "attendance-industry",
@@ -35,7 +43,8 @@
     "涂料": {
       "mod_id": "coating-industry",
       "product_name": "涂料行业包",
-      "note": "客户品牌见 config/customer_delivery.json"
+      "note": "客户品牌见 config/customer_delivery.json",
+      "initialization_profile": true
     },
     "批发": {
       "mod_id": "xcagi-erp-domain-bridge",
@@ -74,58 +83,90 @@
   },
   "industries": {
     "通用": {
-      "summary": "保持干净页面：对话与智能生态即可起步，其它能力按需再补。",
-      "host_mod_ids": [],
-      "optional_host_mod_ids": ["xcagi-planner-excel-tools", "xcagi-erp-domain-bridge"]
+      "summary": "通用：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools"
+      ]
     },
     "饰品包装": {
-      "summary": "饰品包装：以产品、订单、库存与标签为行业主线，考勤作为通用业务模块独立加载。",
+      "summary": "饰品包装：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
       "host_mod_ids": [
-        "xcagi-erp-domain-bridge",
-        "xcagi-planner-excel-tools",
-        "xcagi-approval-bridge"
+        "xcagi-erp-domain-bridge"
       ],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"],
-      "capability_mod_ids": ["attendance-industry"]
-    },
-    "考勤": {
-      "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
-    },
-    "涂料": {
-      "summary": "涂料化工：先补 ERP、审批与表格工具侧栏，再装行业包；AI 员工在账号定制 Mod。",
-      "host_mod_ids": [
-        "xcagi-erp-domain-bridge",
+      "optional_host_mod_ids": [
         "xcagi-planner-excel-tools",
         "xcagi-approval-bridge",
         "xcagi-customer-service-bridge"
       ],
-      "optional_host_mod_ids": []
+      "capability_mod_ids": [
+        "attendance-industry"
+      ]
     },
-    "批发": {
-      "summary": "批发分销：侧栏基础线装齐后，可从扩展市场按需选行业 Mod。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge", "xcagi-customer-service-bridge"]
-    },
-    "电商": {
-      "summary": "电商零售：侧栏基础线装齐后，订单类 Mod 可按需安装。",
+    "考勤": {
+      "summary": "考勤排班：先补 ERP 门面与表格工具侧栏，再装行业包；部门/人员与 AI 员工在账号定制 Mod。",
       "host_mod_ids": [
         "xcagi-erp-domain-bridge",
-        "xcagi-planner-excel-tools",
-        "xcagi-customer-service-bridge"
+        "xcagi-planner-excel-tools"
       ],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "optional_host_mod_ids": [
+        "xcagi-approval-bridge"
+      ]
+    },
+    "涂料": {
+      "summary": "涂料：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "批发": {
+      "summary": "批发：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge",
+        "xcagi-customer-service-bridge"
+      ]
+    },
+    "电商": {
+      "summary": "电商：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge",
+        "xcagi-approval-bridge"
+      ]
     },
     "餐饮": {
-      "summary": "餐饮门店：侧栏基础线装齐后，食材订货 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-customer-service-bridge"]
+      "summary": "餐饮：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-customer-service-bridge"
+      ]
     },
     "物流": {
-      "summary": "物流运单：侧栏基础线装齐后，运单类 Mod 可按需安装。",
-      "host_mod_ids": ["xcagi-erp-domain-bridge", "xcagi-planner-excel-tools"],
-      "optional_host_mod_ids": ["xcagi-approval-bridge"]
+      "summary": "物流：默认通用 ERP，按所属行业配置业务语境；其他能力在市场按需安装。",
+      "host_mod_ids": [
+        "xcagi-erp-domain-bridge"
+      ],
+      "optional_host_mod_ids": [
+        "xcagi-planner-excel-tools",
+        "xcagi-approval-bridge"
+      ]
     }
   }
 }
