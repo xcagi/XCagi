@@ -9,8 +9,6 @@ from typing import Any
 from app.utils.deployment import env_flag as _truthy_env
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-from .mod_source_paths import mod_source_dir
-
 CUSTOMER_SERVICE_BRIDGE_MOD_ID = "xcagi-customer-service-bridge"
 MOD_PAGE_PREFIX = f"/mod/{CUSTOMER_SERVICE_BRIDGE_MOD_ID}"
 
@@ -18,19 +16,9 @@ HOST_PAGES = ["/enterprise-customer-service", "/internal-customer-service"]
 
 
 def _resolve_mod_dir() -> Path | None:
-    try:
-        from app.infrastructure.mods.mod_manager import get_mod_manager
+    from app.mod_sdk.mod_views_compat import _resolve_mod_dir as resolve_view_mod_dir
 
-        mm = get_mod_manager()
-        meta = mm.get_mod(CUSTOMER_SERVICE_BRIDGE_MOD_ID)
-        if meta and meta.mod_path and (Path(meta.mod_path) / "manifest.json").is_file():
-            return Path(meta.mod_path)
-        disk = mm.resolve_mod_directory(CUSTOMER_SERVICE_BRIDGE_MOD_ID)
-        if disk and (Path(disk) / "manifest.json").is_file():
-            return Path(disk)
-    except RECOVERABLE_ERRORS:
-        pass
-    return mod_source_dir(CUSTOMER_SERVICE_BRIDGE_MOD_ID)
+    return resolve_view_mod_dir(CUSTOMER_SERVICE_BRIDGE_MOD_ID)
 
 
 def is_customer_service_pages_via_mod_enabled() -> bool:
