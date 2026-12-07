@@ -41,3 +41,19 @@ def synthetic_qualification(
         "evidence_refs": [str(path)],
         "evidence_sha256": {str(path): hashlib.sha256(raw).hexdigest()},
     }
+
+
+def qualified_local_route(tmp_path: Path) -> tuple[ModelRoute, Path]:
+    """Build the shared local model route and its corresponding test qualification file."""
+    route = ModelRoute(
+        base_url="http://127.0.0.1:19112/v1",
+        model="test-fixture-model",
+        provider_id="fixture",
+        upstream_vendor="test-fixture",
+        context_window=32000,
+        max_output_tokens=4000,
+    )
+    # Synthetic receipt for contract tests, never evidence of real route qualification.
+    qualification = tmp_path / "fixture-qualification.json"
+    qualification.write_text(json.dumps(synthetic_qualification(route, qualification.parent)))
+    return route, qualification

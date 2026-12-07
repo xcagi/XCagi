@@ -28,7 +28,7 @@ from tests.test_application.test_xiaox_employee_entry import (
 from tests.test_application.test_xiaox_employee_entry import (
     runtime_boundary as runtime_boundary,
 )
-from tests.test_application.test_xiaox_gateway import setup_gateway as setup_gateway
+from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
 
 SCHEMA = "a" * 64
 

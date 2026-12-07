@@ -10,6 +10,8 @@ import pytest
 
 from app.application.agent_orchestrator import run_lifecycle
 from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.agent_runtime import gateway
 from app.application.agent_runtime import xiaox_runtime as runtime
 from app.application.agent_runtime.verification_budget import VERIFIER_VERSION
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -29,9 +31,11 @@ from app.infrastructure.xiaox.binding import (
     XiaoxBindingStore,
     XiaoxGrant,
 )
+from app.infrastructure.xiaox.policy import RuntimeSettings
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import freeze_inventory, official_inventory_requirements
 from tests.fixtures.xiaox_goal_review import verifier as verifier
+from tests.fixtures.xiaox_qualification import qualified_local_route
 
 
 class Store:
@@ -473,3 +477,125 @@ class Bridge:
         if name == "capability_describe":
             return {"capability": {"schema_digest": "digest-live"}}
         return {"success": True, "verified": False, "status": "pending_approval"}
+
+
+@pytest.fixture
+def setup_gateway(trusted_actor, tmp_path, monkeypatch):
+    actor = trusted_actor()
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    route, qualification = qualified_local_route(tmp_path)
+    settings = RuntimeSettings(
+        engine="xiaox",
+        route=route,
+        runtime_root=tmp_path / "runtime",
+        qualification_file=qualification,
+    )
+    state = SimpleNamespace(
+        actor=actor,
+        repository=repository,
+        settings=settings,
+        calls=[],
+        servers=[],
+        next_status="waiting_user",
+        entered=None,
+        release=None,
+        waiting_question=None,
+        context={**actor.context, "turn_id": "request-one"},
+    )
+
+    class Server:
+        url = "http://127.0.0.1:19113"
+
+        def __init__(self, app):
+            state.servers.append(app)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    async def run(**kwargs):
+        state.calls.append(kwargs)
+        store, run_id = kwargs["binding_store"], kwargs["run_id"]
+        grant = store.create(
+            run_id,
+            allowed_actions=kwargs["allowed_actions"],
+            runtime_config=kwargs["runtime_config"],
+        )
+        from app.application.agent_runtime.goal_admission import prepare_runtime_goal
+
+        if not grant.binding.run.metadata.get("runtime_goal_contract"):
+            goal = prepare_runtime_goal(
+                grant.binding, history=kwargs.get("history"), repository=store.repository
+            )
+            assert not goal.question
+
+            def bind_goal(parent, metadata):
+                parent.metadata.update(
+                    runtime_goal_contract=goal.contract, runtime_goal_digest=goal.contract["digest"]
+                )
+                metadata["goal_digest"] = goal.contract["digest"]
+
+            store.update(run_id, bind_goal)
+        store.record_thread(
+            run_id, "thread-fixture", generation=grant.binding.metadata["generation"]
+        )
+        if kwargs["answer_to_waiting_input"]:
+            store.update(run_id, lambda _run, metadata: metadata.pop("waiting_input", None))
+        elif state.waiting_question:
+            store.update(
+                run_id,
+                lambda _run, metadata: metadata.update(
+                    waiting_input={"question": state.waiting_question}
+                ),
+            )
+        if state.entered is not None:
+            state.entered.set()
+            await state.release.wait()
+        store.close(run_id, "waiting_user", generation=grant.binding.metadata["generation"])
+        store.update(run_id, lambda parent, _metadata: setattr(parent, "status", state.next_status))
+        if kwargs["on_event"]:
+            kwargs["on_event"](
+                {
+                    "method": "fixture",
+                    "payload": {"_actor_authorization": {"proof": "hidden"}, "text": "可见"},
+                }
+            )
+        return {
+            "handler": "agent",
+            "runtime": "xiaox",
+            "run_id": run_id,
+            "ok": False,
+            "business_completed": False,
+            "verified_operations": False,
+            "output": "等待补充",
+            "execution_state": state.next_status,
+            "exit_status": "waiting_user",
+            "needs_user_input": True,
+            "runtime_context": grant.binding.context,
+            "nested": {
+                "model_token": grant.model_token,
+                "_xiaox_system_prompt": "hidden",
+                "safe": "visible",
+            },
+        }
+
+    monkeypatch.setattr(gateway, "get_agent_run_repository", lambda: repository)
+    monkeypatch.setattr(gateway, "LocalRuntimeServer", Server)
+    monkeypatch.setattr(gateway, "run_xiaox_agent", run)
+
+    async def invoke(**kwargs):
+        return await gateway.run_runtime_task_async(
+            **{
+                "task": "请解释库存含义",
+                "system_prompt": "可信服务器员工说明",
+                "runtime_context": state.context,
+                "settings": state.settings,
+                "completion_mode": "reply",
+                **kwargs,
+            }
+        )
+
+    state.invoke = invoke
+    return state
