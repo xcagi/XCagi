@@ -1,0 +1,29 @@
+name: Public website deployment readback for PR 1274
+on:
+  push:
+    branches: [qa/public-trust-readback-1274]
+    paths:
+      - '.github/workflows/public-trust-readback-1274.yml'
+      - '成都修茈科技有限公司/MODstore_deploy/market/verify-live-1274.mjs'
+permissions:
+  contents: read
+jobs:
+  public-pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    defaults:
+      run:
+        working-directory: 成都修茈科技有限公司/MODstore_deploy/market
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            成都修茈科技有限公司/MODstore_deploy/market
+            成都修茈科技有限公司/capabilities/assets/evidence
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read anonymous production pages across the site update interval
+        run: node verify-live-1274.mjs
