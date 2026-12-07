@@ -669,6 +669,29 @@ def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_rea
         assert (
             client.post(url.replace(event.event_id, source.events[0].event_id)).status_code == 409
         )
+        # Simulate a process stopping after the origin records the notification and
+        # before the approval run is created; retry using a fresh original snapshot.
+        from app.application.agent_orchestrator.kellai_owner_notification import (
+            prepare_owner_notification,
+        )
+
+        def stop_publication(*args, **kwargs):
+            raise RuntimeError("test interruption after source CAS")
+
+        with monkeypatch.context() as stopped:
+            stopped.setattr(runs, "create_task_run", stop_publication)
+            with pytest.raises(RuntimeError, match="test interruption"):
+                prepare_owner_notification(
+                    runs.get(source.run_id),
+                    event.event_id,
+                    context=authorized.context,
+                    repository=runs,
+                    orchestrator=orchestrator,
+                )
+        original_notice = runs.get(source.run_id).metadata["kellai_owner_notifications"][
+            event.event_id
+        ]
+        assert runs.get(original_notice["send_run_id"]) is None and len(platform.writes) == 1
         proposed_by_agent = kellai.execute_kellai(
             "prepare_owner_notification",
             {"run_id": source.run_id, "event_id": event.event_id},
@@ -680,7 +703,11 @@ def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_rea
         assert prepared.status_code == 200, prepared.text
         offer = prepared.json()
         notice_id = offer["data"]["run_id"]
-        assert notice_id == proposed_by_agent["data"]["notification_run_id"]
+        assert (
+            notice_id
+            == original_notice["send_run_id"]
+            == proposed_by_agent["data"]["notification_run_id"]
+        )
         assert offer["data"]["status"] == "waiting_user"
         assert client.post(url).json()["data"]["run_id"] == notice_id
         assert len(platform.writes) == 1 and queue.get(notice_id) is None
@@ -710,6 +737,9 @@ def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_rea
             (call.metadata.get("verification") or {}).get("status") == "verified"
             for call in verified.tool_calls
         ), checked.text
+        if verified.status == "queued":
+            verified = execute_notice_claim(runs, queue, notice_id, monkeypatch, tmp_path)
+        assert verified.status == "completed" and len(platform.writes) == 2
         recursive = next(
             (e for e in verified.events if e.event_type == "run.completed"), verified.events[-1]
         )
@@ -723,9 +753,41 @@ def test_notice_of_original_event_uses_one_approved_dispatch_and_independent_rea
         assert client.post(url).status_code == 409
         assert len(platform.writes) == 2
         runs.mark_task_control(cmd.command_id, "superseded")
-        assert client.delete("/api/kellai/binding/owner-contact").status_code == 200
+        for control in ("cancel", "revoke"):
+            another = orchestrator.start_task_from_plan(
+                user_id=source.user_id,
+                message="隔离测试原任务",
+                runtime_context=authorized.context,
+                plan=PlanGraph(
+                    plan_id="stopped-notice-" + control,
+                    intent="待测试步骤",
+                    nodes=[
+                        WorkflowNode(
+                            node_id="create",
+                            tool_id="customers",
+                            action="create",
+                            params={"unit_name": "隔离测试客户"},
+                        )
+                    ],
+                ),
+            )
+            waiting = next(e for e in another.events if e.event_type == "task.approval_required")
+            other_url = f"/api/agent/runs/{another.run_id}/events/{waiting.event_id}/notify-owner"
+            prepared = client.post(other_url).json()
+            send_id = prepared["data"]["run_id"]
+            approve = client.post(
+                f"/api/agent/runs/{send_id}/continue",
+                json={"approval_grant": prepared["approval"]["grant"]},
+            )
+            assert approve.status_code == 202, approve.text
+            if control == "cancel":
+                runs.request_task_control(another.run_id, "cancel", requested_by=source.user_id)
+            else:
+                assert client.delete("/api/kellai/binding/owner-contact").status_code == 200
+            rejected = execute_notice_claim(runs, queue, send_id, monkeypatch, tmp_path)
+            assert rejected.status in {"blocked", "failed"}, rejected.status
+            assert len(platform.writes) == 2
         assert client.post(url).status_code in {403, 409}
-        assert len(platform.writes) == 2
 
 
 @pytest.mark.parametrize("authorized", [["customer.edit", "tool.kellai.send"]], indirect=True)
@@ -786,9 +848,9 @@ def test_completion_notice_requires_verified_original_and_has_its_own_receipt(
         platform.message["status"] = "read"
         report = client.post(original_path + "/verify")
         assert report.status_code == 200, report.text
-        finalized = client.post(original_path + "/retry")
-        assert finalized.status_code in {200, 202}, finalized.text
         source = runs.get(source.run_id)
+        if source.status == "queued":
+            source = execute_notice_claim(runs, queue, source.run_id, monkeypatch, tmp_path)
         assert source.status == "completed", source.error
         assert len(platform.writes) == 2
         event = next(e for e in source.events if e.event_type == "run.completed")
@@ -810,5 +872,9 @@ def test_completion_notice_requires_verified_original_and_has_its_own_receipt(
         assert readback.status_code == 200, readback.text
         assert runs.get(notice_id).tool_calls[0].metadata["verification"]["status"] == "verified"
         assert client.post(url).json()["data"]["run_id"] == notice_id
+        # /verify enqueues retirement of the already verified effects on the same worker.
+        if runs.get(notice_id).status == "queued":
+            settled = execute_notice_claim(runs, queue, notice_id, monkeypatch, tmp_path)
+            assert settled.status == "completed", settled.error
         assert queue.claim("fixture-dispatcher", lease_seconds=120) is None
         assert len(platform.writes) == 3
