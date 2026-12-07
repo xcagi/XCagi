@@ -22,6 +22,7 @@ from app.application.agent_orchestrator.run_repository import (
     get_agent_run_repository,
 )
 from app.application.agent_orchestrator.task_execution_models import (
+    cross_module_queue_outcome,
     dispatched_run_state,
     xiaox_queue_outcome,
 )
@@ -952,8 +953,7 @@ class AgentTaskDispatcher:
                     request_id=str(preview.metadata.get("approval_request_id") or ""),
                     finish=False,
                 )
-                state = "succeeded" if receipt.get("success") else "failed"
-                error_code = "cross_module_failed" if state == "failed" else ""
+                state, error_code = cross_module_queue_outcome(preview, receipt)
                 return
             scope = (
                 worker_claim_scope(self._run_repo, execution, owner_id)
