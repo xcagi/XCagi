@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from tests.public_site_contract import contract_workflow, controller_product_prefix
+
 FHD = Path(__file__).resolve().parents[2]
 SOURCE_SHA = "a" * 40
 START_TIME = "2026-10-29T12:00:00.123456789Z"
@@ -537,13 +539,13 @@ def test_health_probe_does_not_multiply_its_budget(monkeypatch):
 
 
 def test_published_workflow_requires_the_real_artifact_paths():
-    workflow = yaml.safe_load(
-        (FHD.parent / ".github/workflows/fhd-performance-smoke.yml").read_text()
-    )
+    published = contract_workflow(FHD.parent, ".github/workflows/fhd-performance-smoke.yml")
+    prefix = controller_product_prefix(published, "performance-smoke.yml")
+    workflow = yaml.safe_load(published.read_text())
     triggers = workflow.get("on", workflow.get(True))
     paths = triggers["pull_request"]["paths"]
     for source in (
-        "xc/.github/workflows/performance-smoke.yml",
+        f"{prefix}/.github/workflows/performance-smoke.yml",
         ".github/workflows/fhd-performance-smoke.yml",
     ):
         assert any(fnmatchcase(source, pattern) for pattern in paths), source
@@ -552,7 +554,7 @@ def test_published_workflow_requires_the_real_artifact_paths():
         step for step in steps if step.get("uses", "").startswith("actions/upload-artifact")
     )
     assert upload["with"]["if-no-files-found"] == "error"
-    assert "xc/performance-results/" in upload["with"]["path"]
+    assert f"{prefix}/performance-results/" in upload["with"]["path"]
     verify = next(step for step in steps if "validate_evidence.py" in step.get("run", ""))
     assert verify["if"] == "always()"
     assert not verify.get("continue-on-error", False)

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.public_site_contract import contract_workflow
+
 from app.services import capability_proposal_recorder as recorder
 
 _SCRIPT_PATH = (
@@ -26,7 +28,7 @@ def test_ci_workflow_is_manual_fallback_not_false_local_scheduler() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     for path in (
         repo_root / "xc" / ".github" / "workflows" / "capability-proposal-to-issue.yml",
-        repo_root / ".github" / "workflows" / "fhd-capability-proposal-to-issue.yml",
+        contract_workflow(repo_root, ".github/workflows/fhd-capability-proposal-to-issue.yml"),
     ):
         workflow = path.read_text(encoding="utf-8")
         assert "workflow_dispatch:" in workflow
