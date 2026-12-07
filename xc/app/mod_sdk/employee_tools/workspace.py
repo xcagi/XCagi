@@ -142,7 +142,14 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
         restored = restore_snapshot(undo_id, target, context=ctx)
         if not restored.get("ok"):
             return _err(str(restored.get("error") or "撤销失败"))
-        return _ok(f"已撤销 {rel_path} 的本次写入", path=rel_path, undo_snapshot_id=undo_id)
+        permission_status = restored["permission_status"]
+        detail = "" if permission_status == "verified" else "（原权限未记录，无法核验）"
+        return _ok(
+            f"已撤销 {rel_path} 的本次写入{detail}",
+            path=rel_path,
+            undo_snapshot_id=undo_id,
+            permission_status=permission_status,
+        )
     before = target.read_bytes() if target.is_file() else None
     preview = snapshot_payload(
         rel_path, before, content.encode("utf-8"), target=target, context=ctx
@@ -248,6 +255,8 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
     patch = str(params.get("patch") or "")
     if not rel_path or not patch:
         return _err("缺少 params.path 或 params.patch")
+    if any(line.startswith(("old mode ", "new mode ")) for line in patch.splitlines()):
+        return _err("patch 不支持显式文件权限变更")
     workspace_root = str(ctx.get("workspace_root") or os.getcwd())
     root = Path(workspace_root).resolve()
     target = (root / rel_path).resolve()
