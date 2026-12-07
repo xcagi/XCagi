@@ -34,16 +34,10 @@ if ! python3 "$VERIFY"; then
 fi
 deploy_emit verify ok
 
-VERSION="$(. "$SCRIPT_DIR/lib/version.sh" && product_version)"
+. "$SCRIPT_DIR/lib/version.sh"
+VERSION="$(product_version)"
 
-GIT_SHA="${FHD_RELEASE_GIT_SHA:-local}"
-if [[ "$GIT_SHA" == "local" ]] && command -v git >/dev/null 2>&1 && git -C "$FHD_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  GIT_SHA="$(git -C "$FHD_ROOT" rev-parse HEAD 2>/dev/null || echo local)"
-fi
-[[ "$GIT_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-  echo "[err] FHD release requires an exact 40-character Git SHA" >&2
-  exit 1
-}
+GIT_SHA="$(release_checkout_sha "$FHD_ROOT" "${FHD_RELEASE_GIT_SHA:-}")"
 
 ADMIN_DIST="$FHD_ROOT/templates/admin-vue-dist"
 ADMIN_VERIFY="$SCRIPT_DIR/lib/verify_admin_console.py"
@@ -238,6 +232,7 @@ cp "$FHD_ROOT/scripts/ci/_approval_ledger_client.py" \
   "$FHD_ROOT/scripts/ci/_im_notify_client.py" \
   "$STAGING/scripts/ci/"
 
+release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
 BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 COMMIT_AT="$(git -C "$FHD_ROOT" show -s --format=%cI "$GIT_SHA")"
 python3 - <<'PY' "$STAGING/.build-identity.json" "$VERSION" "$GIT_SHA" "$BUILT_AT" "$COMMIT_AT" "$CHANNEL" "$ADMIN_CONSOLE_SHA256"
@@ -282,6 +277,7 @@ print(h.hexdigest())
 PY
 )"
 
+release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
 MANIFEST="$OUT_DIR/fhd-manifest.json"
 
 python3 - <<'PY' "$MANIFEST" "$VERSION" "$GIT_SHA" "$ARTIFACT" "$SHA256" "$BUILT_AT" "$COMMIT_AT" "$CHANNEL" "$ADMIN_CONSOLE_SHA256" "$ARCHIVE_VERIFY_SHA256"
