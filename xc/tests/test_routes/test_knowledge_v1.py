@@ -145,7 +145,7 @@ def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeyp
     assert _sources(client) == ["handbook"]
 
 
-def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api):
+def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api, trusted_actor):
     client, service, actor = knowledge_api
     access = knowledge_v1._dataset_access_context_from_request(actor.request)
     result = service.ingest_document(
@@ -158,9 +158,20 @@ def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api
     )["success"]
     assert _sources(client) == []
     assert client.get(_BASE + "/status").json()["document_count"] == 0
-    assert service.update_document_acl(_DATASET, document_id, acl={}, access_context=access)[
-        "success"
-    ]
+    # A revoked actor must not be able to restore their own visibility even
+    # after a high-risk action is approved through the original HTTP path.
+    denied = client.post(_BASE + f"/documents/{document_id}/acl", json={"acl": {}})
+    assert denied.json()["success"] is False, denied.text
+    run = client.repository.get(denied.json()["run_id"])
+    assert run.tool_calls[0].output.get("error_code") == "dataset_document_not_found"
+    assert _sources(client) == []
+
+    maintainer = trusted_actor(tenant_id=7, permissions=["dataset.read", "dataset.write"])
+    maintainer_access = knowledge_v1._dataset_access_context_from_request(maintainer.request)
+    assert maintainer_access.actor_id != access.actor_id
+    assert service.update_document_acl(
+        _DATASET, document_id, acl={}, access_context=maintainer_access
+    )["success"]
     assert _sources(client) == ["repairs"]
     assert service.delete_document(_DATASET, document_id, access_context=access)["success"]
     assert _sources(client) == []
