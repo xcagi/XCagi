@@ -8,7 +8,11 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from modstore_server.account_license_plans import public_software_price_summary
+from modstore_server.account_license_plans import (
+    public_personal_experience_summary,
+    public_site_demo_summary,
+    public_software_price_summary,
+)
 from modstore_server.catalog_publication_policy import is_private_package
 from modstore_server.catalog_store import (
     load_store,
@@ -169,9 +173,28 @@ def asks_software_terms(recent: list[str]) -> bool:
                 and _SOFTWARE_SUBJECT.search(recent[-2]))
 
 
+# Only explicit public entry-point requests bypass model reasoning. Questions
+# about real execution, uncut evidence, support or a business workflow do not.
+_PUBLIC_ENTRY_REQUEST = re.compile(
+    r"(?:请问|官网|首页|xcagi|产品|个人版|个人|软件|[¥￥]?0元?|免费体验|免费版|免费|"
+    r"播放演示|演示视频|演示|视频|在哪里|在哪|怎么|如何|能否|能不能|可以|是否|有没有|有|"
+    r"看|观看|播放|打开|进入|注册|申请|使用|体验|和|与|及|以及|的|吗|呢|入口|链接|"
+    r"是什么|需要|填表|先|直接|就|是|要|给我|提供)+",
+    re.I,
+)
+
+
 def direct_software_answer(question: str) -> str:
     """Handle the site's pricing controls and short, explicit plan questions offline."""
     question = re.sub(r"[\s？?。！!、，,]+", "", question).casefold()
+    if len(question) <= 80 and _PUBLIC_ENTRY_REQUEST.fullmatch(question):
+        public_entries = []
+        if re.search(r"免费体验|免费版|个人免费|[¥￥]0|0元", question):
+            public_entries.append(public_personal_experience_summary())
+        if re.search(r"演示|视频", question):
+            public_entries.append(public_site_demo_summary())
+        if public_entries:
+            return "\n\n".join(public_entries)
     if question == "了解本地部署和收费":
         return (
             "XCAGI 桌面端部署在客户自己的电脑上。先按系统选择[桌面端安装包](/download)，"
