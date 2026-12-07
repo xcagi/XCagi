@@ -4178,3 +4178,30 @@ body[data-page="index"] .home-hero-figure :is(button, a):focus-visible { outline
   body.page-contact.page-solutions .contact-intake-aside-column { display: block; order: 2; }
   body.page-contact.page-solutions .contact-intake-aside { display: none; }
 }
+
+/* 官网小X在线咨询工作区。表单与联系渠道按原锚点展开。 */
+.page-solutions .consultation-shell { padding: clamp(20px, 3.8vw, 48px) 0 14px; }
+.page-solutions .consultation-container { max-width: 1220px; }
+.page-solutions .consultation-heading { display: flex; gap: 20px; align-items: flex-end; justify-content: space-between; margin: 0 0 22px; }
+.page-solutions .consultation-heading h1 { margin: 4px 0 8px; font-size: clamp(28px, 4vw, 42px); line-height: 1.18; letter-spacing: -.035em; }
+.page-solutions .consultation-heading p { margin: 0; }
+.page-solutions .consultation-kicker { font-size: 12px; font-weight: 700; letter-spacing: .06em; opacity: .72; }
+.page-solutions .consultation-market-link { white-space: nowrap; font-size: 14px; padding: 7px 0; }
+.page-solutions .contact-intake-section, .page-solutions .contact-channels-section { padding: 8px 0; }
+.page-solutions .contact-intake-section > .container, .page-solutions .contact-channels-section > .container { max-width: 1220px; }
+.page-solutions .contact-deep-intake { width: calc(100% - 2 * var(--container-gutter, 24px)); max-width: 1156px; }
+.page-solutions .consultation-secondary { border: 1px solid #e4e5e7; border-radius: 14px; background: #fff; margin-bottom: 10px; }
+.page-solutions .consultation-secondary > summary { display: list-item; padding: 16px 20px; margin: 0; background: transparent; border-radius: 14px; font-weight: 650; cursor: pointer; }
+.page-solutions .consultation-secondary > summary span { font-size: 12px; font-weight: 400; margin-left: 10px; color: #667181; }
+.page-solutions .consultation-secondary[open] > summary { border-bottom: 1px solid #e4e5e7; border-radius: 14px 14px 0 0; }
+.page-solutions .consultation-secondary > .contact-quick { margin: 18px auto; max-width: 760px; }
+.page-solutions .consultation-secondary > .contact-intake-layout { margin-top: 18px; margin-bottom: 20px; }
+.page-solutions .consultation-secondary > .contact-channels { margin: 18px; }
+.page-solutions .contact-channels-section { padding-bottom: 30px; }
+@media (max-width: 600px) {
+  .page-solutions .consultation-heading { align-items: flex-start; margin-bottom: 14px; }
+  .page-solutions .consultation-heading p:not(.consultation-kicker) { font-size: 13px; }
+  .page-solutions .consultation-market-link { display: none; }
+  .page-solutions .consultation-secondary > summary { padding: 13px 14px; }
+  .page-solutions .consultation-secondary > summary span { display: block; margin: 5px 0 0 16px; }
+}
