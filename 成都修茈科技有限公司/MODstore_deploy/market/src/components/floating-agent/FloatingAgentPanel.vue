@@ -8,7 +8,7 @@
     }"
     :style="panelStyle"
     role="dialog"
-    aria-label="AI 数字管家"
+    :aria-label="reception ? CORP_RECEPTION_NAME : 'AI 数字管家'"
     aria-modal="false"
   >
     <!-- 顶栏（可拖拽）-->
@@ -23,11 +23,12 @@
       <PanelHeader
         :corp-mode="corpMode"
         :brand-logo-url="brandLogoUrl"
-        :proactive-intro-on="proactiveIntroOn"
+        :reception="reception"
+        :read-aloud="readAloud"
         :activity-available="!corpMode && activityOwner !== undefined"
         :activity-open="activityOpen"
         @toggle-activity="showActivity = !showActivity"
-        @toggle-proactive-intro="toggleProactiveIntro"
+        @toggle-read-aloud="$emit('toggle-read-aloud')"
         @toggle-log="showLog = !showLog"
         @clear-messages="agentStore.clearMessages()"
         @close="agentStore.closePanel()"
@@ -65,9 +66,12 @@
     <AgentChatHistory
       v-show="!activityOpen"
       :corp-mode="corpMode"
+      :reception="reception"
       @quick="handleQuick"
       @task="handleIntakeTask"
     />
+
+    <CorpAdvisorHandoff v-if="reception" ref="handoff" />
 
     <!-- 输入区：官网模式单行（麦+输入+发送），避免输入条挤在标题下 -->
     <footer v-show="!activityOpen" class="panel-foot" :class="{ 'panel-foot--corp': corpMode }">
@@ -90,6 +94,7 @@
       <PanelComposer
         ref="composerRef"
         v-model:draft="draft"
+        :reception="reception"
         :corp-mode="corpMode"
         :is-light-theme="isLightTheme"
         :has-pending-image="!!pendingImageDataUrl"
@@ -124,11 +129,8 @@ import { useWorkbenchTheme } from '../../composables/useWorkbenchTheme'
 import type { AgentHandleInputFn } from '../../composables/agent/agentEngineInjection'
 import { getActionLog } from '../../composables/agent/useActionExecutor'
 import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
-import {
-  isCorpProactiveIntroEnabled,
-  setCorpProactiveIntroEnabled,
-  stopCorpIntroSpeech,
-} from '../../corp-butler/corpPageIntro'
+import { CORP_RECEPTION_NAME } from '../../content/siteKnowledge'
+import CorpAdvisorHandoff from './CorpAdvisorHandoff.vue'
 import AgentStatusBar from './AgentStatusBar.vue'
 import AgentChatHistory from './AgentChatHistory.vue'
 import ButlerFilesDrawer from './ButlerFilesDrawer.vue'
@@ -145,6 +147,8 @@ import { useAgentPanelVoice } from './floating-agent-panel/useAgentPanelVoice'
 const props = withDefaults(
   defineProps<{
     corpMode?: boolean
+    reception?: boolean
+    readAloud?: boolean
     activityOwner?: number
     activityTicket?: number
     activityComponent?: Component
@@ -160,19 +164,8 @@ const props = withDefaults(
   },
 )
 
-const emit = defineEmits<{
-  (e: 'proactive-intro-change', enabled: boolean): void
-}>()
-
-const proactiveIntroOn = ref(isCorpProactiveIntroEnabled())
-
-function toggleProactiveIntro() {
-  const next = !proactiveIntroOn.value
-  proactiveIntroOn.value = next
-  setCorpProactiveIntroEnabled(next)
-  if (!next) stopCorpIntroSpeech()
-  emit('proactive-intro-change', next)
-}
+defineEmits<{ (e: 'toggle-read-aloud'): void }>()
+const handoff = ref<InstanceType<typeof CorpAdvisorHandoff> | null>(null)
 
 const agentStore = useAgentStore()
 const trayStore = useButlerWorkbenchTrayStore()
@@ -194,9 +187,10 @@ watch(focusFilesDrawer, (focus) => {
   })
 })
 const { isLightTheme } = useWorkbenchTheme()
-const brandLogoUrl = computed(() =>
-  props.corpMode ? '/corp-butler/brand-xc-logo.jpg' : `${import.meta.env.BASE_URL}brand-xc-logo.jpg`,
-)
+const brandLogoUrl = computed(() => {
+  if (props.reception) return '/corp-butler/ai-butler-female-avatar-v1.png'
+  return props.corpMode ? '/corp-butler/brand-xc-logo.jpg' : `${import.meta.env.BASE_URL}brand-xc-logo.jpg`
+})
 
 const handleInput = props.handleInput
 
@@ -252,6 +246,10 @@ async function handleQuick(text: string) {
 }
 
 async function handleIntakeTask(action: QuickAction) {
+  if (props.reception && action.task === 'advisor_handoff') {
+    handoff.value?.open()
+    return
+  }
   if (props.runIntakeTask) {
     await props.runIntakeTask(action)
     return
@@ -264,7 +262,7 @@ async function handleIntakeTask(action: QuickAction) {
 const panelStyle = computed(() => {
   const bx = position.value.x
   const by = position.value.y
-  const panelW = 340
+  const panelW = props.reception ? Math.min(340, window.innerWidth - 16) : 340
   const panelH = props.corpMode ? 420 : 460
   const margin = 12
 

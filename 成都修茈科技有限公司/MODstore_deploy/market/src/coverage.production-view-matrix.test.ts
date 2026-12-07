@@ -545,7 +545,8 @@ describe('reachable production view matrix', () => {
       corpMode: true,
     })
     const panel = setupState(panelWrapper)
-    panel.toggleProactiveIntro()
+    panelWrapper.getComponent({ name: 'PanelHeader' }).vm.$emit('toggle-read-aloud')
+    expect(panelWrapper.emitted('toggle-read-aloud')).toHaveLength(1)
     await panel.handleQuick('Summarize the page')
     await panel.handleIntakeTask({ label: 'Create intake', message: 'Create task' })
     panel.draft = 'Send this message'

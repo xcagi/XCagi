@@ -2,6 +2,9 @@
 // 本文件保留原导出面，内部逻辑与原单体行为完全一致。
 export {
   CORP_LINKS,
+  CORP_RECEPTION_NAME,
+  CORP_RECEPTION_GREETING,
+  CORP_RECEPTION_ACTIONS,
   isContactPagePath,
   resolveCorpPageId,
   getCorpPageKnowledge,

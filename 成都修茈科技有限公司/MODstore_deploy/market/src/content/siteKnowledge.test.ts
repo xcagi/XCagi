@@ -18,8 +18,10 @@ describe('siteKnowledge', () => {
     expect(resolveCorpPageId('/some-unknown-page.html')).not.toBe('home')
   })
 
-  it('provides at least 5 quick actions for corp home', () => {
-    expect(getCorpQuickActions('/index.html').length).toBeGreaterThanOrEqual(5)
+  it('provides the four reception choices for corp home', () => {
+    expect(getCorpQuickActions('/index.html').map(action => action.label)).toEqual([
+      '了解 AI 员工', '咨询产品价格', '定制企业方案', '售后与技术支持',
+    ])
   })
 
   it('provides market-about quick actions', () => {

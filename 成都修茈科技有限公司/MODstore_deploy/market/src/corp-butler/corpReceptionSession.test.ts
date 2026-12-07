@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { createPinia } from 'pinia'
+import { useAgentStore } from '../stores/agent'
+import type { AgentMessage } from '../types/agent'
+import { clearAuthTokens, setAuthTokens } from '../infrastructure/storage/tokenStore'
+import { RECEPTION_SESSION_KEY } from '../infrastructure/storage/corpReceptionBoundary'
+import { bindCorpReceptionSession, claimCorpReceptionGreeting, saveCorpAdvisorDraft, suggestCorpAdvisorDraft, takeCorpAdvisorDraft } from './corpReceptionSession'
+
+let stop: (() => void) | undefined
+afterEach(() => stop?.())
+
+function open(channel: 'advisor' | 'reception', consent = true) {
+  stop?.()
+  const store = useAgentStore(createPinia())
+  store.consentGiven = consent
+  stop = bindCorpReceptionSession(store, channel)
+  return store
+}
+
+function msg(id: number, role: AgentMessage['role'], content: string): AgentMessage {
+  return { id: 'corp-msg-' + id, role, content, timestamp: id }
+}
+
+describe('public website conversation continuity', () => {
+  it('restores text in the same channel, excludes internal messages and clears history', () => {
+    const store = open('reception')
+    store.addMessage(msg(1, 'user', '我做门店，想整理库存'))
+    store.addMessage({ ...msg(2, 'assistant', '先整理商品清单'), toolCall: { private: true } } as unknown as AgentMessage)
+    store.addMessage(msg(3, 'system', '内部'))
+    store.addMessage({ ...msg(4, 'assistant', '未收到'), isLoading: true })
+    store.addMessage({ ...msg(5, 'assistant', '错误'), isError: true })
+    store.addMessage({ ...msg(6, 'user', '内部员工内容'), id: 'workbench-1' })
+    expect(open('advisor').messages).toEqual([])
+    const restored = open('reception')
+    expect(restored.messages).toEqual([msg(1, 'user', '我做门店，想整理库存'), msg(2, 'assistant', '先整理商品清单')])
+    expect(suggestCorpAdvisorDraft(restored.messages)).toBe('我做门店，想整理库存')
+    restored.clearMessages()
+    expect(open('reception').messages).toEqual([])
+    expect(sessionStorage.getItem(RECEPTION_SESSION_KEY)).toBeNull()
+  })
+
+  it('prefills only the reviewed wording one time and never sends an advisor message', () => {
+    open('reception').addMessage(msg(1, 'user', '旧的问题'))
+    expect(takeCorpAdvisorDraft()).toBe('')
+    expect(saveCorpAdvisorDraft(' 我只想先看库存方案 ')).toBe(true)
+    expect(open('advisor').messages).toEqual([])
+    expect(takeCorpAdvisorDraft()).toBe('我只想先看库存方案')
+    expect(takeCorpAdvisorDraft()).toBe('')
+    expect(open('reception').messages).toHaveLength(1)
+  })
+
+  it('does not expose a guest or previous account transcript when the account changes', () => {
+    open('reception').addMessage(msg(1, 'user', '匿名文字'))
+    saveCorpAdvisorDraft('匿名摘要')
+    stop?.() // Navigating to the account page unloads the public widget.
+    setAuthTokens({ access_token: 'account-a' })
+    const account = open('reception')
+    expect(account.messages).toEqual([])
+    expect(takeCorpAdvisorDraft()).toBe('')
+    account.addMessage(msg(2, 'user', '我的已登录咨询'))
+    stop?.()
+    setAuthTokens({ access_token: 'refreshed-account-a' }, true)
+    expect(open('reception').messages).toEqual([msg(2, 'user', '我的已登录咨询')])
+    stop?.()
+    setAuthTokens({ access_token: 'account-b' })
+    expect(open('reception').messages).toEqual([])
+    stop?.()
+    clearAuthTokens()
+    expect(open('reception').messages).toEqual([])
+  })
+
+  it('greets once per session even after clearing the transcript', () => {
+    const guest = open('reception')
+    expect(claimCorpReceptionGreeting()).toBe(true)
+    guest.addMessage({ ...msg(1, 'assistant', '您好'), id: 'corp-msg-reception-greeting' })
+    expect(open('reception').messages[0]?.content).toBe('您好')
+    expect(claimCorpReceptionGreeting()).toBe(false)
+    open('reception').clearMessages()
+    expect(open('reception').messages).toEqual([])
+    expect(claimCorpReceptionGreeting()).toBe(false)
+  })
+
+  it('recovers from invalid state and drops consentless history', () => {
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, 'invalid')
+    const store = open('reception')
+    expect(store.messages).toEqual([])
+    store.addMessage(msg(1, 'user', '我的问题'))
+    expect(open('reception', false).messages).toEqual([])
+    expect(sessionStorage.getItem(RECEPTION_SESSION_KEY)).toBeNull()
+  })
+})

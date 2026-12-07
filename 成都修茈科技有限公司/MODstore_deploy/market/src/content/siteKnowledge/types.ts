@@ -1,6 +1,6 @@
 /** 页面知识共享类型（原 siteKnowledge 单体拆分） */
 
-export type IntakeTaskType = 'intake_fill' | 'intake_step' | 'intake_review' | 'navigate'
+export type IntakeTaskType = 'intake_fill' | 'intake_step' | 'intake_review' | 'navigate' | 'advisor_handoff'
 
 export interface QuickAction {
   label: string

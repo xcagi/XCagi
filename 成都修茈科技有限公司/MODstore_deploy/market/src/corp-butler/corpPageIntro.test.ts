@@ -1,15 +1,9 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import {
-  buildCorpPageIntroScript,
-  hasIntroducedPageThisSession,
-  isCorpProactiveIntroEnabled,
-  markPageIntroduced,
   prefersReducedMotion,
-  setCorpProactiveIntroEnabled,
   speakCorpIntro,
   stopCorpIntroSpeech,
   stripCorpPageContextNarration,
-  CORP_PROACTIVE_INTRO_KEY,
 } from './corpPageIntro'
 
 describe('corpPageIntro', () => {
@@ -31,27 +25,6 @@ describe('corpPageIntro', () => {
     vi.unstubAllGlobals()
   })
 
-  it('defaults proactive intro to enabled', () => {
-    expect(isCorpProactiveIntroEnabled()).toBe(true)
-  })
-
-  it('persists toggle off/on', () => {
-    setCorpProactiveIntroEnabled(false)
-    expect(localStorage.getItem(CORP_PROACTIVE_INTRO_KEY)).toBe('0')
-    expect(isCorpProactiveIntroEnabled()).toBe(false)
-    setCorpProactiveIntroEnabled(true)
-    expect(isCorpProactiveIntroEnabled()).toBe(true)
-  })
-
-  it('builds page-specific intro for home', () => {
-    const { pageId, text } = buildCorpPageIntroScript('/index.html')
-    expect(pageId).toBe('home')
-    expect(text).toContain('小C')
-    expect(text).toMatch(/XCAGI|行业 Mod|桌面/)
-    expect(text).not.toMatch(/你现在在|这页重点|你正在看|当前页面是/)
-    expect(text.length).toBeLessThanOrEqual(140)
-  })
-
   it('drops page-location preamble and keeps the product intro', () => {
     const raw = '嗨，我是小C。你现在在「成都修茈科技有限公司」。首页主推 XCAGI。这页重点：行业 Mod。'
     expect(stripCorpPageContextNarration(raw)).toBe('嗨，我是小C。首页主推 XCAGI。')
@@ -65,26 +38,7 @@ describe('corpPageIntro', () => {
     )
   })
 
-  it('builds page-specific intro for download page', () => {
-    const { pageId, text } = buildCorpPageIntroScript('/download')
-    expect(pageId).toBe('download')
-    expect(text).toContain('小C')
-    expect(text).toMatch(/下载|安装包|macOS|Windows|Android/)
-    expect(text).not.toMatch(/你现在在/)
-  })
-
-  it('builds page-specific intro for services page', () => {
-    const { pageId, text } = buildCorpPageIntroScript('/services.html')
-    expect(pageId).toBe('services')
-    expect(text).toContain('小C')
-    expect(text).toMatch(/产品|Excel|单据|MODstore|标签/)
-    expect(text).not.toMatch(/你现在在/)
-  })
-
-  it('tracks pages for the current session and reads reduced-motion preference', () => {
-    expect(hasIntroducedPageThisSession('home')).toBe(false)
-    markPageIntroduced('home')
-    expect(hasIntroducedPageThisSession('home')).toBe(true)
+  it('reads reduced-motion preference', () => {
     expect(prefersReducedMotion()).toBe(false)
     vi.stubGlobal(
       'matchMedia',

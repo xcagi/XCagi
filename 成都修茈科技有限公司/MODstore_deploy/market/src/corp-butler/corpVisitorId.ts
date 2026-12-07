@@ -1,7 +1,6 @@
 /** 官网未登录访客稳定 ID（小C 对话对象）。 */
 
 const STORAGE_KEY = 'xc_corp_visitor_id'
-const LABEL_KEY = 'xc_corp_visitor_label'
 
 function randomVisitorId(): string {
   const raw =
@@ -20,28 +19,5 @@ export function getOrCreateCorpVisitorId(): string {
     return next
   } catch {
     return randomVisitorId()
-  }
-}
-
-export function getCorpVisitorLabel(): string {
-  try {
-    return String(localStorage.getItem(LABEL_KEY) || '')
-      .trim()
-      .slice(0, 32)
-  } catch {
-    return ''
-  }
-}
-
-export function setCorpVisitorLabel(label: string): void {
-  const v = String(label || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 32)
-  try {
-    if (v) localStorage.setItem(LABEL_KEY, v)
-    else localStorage.removeItem(LABEL_KEY)
-  } catch {
-    // ignore
   }
 }

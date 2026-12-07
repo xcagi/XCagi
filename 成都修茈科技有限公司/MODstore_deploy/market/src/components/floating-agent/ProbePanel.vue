@@ -11,11 +11,6 @@ import { useButlerDownloadHistoryStore } from '../../stores/butlerDownloadHistor
 import { useWorkbenchTheme } from '../../composables/useWorkbenchTheme'
 import { getActionLog } from '../../composables/agent/useActionExecutor'
 import { saveCorpBallPosition } from '../../corp-butler/corpBallPosition'
-import {
-  isCorpProactiveIntroEnabled,
-  setCorpProactiveIntroEnabled,
-  stopCorpIntroSpeech,
-} from '../../corp-butler/corpPageIntro'
 import type { QuickAction } from '../../content/siteKnowledge'
 
 const props = withDefaults(
@@ -26,10 +21,6 @@ const props = withDefaults(
   }>(),
   { corpMode: false, runIntakeTask: undefined },
 )
-
-const emit = defineEmits<{
-  (e: 'proactive-intro-change', enabled: boolean): void
-}>()
 
 const agentStore = useAgentStore()
 const trayStore = useButlerWorkbenchTrayStore()

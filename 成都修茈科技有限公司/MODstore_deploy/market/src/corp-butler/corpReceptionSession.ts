@@ -1,0 +1,163 @@
+import { watch } from 'vue'
+import type { useAgentStore } from '../stores/agent'
+import type { AgentMessage } from '../types/agent'
+import { getAccessToken, getRefreshToken } from '../infrastructure/storage/tokenStore'
+import { RECEPTION_OWNER_KEY, RECEPTION_SESSION_KEY } from '../infrastructure/storage/corpReceptionBoundary'
+
+type Channel = 'reception' | 'advisor'
+type Conversation = {
+  owner: string
+  reception: AgentMessage[]
+  advisor: AgentMessage[]
+  handoff: string
+  greeted: boolean
+}
+
+const MAX_MESSAGES = 30
+export const MAX_ADVISOR_DRAFT = 2000
+
+function getOwner(): string {
+  const account = Boolean(getAccessToken() || getRefreshToken())
+  let marker = localStorage.getItem(RECEPTION_OWNER_KEY)
+  if (!marker) {
+    marker = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+    localStorage.setItem(RECEPTION_OWNER_KEY, marker)
+  }
+  return (account ? 'account:' : 'guest:') + marker
+}
+
+function publicMessages(value: unknown): AgentMessage[] {
+  if (!Array.isArray(value)) return []
+  // Restrict persistence to messages produced by the public chat engine. Page
+  // narration, workbench tools and structured action metadata never cross pages.
+  return value.filter((m): m is AgentMessage => Boolean(
+    m && typeof m.id === 'string' && m.id.startsWith('corp-msg-')
+    && (m.role === 'user' || m.role === 'assistant') && !m.isLoading && !m.isError
+    && typeof m.content === 'string' && m.content.trim() && Number.isFinite(m.timestamp)
+  )).slice(-MAX_MESSAGES).map(({ id, role, content, timestamp }) =>
+    ({ id: id.slice(0, 100), role, content: content.slice(0, 4000), timestamp }))
+}
+
+function read(): Conversation {
+  const owner = getOwner()
+  const raw = sessionStorage.getItem(RECEPTION_SESSION_KEY)
+  if (raw) {
+    try {
+      const record = JSON.parse(raw)
+      if (record?.owner === owner) {
+        return {
+          owner,
+          reception: publicMessages(record.reception),
+          advisor: publicMessages(record.advisor),
+          greeted: record.greeted === true,
+          handoff: typeof record.handoff === 'string' ? record.handoff.slice(0, MAX_ADVISOR_DRAFT) : '',
+        }
+      }
+    } catch { /* Discard malformed or unrelated state. */ }
+    sessionStorage.removeItem(RECEPTION_SESSION_KEY)
+  }
+  return { owner, reception: [], advisor: [], handoff: '', greeted: false }
+}
+
+function write(conversation: Conversation) {
+  if (conversation.greeted || conversation.reception.length || conversation.advisor.length || conversation.handoff) {
+    sessionStorage.setItem(RECEPTION_SESSION_KEY, JSON.stringify(conversation))
+  } else {
+    sessionStorage.removeItem(RECEPTION_SESSION_KEY)
+  }
+}
+
+export function claimCorpReceptionGreeting(): boolean {
+  try {
+    const record = read()
+    if (record.greeted) return false
+    record.greeted = true
+    write(record)
+    return true
+  } catch {
+    return true
+  }
+}
+
+/** Last visitor-authored questions are an editable draft, never a forwarded transcript. */
+export function suggestCorpAdvisorDraft(messages: AgentMessage[]): string {
+  return publicMessages(messages).filter(m => m.role === 'user' && m.content !== '[图片]')
+    .slice(-3).map(m => m.content).join('\n').slice(0, MAX_ADVISOR_DRAFT)
+}
+
+export function saveCorpAdvisorDraft(text: string): boolean {
+  try {
+    const record = read()
+    record.handoff = text.trim().slice(0, MAX_ADVISOR_DRAFT)
+    write(record)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function takeCorpAdvisorDraft(): string {
+  try {
+    const record = read()
+    const text = record.handoff
+    record.handoff = ''
+    write(record)
+    return text
+  } catch {
+    return ''
+  }
+}
+
+/** Installed only in the independent public website, before any component renders. */
+export function bindCorpReceptionSession(store: ReturnType<typeof useAgentStore>, channel: Channel): (() => void) | undefined {
+  let owner: string
+  try {
+    owner = getOwner()
+    if (store.consentGiven) store.messages = read()[channel]
+    else sessionStorage.removeItem(RECEPTION_SESSION_KEY)
+  } catch {
+    return
+  }
+
+  const update = (clear: boolean) => {
+    try {
+      const record = read()
+      if (record.owner !== owner || !store.consentGiven) return
+      record[channel] = clear ? [] : publicMessages(store.messages)
+      if (clear) record.handoff = ''
+      write(record)
+    } catch { /* Continue in-memory when sessionStorage is full or disabled. */ }
+  }
+  const stopWatch = watch(() => store.messages, () => update(false), { flush: 'sync' })
+  const stopActions = store.$onAction(({ name }) => { if (name === 'clearMessages') update(true) })
+
+  const verifyOwner = () => {
+    try {
+      if (getOwner() !== owner) {
+        store.clearMessages()
+        window.location.reload()
+      }
+    } catch { /* No persisted identity is available. */ }
+  }
+  function storageChanged(event: StorageEvent) {
+    if (event.key === RECEPTION_OWNER_KEY || event.key === null) verifyOwner()
+  }
+  function restoreFromBackForwardCache(event: PageTransitionEvent) {
+    if (!event.persisted) return
+    verifyOwner()
+    try {
+      const record = read()
+      if (record.owner === owner && store.consentGiven) store.messages = record[channel]
+    } catch { /* Keep this page usable without storage. */ }
+  }
+  window.addEventListener(RECEPTION_OWNER_KEY, verifyOwner)
+  window.addEventListener('storage', storageChanged)
+  window.addEventListener('pageshow', restoreFromBackForwardCache)
+  return () => {
+    stopWatch()
+    stopActions()
+    window.removeEventListener(RECEPTION_OWNER_KEY, verifyOwner)
+    window.removeEventListener('storage', storageChanged)
+    window.removeEventListener('pageshow', restoreFromBackForwardCache)
+  }
+}

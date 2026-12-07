@@ -4,6 +4,8 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import CorpButlerApp from './CorpButlerApp.vue'
 import { useAgentStore } from '../stores/agent'
 import { loadCorpBallPosition } from './corpBallPosition'
+import { bindCorpReceptionSession } from './corpReceptionSession'
+import { resolveCorpPageId } from '../content/siteKnowledge'
 
 document.documentElement.dataset.workbenchTheme = 'light'
 
@@ -35,6 +37,9 @@ async function bootCorpButler() {
   await corpRouter.isReady()
 
   const store = useAgentStore(pinia)
+  const advisor = document.getElementById('xc-career-advisor') && resolveCorpPageId(location.pathname) === 'solutions'
+  const stopSession = bindCorpReceptionSession(store, advisor ? 'advisor' : 'reception')
+  if (stopSession) app.onUnmount(stopSession)
   store.closePanel()
   const initial = loadCorpBallPosition()
   store.savePosition(initial.x, initial.y)

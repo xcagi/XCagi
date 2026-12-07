@@ -37,26 +37,17 @@ describe('useCorpAgentEngine', () => {
     vi.unstubAllGlobals()
   })
 
-  it('uses keyword reply without calling corp LLM', async () => {
-    const { handleInput } = useCorpAgentEngine()
-    await handleInput('你们有哪些产品？')
-    expect(api.agentCorpChat).not.toHaveBeenCalled()
-    const store = useAgentStore()
-    const last = store.messages[store.messages.length - 1]
-    expect(last.content).toContain('/services.html')
-  })
-
-  it('calls corp LLM when keyword misses', async () => {
-    vi.mocked(api.agentCorpChat).mockResolvedValue({
-      success: true,
-      content: '这是 LLM 回答',
-    })
-    const { handleInput } = useCorpAgentEngine()
-    await handleInput('今天天气怎么样')
-    expect(api.agentCorpChat).toHaveBeenCalled()
-    const store = useAgentStore()
-    const last = store.messages[store.messages.length - 1]
-    expect(last.content).toBe('这是 LLM 回答')
+  it.each([
+    '你们有哪些产品？', 'XCAGI 是什么？能做什么？', 'XCAGI 多少钱？',
+    '每天替客户对账花两个小时', '我们用 Excel 对账，最耗时间的是核对差额', '需要下载，另外想了解定制',
+    'Can you help our team reconcile orders?',
+  ])('sends the complete visitor question to public reception: %s', async (question) => {
+    vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '公开咨询答复' })
+    await useCorpAgentEngine().handleInput(question)
+    const [request] = vi.mocked(api.agentCorpChat).mock.calls[0]
+    expect(request.messages.filter(message => message.content === question)).toHaveLength(1)
+    expect(request.page_id).toBe('home')
+    expect(useAgentStore().messages.at(-1)?.content).toBe('公开咨询答复')
   })
 
   it('prefers intake skill on contact page when matched', async () => {
@@ -88,16 +79,22 @@ describe('useCorpAgentEngine', () => {
     await handleInput('随便问问')
     const store = useAgentStore()
     const last = store.messages[store.messages.length - 1]
-    expect(last.content).toMatch(/指路|下载 XCAGI|产品能力/)
+    expect(last.isError).toBe(true)
+    expect(last.content).toContain('/pricing.html')
+    expect(last.content).not.toContain('503')
   })
 
-  it('answers download via keyword without corp LLM', async () => {
-    const { handleInput } = useCorpAgentEngine()
-    await handleInput('怎么下载 XCAGI？')
-    expect(api.agentCorpChat).not.toHaveBeenCalled()
-    const store = useAgentStore()
-    const last = store.messages[store.messages.length - 1]
-    expect(last.content).toContain('/download')
+  it('discards a late answer after the visitor clears the conversation', async () => {
+    let resolve!: (value: { success: boolean; content: string }) => void
+    vi.mocked(api.agentCorpChat).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const engine = useCorpAgentEngine()
+    const pending = engine.handleInput('已清除的问题')
+    useAgentStore().clearMessages()
+    vi.mocked(api.agentCorpChat).mockResolvedValueOnce({ success: true, content: '新的回答' })
+    await engine.handleInput('新的问题')
+    resolve({ success: true, content: '迟来的旧答复' })
+    await pending
+    expect(useAgentStore().messages.map(m => m.content)).toEqual(['新的问题', '新的回答'])
   })
 
   it('keeps each advisor turn once and excludes failed replies from the model history', async () => {

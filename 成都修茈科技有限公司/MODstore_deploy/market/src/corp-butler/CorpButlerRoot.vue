@@ -7,16 +7,18 @@
         'butler-float-root--speaking': introSpeaking,
       }"
     >
-      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode :advisor-mode="isAdvisorPage" @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
+      <AgentPermissionDialog v-if="showPermissionDialog" corp-mode :reception="reception" :advisor-mode="isAdvisorPage" @agree="onConsentAgreed" @dismiss="agentStore.dismissLater()" />
 
-      <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode />
+      <FloatingAgentBall v-if="!isAdvisorPage" :is-speaking="introSpeaking" force-light corp-mode :reception="reception" />
       <Transition name="panel-pop">
         <FloatingAgentPanel
           v-if="isOpen && !isAdvisorPage"
           corp-mode
+          :reception="reception"
+          :read-aloud="readAloud"
           :handle-input="handleInput"
           :run-intake-task="runIntakeTask"
-          @proactive-intro-change="onProactiveIntroChange"
+          @toggle-read-aloud="toggleReadAloud"
         />
       </Transition>
 
@@ -38,6 +40,7 @@
             <strong>小X</strong>
             <span>AI 职业顾问 · 企业方案咨询</span>
           </div>
+          <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">清空咨询</button>
           <span class="career-advisor-status" role="status">{{ advisorStatus }}</span>
         </header>
 
@@ -119,15 +122,12 @@ import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { getBridge } from './contactIntakeBridge'
+import { claimCorpReceptionGreeting, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
-import { isContactPagePath } from '../content/siteKnowledge'
+import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
 import type { QuickAction } from '../content/siteKnowledge'
 import {
-  buildCorpPageIntroScript,
-  hasIntroducedPageThisSession,
-  isCorpProactiveIntroEnabled,
-  markPageIntroduced,
   prefersReducedMotion,
   speakCorpIntro,
   stopCorpIntroSpeech,
@@ -138,6 +138,7 @@ import FloatingAgentPanel from '../components/floating-agent/FloatingAgentPanel.
 import CorpContactIntakeModal from '../components/floating-agent/CorpContactIntakeModal.vue'
 import TtsSubtitleOverlay from '../components/TtsSubtitleOverlay.vue'
 
+const props = defineProps<{ reception?: boolean }>()
 const agentStore = useAgentStore()
 const { isOpen, showPermissionDialog, position } = storeToRefs(agentStore)
 const { handleInput: engineHandleInput, runIntakeTask: engineRunIntakeTask } = useCorpAgentEngine()
@@ -147,7 +148,7 @@ const isAdvisorPage = Boolean(document.getElementById('xc-career-advisor')) && /
 // Reuse the management-side portrait copied from desktop public assets by materializeSiteBrand.
 const advisorAvatarUrl = '/corp-butler/ai-butler-male-avatar-v1.jpg'
 const advisorAvatarFailed = ref(false)
-const advisorDraft = ref('')
+const advisorDraft = ref(isAdvisorPage && agentStore.consentGiven ? takeCorpAdvisorDraft() : '')
 const advisorPane = ref<'chat' | 'plan'>('chat')
 const advisorPrompts = ['我们重复工作很多，想提高效率', '了解本地部署和收费', '我想招聘 AI 员工', '帮我制定企业解决方案']
 const advisorInput = ref<HTMLTextAreaElement | null>(null)
@@ -209,6 +210,14 @@ const planSummary = ref('')
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const handoffError = ref('')
 
+function clearAdvisor() {
+  agentStore.clearMessages()
+  advisorDraft.value = ''
+  reviewingPlan.value = false
+  planSummary.value = ''
+  handoffError.value = ''
+}
+
 async function reviewAdvisorPlan(content: string) {
   planSummary.value = content
   reviewingPlan.value = true
@@ -247,8 +256,36 @@ async function submitAdvisor() {
   scrollAdvisorLog()
   await request
 }
-let introTimer: number | null = null
-let introSeq = 0
+// Text greets the visitor only when they engage. The public session is restored before mount.
+let greeted = false
+const readAloud = ref(false)
+let speechSequence = 0
+
+watch(isOpen, (open) => {
+  if (!props.reception || isAdvisorPage) return
+  if (!open) {
+    stopSpeech()
+    return
+  }
+  if (!agentStore.consentGiven || greeted) return
+  greeted = true
+  if (!claimCorpReceptionGreeting() || agentStore.messages.length) return
+  agentStore.addMessage({
+    id: 'corp-msg-reception-greeting', role: 'assistant', content: CORP_RECEPTION_GREETING, timestamp: Date.now(),
+  })
+}, { immediate: true, flush: 'sync' })
+
+function stopSpeech() {
+  speechSequence += 1
+  stopCorpIntroSpeech()
+  introSpeaking.value = false
+  if (agentStore.mode === 'speaking') agentStore.setMode('idle')
+}
+
+function toggleReadAloud() {
+  readAloud.value = !readAloud.value
+  if (!readAloud.value) stopSpeech()
+}
 
 function clipForSpeech(text: string, max = 480): string {
   const t = String(text || '')
@@ -260,20 +297,20 @@ function clipForSpeech(text: string, max = 480): string {
 
 async function speakAssistantReply(): Promise<void> {
   if (typeof window === 'undefined') return
-  if (prefersReducedMotion()) return
+  if (!readAloud.value || !agentStore.isOpen || prefersReducedMotion()) return
   const last = agentStore.messages[agentStore.messages.length - 1]
   if (!last || last.role !== 'assistant' || last.isLoading) return
   const text = clipForSpeech(last.content || '')
   if (!text || text === '…') return
 
   stopCorpIntroSpeech()
-  const seq = ++introSeq
+  const seq = ++speechSequence
   introSpeaking.value = true
   agentStore.setMode('speaking')
   try {
     await speakCorpIntro(text)
   } finally {
-    if (seq === introSeq) {
+    if (seq === speechSequence) {
       introSpeaking.value = false
       if (agentStore.mode === 'speaking') agentStore.setMode('idle')
     }
@@ -284,15 +321,13 @@ async function handleInput(
   text: string,
   opts?: { skipUserInsert?: boolean; withScreenshot?: boolean; imageDataUrl?: string | null },
 ): Promise<void> {
-  stopCorpIntroSpeech()
-  introSpeaking.value = false
+  stopSpeech()
   await engineHandleInput(text, opts)
   await speakAssistantReply()
 }
 
 async function runIntakeTask(action: QuickAction): Promise<void> {
-  stopCorpIntroSpeech()
-  introSpeaking.value = false
+  stopSpeech()
   await engineRunIntakeTask(action)
   await speakAssistantReply()
 }
@@ -305,64 +340,10 @@ function flushPendingIntakeFill() {
   void runIntakeTask(action)
 }
 
-async function runProactivePageIntro(reason: 'consent' | 'page') {
-  if (typeof window === 'undefined') return
-  if (!agentStore.consentGiven) return
-  if (!isCorpProactiveIntroEnabled()) return
-
-  const pathname = window.location.pathname || '/'
-  const { pageId, text } = buildCorpPageIntroScript(pathname)
-  if (reason === 'page' && hasIntroducedPageThisSession(pageId)) return
-  if (!text) return
-
-  markPageIntroduced(pageId)
-
-  // 主动介绍：只播 TTS + 底部中文字幕，不强制拉开聊天面板（面板像工作台会显「错」）
-  const last = agentStore.messages[agentStore.messages.length - 1]
-  if (!(last && last.role === 'assistant' && last.content === text)) {
-    agentStore.addMessage({
-      id: `corp-intro-${pageId}-${Date.now()}`,
-      role: 'assistant',
-      content: text,
-      timestamp: Date.now(),
-    })
-  }
-
-  const seq = ++introSeq
-  introSpeaking.value = true
-  try {
-    await speakCorpIntro(text)
-  } finally {
-    if (seq === introSeq) introSpeaking.value = false
-  }
-}
-
-function scheduleProactiveIntro(reason: 'consent' | 'page', delayMs = 600) {
-  if (introTimer != null) {
-    window.clearTimeout(introTimer)
-    introTimer = null
-  }
-  introTimer = window.setTimeout(() => {
-    introTimer = null
-    void runProactivePageIntro(reason)
-  }, delayMs)
-}
-
 function onConsentAgreed() {
   agentStore.grantConsent()
   flushPendingIntakeFill()
-  if (isAdvisorPage) {
-    void submitAdvisor()
-  } else {
-    scheduleProactiveIntro('consent', 480)
-  }
-}
-
-function onProactiveIntroChange(enabled: boolean) {
-  if (!enabled) {
-    stopCorpIntroSpeech()
-    introSpeaking.value = false
-  }
+  if (isAdvisorPage) void submitAdvisor()
 }
 
 /** 联系页右侧是问卷主栏，管家改锚定左下角避免遮挡选项 */
@@ -410,32 +391,12 @@ function onIntakeAssist(ev: Event) {
   void runIntakeTask(action)
 }
 
-function tryAutoOpenMobileContactButler() {
-  if (typeof window === 'undefined') return
-  if (!isContactPagePath(window.location.pathname)) return
-  if (!isCorpMobileViewport()) return
-  try {
-    if (sessionStorage.getItem('xc-contact-butler-intro-v2') === '1') return
-    sessionStorage.setItem('xc-contact-butler-intro-v2', '1')
-  } catch {
-    return
-  }
-  window.setTimeout(() => {
-    agentStore.openPanel()
-  }, 700)
-}
-
 onMounted(() => {
   if (isAdvisorPage) document.getElementById('consultation-tab-human')?.addEventListener('click', prepareCallback)
   window.addEventListener('resize', onViewportResize)
   window.addEventListener('xc-corp-intake-assist', onIntakeAssist)
   const mq = window.matchMedia('(max-width: 960px)')
   mq.addEventListener('change', onMobileMqChange)
-  tryAutoOpenMobileContactButler()
-  // 已同意且开启主动介绍：进页后自动讲一嘴（每页每会话一次）
-  if (!isAdvisorPage && agentStore.consentGiven && isCorpProactiveIntroEnabled()) {
-    scheduleProactiveIntro('page', 900)
-  }
 })
 
 onBeforeUnmount(() => {
@@ -443,9 +404,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onViewportResize)
   window.removeEventListener('xc-corp-intake-assist', onIntakeAssist)
   window.matchMedia('(max-width: 960px)').removeEventListener('change', onMobileMqChange)
-  if (introTimer != null) window.clearTimeout(introTimer)
-  stopCorpIntroSpeech()
-  introSpeaking.value = false
+  stopSpeech()
 })
 </script>
 

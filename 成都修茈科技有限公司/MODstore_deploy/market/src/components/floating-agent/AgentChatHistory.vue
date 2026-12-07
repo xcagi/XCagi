@@ -1,7 +1,7 @@
 <template>
   <div ref="scrollEl" class="chat-history" :class="{ 'chat-history--corp': corpMode }" role="log" aria-label="对话历史" aria-live="polite" @scroll.passive="onScroll">
     <CorpWelcomeBoard
-      v-if="showCorpWelcome"
+      v-if="!reception && showCorpWelcome"
       :title="welcomeTitle"
       :subtitle="emptyDesc"
       :tasks="quickTips"
@@ -9,7 +9,7 @@
       :is-mobile-contact="isMobileContact"
       @task="onTask"
     />
-    <div v-else-if="!messages.length && quickTips.length" class="chat-empty">
+    <div v-else-if="!reception && !messages.length && quickTips.length" class="chat-empty">
       <p class="chat-empty-title">需要我做什么？</p>
       <p class="chat-empty-desc">{{ emptyDesc }}</p>
       <p class="chat-empty-sub">
@@ -20,6 +20,11 @@
     </div>
 
     <AgentMessageBubble v-for="msg in messages" :key="msg.id" :msg="msg" />
+
+    <div v-if="reception && !messages.some(message => message.role === 'user')" class="reception-choices" role="group" aria-label="选择咨询内容">
+      <button v-for="choice in CORP_RECEPTION_ACTIONS" :key="choice.label" type="button"
+        :disabled="agentStore.isLoading" @click="onQuickTip(choice)">{{ choice.label }}</button>
+    </div>
 
     <button v-if="!followingLatest && messages.length" type="button" class="chat-follow-latest" aria-label="查看最新消息" @click="jumpToLatest">查看最新消息</button>
 
@@ -38,6 +43,7 @@ import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import { useAgentStore } from '../../stores/agent'
 import {
+  CORP_RECEPTION_ACTIONS,
   getCorpQuickActions,
   getCorpWelcomeDesc,
   getCorpWelcomeTitle,
@@ -51,7 +57,7 @@ import AgentMessageBubble from './AgentMessageBubble.vue'
 import AgentActionPreview from './AgentActionPreview.vue'
 import CorpWelcomeBoard from './CorpWelcomeBoard.vue'
 
-const props = withDefaults(defineProps<{ corpMode?: boolean }>(), { corpMode: false })
+const props = withDefaults(defineProps<{ corpMode?: boolean; reception?: boolean }>(), { corpMode: false })
 
 const emit = defineEmits<{
   (e: 'quick', text: string): void
@@ -163,6 +169,25 @@ export default { name: 'AgentChatHistory' }
 
 .chat-follow-latest { position: sticky; bottom: 10px; align-self: flex-end; z-index: 1; margin: 4px 0 0; padding: 8px 12px; min-height: 36px; border: 1px solid var(--xc-color-border, rgba(148,163,184,.3)); border-radius: 999px; background: var(--xc-color-surface, #202b3d); color: var(--xc-color-text, #fff); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 .chat-follow-latest:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.reception-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.reception-choices button {
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid #d9e1eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #29435b;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.reception-choices button:hover { background: #f3f6fa; }
+.reception-choices button:focus-visible { outline: 2px solid #3366a1; outline-offset: 1px; }
 .chat-history--corp {
   flex: 1 1 auto;
   min-height: 120px;

@@ -5,16 +5,19 @@
  * 由 FloatingAgentPanel.vue 模板块机械切分而来（行为与视觉保持不变）：
  * header 元素与拖拽事件留在入口，交互经 emit 回到入口。
  */
+import { CORP_RECEPTION_NAME } from '../../../content/siteKnowledge'
+
 defineProps<{
   corpMode: boolean
   brandLogoUrl: string
-  proactiveIntroOn: boolean
+  reception?: boolean
+  readAloud?: boolean
   activityAvailable?: boolean
   activityOpen?: boolean
 }>()
 
 defineEmits<{
-  (e: 'toggle-proactive-intro'): void
+  (e: 'toggle-read-aloud'): void
   (e: 'toggle-log'): void
   (e: 'toggle-activity'): void
   (e: 'clear-messages'): void
@@ -26,6 +29,7 @@ defineEmits<{
   <div class="panel-head__left">
     <img
       class="panel-head__logo"
+      :class="{ 'panel-head__logo--reception': reception }"
       :src="brandLogoUrl"
       alt=""
       width="28"
@@ -33,7 +37,7 @@ defineEmits<{
       decoding="async"
     />
     <div class="panel-head__titles">
-      <span class="panel-head__title">小C助理</span>
+      <span class="panel-head__title">{{ reception ? CORP_RECEPTION_NAME : '小C助理' }}</span>
     </div>
   </div>
   <div class="panel-head__actions" @pointerdown.stop>
@@ -41,10 +45,11 @@ defineEmits<{
       v-if="corpMode"
       type="button"
       class="panel-icon-btn"
-      :class="{ 'panel-icon-btn--active': proactiveIntroOn }"
-      :aria-label="proactiveIntroOn ? '关闭主动介绍' : '开启主动介绍'"
-      :title="proactiveIntroOn ? '主动介绍：开（点击关闭）' : '主动介绍：关（点击开启）'"
-      @click.stop="$emit('toggle-proactive-intro')"
+      :class="{ 'panel-icon-btn--active': readAloud }"
+      :aria-pressed="!!readAloud"
+      :aria-label="readAloud ? '关闭回复朗读' : '开启回复朗读'"
+      :title="readAloud ? '关闭回复朗读' : '开启回复朗读'"
+      @click.stop="$emit('toggle-read-aloud')"
     >
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path
@@ -54,7 +59,7 @@ defineEmits<{
           stroke-linejoin="round"
         />
         <path
-          v-if="proactiveIntroOn"
+          v-if="readAloud"
           d="M16 9a4 4 0 010 6M18.5 7a7 7 0 010 10"
           stroke="currentColor"
           stroke-width="1.6"
@@ -104,7 +109,7 @@ defineEmits<{
     <button
       type="button"
       class="panel-icon-btn"
-      aria-label="关闭管家"
+      :aria-label="reception ? '关闭在线接待' : '关闭管家'"
       title="关闭"
       @click.stop="$emit('close')"
     >

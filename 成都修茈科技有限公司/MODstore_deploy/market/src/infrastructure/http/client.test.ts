@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ApiError, requestJson, fetchZipBlob, requestBlob, requestStreamBlob } from './client'
-import { getAccessToken, getRefreshToken, setAuthTokens } from '../storage/tokenStore'
+import { clearAuthTokens, getAccessToken, getRefreshToken, setAuthTokens } from '../storage/tokenStore'
 
 vi.mock('../storage/tokenStore', () => ({
   getAccessToken: vi.fn(() => ''),
@@ -320,9 +320,32 @@ describe('requestBlob and stream blobs', () => {
     vi.stubGlobal('fetch', mockFetch)
 
     await expect(requestBlob('/api/blob')).resolves.toBe(blob)
-    expect(setAuthTokens).toHaveBeenCalledWith({ access_token: 'new-token' })
+    expect(setAuthTokens).toHaveBeenCalledWith({ access_token: 'new-token' }, true)
 
     vi.unstubAllGlobals()
+  })
+
+  it.each([200, 401])('ignores a stale refresh response (%i) after an account switch', async status => {
+    vi.mocked(setAuthTokens).mockClear()
+    vi.mocked(clearAuthTokens).mockClear()
+    vi.mocked(getAccessToken).mockReturnValue('access-a')
+    vi.mocked(getRefreshToken).mockReturnValue('refresh-a')
+    const refreshResponse = vi.fn().mockImplementation(() => {
+      vi.mocked(getAccessToken).mockReturnValue('access-b')
+      vi.mocked(getRefreshToken).mockReturnValue('refresh-b')
+      return new Response(JSON.stringify({ access_token: 'stale-a' }), { status })
+    })
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('{"detail":"expired"}', { status: 401 }))
+      .mockImplementationOnce(refreshResponse))
+    try {
+      await expect(requestBlob('/api/blob')).rejects.toMatchObject({ status: 401 })
+      expect(refreshResponse).toHaveBeenCalledOnce()
+      expect(setAuthTokens).not.toHaveBeenCalled()
+      expect(clearAuthTokens).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('merges streamed chunks and falls back to response blob without reader', async () => {

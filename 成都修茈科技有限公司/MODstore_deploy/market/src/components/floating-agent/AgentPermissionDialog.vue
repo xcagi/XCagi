@@ -10,18 +10,21 @@
         </svg>
       </div>
       <h2 id="perm-title" class="perm-title">
-        {{ advisorMode ? '小X · 咨询授权' : corpMode ? '小C — 隐私提示' : 'AI 数字管家 — 隐私提示' }}
+        {{ reception && !advisorMode ? '与官网接待员小 C 聊聊' : advisorMode ? '小X · 咨询授权' : corpMode ? '小C — 隐私提示' : 'AI 数字管家 — 隐私提示' }}
       </h2>
-      <p class="perm-sub">为了提供更好的服务，AI 助手需要：</p>
+      <p class="perm-sub">{{ reception && !advisorMode ? '小 C 会读取当前公开页面和您发送的消息，回答您的咨询。' : '为了提供更好的服务，AI 助手需要：' }}</p>
       <ul class="perm-list">
         <template v-if="advisorMode">
           <li>读取当前页面与您主动提交的咨询内容</li>
           <li>通过公开咨询能力帮助梳理行业、岗位与企业需求</li>
           <li>不代您执行操作、购买商品或签发企业邀请码</li>
         </template>
+        <template v-else-if="reception">
+          <li>默认文字交流，您可以在对话中开启回复朗读。</li>
+        </template>
         <template v-else-if="corpMode">
           <li>📄 读取当前页面内容，以便介绍本页能做什么</li>
-          <li>🔊 同意后可用语音简短介绍本页（可随时在面板关闭）</li>
+          <li>可在对话面板手动开启回复朗读</li>
           <li>💬 回答产品、案例与预约咨询相关问题</li>
         </template>
         <template v-else>
@@ -35,7 +38,7 @@
           advisorMode
             ? '请勿提交密码、验证码或客户隐私；同意后继续本次咨询。'
             : corpMode
-            ? '语音介绍可在悬浮窗随时关闭；对话仅用于本站咨询体验，不会分享给第三方。'
+            ? '请勿发送密码、验证码或客户隐私。'
             : '所有数据仅用于改善您的使用体验，不会分享给第三方。'
         }}
       </p>
@@ -52,6 +55,7 @@ withDefaults(
   defineProps<{
     corpMode?: boolean
     advisorMode?: boolean
+    reception?: boolean
   }>(),
   { corpMode: false, advisorMode: false },
 )

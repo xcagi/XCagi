@@ -79,13 +79,14 @@ async function refreshAccessToken(): Promise<string | null> {
   })
   const parsed = await parseResponse(res)
   const data = asRecord(parsed)
+  if (getRefreshToken() !== refreshToken) return null
   if (!res.ok) {
     clearAuthTokens()
     return null
   }
   const accessToken = typeof data?.access_token === 'string' ? data.access_token : undefined
   const nextRefreshToken = typeof data?.refresh_token === 'string' ? data.refresh_token : undefined
-  setAuthTokens({ access_token: accessToken, refresh_token: nextRefreshToken })
+  setAuthTokens({ access_token: accessToken, refresh_token: nextRefreshToken }, true)
   return accessToken || null
 }
 
