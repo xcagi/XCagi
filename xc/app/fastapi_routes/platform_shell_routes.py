@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
+from app.fastapi_routes.mods_routes import run_mod_discovery_read
 from app.infrastructure.auth.dependencies import require_identified_user
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -17,6 +18,10 @@ router = APIRouter(prefix="/api/platform-shell", tags=["platform-shell"])
 
 @router.get("/capabilities")
 async def platform_shell_capabilities():
+    return await run_mod_discovery_read(_read_platform_shell_capabilities)
+
+
+def _read_platform_shell_capabilities():
     installed: list[str] = []
     try:
         from app.infrastructure.mods.mod_manager import get_mod_manager
@@ -35,6 +40,10 @@ async def platform_shell_capabilities():
 
 @router.get("/decoupling-progress")
 async def decoupling_progress():
+    return await run_mod_discovery_read(_read_decoupling_progress)
+
+
+def _read_decoupling_progress():
     installed: list[str] = []
     try:
         from app.infrastructure.mods.mod_manager import get_mod_manager

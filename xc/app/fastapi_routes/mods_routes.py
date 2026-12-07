@@ -11,7 +11,11 @@ import hashlib
 import json
 import logging
 import os
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -23,6 +27,19 @@ logger = logging.getLogger(__name__)
 
 router = None
 _MODS_UNAVAILABLE = "扩展服务暂时不可用，请稍后重试"
+
+
+_ScanResult = TypeVar("_ScanResult")
+_SCAN_LIMITER: RunVar[CapacityLimiter] = RunVar("mod_discovery_reads")
+
+
+async def run_mod_discovery_read(read: Callable[..., _ScanResult], *args: Any) -> _ScanResult:
+    """Queue disk discovery per event loop before occupying an I/O worker."""
+    limiter = _SCAN_LIMITER.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(1)
+        _SCAN_LIMITER.set(limiter)
+    return await to_thread.run_sync(read, *args, limiter=limiter)
 
 
 def _public_mod_errors(errors: list[Any]) -> list[dict[str, str]]:
@@ -84,7 +101,10 @@ async def _sync_enterprise_entitlements_from_request(request: Request) -> None:
 def _register_mods_endpoints(router) -> None:
     @router.get("/loading-status")
     async def get_loading_status():
-        """Get mod loading status - returns discovered mods, load errors, etc."""
+        return await run_mod_discovery_read(read_loading_status)
+
+    def read_loading_status():
+        """Get current discovered mods and load errors on the I/O worker."""
         try:
             from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
 
@@ -179,6 +199,9 @@ def _register_mods_endpoints(router) -> None:
             all: 当传入 "1" 时，返回磁盘扫描的全部 Mod 列表（不受已加载状态影响）
         """
         await _sync_enterprise_entitlements_from_request(request)
+        return await run_mod_discovery_read(read_mod_list, request, all)
+
+    def read_mod_list(request: Request, all: str | None):
         try:
             from app.infrastructure.mods.mod_manager import get_mod_manager
 

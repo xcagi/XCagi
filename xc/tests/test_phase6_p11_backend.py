@@ -2045,3 +2045,35 @@ async def test_sync_enterprise_entitlements_self_heals_delivery_account_bundle()
         await mods_routes._sync_enterprise_entitlements_from_request(request)
 
     ensure.assert_awaited_once_with("SUNBIRD")
+
+
+@pytest.mark.asyncio
+async def test_mod_disk_reads_queue_before_worker_and_preserve_tenant_context():
+    import asyncio
+    import threading
+    import time
+
+    from app.fastapi_routes.mods_routes import run_mod_discovery_read
+    from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
+
+    loop_thread = threading.get_ident()
+    active = 0
+    maximum = 0
+
+    def read():
+        nonlocal active, maximum
+        assert threading.get_ident() != loop_thread
+        active += 1
+        maximum = max(maximum, active)
+        try:
+            time.sleep(0.005)
+            return current_tenant_id()
+        finally:
+            active -= 1
+
+    async def request(tenant):
+        with tenant_scope(tenant):
+            return await run_mod_discovery_read(read)
+
+    assert await asyncio.gather(*(request(tenant) for tenant in range(1, 9))) == list(range(1, 9))
+    assert maximum == 1
