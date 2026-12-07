@@ -274,7 +274,9 @@ class _ChatScreenState extends _ChatStateActions
       final session = await client.loadSession();
       final scope = await _currentToolScope();
       if (!mounted || !_chatScopeCurrent || generation != client.authGeneration ||
-          base != await client.resolveSessionBaseUrl()) return;
+          base != await client.resolveSessionBaseUrl()) {
+        return;
+      }
       final platform = MobileConversationRuntimePolicy.isAdminAccountKind(session.accountKind);
       if (platform && session.userId <= 0) {
         throw StateError('无法确认管理端账号');
