@@ -19,7 +19,7 @@
 | audit-benchmark（18 领域对标审计） | [AUDIT_BENCHMARK_SSOT.md](AUDIT_BENCHMARK_SSOT.md) | JSON 为规范源、本文生成；商业 90 / 开源 60 锚点、证据等级与新旧分隔离 |
 | coverage（覆盖率） | [reports/COVERAGE_RAMP.md](reports/COVERAGE_RAMP.md) | 后端/前端覆盖率基线、目标、棘轮 floor |
 | ci（CI/CD） | [../../docs/CI_SSOT.md](../../docs/CI_SSOT.md) | 根仓 .github/workflows/ 唯一调度入口 |
-| mod（Mod 开发） | [guides/MOD_AUTHORING_GUIDE.md](guides/MOD_AUTHORING_GUIDE.md) | Mod 开发规范、mods/ 为唯一编辑源 |
+| mod（Mod 开发） | [guides/MOD_AUTHORING_GUIDE.md](guides/MOD_AUTHORING_GUIDE.md) | 服从[根宪章 P008/P023/P064/I028/I029](../../README.md)；系统/行业 Mod 与业务模块的职责、复用及组合交付；mods/ 为唯一编辑源 |
 | version（产品版本） | [VERSION.md](../VERSION.md) | 产品版本与工具链映射唯一数字来源（`verify_version_anchors.py` 校验） |
 | release-changelog（用户更新记录） | [../CHANGELOG.md](../CHANGELOG.md) | 产品 PR 强制更新的用户修复记录 |
 | public-site（官网公开信息） | [../config/public_cases.json](../config/public_cases.json) | [官网 AI 摘要](../../成都修茈科技有限公司/llms.txt) 为人工编排的公开派生文档；案例、发布状态和价格分别沿用本域、`download_release.json` 和 `saas_plans.json`，摘要不得覆盖原始事实。 |
