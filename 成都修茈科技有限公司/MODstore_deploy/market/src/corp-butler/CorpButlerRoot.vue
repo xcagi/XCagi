@@ -43,7 +43,7 @@
       </form>
       <p class="career-advisor-note">请勿提交密码、验证码或客户隐私。推荐以正式市场目录为准。</p>
       <div v-if="agentStore.messages.some(m => m.role === 'assistant' && !m.isLoading)" class="career-advisor-handoff">
-        <a class="btn" href="/contact.html">提交企业方案需求</a>
+        <a class="btn" href="#full-inquiry">提交企业方案需求</a>
         <small>企业邀请码须经正式企业身份及授权核验；当前页面不会直接签发。</small>
       </div>
     </section>
