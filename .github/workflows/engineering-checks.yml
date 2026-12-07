@@ -63,7 +63,7 @@ jobs:
           if-no-files-found: warn
   source-of-truth:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: xc
@@ -75,11 +75,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'PyYAML==6.0.3'
-      - run: python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
-      - run: python scripts/dev/docs_ssot_lint.py --strict
-      - run: python scripts/dev/check_layer_ratchet.py --check
-      - run: bash scripts/ci/check_repo_hygiene.sh
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - run: uv run --no-sync python scripts/dev/ssot_cli.py check version product-lines mods ci-workflows deps registry-crosscheck employee-roster account-system
+      - run: uv run --no-sync python scripts/dev/docs_ssot_lint.py --strict
+      - run: uv run --no-sync python scripts/dev/check_layer_ratchet.py --check
+      - run: uv run --no-sync bash scripts/ci/check_repo_hygiene.sh
+      - name: Verify every product-owned authority including SQLite schema parity
+        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -286,8 +289,6 @@ jobs:
           name: browser-empty-assertion-${{ github.sha }}
           path: ${{ runner.temp }}/browser-empty-assertion.xml
           if-no-files-found: warn
-      - name: Verify every product-owned authority including SQLite schema parity
-        run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
       - name: Verify authoritative product batch writes and receipts
         run: >-
           uv run --no-sync pytest -q
