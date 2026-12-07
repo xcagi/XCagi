@@ -105,7 +105,7 @@ export function useChatOrchestrationPrintFlow(deps: ChatOrchestrationPrintFlowDe
 
     emitAssistantPush({
       title: '出货管理 · 打印后审计',
-      description: `${summary.headline}。建议打开出货记录核对，按需导出 Excel 再推送同事。`,
+      description: summary.headline,
       feature: 'shipment',
     })
 
@@ -113,8 +113,8 @@ export function useChatOrchestrationPrintFlow(deps: ChatOrchestrationPrintFlowDe
       id: createTaskId('shipment_audit'),
       type: 'shipment_audit_hint',
       source: 'system',
-      title: '出货记录 · 打印后审计建议',
-      status: 'success',
+      title: '出货记录 · 打印后核对',
+      status: summary.status,
       progress: 100,
       summary: fullText,
       messageRef: auditMsgRef,
@@ -182,7 +182,7 @@ export function useChatOrchestrationPrintFlow(deps: ChatOrchestrationPrintFlowDe
           status: 'success',
           progress: 100,
           stage: '',
-          summary: `已生成并打印。${resultText.replace(/\s+/g, ' ').slice(0, 240)}`,
+          summary: `发货单打印回执：${resultText.replace(/\s+/g, ' ').slice(0, 240)}`,
           messageRef: receiptRef,
         })
       } else {

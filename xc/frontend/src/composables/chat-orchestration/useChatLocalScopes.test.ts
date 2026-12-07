@@ -7,7 +7,9 @@ import { useOnboardingFirstOrderRun } from '../useOnboardingFirstOrderRun'
 import type { ChatLocalScope } from './chatOrchestrationShared'
 
 const { audit, dispatch, createRun, bindRun } = vi.hoisted(() => ({ audit: vi.fn(), dispatch: vi.fn(), createRun: vi.fn(), bindRun: vi.fn(() => true) }))
-vi.mock('@/utils/shipmentMgmtPostPrint', () => ({ fetchShipmentRecordsForUnit: audit, summarizeShipmentRecordsForAudit: () => ({ headline: 'audit', detailLines: ['audit'] }) }))
+vi.mock('@/utils/shipmentMgmtPostPrint', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/shipmentMgmtPostPrint')>(), fetchShipmentRecordsForUnit: audit,
+}))
 vi.mock('@/workflow/coreWorkflowDispatcher', () => ({ dispatchCoreWorkflowModRun: dispatch }))
 vi.mock('@/api/agentRuns', () => ({ default: { createRun } }))
 vi.mock('@/constants/productFlow', () => ({ bindPendingFirstAiTaskRun: bindRun, isFirstAiTaskPending: () => true }))
@@ -71,13 +73,27 @@ describe('local physical-action receipts retain original ownership', () => {
     dispatch.mockImplementationOnce(dispatcher.dispatchCoreWorkflowModRun)
     const http = vi.spyOn(transport, 'apiFetch').mockResolvedValueOnce(Response.json({ success: true }))
     deps.executePrintTask.mockResolvedValueOnce({ success: true })
-    audit.mockResolvedValueOnce([])
+    audit.mockResolvedValueOnce([{ id: 1, purchase_unit: 'synthetic', status: 'draft' }])
     await api.handleStartPrintCommand('开始打印')
     expect(http).toHaveBeenCalledOnce()
     expect(http).toHaveBeenCalledWith(`/api/mod/${id}/employees/shipment_mgmt/run`, expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ action: 'audit_summary', purchaseUnit: 'synthetic', orderId: 1, headline: 'audit' }),
+      method: 'POST', body: JSON.stringify({ action: 'audit_summary', purchaseUnit: 'synthetic', orderId: 1, headline: '单位「synthetic」出货记录 1 条（当前列表）· 今日新增 0 条' }),
     }))
+    expect(deps.upsertTask).toHaveBeenCalledWith(expect.objectContaining({ type: 'shipment_audit_hint', status: 'success' }))
     http.mockRestore()
+  })
+
+  it.each([
+    { rows: null, status: 'failed', message: '暂时无法核实' },
+    { rows: [], status: 'blocked', message: '出货记录 0 条' },
+  ])('shows an unresolved audit as $status while keeping the print receipt', async ({ rows, status, message }) => {
+    vi.clearAllMocks()
+    const { api, deps } = printFixture(ownership().scope)
+    deps.executePrintTask.mockResolvedValueOnce({ success: true })
+    audit.mockResolvedValueOnce(rows)
+    await api.handleStartPrintCommand('开始打印')
+    expect(deps.upsertTask).toHaveBeenCalledWith(expect.objectContaining({ type: 'print', status: 'success' }))
+    expect(deps.upsertTask).toHaveBeenCalledWith(expect.objectContaining({ type: 'shipment_audit_hint', status, summary: expect.stringContaining(message) }))
   })
 
   it('stops delayed post-print audit before dispatch or UI writes after a session change', async () => {
