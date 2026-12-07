@@ -15,6 +15,7 @@ from modstore_server import (
 from modstore_server.customer_issue_delivery_contract import execution_requires_reconciliation
 from modstore_server.employee_executor_policies import execution_blocks_redispatch
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.para_device_availability import maintenance_occupied_device
 
 from . import config, para_client, results, review, store
 
@@ -50,13 +51,14 @@ def _execute_employee_task_with_retries(
 ) -> Dict[str, Any]:
     retries = max(0, config._env_int("MODSTORE_SELF_MAINTENANCE_STEP_RETRIES", 2))
     delay_sec = max(1, config._env_int("MODSTORE_SELF_MAINTENANCE_STEP_RETRY_DELAY_SEC", 10))
-    attempts = 1 if input_data.get("request_id") or input_data.get("para_task_id") else retries + 1
+    existing_task = input_data.get("para_task_id") or input_data.get("task_id")
+    attempts = 1 if input_data.get("request_id") or existing_task else retries + 1
     bench_override = _loop_platform_bench_override()
     result: Dict[str, Any] = {}
     for attempt in range(1, attempts + 1):
         device_wait = (
             {"online": True}
-            if input_data.get("para_task_id")
+            if existing_task
             else para_client._wait_for_para_device_online()
         )
         if not device_wait.get("online"):
@@ -65,13 +67,20 @@ def _execute_employee_task_with_retries(
                 attempt,
                 attempts,
             )
-        result = employee_executor.execute_employee_task(
-            employee_id,
-            task_text,
-            input_data,
-            user_id=user_id,
-            bench_llm_override=bench_override,
-        )
+        # Local handlers can run while a remote executor is occupied. Only the
+        # delegate for this device observes the veto, including webhook dispatch.
+        occupied = str(device_wait.get("device_id") or "") if device_wait.get("busy") else ""
+        token = maintenance_occupied_device.set(occupied)
+        try:
+            result = employee_executor.execute_employee_task(
+                employee_id,
+                task_text,
+                input_data,
+                user_id=user_id,
+                bench_llm_override=bench_override,
+            )
+        finally:
+            maintenance_occupied_device.reset(token)
         if results._employee_result_ok(result):
             result["self_maintenance_retry_attempts"] = attempt
             return result

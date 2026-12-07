@@ -16,6 +16,7 @@ from modstore_server.customer_issue_delivery_contract import (
 )
 from modstore_server.dot_ticket_dispatch import prepare_dolt_ticket_payload
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.para_device_availability import maintenance_occupied_device, tool_is_occupied
 from modstore_server.para_delegate_task_payloads import (
     PreparedTaskGroup,
     build_request,
@@ -884,7 +885,7 @@ def _device_eligible(item: _facade().Any, tool_name: str) -> bool:
     tool = _facade()._device_tool_entry(item, tool_name)
     if tool and str(tool.get("status") or "") in {"not_installed", "disabled"}:
         return False
-    if tool and str(tool.get("status") or "") == "running" and tool.get("currentTask"):
+    if tool and tool_is_occupied(tool):
         return False
     if not tool:
         caps = item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}
@@ -1084,6 +1085,12 @@ def _resolve_dispatch_devices(
             selected_tool = _facade()._selected_tool_for_device(target, req)
             if selected_tool:
                 return (1, [_facade()._with_selected_tool(target, selected_tool)], "")
+            if any(
+                tool_is_occupied(_facade()._device_tool_entry(target, tool) or {})
+                for tool in _facade()._tool_candidates(req)
+            ):
+                return (1, [], "device_busy_wait_timeout")
+            return (1, [], "指定设备当前没有可用执行工具")
         return (
             1,
             [{"id": explicit, "_selected_tool": _facade()._tool_candidates(req)[0]}],
@@ -1259,6 +1266,8 @@ def _post_para_api_once(
                 client, base, token, selection
             )
             if not sel_devices:
+                if select_reason == "device_busy_wait_timeout":
+                    return _waiting_for_device(req)
                 raw = req.get("raw_input") or {}
                 if raw.get("_ticket_route") and not req.get("para_task_id"):
                     # No POST and no replayable outbox: this hop cannot still execute.
@@ -1636,6 +1645,19 @@ def _post_webhook(
         )
 
 
+def _waiting_for_device(req: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "handler": "para_delegate",
+        "ok": False,
+        "accepted": False,
+        "queued": False,
+        "retryable": False,
+        "status": "waiting_for_device",
+        "error": "device_busy_wait_timeout",
+        "request": _facade()._public_request(req),
+    }
+
+
 def dispatch_para_delegate(
     *,
     task: str,
@@ -1683,6 +1705,9 @@ def dispatch_para_delegate(
     req = _facade()._build_request(
         task=task, input_data=dict(input_data or {}), employee_id=employee_id
     )
+    occupied = maintenance_occupied_device.get()
+    if occupied and req.get("device_id") == occupied and not req.get("para_task_id"):
+        return _waiting_for_device(req)
     budget = req.get("execution_budget") or {}
     limit = budget.get("context_chars")
     if limit and not req.get("para_task_id"):
