@@ -221,7 +221,7 @@ export function renderMarkdown(src: string): string {
       continue
     }
 
-    const heading = line.match(/^(#{1,6})\s+(.+)$/)
+    const heading = line.match(/^ {0,3}(#{1,6})\s+(.+)$/)
     if (heading) {
       flushParagraph(paraBuf)
       paraBuf = []
