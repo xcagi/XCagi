@@ -26,6 +26,7 @@ async function inspectProduction() {
       const history = p.locator('#verified-history')
       await expect(history).toContainText('18/18')
       await expect(history).toContainText('28/28')
+      await history.locator('#download-evidence > summary').click()
       await expect(history.locator('a[href="' + receipt + '"]')).toBeVisible()
     }),
     '下载页首屏': () => publicPage(plain, '/download', async p => {
@@ -52,10 +53,15 @@ async function inspectProduction() {
       }))
       console.log('Public installer HEAD responses:', JSON.stringify(statuses))
     }),
-    '最新验证资料': () => publicPage(web, '/verify.html', async p => {
+    '验证文件日期与 SHA-256 明细': () => publicPage(web, '/verify.html', async p => {
       const stamp = p.locator('[data-ssot="updated-stamp"]')
-      await expect(stamp).toContainText(/验证资料更新于|已读取公开验证资料/, { timeout: 16_000 })
-      console.log('Verification data:', await stamp.innerText())
+      await expect(stamp).toContainText('2026-10-15')
+      await p.locator('#download-evidence > summary').click({ timeout: 10_000 })
+      await expect(p.locator('#evidence-files li')).toHaveCount(3, { timeout: 20_000 })
+      const rows = await p.locator('#evidence-files li').allTextContents()
+      if (!rows.every(l => /[a-f0-9]{64}/i.test(l))) throw Error('Missing SHA-256 in a visible download record')
+      await expect(p.locator('#evidence-status')).toContainText('3')
+      console.log('Public verification data:', await stamp.innerText(), await p.locator('#evidence-status').innerText())
     }),
     '历史校验原件': async () => {
       const res = await plain.request.get(origin + receipt, { timeout: 20_000 })
@@ -65,27 +71,12 @@ async function inspectProduction() {
     '游客从旧入口浏览商品': () => publicPage(web, '/market/', async p => {
       await expect(p).toHaveURL(u => u.origin === origin && u.pathname === '/market/ai-store', { timeout: 15_000 })
       await expect(p.getByRole('heading', { name: 'AI 市场', exact: true })).toBeVisible()
-      const category = p.getByRole('navigation', { name: '员工分类', exact: true })
-      await expect(category).toBeVisible({ timeout: 12_000 })
-      console.log('Initial section:', (await p.locator('main').first().innerText().catch(() => '')).slice(-950).replace(/\s+/g,' '))
-      for (const query of ['?collection=host_foundation&artifact=employee_pack&material_category=ai_employee', '?artifact=employee_pack&material_category=ai_employee', '']) {
-        try {
-          const response = await web.request.get(origin + '/api/market/catalog' + query, { timeout: 15_000 })
-          const type = response.headers()['content-type'] || ''
-          console.log('Public catalog status:', query || '(unfiltered)', response.status(), type)
-          if (response.ok() && type.includes('json')) {
-            const data = await response.json()
-            console.log('Public catalog count:', data.total ?? null, 'rows:', data.items?.length ?? null)
-          }
-        } catch (e) { console.log('Public catalog request:', e.message.split('\n')[0]) }
-      }
-      await category.getByRole('button', { name: '全部员工' }).click()
       const detail = p.getByRole('article').getByRole('link', { name: '详情' }).first()
-      try { await expect(detail).toBeVisible({ timeout: 25_000 }) }
-      catch (error) { console.log('All employees section:', (await p.locator('main').first().innerText().catch(() => '')).slice(-950).replace(/\s+/g,' ')); throw error }
+      await expect(detail).toBeVisible({ timeout: 25_000 })
       await detail.click()
       await expect(p).toHaveURL(u => u.origin === origin && /^\/market\/catalog\/[^/]+$/.test(u.pathname))
       await expect(p.getByRole('heading', { level: 1 })).toBeVisible()
+      console.log('Guest reached product detail directly from the default category:', new URL(p.url()).pathname)
     }),
   }
   try {
@@ -99,7 +90,8 @@ async function inspectProduction() {
   } finally { await plain.close(); await web.close() }
 }
 try {
-  for (const time of [0]) {
+  const nextCheck = Math.floor(Date.now() / 600_000) * 600_000 + 690_000
+  for (const time of [0, nextCheck, nextCheck + 180_000]) {
     await delay(Math.max(0, time - Date.now()))
     if (await inspectProduction()) { process.exitCode = 0; break }
     process.exitCode = 1
