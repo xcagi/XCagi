@@ -1007,22 +1007,181 @@ def test_dependency_receipt_from_last_night_unblocks_early_morning_job(monkeypat
     downstream_slot = datetime(2026, 1, 2, 1, tzinfo=UTC)
     context = {"user_id": 7, "tenant_id": 42}
     repository = object()
-    receipt = {
-        "task_id": "task",
-        "run_id": "run",
-        "scheduled_for": "2026-01-01T23:00:00+00:00",
-        "success": True,
-    }
 
-    def read_occurrence(job, actor, repo):
+    def succeeded(job, actor, repo, scheduled_for):
         assert job is upstream and actor == context and repo is repository
-        return receipt
+        return scheduled_for == datetime(2026, 1, 1, 23, tzinfo=UTC)
 
-    monkeypatch.setattr(scheduler_canonical, "read_occurrence", read_occurrence)
+    monkeypatch.setattr(scheduler_canonical, "dependency_succeeded", succeeded)
     assert scheduler_execution._dependencies_ready([upstream], context, repository, downstream_slot)
+    assert not scheduler_execution._dependencies_ready(
+        [upstream], context, repository, downstream_slot.replace(day=3)
+    )
 
-    receipt["scheduled_for"] = "2025-12-31T23:00:00+00:00"
-    assert not scheduler_execution._dependencies_ready([upstream], context, repository, downstream_slot)
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "settled",
+        "missing",
+        "failed",
+        "unknown",
+        "leased",
+        "effect",
+        "unverified",
+        "foreign",
+        "stopped",
+        "registration_revoked",
+        "session_revoked",
+    ],
+)
+def test_delayed_dependency_uses_only_original_settled_slot(
+    canonical_cron, monkeypatch, local_tools, tmp_path, condition
+):
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_repository import set_agent_run_repository_for_tests
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.employee_runtime import scheduler_canonical, scheduler_execution
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
+
+    case = canonical_cron
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "data"))
+    clock = datetime(2026, 1, 1, 6, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    for component in (scheduler, scheduler_canonical, scheduler_execution):
+        monkeypatch.setattr(component, "datetime", Clock)
+    up = scheduler.EmployeeCronJob(
+        "up", "csv-generate-employee", "check", "daily", 8, 0, "UTC", True
+    )
+    down = scheduler.EmployeeCronJob(
+        "down", "csv-generate-employee", "file", "daily", 9, 0, "UTC", True
+    )
+    down.schedule_depends_on = [up.job_id]
+    monkeypatch.setattr(scheduler, "_jobs", {up.job_id: up, down.job_id: down})
+    for job in (up, down):
+        job.next_run_at = clock.replace(hour=job.hour)
+        scheduler_canonical.set_registration(
+            job, case.actor.context, enabled=True, repository=case.repository
+        )
+    effects = []
+
+    def execute(*args, **kwargs):
+        from app.application.tools.workflow_spreadsheet_scope import store_employee_output
+
+        context = kwargs["runtime_context"]
+        effects.append(context["run_id"])
+        artifact = store_employee_output(
+            context["run_id"], tmp_path / "result.csv", b"count\n1\n", context
+        )
+        return {"success": True, "artifacts": [artifact]}
+
+    monkeypatch.setattr(
+        "app.application.employee_runtime.executor.execute_employee_task_local", execute
+    )
+
+    def tick(job):
+        return scheduler.run_employee_cron_job(job.job_id, source="cron")
+
+    def complete(run_id):
+        owner = str(case.actor.user_id)
+        case.queue.resolve_approval(run_id, "approve", owner)
+        claimed = case.queue.claim("worker", run_id=run_id, lease_seconds=60)
+        assert claimed and claimed.run_id == run_id
+        completed = AgentOrchestrator(repository=case.repository).continue_run(
+            run_id, approved_by=owner, runtime_context=case.actor.context
+        )
+        assert completed.status == "completed", completed.error
+        assert completed.to_dict()["verification_status"] == "passed"
+        case.queue.finish(run_id, "worker", "succeeded", execution_count=claimed.execution_count)
+
+    def active(job):
+        return scheduler_canonical.read_occurrence(job, case.actor.context, case.repository)
+
+    clock = clock.replace(hour=10)
+    assert tick(up)["admitted"]
+    original = active(up)["run_id"]
+    frozen = down.next_run_at
+    assert not tick(down)["admitted"] and down.next_run_at == frozen
+    assert "原轮次回执" in down.last_error
+    complete(original)
+    clock += timedelta(days=1)
+    assert tick(up)["admitted"] and active(up)["run_id"] != original
+    newer = active(up)["run_id"]
+    reopened = SQLAlchemyAgentRunRepository(session_factory=case.actor.factory)
+    set_agent_run_repository_for_tests(reopened)
+    if condition != "settled":
+        # A later successful execution can never replace the original evidence.
+        complete(newer)
+        with case.actor.factory.begin() as db:
+            execution = db.get(AgentTaskExecutionRecord, original)
+            if condition == "missing":
+                db.delete(execution)
+            elif condition in {"failed", "unknown"}:
+                execution.state = condition
+            elif condition == "leased":
+                execution.lease_owner = "running-worker"
+            elif condition == "effect":
+                from app.domain.task_lifecycle.control import SessionBook
+
+                book = SessionBook(db)
+                ledger = book.get("agent", str(case.actor.tenant_id), original)
+                ledger["effects"] = ["pending-effect"]
+                book.put("agent", str(case.actor.tenant_id), original, ledger)
+            elif condition == "unverified":
+                record = db.get(AgentRunRecord, original)
+                payload = json.loads(record.payload_json)
+                payload["tool_calls"] = []
+                record.payload_json = json.dumps(payload)
+            elif condition == "foreign":
+                execution.tenant_id = "other-tenant"
+            elif condition == "session_revoked":
+                from app.db.models.user import Session
+                from app.utils.time import utc_now_naive
+
+                session = db.get(
+                    Session, case.actor.context["_actor_authorization"]["session_row_id"]
+                )
+                session.expires_at = utc_now_naive() - timedelta(days=1)
+        if condition == "registration_revoked":
+            scheduler_canonical.set_registration(
+                up, case.actor.context, enabled=False, repository=reopened
+            )
+        if condition == "stopped":
+            up.enabled = False
+        assert not tick(down)["admitted"]
+        assert down.next_run_at == frozen and down.next_retry_at is not None
+        with case.actor.factory() as db:
+            assert db.query(AgentTaskRecord).count() == 1 and db.query(AgentRunRecord).count() == 2
+        assert effects == [original, newer]
+        return
+    # The active upstream run now needs approval. Only yesterday's exact settled
+    # receipt can account for the frozen downstream slot after reopening storage.
+    recovered = tick(down)
+    assert recovered["admitted"], recovered
+    first = active(down)
+    assert first["scheduled_for"] == frozen.isoformat()
+    assert down.next_run_at == frozen + timedelta(days=1) and down.next_retry_at is None
+    assert not tick(down)["admission_complete"] and active(down)["run_id"] == first["run_id"]
+    complete(first["run_id"])
+    complete(newer)
+    assert tick(down)["admitted"]
+    following = active(down)
+    assert following["run_id"] != first["run_id"]
+    assert following["scheduled_for"] == (frozen + timedelta(days=1)).isoformat()
+    assert effects == [original, first["run_id"], newer]
+    with case.actor.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 2
+        assert db.query(AgentRunRecord).count() == db.query(AgentTaskExecutionRecord).count() == 4
+
+
 def test_restart_recovers_today_slot_without_consuming_future_manual_slot():
     from datetime import datetime
     from zoneinfo import ZoneInfo
