@@ -1,0 +1,176 @@
+"""Exercise the cron entry point against a local Git origin and separate live root."""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+SITE = "成都修茈科技有限公司"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "xcmax-site-auto-update.sh"
+INDEX = "<title>XCAGI 市场 · 修茈科技</title>"
+RECEIPTS = ("xcmax.sha", "modstore.sha", "site.sha")
+
+
+def put(path, data, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data)
+    if executable:
+        path.chmod(0o755)
+
+
+def git(root, *args):
+    return subprocess.check_output([
+        "git", "-C", str(root), "-c", "user.name=fixture",
+        "-c", "user.email=fixture@example.invalid", *args,
+    ], text=True).strip()
+
+
+@pytest.fixture
+def site(tmp_path):
+    if not shutil.which("rsync"):
+        pytest.skip("the site updater requires rsync")
+    source = tmp_path / "origin"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    public = source / SITE
+    deploy = public / "MODstore_deploy"
+    for name in (
+        "index.html", "partials/navigation.css", "partials/loader.js", "partials/header.html",
+        "partials/footer.html", "assets/xiu-ci-logo.png", "assets/brand-logo.jpg",
+        "assets/screenshots/hero-workforce.png", "main.js", "release-data.js",
+        "corp-butler/corp-butler.css", "corp-butler/corp-butler.js",
+    ):
+        put(public / name, "fixture")
+    # Other publishers have their own contracts. Use already-built static assets.
+    put(public / "partials/sync-navigation.mjs", "")
+    put(source / "xc/scripts/release/public_release_notes.py", "")
+    put(deploy / "market/scripts/materialize-site-brand.mjs", "")
+    put(deploy / "market/scripts/install-native-bindings.mjs", "")
+    put(deploy / "market/dist/index.html", INDEX)
+    put(deploy / "market/dist/assets/app.js", "fixture")
+    put(deploy / "pyproject.toml", "[project]\n")
+    api = deploy / "modstore_server/api.py"
+    put(api, "old-code")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "previous")
+    previous = git(source, "rev-parse", "HEAD")
+    put(api, "new-code")
+    git(source, "commit", "-qam", "backend")
+    candidate = git(source, "rev-parse", "HEAD")
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", "-q", source.as_uri(), str(checkout))
+    live = tmp_path / "live/MODstore_deploy"
+    put(live / "market/dist/index.html", INDEX)
+    put(live / "modstore_server/api.py", "old-code")
+    # rsync's mtime/size shortcut cannot distinguish these two payloads.
+    stat = (checkout / api.relative_to(source)).stat()
+    os.utime(live / "modstore_server/api.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    put(tmp_path / "bin/npm", "#!/bin/sh\nexit 0\n", True)
+    put(tmp_path / "bin/systemctl", """#!/bin/sh
+echo "$*" >> "$TEST_CALLS"
+case "$1:$2" in
+  cat:modstore-payment.service|cat:fhd-sandbox.service) exit 1 ;;
+  restart:modstore) test "$FAULT" != restart && test "$FAULT" != missing ;;
+  cat:modstore.service|is-enabled:modstore) test "$FAULT" != missing ;;
+  is-active:--quiet) test "$3:$FAULT" != modstore-scheduler:inactive ;;
+  *) exit 0 ;;
+esac
+""", True)
+    put(live / ".venv/bin/pip", """#!/bin/sh
+echo "pip $*" >> "$TEST_CALLS"
+case "$3" in
+  -U) test "$FAULT" != upgrade ;;
+  -e) test "$FAULT" != install ;;
+  *) exit 9 ;;
+esac
+""", True)
+    state = tmp_path / "state"
+    state.mkdir()
+    env = {
+        **os.environ, "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+        "XCMAX_ROOT": str(checkout), "XCMAX_GIT_BRANCH": "main", "XCMAX_SITE_ROOT": str(live.parent),
+        "XCMAX_MODSTORE_ROOT": str(live), "XCMAX_DEPLOY_LOG": str(tmp_path / "cron.log"),
+        "XCMAX_STATE_DIR": str(state), "XCMAX_AUTO_UPDATE_LOCK": str(tmp_path / "cron.lock"),
+        "XCMAX_PUBLICATION_LOCK": str(tmp_path / "publish.lock"), "MODSTORE_ENV_DIR": str(tmp_path / "env"),
+        "XCMAX_SKIP_JAVA_BUILD": "1", "XCMAX_SKIP_DOCKER": "1", "XCMAX_FORCE_AUTO_UPDATE": "0",
+        "XCMAX_FORCE_SITE_PUBLISH": "0", "NVM_DIR": str(tmp_path / "nvm"),
+        "TEST_CALLS": str(tmp_path / "calls"),
+    }
+
+    def run(fault=""):
+        return subprocess.run(["bash", SCRIPT], env={**env, "FAULT": fault}, text=True,
+                              capture_output=True, timeout=25)
+
+    return previous, candidate, live, state, run
+
+
+@pytest.mark.parametrize("fault", ["rsync", "manifest", "source", "upgrade", "install", "restart", "missing", "inactive"])
+@pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
+def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
+    previous, candidate, live, state, run = site
+    if not first_sync:
+        for name in RECEIPTS:
+            put(state / name, previous + "\n")
+    if fault == "rsync":
+        shutil.rmtree(live / "modstore_server")
+        put(live / "modstore_server", "not a directory")
+    if fault == "manifest":
+        (live / "pyproject.toml").mkdir()
+    source = tmp_path / "checkout" / SITE / "MODstore_deploy/modstore_server"
+    if fault == "source":
+        source.rename(source.with_name("withdrawn"))
+
+    failed = run(fault)
+    assert failed.returncode != 0
+    for name in RECEIPTS:
+        if first_sync:
+            assert not (state / name).exists()
+        else:
+            assert (state / name).read_text().strip() == previous
+    log = tmp_path / "cron.log"
+    failed_stage = {
+        "rsync": "后端源码同步失败", "manifest": "后端源码同步失败", "source": "后端源码同步失败",
+        "upgrade": "后端依赖同步失败", "install": "后端依赖同步失败",
+        "restart": "modstore 重启或活动状态核验失败",
+        "missing": "modstore 重启或活动状态核验失败",
+        "inactive": "modstore-scheduler 重启或活动状态核验失败",
+    }
+    assert failed_stage[fault] in log.read_text(), (failed.stderr, log.read_text())
+    assert "自动更新完成" not in log.read_text()
+    if fault == "rsync":
+        (live / "modstore_server").unlink()
+    if fault == "manifest":
+        (live / "pyproject.toml").rmdir()
+    if fault == "source":
+        source.with_name("withdrawn").rename(source)
+    (tmp_path / "calls").write_text("")
+    recovered = run()
+    assert recovered.returncode == 0, (recovered.stderr, log.read_text())
+    assert (live / "modstore_server/api.py").read_text() == "new-code"
+    assert (live / "pyproject.toml").read_text() == "[project]\n"
+    assert all((state / name).read_text().strip() == candidate for name in RECEIPTS)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert sum(line.startswith("pip ") for line in calls) == 2
+    assert "is-active --quiet modstore" in calls and "is-active --quiet modstore-scheduler" in calls
+    assert run().returncode == 0
+    assert (tmp_path / "calls").read_text().splitlines() == calls
+
+
+def test_updater_change_repairs_previously_advanced_receipt(tmp_path, site):
+    _, stale_receipt, live, state, run = site
+    source = tmp_path / "origin"
+    for name in RECEIPTS:
+        put(state / name, stale_receipt + "\n")
+    put(source / SITE / "MODstore_deploy/scripts" / SCRIPT.name, "updated updater")
+    # The changed list is larger than a pipe buffer; the only backend match is early.
+    for index in range(1200):
+        put(source / ("轨迹" * 12) / f"工作记录-{index:04}.txt", "fixture")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "update the publisher")
+    target = git(source, "rev-parse", "HEAD")
+    result = run()
+    assert result.returncode == 0, (result.stderr, (tmp_path / "cron.log").read_text())
+    assert (live / "modstore_server/api.py").read_text() == "new-code"
+    assert all((state / name).read_text().strip() == target for name in RECEIPTS)
