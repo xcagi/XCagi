@@ -1588,7 +1588,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('AI员工(55)'), findsOneWidget);
+    expect(find.text('AI员工($plannedAdminEmployeeCount)'), findsOneWidget);
     final aiEmployeeTitle = tester.widget<Text>(
       find.byKey(const ValueKey('ai_employee_title')),
     );
@@ -1600,10 +1600,13 @@ void main() {
       const Size(406, 38),
     );
     expect(find.text('静态站内容编辑员'), findsOneWidget);
-    // 员工列表按字母分组，SEO 岗位在视口外，用搜索框定位后再清空。
     await tester.enterText(find.byType(TextField), 'SEO');
     await tester.pumpAndSettle();
-    expect(find.text('SEO 站点地图管理员'), findsOneWidget);
+    expect(find.text('未找到匹配的 AI 员工'), findsOneWidget);
+    expect(find.text('SEO 站点地图管理员'), findsNothing);
+    await tester.enterText(find.byType(TextField), '生态伙伴');
+    await tester.pumpAndSettle();
+    expect(find.text('生态伙伴接入员'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
     expect(find.textContaining('AI号 site-content-editor'), findsNothing);
@@ -1898,7 +1901,7 @@ void main() {
       find.byKey(const ValueKey('we_cell_icon_任务')),
     );
     expect(topBar.color, colors.surface);
-    expect(taskIcon.color, colors.success);
+    expect(taskIcon.color, colors.brand);
     expect(
         tester.widget<Text>(find.text('任务')).style?.color, colors.textPrimary);
     expect(find.text('AI交流圈'), findsOneWidget);
