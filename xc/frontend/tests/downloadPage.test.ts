@@ -26,7 +26,13 @@ const interim = (url = `${root}/enterprise/${sha}/${digest}/${interimName}`) => 
   artifact: { platform: 'windows', arch: 'x64', filename: interimName, sha256: digest, size: 1048576, url },
 })
 
+function stopReleaseWatch() {
+  const releaseWindow = window as unknown as { XCReleaseData?: { stopWatching?: () => void } }
+  releaseWindow.XCReleaseData?.stopWatching?.()
+}
+
 async function open(files: Record<string, unknown>, search = '') {
+  stopReleaseWatch()
   window.history.replaceState(null, '', `/download${search}`)
   const page = new DOMParser().parseFromString(html, 'text/html').body
   document.body.replaceChildren(...Array.from(page.childNodes, (node) => document.importNode(node, true)))
@@ -40,7 +46,7 @@ async function open(files: Record<string, unknown>, search = '') {
   return Object.fromEntries(links.map((link) => [link.querySelector('strong')?.textContent, link.getAttribute('href')]))
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { stopReleaseWatch(); vi.unstubAllGlobals() })
 it('offers stable installers only when the pointer and manifest agree on a ready release', async () => {
   const stable = { [`${root}/manifest.json`]: manifest(['arm64']) }
   expect(await open({ ...stable, '/download-release.json': pointer(true) })).toEqual({
@@ -85,4 +91,35 @@ it('lists the Windows interim installer only at the path the release workflow pu
   expect(document.getElementById('download-note')?.textContent).toContain('不进入稳定自动更新')
   const forged = await open({ ...files, '/download-windows-hotfix.json': interim(`https://example.com/${interimName}`) })
   expect(forged['Windows 64 位']).toBeNull()
+})
+
+it('refreshes published downloads on reconnection and fails closed on withdrawal', async () => {
+  const files: Record<string, unknown> = {
+    '/download-release.json': pointer(false),
+    [`${root}/manifest.json`]: manifest(['arm64']),
+  }
+  expect(Object.values(await open(files))).toEqual([null, null, null])
+  files['/download-release.json'] = pointer(true)
+  window.dispatchEvent(new Event('online'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(document.querySelector('.download-item')?.getAttribute('href')).toBe(
+    `${root}/enterprise/XCAGI-Enterprise-Setup-1.0.0.5-x64.exe`,
+  )
+  delete files['/download-release.json']
+  window.dispatchEvent(new Event('online'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(Array.from(document.querySelectorAll('.download-item')).map((link) => link.getAttribute('href'))).toEqual([null, null, null])
+  expect(document.getElementById('version')?.textContent).toContain('暂不可用')
+})
+
+it('removes old downloads when refreshed release identities disagree', async () => {
+  const files: Record<string, unknown> = {
+    '/download-release.json': pointer(true),
+    [`${root}/manifest.json`]: manifest(['arm64']),
+  }
+  await open(files)
+  files['/download-release.json'] = pointer(true, { git_sha: 'c'.repeat(40) })
+  window.dispatchEvent(new Event('focus'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(Array.from(document.querySelectorAll('.download-item')).map((link) => link.getAttribute('href'))).toEqual([null, null, null])
 })
