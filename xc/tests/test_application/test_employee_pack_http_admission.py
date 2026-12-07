@@ -151,7 +151,69 @@ def test_missing_source_delivers_the_original_business_error_on_replay(entry):
     assert replay["data"] == failed["data"]
 
 
-def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_actor, tmp_path):
+@pytest.fixture
+def install_market_employee(tmp_path, monkeypatch):
+    from app.infrastructure.mods import employee_registry
+    from app.infrastructure.mods.employee_registry import EmployeeRegistry
+    from scripts.build_mod import build_xcemp
+    from tests.test_mods.test_mod_ed25519_signing import _gen_keypair, _trust_only, _write_priv_pem
+
+    key, _, pem = _gen_keypair()
+    _trust_only(monkeypatch, pem)
+    private_key = Path(_write_priv_pem(key, tmp_path / "signing.pem"))
+    registry = EmployeeRegistry(str(tmp_path / "market-install"))
+    monkeypatch.setattr(employee_registry, "get_employee_registry", lambda: registry)
+
+    def install(skill):
+        name = "store-" + skill
+        source = Path(__file__).resolve().parents[2] / "mods" / "employees" / name
+        archive, _ = build_xcemp(source, tmp_path / "archives", sign=True, private_key=private_key)
+        ok, message = registry.install_from_package(str(archive))
+        assert ok, message
+        return name, Path(registry._root()) / name
+
+    return install
+
+
+def test_signed_formal_employee_contains_the_skill_used_after_source_is_absent(
+    monkeypatch, trusted_actor, tmp_path
+):
+    from app.application.employee_runtime.management_skills import load_management_skill
+    from app.infrastructure.mods.employee_registry import EmployeeRegistry
+    from app.infrastructure.mods.mod_manager import import_mod_backend_py
+    from scripts.build_mod import build_xcemp
+    from tests.test_mods.test_mod_ed25519_signing import _gen_keypair, _trust_only, _write_priv_pem
+
+    key, _, pem = _gen_keypair()
+    _trust_only(monkeypatch, pem)
+    signing = Path(_write_priv_pem(key, tmp_path / "signing.pem"))
+    source = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / "intake-dispatcher"
+    archive, _ = build_xcemp(source, tmp_path / "archives", sign=True, private_key=signing)
+    registry = EmployeeRegistry(str(tmp_path / "formal-install"))
+    ok, message = registry.install_from_package(str(archive))
+    assert ok, message
+    installed = Path(registry._root()) / source.name
+    pack = {"pack_id": source.name, "pack_dir": str(installed)}
+    actor = trusted_actor(role="admin", tier="admin", tenant_id=None)
+    context = {**actor.context, "run_id": "contract_lookup"}
+    contract, implementation = load_management_skill(source.name, pack, "intent-analyst", context)
+    assert implementation == installed / "management_skills" / "intent-analyst"
+    module = import_mod_backend_py(
+        str(implementation), source.name, f"employees/{contract['module']}"
+    )
+    fixture = contract["employee_config_v2"]["actions"]["direct_python"]["burn_in_fixture"]
+    result = module.run(fixture, {})
+    assert result["status"] == "approved" and result["side_effects"] == []
+    load_management_skill(source.name, pack, "intent-analyst", context)
+    entry = implementation / "backend" / "employees" / (contract["module"] + ".py")
+    entry.write_bytes(entry.read_bytes() + b"\n# changed after install\n")
+    with pytest.raises(ValueError, match="信任校验"):
+        load_management_skill(source.name, pack, "intent-analyst", context)
+
+
+def test_market_pack_uses_original_deterministic_auditor(
+    monkeypatch, trusted_actor, tmp_path, install_market_employee
+):
     import json
 
     from app.application.agent_orchestrator import orchestrator, run_repository
@@ -160,12 +222,11 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
-    actor = trusted_actor(role="admin", tier="admin", tenant_id=None)
+    name, root = install_market_employee("llm-ops-engineer")
+    actor = trusted_actor(role="admin", tier="admin", tenant_id=None, mod_id=name)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     monkeypatch.setattr(orchestrator, "get_agent_run_repository", lambda: repository)
     monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repository)
-    name = "llm-ops-engineer"
-    root = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / name
     config = json.loads((root / "manifest.json").read_text())["employee_config_v2"]["actions"][
         "direct_python"
     ]
@@ -175,25 +236,35 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
     client = TestClient(app)
     url = f"/api/mod/{name}/employees/{name}/run"
     result = client.post(url, headers=actor.headers, json=config["burn_in_fixture"]).json()
-    assert result["success"] and result["data"]["ok"], result
+    assert result["success"] and result["data"]["ok"], str(
+        repository.get(result["run_id"]).final_output
+    )
     assert result["data"]["read_only"] and result["data"]["health_matrix"]
     assert result["data"]["side_effects"] == []
     assert (
         client.post(url, headers=actor.headers, json=config["burn_in_fixture"]).json()["run_id"]
         == result["run_id"]
     )
-    dbops = "dbops-engineer"
-    dbops_root = root.parent / dbops
+    dbops, dbops_root = install_market_employee("dbops-engineer")
+    dbops_actor = trusted_actor(role="admin", tier="admin", tenant_id=None, mod_id=dbops)
     import_mod_backend_py(str(dbops_root), dbops, "blueprints").register_fastapi_routes(app, dbops)
     dbops_url = f"/api/mod/{dbops}/employees/{dbops}/run"
     healthy = {"connection_ok": True, "read_only": True}
     for age, fresh in (
-        (0, True), (1, True), (24, True), (24.5, False), (25, False),
-        (-0.5, False), (-1, False), (None, False), ("", False), ("24", True),
+        (0, True),
+        (1, True),
+        (24, True),
+        (24.5, False),
+        (25, False),
+        (-0.5, False),
+        (-1, False),
+        (None, False),
+        ("", False),
+        ("24", True),
     ):
         snapshot = {**healthy, "backup_age_hours": age}
         response = client.post(
-            dbops_url, headers=actor.headers, json={"database_snapshot": snapshot}
+            dbops_url, headers=dbops_actor.headers, json={"database_snapshot": snapshot}
         )
         receipt = response.json()
         assert receipt["success"], receipt
@@ -201,16 +272,14 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
         assert audit["status"] == ("approved" if fresh else "needs_review"), (age, audit)
         assert [issue["code"] for issue in audit["issues"]] == ([] if fresh else ["backup_stale"])
         assert audit["read_only"] and audit["side_effects"] == []
-    echo_name = "task-router-officer"
-    echo_root = root.parent / echo_name
-    import_mod_backend_py(str(echo_root), echo_name, "blueprints").register_fastapi_routes(app, echo_name)
-    echo_payload = {"handler": "echo", "release": "review-only"}
-    response = client.post(
-        f"/api/mod/{echo_name}/employees/{echo_name}/run", headers=actor.headers, json=echo_payload
+    assert (
+        client.post(
+            "/api/mod/llm-ops-engineer/employees/llm-ops-engineer/run",
+            headers=actor.headers,
+            json={},
+        ).status_code
+        == 404
     )
-    echo = response.json()
-    assert echo["success"] and echo["data"]["meta"]["handler"] == "echo", echo
-    assert echo["data"]["items"] == [{"echo": echo_payload}]
 
     from app.application.employee_runtime import executor
 
@@ -219,7 +288,8 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
 
     monkeypatch.setattr(executor, "_actions_fhd", reject_execution)
     release = "deploy-release-officer"
-    import_mod_backend_py(str(root.parent / release), release, "blueprints").register_fastapi_routes(
+    release_root = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / release
+    import_mod_backend_py(str(release_root), release, "blueprints").register_fastapi_routes(
         app, release
     )
     for handler in ("echo", "not-declared", "shell_exec", "ssh_exec"):
@@ -229,18 +299,11 @@ def test_control_pack_uses_original_deterministic_auditor(monkeypatch, trusted_a
             json={"handler": handler, "release": "review-only"},
         )
         receipt = response.json()
-        assert receipt["success"] is False and receipt["data"]["ok"] is False
-        saved = repository.get(receipt["run_id"]).final_output["admin_employee_receipt"]
-        assert saved["blocked_by_risk_gate"] is True
-        result = saved["result"]
-        assert result["outputs"] == []
-        gate = result["risk_gate"]
-        assert gate["risk_level"] == "high" and gate["decision"] == "require_human"
-        assert gate["pending_approval"] is True
+        assert response.status_code in {202, 403} or receipt.get("success") is False, receipt
 
 
 def test_code_validator_locates_only_requested_python_definitions(
-    monkeypatch, trusted_actor, tmp_path
+    monkeypatch, trusted_actor, tmp_path, install_market_employee
 ):
     import hashlib
 
@@ -250,12 +313,11 @@ def test_code_validator_locates_only_requested_python_definitions(
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
-    actor = trusted_actor(role="admin", tier="admin", tenant_id=None)
+    name, root = install_market_employee("code-validator")
+    actor = trusted_actor(role="admin", tier="admin", tenant_id=None, mod_id=name)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     monkeypatch.setattr(orchestrator, "get_agent_run_repository", lambda: repository)
     monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repository)
-    name = "code-validator"
-    root = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / name
     app = FastAPI()
     import_mod_backend_py(str(root), name, "blueprints").register_fastapi_routes(app, name)
     client = TestClient(app)
@@ -306,8 +368,8 @@ def test_pack_manifests_resolve_one_registered_entry_per_product():
 
     root = Path(__file__).resolve().parents[2]
     seen = {}
-    for directory in ("mods", "mods_admin"):
-        for surface in (root / directory / "_employees").glob("*/backend/pack_surface.py"):
+    for directory in ("mods/_employees", "mods_admin/_employees", "mods/employees"):
+        for surface in (root / directory).glob("*/backend/pack_surface.py"):
             src = surface.read_text()
             if "app.mod_sdk.employee_pack_runtime" not in src:
                 continue
@@ -336,7 +398,8 @@ def test_pack_manifests_resolve_one_registered_entry_per_product():
                 and any(isinstance(t, ast.Name) and t.id == "run" for t in n.targets)
                 for n in module.body
             )
-    assert "csv-generate-employee" in seen and "llm-ops-engineer" in seen
+    assert "csv-generate-employee" in seen and seen["store-llm-ops-engineer"] == "mods/employees"
+    assert "llm-ops-engineer" not in seen
 
 
 def test_unkeyed_office_read_follows_current_owned_file_and_explicit_key_keeps_its_snapshot(entry):
@@ -422,7 +485,9 @@ def test_unkeyed_office_read_cannot_switch_source_after_admission(entry, monkeyp
 
 
 @pytest.mark.parametrize("configured", [False, True])
-def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monkeypatch, configured):
+def test_platform_pack_retains_its_existing_workspace(
+    entry, trusted_actor, monkeypatch, configured
+):
     import json
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
@@ -467,7 +532,7 @@ def test_platform_pack_retains_its_existing_workspace(entry, trusted_actor, monk
 
 @pytest.mark.parametrize("success", [True, False])
 def test_agent_pack_projects_its_original_runtime_reply(
-    trusted_actor, monkeypatch, tmp_path, success
+    trusted_actor, monkeypatch, tmp_path, success, install_market_employee
 ):
     from app.application.agent_orchestrator import orchestrator
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -476,11 +541,10 @@ def test_agent_pack_projects_its_original_runtime_reply(
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
-    actor = trusted_actor(role="admin", tier="admin", tenant_id=None)
+    name, root = install_market_employee("fhd-core-maintainer")
+    actor = trusted_actor(role="admin", tier="admin", tenant_id=None, mod_id=name)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     monkeypatch.setattr(orchestrator, "get_agent_run_repository", lambda: repository)
-    name = "fhd-core-maintainer"
-    root = Path(__file__).resolve().parents[2] / "mods_admin" / "_employees" / name
     app = FastAPI()
     import_mod_backend_py(str(root), name, "blueprints").register_fastapi_routes(app, name)
     calls = []

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { runInThisContext } from 'node:vm'
+import { runInNewContext, runInThisContext } from 'node:vm'
 import { expect, it } from 'vitest'
 
 const site = join(process.cwd(), '../../成都修茈科技有限公司')
@@ -17,7 +17,42 @@ it('all official pages are exact static projections of the one canonical navigat
   const page = parse(sharedHeader)
   const navLinks = (selector: string) => Array.from(page.querySelectorAll<HTMLAnchorElement>(selector)).map((link) => [link.dataset.nav, link.getAttribute('href'), link.textContent?.trim()])
   expect(navLinks('#main-nav [data-nav]')).toEqual(navLinks('#mobile-menu [data-nav]'))
-  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','contact','developer','world-will','download-breakpoints','download-goals'])
+  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','developer','world-will','download-breakpoints','download-goals'])
+})
+
+it('the consolidated solutions entry preserves legacy contact destinations and forms', () => {
+  const nav = parse(sharedHeader)
+  for (const selector of ['#main-nav', '#mobile-menu']) {
+    expect(nav.querySelectorAll(selector + ' [data-nav="contact"]')).toHaveLength(0)
+    expect(nav.querySelector(selector + ' [data-nav="solutions"]')?.getAttribute('href')).toBe('/solutions.html')
+  }
+
+  const legacy = parse(readFileSync(join(site, 'contact.html'), 'utf8'))
+  expect(legacy.querySelector('main a')?.getAttribute('href')).toBe('/solutions.html#quick-inquiry')
+  const script = legacy.querySelector('head script')?.textContent ?? ''
+  expect(script.trim()).not.toBe('')
+  for (const [search, hash, target] of [
+    ['', '', '/solutions.html#quick-inquiry'],
+    ['?source=legacy', '', '/solutions.html?source=legacy#quick-inquiry'],
+    ['?cs_uid=example&cs_t=test', '', '/solutions.html?cs_uid=example&cs_t=test#full-inquiry'],
+    ['?cs_uid=example&cs_t=test', '#contact-channels', '/solutions.html?cs_uid=example&cs_t=test#contact-channels'],
+    ['?cs_uid=example', '', '/solutions.html?cs_uid=example#quick-inquiry'],
+  ]) {
+    const destinations: string[] = []
+    runInNewContext(script, {
+      URLSearchParams,
+      location: { search, hash, replace: (destination: string) => destinations.push(destination) },
+    })
+    expect(destinations).toEqual([target])
+  }
+
+  const solutions = parse(readFileSync(join(site, 'solutions.html'), 'utf8'))
+  for (const id of ['quick-inquiry', 'full-inquiry', 'contact-channels']) {
+    expect(solutions.querySelectorAll('#' + id)).toHaveLength(1)
+  }
+  for (const id of ['quick-contact-form', 'contact-form']) {
+    expect(solutions.querySelectorAll('form#' + id)).toHaveLength(1)
+  }
 })
 
 it('native homepage destinations match the shared header and expose a no-script footer fallback', () => {
@@ -109,4 +144,28 @@ it('desktop and website mount the same market presentation rather than maintaini
   expect(web).not.toContain('AiStoreSidebar')
   expect(web).not.toContain('AiStoreResults')
   expect(web).not.toContain('ai-store.css')
+})
+
+it('both market adapters use the desktop default employee category and one toolbar', () => {
+  const desktop = readFileSync(join(process.cwd(), 'src/views/ModStore.vue'), 'utf8')
+  const web = readFileSync(join(site, 'MODstore_deploy/market/src/views/AiStoreView.vue'), 'utf8')
+  const webCatalog = readFileSync(join(site, 'MODstore_deploy/market/src/views/ai-store/useAiStoreCatalog.ts'), 'utf8')
+  expect(desktop).toContain('MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain('return MARKET_DEFAULT_EMPLOYEE_TAB')
+  expect(webCatalog).toContain("hint === 'all' || attachModId.value")
+  expect(web).toMatch(/class="store-toolbar">\s*<AiStoreFilters/)
+})
+
+it('market deployment rebuilds from current Git sources including shared desktop changes', () => {
+  const updater = readFileSync(join(site, 'MODstore_deploy/scripts/xcmax-site-auto-update.sh'), 'utf8')
+  const index = readFileSync(join(site, 'MODstore_deploy/market/index.html'), 'utf8')
+  const title = index.match(/<title>[^<]+<\/title>/)?.[0]
+  expect(title).toBeTruthy()
+  expect(updater).toContain(title)
+  expect(updater).toContain('local market_source="${XCMAX_ROOT}/${MODSTORE_PREFIX}/market"')
+  expect(updater).toContain('xc/frontend/src/(views/mod-store/|constants/')
+  const build = updater.slice(updater.indexOf('build_market() {'), updater.indexOf('paths_changed_since() {'))
+  expect(build.indexOf('npm run build')).toBeLessThan(build.indexOf('cp -a "$built/assets/."'))
+  expect(build.indexOf('cp -a "$built/assets/."')).toBeLessThan(build.indexOf('publish_public_file "$built/index.html"'))
+  expect(updater).toContain('market build/publish 失败，保留旧 SHA 并等待重试')
 })

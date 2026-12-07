@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
-import pytest
+from datetime import UTC
 
 from app.db.models.user import Session as UserSession
 from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import (
     dynamic_chat_runtime as dynamic_chat_runtime,
+)
+from tests.fixtures.xiaox_http_runtime import (
     fixture_goal_review,
+)
+from tests.fixtures.xiaox_http_runtime import (
     runtime_entry as runtime_entry,
 )
 
@@ -21,8 +25,15 @@ def _request():
         "task_id": "dispatch-site-docs",
         "tool_id": "employee",
         "action": "execute",
-        "params": {"employee_id": "site-content-editor", "task": task,
-                   "input": {"management_skill_id": "seo-sitemap-curator", "handler": "specialized", "tool": "list_docs"}},
+        "params": {
+            "employee_id": "site-content-editor",
+            "task": task,
+            "input": {
+                "management_skill_id": "seo-sitemap-curator",
+                "handler": "specialized",
+                "tool": "list_docs",
+            },
+        },
         "runtime_context": {"source": "admin_employee_workspace"},
     }
 
@@ -38,33 +49,73 @@ def _platform_account(state):
 def test_an_ordinary_account_cannot_enqueue_management_work(runtime_entry, trusted_actor):
     actor = trusted_actor(role="user", tier="enterprise")
     body = _request()
-    body["runtime_context"].update(role="admin", tenant_id=None, _actor_authorization={"role":"admin"})
+    body["runtime_context"].update(
+        role="admin", tenant_id=None, _actor_authorization={"role": "admin"}
+    )
     denied = runtime_entry.client.post("/api/agent/tasks", json=body, headers=actor.headers)
     assert denied.status_code == 403, denied.text
     assert runtime_entry.repository.list_recent() == []
 
 
-def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(dynamic_chat_runtime, monkeypatch):
+def test_revoke_queued_operator_and_preserve_original_without_delegation(runtime_entry):
+    state = runtime_entry
+    _platform_account(state)
+    response = state.client.post("/api/agent/tasks", json=_request())
+    assert response.status_code == 202, response.text
+    parent_id = response.json()["data"]["run_id"]
+    with state.actor.factory.begin() as db:
+        db.get(UserSession, state.actor.session_row_id).user.is_active = False
+    state.drain(parent_id)
+    stored = state.repository.get(parent_id)
+    assert stored.status != "completed"
+    assert not (stored.metadata.get("xiaox_runtime") or {}).get("calls")
+    assert state.client.post("/api/agent/tasks", json=_request()).status_code == 401
+
+
+def test_local_platform_employee_reads_the_same_scoped_original_task(runtime_entry):
+    from app.fastapi_routes.xcmax_admin import router
+
+    state = runtime_entry
+    _platform_account(state)
+    state.client.app.include_router(router)
+    url = "/api/xcmax/local/employees/site-content-editor"
+    params = _request()["params"]
+    body = {
+        "task": params["task"],
+        "input_data": params["input"],
+        "idempotency_key": "local-site-docs",
+    }
+    response = state.client.post(url + "/execute", json=body)
+    assert response.status_code in (200, 202), response.text
+    receipt = response.json()
+    assert receipt["execution_state"] == "queued" and receipt["success"] is False, receipt
+    parent = state.repository.get(receipt["agent_run_id"])
+    assert parent.intent == "xiaox.runtime" and state.queue.get(parent.run_id).state == "queued"
+    read = state.client.get(url + "/runs", params={"idempotency_key": body["idempotency_key"]})
+    assert read.status_code == 200 and read.json()["run_id"] == parent.run_id, read.text
+    changed = state.client.post(url + "/execute", json={**body, "task": "different"})
+    assert changed.status_code == 409
+
+
+def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
+    dynamic_chat_runtime, monkeypatch, tmp_path
+):
+    from copy import deepcopy
+
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.agent_orchestrator.task_background import task_execution_context
+    from app.application.agent_orchestrator.verification_readback import verify_independent_result
+    from app.mod_sdk import employee_specialized_tools
 
     state = dynamic_chat_runtime
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
     context = _platform_account(state)
     body = _request()
     params = body["params"]
-    state.actions = [{"tool_id":"employee", "action":"execute","call_id":"site-docs","params":params}]
-    errors = []
-    def observe(binding):
-        original = state.bridge.invoke
-        def observed(*args, **kwargs):
-            try:
-                return original(*args, **kwargs)
-            except Exception as exc:
-                errors.append((args[1], str(exc)))
-                raise
-        state.bridge.invoke = observed
-    state.on_turn = observe
+    state.actions = [
+        {"tool_id": "employee", "action": "execute", "call_id": "site-docs", "params": params}
+    ]
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     api = "/api/agent/tasks"
     response = state.client.post(api, json=body)
@@ -78,16 +129,190 @@ def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(dyn
     changed = {**body, "params": {**params, "task": "新的任务"}}
     assert state.client.post(api, json=changed).status_code == 409
     state.drain(parent_id)
-    assert state.receipts, str(errors) + json.dumps(state.repository.get(parent_id).final_output, ensure_ascii=False)
+    assert state.receipts, json.dumps(
+        state.repository.get(parent_id).final_output, ensure_ascii=False
+    )
     pending = state.receipts[0]
     assert pending.get("pending_approval"), pending
     child = state.repository.get(pending["run_id"])
     assert child.metadata["runtime_context"]["parent_run_id"] == parent_id
     token = issue_approval_grant(child, principal_id=context["user_id"])["grant"]
-    approve_and_enqueue(state.repository, state.queue, run_id=child.run_id, token=token,
-                        principal_id=context["user_id"],runtime_context=context,
-                        authenticated_actor_binding=context["_actor_authorization"])
+    approve_and_enqueue(
+        state.repository,
+        state.queue,
+        run_id=child.run_id,
+        token=token,
+        principal_id=context["user_id"],
+        runtime_context=context,
+        authenticated_actor_binding=context["_actor_authorization"],
+    )
     observed = state.drain(child.run_id)
     output = observed.tool_calls[0].output
     assert "seo-sitemap-curator" in json.dumps(output, ensure_ascii=False), output
     assert ".md" in json.dumps(output, ensure_ascii=False), output
+    proof = observed.tool_calls[0].metadata["verification"]
+    assert proof["status"] == "verified" and proof["accepted"] is True, proof
+    assert proof["checks"][0]["source"] == "management_document_directory"
+    call, step = observed.tool_calls[0], observed.steps[0]
+    verify_context = {
+        **observed.metadata["runtime_context"],
+        **task_execution_context(observed, step),
+        "run_id": observed.run_id,
+        "step_id": step.step_id,
+        "idempotency_key": call.metadata.get("idempotency_key"),
+    }
+
+    def review(candidate_output, scope):
+        return verify_independent_result(
+            run=observed, step=step, call=call, output=candidate_output, context=scope
+        )
+
+    assert review(output, verify_context)["status"] == "verified"
+    altered = deepcopy(output)
+    altered["data"]["result"]["outputs"][0]["output"]["docs"] = []
+    assert review(altered, verify_context)["status"] == "failed"
+    for field in ("tenant_id", "user_id", "parent_run_id", "mod_id", "workspace_id", "task_id"):
+        assert review(output, {**verify_context, field: "different"})["code"] == "result_scope_mismatch"
+
+    changed_root = tmp_path / "isolated-host" / "xc"
+    (changed_root / "docs").mkdir(parents=True)
+    monkeypatch.setattr(employee_specialized_tools, "_FHD_ROOT", changed_root)
+    assert review(output, verify_context)["code"] == "management_document_directory_changed"
+
+
+def _configure_isolated_worker(state, monkeypatch):
+    from dataclasses import asdict
+
+    config = state.settings.runtime_root.parent / "deployment.json"
+    config.write_text(
+        json.dumps(
+            {
+                "route": asdict(state.settings.route),
+                "runtime_root": str(state.settings.qualification_file.parent),
+                "qualification_file": str(state.settings.qualification_file),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_CONFIG", str(config))
+
+
+def test_registered_platform_cron_transfers_one_original_occurrence_to_xiaox(
+    runtime_entry, trusted_actor, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    import pytest
+
+    from app.application.agent_orchestrator.approval_grant import issue_approval_grant
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler import EmployeeCronJob
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts,
+        set_registration,
+        submit_occurrence,
+    )
+
+    state = runtime_entry
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    _configure_isolated_worker(state, monkeypatch)
+    context = {**_platform_account(state), "tenant_id": ""}
+    params = _request()["params"]
+    job = EmployeeCronJob(
+        "site-read", params["employee_id"], params["task"], "daily", 8, 0, "UTC", True
+    )
+    job.next_run_at = datetime.now(UTC) + timedelta(days=1)
+    tenant = trusted_actor(role="admin", tier="admin", tenant_id=19)
+    with pytest.raises(UnifiedTaskConflictError):
+        set_registration(job, tenant.context, enabled=True, repository=state.repository)
+    set_registration(job, context, enabled=True, repository=state.repository)
+    (saved,) = registered_contexts(job, state.repository)
+    generation = saved.pop("_cron_registration_generation")
+    options = dict(
+        task=job.task,
+        payload=params["input"],
+        context=saved,
+        scheduled_for=job.next_run_at,
+        repository=state.repository,
+        queue=state.queue,
+        automatic=True,
+        registration_generation=generation,
+    )
+    accepted = submit_occurrence(job, **options)
+    original = state.repository.get(accepted["run_id"])
+    approved = issue_approval_grant(original, principal_id=context["user_id"])
+    approve_and_enqueue(
+        state.repository,
+        state.queue,
+        run_id=original.run_id,
+        token=approved["grant"],
+        principal_id=context["user_id"],
+        runtime_context=context,
+        authenticated_actor_binding=context["_actor_authorization"],
+    )
+    observed = state.drain(original.run_id)
+    assert observed.tool_calls, observed.error
+    result = observed.tool_calls[0].output
+    child = state.repository.get(str(result.get("agent_run_id") or ""))
+    assert child is not None, result
+    assert (
+        child.intent == "xiaox.runtime"
+        and child.metadata["_xiaox_input_data"]["employee_call"] == params
+    )
+    assert child.metadata["runtime_context"]["parent_run_id"] == original.run_id
+    assert state.queue.get(child.run_id).state == "queued"
+    assert submit_occurrence(job, **options)["run_id"] == original.run_id
+
+
+def test_platform_event_revalidates_original_subscription_before_xiaox_dispatch(
+    runtime_entry, monkeypatch
+):
+    from app.application.agent_orchestrator.approval_grant import issue_approval_grant
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.employee_runtime import triggers
+    from app.application.employee_runtime.loader import load_employee_pack_from_disk
+    from app.application.employee_runtime.triggers import EVENT_TASK_FAILED
+    from app.domain.employee.trigger_binding import TriggerBinding
+    from app.neuro_bus.events.events_base import NeuroEvent
+
+    state = runtime_entry
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    _configure_isolated_worker(state, monkeypatch)
+    context = _platform_account(state)
+    params = _request()["params"]
+    eid = params["employee_id"]
+    pack = load_employee_pack_from_disk(eid)
+    monkeypatch.setattr(triggers, "list_installed_pack_records", lambda: [pack])
+    event_type = EVENT_TASK_FAILED
+    payload = {**params["input"], "task": params["task"], "employee_id": eid}
+    sealed = triggers.bind_employee_event(event_type, payload, context)
+    handler = triggers._make_handler(eid, TriggerBinding.from_manifest(eid, pack["manifest"]))
+    handler(NeuroEvent(event_type, sealed))
+    handler(NeuroEvent(event_type, sealed))
+    originals = state.repository.list_recent()
+    assert len(originals) == 1, sealed
+    original = originals[0]
+    signed = issue_approval_grant(original, principal_id=context["user_id"])
+    approve_and_enqueue(
+        state.repository,
+        state.queue,
+        run_id=original.run_id,
+        token=signed["grant"],
+        principal_id=context["user_id"],
+        runtime_context=context,
+        authenticated_actor_binding=context["_actor_authorization"],
+    )
+    observed = state.drain(original.run_id)
+    assert observed.tool_calls, observed.error
+    output = observed.tool_calls[0].output
+    child = state.repository.get(str(output.get("agent_run_id") or ""))
+    assert child is not None, output
+    assert (
+        child.intent == "xiaox.runtime"
+        and child.metadata["runtime_context"]["parent_run_id"] == original.run_id
+    )
+    assert (
+        child.metadata["_xiaox_input_data"]["employee_call"]["input"]["management_skill_id"]
+        == "seo-sitemap-curator"
+    )

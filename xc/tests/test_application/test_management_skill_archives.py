@@ -13,6 +13,9 @@ def test_market_and_formal_employee_archives_are_separate(tmp_path):
     roster = json.loads((host / "config" / "duty_roster.json").read_text())
     owners = roster["management_skill_owners"]
     formal = {employee for area in roster["areas"].values() for employee in area["ids"]}
+    from scripts.dev.mods_ssot import SOURCE_ONLY_MODS
+
+    assert {f"store-{skill}" for skill in owners} <= SOURCE_ONLY_MODS
     assert len(formal) == 12 and len(owners) == 43
     bundled = {}
     for employee in formal:

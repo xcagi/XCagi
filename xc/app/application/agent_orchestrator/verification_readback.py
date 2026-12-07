@@ -52,12 +52,131 @@ def _report(status: str, code: str, source: str, **evidence: Any) -> dict[str, A
     }
 
 
+def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str, Any]) -> bool:
+    from app.application.admin_control.duty_dispatch import reserved_employee_child
+    from app.application.agent_orchestrator.result_verification import latest_step_call
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    selection = step.params.get("input") or {}
+    if (
+        (step.tool_id, step.action) != ("employee", "execute")
+        or not isinstance(selection, dict)
+        or (selection.get("handler"), selection.get("tool")) != ("specialized", "list_docs")
+    ):
+        return False
+    repo = get_agent_run_repository()
+    if not isinstance(repo, SQLAlchemyAgentRunRepository):
+        return False
+    child = repo.get(run.run_id)
+    if child is None or len(child.steps) != 1:
+        return False
+    actual = child.steps[0]
+    original = child.metadata.get("runtime_context") or {}
+    parent = repo.get(str(original.get("parent_run_id") or ""))
+    saved = latest_step_call(child, actual)
+    if (
+        parent is None
+        or saved is None
+        or parent.intent != "xiaox.runtime"
+        or original.get("_actor_authorization") != context.get("_actor_authorization")
+        or not (parent.user_id == child.user_id == run.user_id)
+        or context.get("user_id") != original.get("user_id")
+        or context.get("task_id") != original.get("task_id")
+        or any(
+            context.get(key) != original.get(key) for key in ("workspace_id", "mod_id", "active_mod_id")
+        )
+        or (
+            parent.metadata.get("management_dispatch_sha256")
+            and parent.metadata["management_dispatch_sha256"] != canonical_digest(actual.params)
+        )
+        or saved.metadata.get("verification_output_sha256") != canonical_digest(saved.output)
+        or original.get("parent_run_id") != context.get("parent_run_id")
+        or (actual.step_id, actual.node_id, actual.params)
+        != (step.step_id, step.node_id, step.params)
+        or (saved.call_id, saved.params, saved.output) != (call.call_id, call.params, call.output)
+        or not reserved_employee_child(child, parent)
+    ):
+        return False
+    return any(
+        row.get("child_run_id") == child.run_id
+        and row.get("child_task_id") == original.get("task_id")
+        for row in (parent.metadata.get("xiaox_runtime") or {}).get("calls", {}).values()
+    )
+
+
+def _management_documents(step: Any, output: dict[str, Any]) -> dict[str, Any]:
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from app.mod_sdk.duty_roster import load_duty_roster_document
+    from app.mod_sdk.employee_specialized_tools import _FHD_ROOT, get_employee_tools
+
+    source = "management_document_directory"
+    employee = step.params["employee_id"]
+    skill = step.params["input"].get("management_skill_id")
+    data = output.get("data") or {}
+    if (
+        not isinstance(skill, str)
+        or not isinstance(data, dict)
+        or load_duty_roster_document().get("management_skill_owners", {}).get(skill) != employee
+        or "list_docs" not in get_employee_tools(skill)
+        or data.get("management_skill_id") != skill
+        or data.get("employee_id") != employee
+        or output.get("employee_id") != employee
+        or output.get("success") is not True
+        or data.get("success") is not True
+    ):
+        return _report("failed", "management_skill_receipt_mismatch", source)
+    result = data.get("result") or {}
+    outputs = result.get("outputs") if isinstance(result, dict) else None
+    if (
+        not isinstance(outputs, list)
+        or result.get("task") != step.params.get("task")
+        or result.get("handlers") != ["specialized"]
+        or len(outputs) != 1
+        or not isinstance(outputs[0], dict)
+        or outputs[0].get("handler") != "specialized"
+        or outputs[0].get("ok") is not True
+    ):
+        return _report("failed", "management_skill_receipt_mismatch", source)
+    payload = outputs[0].get("output") or {}
+    # Re-enumerate the same fixed host document roots. The employee receipt
+    # cannot select a directory or supply the expected document list.
+    directories = [_FHD_ROOT / "docs", _FHD_ROOT.parent / "docs"]
+    if not any(path.is_dir() for path in directories) or any(
+        path.is_symlink() for path in directories
+    ):
+        return _report("inconclusive", "management_documents_unavailable", source)
+    try:
+        names = sorted(
+            {
+                str(item.relative_to(_FHD_ROOT.parent))
+                for directory in directories
+                for item in directory.rglob("*.md")
+                if item.is_file() and not item.is_symlink()
+            }
+        )
+    except OSError:
+        return _report("inconclusive", "management_documents_unavailable", source)
+    if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("docs") != names:
+        return _report("failed", "management_document_directory_changed", source)
+    return _report(
+        "verified",
+        "management_document_directory_verified",
+        source,
+        employee_id=employee,
+        management_skill_id=skill,
+        document_count=len(names),
+        documents_sha256=canonical_digest(names),
+    )
+
+
 def _scope_matches(run: Any, step: Any, call: Any, context: dict[str, Any]) -> bool:
     saved = run.metadata.get("runtime_context") or {}
     tenant = str(context.get("tenant_id") or "")
     owner = str(context.get("user_id") or "")
     return bool(
-        tenant
+        (tenant or _management_employee_scope(run, step, call, context))
         and owner
         and isinstance(saved, dict)
         and str(saved.get("tenant_id") or "") == tenant
@@ -590,6 +709,14 @@ def verify_independent_result(
             actor = _bound_actor(context)
         except AgentModAuthorizationError:
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
+        if (
+            employee and not context.get("tenant_id") and isinstance(step.params.get("input"), dict)
+            and step.params["input"].get("handler") == "specialized"
+            and step.params["input"].get("tool") == "list_docs"
+        ):
+            if output != call.output:
+                return _report("failed", "management_skill_receipt_mismatch", "task_scope")
+            return _management_documents(step, output)
         if attachment_read:
             from app.application.agent_orchestrator.attachment_inputs import (
                 read_bound_chat_attachment,

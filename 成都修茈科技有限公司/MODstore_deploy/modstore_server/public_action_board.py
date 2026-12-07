@@ -350,9 +350,12 @@ def write_public_action_board(*, day: Optional[str] = None) -> Dict[str, Any]:
 _GITHUB_ISSUES_URL = "https://api.github.com/repos/xcagi/XCagi/issues"
 _GITHUB_ISSUE_URL = "https://github.com/xcagi/XCagi/issues/"
 _GITHUB_ISSUE_CACHE_TTL = 300.0
+_GITHUB_ISSUE_MAX_AGE = 900.0
+_GITHUB_ISSUE_RETRY_DELAY = 30.0
 _github_issue_lock = asyncio.Lock()
 _github_issue_cache: Optional[Dict[str, Any]] = None
 _github_issue_expires = 0.0
+_github_issue_retry_at = 0.0
 
 
 def _github_issue_projection(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -437,21 +440,69 @@ async def _fetch_public_github_issues(client: httpx.AsyncClient) -> List[Dict[st
     raise ValueError("GitHub issue pagination limit exceeded")
 
 
+def _github_issue_transient(exc: Exception) -> bool:
+    """Permit bounded stale public data only for known transient failures."""
+    if isinstance(exc, (httpx.TransportError, TimeoutError)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return (
+            status == 429
+            or 500 <= status <= 599
+            or (
+                status == 403
+                and (
+                    exc.response.headers.get("X-RateLimit-Remaining") == "0"
+                    or "Retry-After" in exc.response.headers
+                )
+            )
+        )
+    return False
+
+
 async def build_public_github_issue_board() -> Dict[str, Any]:
-    """A bounded, shared cache of actual publicly accessible open issues."""
-    global _github_issue_cache, _github_issue_expires
+    """Share a short-lived public cache; never substitute internal digest data."""
+    global _github_issue_cache, _github_issue_expires, _github_issue_retry_at
     async with _github_issue_lock:
-        if _github_issue_cache is not None and time.monotonic() < _github_issue_expires:
+        now = time.monotonic()
+        if _github_issue_cache is not None and now < _github_issue_expires:
             return _github_issue_cache
-        async with httpx.AsyncClient(
-            timeout=10.0,
-            follow_redirects=False,
-            headers={"Accept": "application/vnd.github+json",
-                     "User-Agent": "XCAGI-public-issue-board",
-                     "X-GitHub-Api-Version": "2022-11-28"},
-        ) as client:
-            rows = await _fetch_public_github_issues(client)
-        data = _github_issue_projection(rows)
+        stale_until = _github_issue_expires + (
+            _GITHUB_ISSUE_MAX_AGE - _GITHUB_ISSUE_CACHE_TTL
+        )
+        if (
+            _github_issue_cache is not None
+            and now < stale_until
+            and now < _github_issue_retry_at
+        ):
+            return {**_github_issue_cache, "stale": True}
+        try:
+            async with asyncio.timeout(15.0):
+                async with httpx.AsyncClient(
+                    timeout=10.0,
+                    follow_redirects=False,
+                    headers={"Accept": "application/vnd.github+json",
+                             "User-Agent": "XCAGI-public-issue-board",
+                             "X-GitHub-Api-Version": "2022-11-28"},
+                ) as client:
+                    rows = await _fetch_public_github_issues(client)
+                data = _github_issue_projection(rows)
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            now = time.monotonic()
+            if _github_issue_transient(exc):
+                if _github_issue_cache is not None and now < stale_until:
+                    _github_issue_retry_at = now + _GITHUB_ISSUE_RETRY_DELAY
+                    logger.warning("public GitHub issue board using bounded stale cache: %s",
+                                   type(exc).__name__)
+                    return {**_github_issue_cache, "stale": True}
+            # Fail closed on authorization/visibility changes, invalid data,
+            # or expired snapshots. Never read the private engineering token.
+            _github_issue_cache = None
+            _github_issue_expires = 0.0
+            _github_issue_retry_at = 0.0
+            raise
+        data["stale"] = False
         _github_issue_cache = data
         _github_issue_expires = time.monotonic() + _GITHUB_ISSUE_CACHE_TTL
+        _github_issue_retry_at = 0.0
         return data

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.mod_sdk.duty_roster import load_duty_roster_document
 from app.mod_sdk.employee_failure import _failed
 from app.mod_sdk.file_employee_support import FileEmployeeSupport
 
@@ -25,9 +26,14 @@ OFFICERS = [
 ]
 
 
+def product_source(pack):
+    if pack in load_duty_roster_document()["management_skill_owners"]:
+        return ROOT / "mods" / "employees" / ("store-" + pack)
+    return ROOT / "mods_admin" / "_employees" / pack
+
+
 def load_officer(pack):
-    path = ROOT / "mods_admin" / "_employees" / pack / "backend" / "employees"
-    source = path / (pack.replace("-", "_") + ".py")
+    source = product_source(pack) / "backend" / "employees" / (pack.replace("-", "_") + ".py")
     spec = importlib.util.spec_from_file_location("runtime_test_" + pack, source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -39,8 +45,8 @@ def load_officer(pack):
 async def test_bundled_handlers_keep_identity_and_results(pack, handler, monkeypatch):
     module = load_officer(pack)
     runtime = module._runtime
-    assert runtime._manifest_path() == ROOT / "mods_admin" / "_employees" / pack / "manifest.json"
-    assert runtime.employee_id == module.EMPLOYEE_ID == pack
+    assert runtime._manifest_path() == product_source(pack) / "manifest.json"
+    assert runtime.employee_id == module.EMPLOYEE_ID == product_source(pack).name
     assert runtime.system_prompt == module.SYSTEM_PROMPT
     assert runtime.label == module.EMPLOYEE_LABEL
     assert runtime.fallback_unknown_handler == (pack == "vibe-coding-maintainer")
@@ -70,7 +76,7 @@ async def test_bundled_handlers_keep_identity_and_results(pack, handler, monkeyp
     )
     if handler == "unknown" and pack != "vibe-coding-maintainer":
         assert result["ok"] is False
-        assert result["meta"]["employee_id"] == pack
+        assert result["meta"]["employee_id"] == product_source(pack).name
         assert calls == []
     else:
         assert result["ok"] is True
@@ -90,7 +96,7 @@ async def test_missing_manifest_fails_closed_and_offline_plan_keeps_label(pack, 
     monkeypatch.setattr(module._runtime, "_load_manifest", lambda: None)
     denied = await module.run({}, {})
     assert denied["ok"] is False
-    assert denied["meta"]["employee_id"] == pack
+    assert denied["meta"]["employee_id"] == product_source(pack).name
     monkeypatch.setattr(
         module._runtime,
         "_load_manifest",

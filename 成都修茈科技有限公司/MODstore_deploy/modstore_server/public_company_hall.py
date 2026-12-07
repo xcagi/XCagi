@@ -1,7 +1,7 @@
 """官网「世界意志」公司大厅公开投影（只读、脱敏）。
 
 数据源（均为真实、可复核）：
-- 编制：``duty_roster.SIX_LINE_DEPARTMENTS``（约 55 人）
+- 编制：``duty_roster.SIX_LINE_DEPARTMENTS``（现行正式编制）
 - 中文名：CatalogItem.name（无则回退 employee_id）
 - 状态：daily_action_items + EmployeeExecutionMetric（无心跳协议，由任务/执行痕迹推导）
 - 动态：公开行动板 trajectory + 近 24h 执行摘要
@@ -83,7 +83,7 @@ def build_public_company_hall(*, day: Optional[str] = None) -> Dict[str, Any]:
 
     departments: List[Dict[str, Any]] = []
     by_emp = {e["employee_id"]: e for e in employees}
-    # 部门卡只计主属部门，避免跨线兼职把 55 编制加总成 70+、状态重复计数。
+    # 部门卡只计主属部门，避免跨线兼职重复计数。
     for dept_id in DEPARTMENT_ORDER:
         block = SIX_LINE_DEPARTMENTS.get(dept_id) or {}
         emps = [e for e in employees if e.get("dept_id") == dept_id]

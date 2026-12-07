@@ -3,7 +3,7 @@
     :market-type="marketType" :current-tab="storeNav" :items="sortedItems"
     v-model:search-query="searchQ" v-model:sort-by="sortBy"
     :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
-    :main-list-title="mainListTitle" :loading="loading" :load-error="err" syncing-remote
+    :main-list-title="mainListTitle" :loading="loading" :load-error="err" :syncing-remote="storeNav !== 'host_foundation'"
     :mod-icon-class="modIconClass" :is-employee-pack-item="isEmployeePackItem"
     :collection-label="collectionLabel" :avatar-for="avatarFor"
     @select-type="setMarketType" @select-tab="selectNav" @search="applyFilters" @quick-search="quickSearch"
@@ -15,33 +15,33 @@
     </template>
     <template #toolbar>
       <div class="store-toolbar">
+        <AiStoreFilters
+          :store-nav="storeNav"
+          :show-advanced-filters="showAdvancedFilters"
+          :advanced-filter-count="advancedFilterCount"
+          :is-pack-collection-nav="isPackCollectionNav"
+          :filters="filters"
+          :facet-industries="facetIndustries"
+          :facet-artifacts="facetArtifacts"
+          :facet-material-categories="facetMaterialCategories"
+          :facet-license-scopes="facetLicenseScopes"
+          :applied-q="appliedQ"
+          :bundle-downloading="bundleDownloading"
+          @toggle-advanced="showAdvancedFilters = !showAdvancedFilters"
+          @set-material-category="setMaterialCategory"
+          @set-artifact="setArtifact"
+          @set-industry="setIndustry"
+          @set-license-scope="setLicenseScope"
+          @set-security-level="setSecurityLevel"
+          @reset-filters="resetFilters"
+          @download-office-bundle="downloadOfficeBundle"
+          @download-host-foundation-pack="downloadHostFoundationPack"
+          @download-workflow-bundle="downloadWorkflowBundle"
+        />
         <span class="store-toolbar__spacer"></span>
         <router-link to="/workbench/unified" class="btn btn-ghost btn-sm"><i class="fa fa-external-link"></i> 打开工作台</router-link>
         <button type="button" class="btn btn-ghost btn-sm" :disabled="loading" @click="loadItems(true)"><i class="fa fa-refresh" aria-hidden="true"></i> 刷新目录</button>
       </div>
-      <AiStoreFilters
-        :store-nav="storeNav"
-        :show-advanced-filters="showAdvancedFilters"
-        :advanced-filter-count="advancedFilterCount"
-        :is-pack-collection-nav="isPackCollectionNav"
-        :filters="filters"
-        :facet-industries="facetIndustries"
-        :facet-artifacts="facetArtifacts"
-        :facet-material-categories="facetMaterialCategories"
-        :facet-license-scopes="facetLicenseScopes"
-        :applied-q="appliedQ"
-        :bundle-downloading="bundleDownloading"
-        @toggle-advanced="showAdvancedFilters = !showAdvancedFilters"
-        @set-material-category="setMaterialCategory"
-        @set-artifact="setArtifact"
-        @set-industry="setIndustry"
-        @set-license-scope="setLicenseScope"
-        @set-security-level="setSecurityLevel"
-        @reset-filters="resetFilters"
-        @download-office-bundle="downloadOfficeBundle"
-        @download-host-foundation-pack="downloadHostFoundationPack"
-        @download-workflow-bundle="downloadWorkflowBundle"
-      />
     </template>
     <template #filter><label class="store-filter-check"><input type="checkbox" v-model="filterPurchased" /> 仅看已购</label></template>
     <template #status="{ item: mod }"><span v-if="mod.purchased" class="tag tag-owned">已购</span></template>

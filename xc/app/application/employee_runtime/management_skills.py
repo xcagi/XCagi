@@ -64,7 +64,7 @@ def load_management_skill(
 
 def verify_management_call(
     employee_id: str, task: str, payload: dict[str, Any], context: dict[str, Any]
-) -> None:
+) -> dict[str, Any]:
     """Bind the requested employee/skill and business input to the original XiaoX SQL call."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -96,7 +96,8 @@ def verify_management_call(
         step is None
         or active is None
         or (step.tool_id, step.action) not in {("employee", "execute"), ("employee", "context")}
-        or active.step_id != step.step_id
+        or (active.step_id, active.node_id, active.tool_id, active.action)
+        != (step.step_id, step.node_id, step.tool_id, step.action)
         or active.status != "running"
         or step.status != "running"
         or active.params != step.params
@@ -159,6 +160,11 @@ def verify_management_call(
             raise ValueError("管理端员工任务未绑定小X核准的当前计划")
 
     bound = child.steps[0]
+    if "management_dispatch_sha256" in parent.metadata and (
+        (bound.tool_id, bound.action) != ("employee", "execute")
+        or canonical_digest(bound.params) != parent.metadata["management_dispatch_sha256"]
+    ):
+        raise ValueError("管理端派工与小X登记的原始委托不一致")
     fingerprint = canonical_digest(
         {"tool_id": bound.tool_id, "action": bound.action, "params": bound.params}
     )
@@ -168,3 +174,63 @@ def verify_management_call(
         for call in calls.values()
     ):
         raise ValueError("管理端员工派工未绑定小X的原工具调用")
+    return dict(saved_input)
+
+
+def management_role_context(
+    employee_id: str,
+    skill_id: str | None,
+    owner_root: Path,
+    manifest: dict[str, Any],
+    payload: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Read a reciprocal duty declaration from the verified owner for an admitted context step."""
+    from app.application.employee_runtime.chat_results import is_collaboration_context_payload
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+    if (
+        employee_id not in all_planned_duty_employee_ids()
+        or context.get("employee_collaboration_run") is not True
+        or not is_collaboration_context_payload(payload)
+        or payload.get("management_context_source") != "declared_duties"
+    ):
+        return None
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    if not verify_direct_python_pack_trust(owner_root)[0]:
+        return {"success": False, "error_code": "management_context_untrusted"}
+    return {
+        "success": True,
+        "employee_id": employee_id,
+        "management_skill_id": skill_id,
+        "source": "management_contract_read",
+        "read_only": True,
+        "side_effects": [],
+        "role_context": {
+            "name": manifest.get("name"),
+            "description": manifest.get("description"),
+            "capabilities": (manifest.get("employee") or {}).get("capabilities", []),
+            "declared_dependencies": manifest.get("management_skill_dependencies", []),
+            "contract_sha256": canonical_digest(manifest),
+        },
+    }
+
+
+def management_dispatch_input(
+    employee_id: str,
+    task: str,
+    payload: dict[str, Any],
+    context: dict[str, Any],
+    pack_entry: str | None,
+) -> dict[str, Any]:
+    """Return the original business fields of the authenticated management work order."""
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+    if employee_id not in all_planned_duty_employee_ids() or is_enterprise_client_plane():
+        return {}
+    if pack_entry:
+        raise ValueError("管理端员工由小X选择合同执行入口")
+    business_input = verify_management_call(employee_id, task, payload, context)
+    business_input.pop("management_skill_id", None)
+    return business_input

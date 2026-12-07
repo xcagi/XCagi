@@ -198,3 +198,77 @@ def test_download_issue_pages_do_not_fallback_to_digest():
         page = (company_root / name).read_text(encoding="utf-8")
         assert f'data-board="{board}"' in page
         assert "download-action-board.js?v=20261207issues" in page
+
+
+def test_public_github_board_stale_then_recover(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+        calls = []
+
+        async def fetch(client):
+            calls.append(1)
+            if len(calls) == 2:
+                raise httpx.ConnectError("offline")
+            return [{"number": len(calls), "state": "open",
+                     "title": "public issue", "labels": [{"name": "bug"}]}]
+
+        monkeypatch.setattr(board, "_fetch_public_github_issues", fetch)
+        first = await board.build_public_github_issue_board()
+        assert first["stale"] is False
+        monkeypatch.setattr(board, "_github_issue_expires", time.monotonic() - 1)
+        stale = await board.build_public_github_issue_board()
+        assert stale["stale"] is True
+        assert stale["generated_at"] == first["generated_at"]
+        assert stale["breakpoints"]["items"] == first["breakpoints"]["items"]
+        assert (await board.build_public_github_issue_board())["stale"] is True
+        assert len(calls) == 2
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+        recovered = await board.build_public_github_issue_board()
+        assert recovered["stale"] is False
+        assert recovered["breakpoints"]["items"][0]["number"] == 3
+
+    asyncio.run(run())
+
+
+def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    import pytest
+    from modstore_server import public_action_board as board
+
+    async def run():
+        monkeypatch.setattr(board, "_github_issue_lock", asyncio.Lock())
+        monkeypatch.setattr(board, "_github_issue_cache", None)
+        monkeypatch.setattr(board, "_github_issue_expires", 0.0)
+        monkeypatch.setattr(board, "_github_issue_retry_at", 0.0)
+
+        async def fetch_ok(client):
+            return [{"number": 1, "state": "open", "title": "public",
+                     "labels": []}]
+
+        for status in (401, 403, 404, 410, 503):
+            monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_ok)
+            await board.build_public_github_issue_board()
+            expiry = time.monotonic() - (1000 if status == 503 else 1)
+            monkeypatch.setattr(board, "_github_issue_expires", expiry)
+
+            async def fetch_failed(client):
+                response = httpx.Response(status, request=httpx.Request(
+                    "GET", board._GITHUB_ISSUES_URL))
+                response.raise_for_status()
+
+            monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_failed)
+            with pytest.raises(httpx.HTTPStatusError):
+                await board.build_public_github_issue_board()
+            assert board._github_issue_cache is None
+
+    asyncio.run(run())

@@ -20,12 +20,11 @@ def contract_root() -> Path:
     return root
 
 
-# Historical identity only: the original engineering gate checked out these
-# two trees at fe71b166845b80b6b13dd9f0fb9436925790167c. No old repository
-# access is needed to compare a migrated tree in the current checkout.
+# The management roster migration changes the store server contract. Pin the
+# complete server tree tested with the host and keep the modman pin independent.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    "modstore_server": "27891a30d7b03d105d438c1ccb2eb02713926d0d",
+    "modstore_server": "58c844c4f1088e05d5ce440d98b468c0499cd266",
     "modman": "661aba25303d1a1b964ddb7931fd2cf0ce8632de",
 }
 

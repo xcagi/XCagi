@@ -42,14 +42,14 @@
     if (!board || !Array.isArray(board.items)) {
       meta.textContent = 'GitHub Issue 暂不可用'
       sum.innerHTML = ''
-      list.innerHTML = '<div class="progress-empty">暂无法读取 GitHub Issue，请稍后刷新。</div>'
+      list.innerHTML = '<div class="progress-empty">同步服务暂时不可用，页面将自动重试。<a href="https://github.com/xcagi/XCagi/issues" target="_blank" rel="noopener noreferrer">查看 GitHub 原始 Issue</a>。</div>'
       return
     }
 
     var s = board.summary || {}
     var items = board.items
     var stamp = new Date(data.generated_at)
-    meta.textContent = 'GitHub Issue · 共 ' + items.length + ' 条开放 · ' +
+    meta.textContent = (data.stale ? '同步暂缓 · 最近已验证数据 · ' : 'GitHub Issue · ') + '共 ' + items.length + ' 条开放 · ' +
       (isNaN(stamp.getTime()) ? '只读公开' : '同步于 ' + stamp.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }))
     sum.innerHTML =
       card(accent === 'patch' ? 'is-p0' : 'is-blue', items.length, '开放 Issue') +
@@ -83,9 +83,18 @@
   function boot() {
     var boardKey = document.body.getAttribute('data-board') || 'breakpoints'
     var accent = document.body.getAttribute('data-accent') || 'patch'
-    fetchBoard('/api/public/action-board?source=github')
-      .then(function (data) { renderBoard(boardKey, accent, data) })
-      .catch(function () { renderBoard(boardKey, accent, null) })
+    function refresh() {
+      fetchBoard('/api/public/action-board?source=github')
+        .then(function (data) {
+          renderBoard(boardKey, accent, data)
+          if (data.stale) window.setTimeout(refresh, 30000)
+        })
+        .catch(function () {
+          renderBoard(boardKey, accent, null)
+          window.setTimeout(refresh, 30000)
+        })
+    }
+    refresh()
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot)

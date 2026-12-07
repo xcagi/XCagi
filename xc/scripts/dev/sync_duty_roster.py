@@ -29,6 +29,7 @@ TARGETS = {
     / "src"
     / "constants"
     / "enterpriseWorkflowEstablishment.ts",
+    "public_hall": MODSTORE_ROOT.parent / "world-will.js",
     "flutter_poc": ROOT
     / "mobile-flutter-poc"
     / "lib"
@@ -569,6 +570,25 @@ def generate_target(
         content = path.read_text(encoding="utf-8")
         new_block = gen_enterprise_block(doc)
         return replace_marker_block(content, MARKER_BEGIN_TS, MARKER_END_TS, new_block)
+    if target == "public_hall":
+        # Static site uses the same name and department source; this is not a live status snapshot.
+        seen: set[str] = set()
+        departments = []
+        for dept_id, dept in doc["departments"].items():
+            employees = []
+            for zone in dept.get("subzones", {}).values():
+                for eid in zone.get("ids", []):
+                    if eid in seen:
+                        continue
+                    seen.add(eid)
+                    employees.append({"employee_id": eid, "name": manifests[eid]["name"]})
+            departments.append({"id": dept_id, "label": dept["label"],
+                                "color": DEPARTMENT_COLORS[dept_id], "employees": employees})
+        block = (MARKER_BEGIN_TS + "\nvar PUBLIC_HALL_ROSTER = "
+                 + json.dumps(departments, ensure_ascii=False, separators=(",", ":"))
+                 + "\n" + MARKER_END_TS)
+        return replace_marker_block(TARGETS[target].read_text(encoding="utf-8"),
+                                    MARKER_BEGIN_TS, MARKER_END_TS, block)
     if target == "flutter_poc":
         return gen_flutter_poc_duty_roster_dart(doc, manifests)
     raise ValueError(f"未知目标: {target}")

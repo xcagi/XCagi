@@ -80,7 +80,10 @@ class AllHandsCoordinator:
                 "employees": [],
                 "summary": {},
             }
-        from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+        from modstore_server.services.employee import (
+            ManagementDispatchRequired,
+            require_store_execution_id,
+        )
 
         try:
             for pid, _ in pairs:

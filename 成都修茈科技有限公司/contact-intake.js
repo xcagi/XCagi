@@ -112,8 +112,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.extraNote = text
     note.value = text
     lastAdvisorSummary = text
-    const questionnaire = form.closest('details')
-    if (questionnaire) questionnaire.open = true
+    revealContactPanel('#full-inquiry')
     const notice = document.getElementById('advisor-intake-notice')
     if (notice) {
       notice.textContent = '已带入您确认的方案摘要。可在「计划」中修改，提交前可再次核对。'
@@ -145,11 +144,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch {
       // The existing contact form remains available when tab storage is unavailable.
     }
-    const questionnaire = form.closest('details')
-    if (questionnaire) {
-      questionnaire.open = true
-      questionnaire.scrollIntoView({ block: 'start' })
-    }
+    revealContactPanel('#full-inquiry')
+    document.getElementById('enterprise-intake')?.scrollIntoView({ block: 'start' })
     if (notice) {
       notice.textContent = message
       notice.hidden = false
@@ -1515,32 +1511,53 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Boolean(form.querySelector('.intake-wizard-body')?.classList.contains('is-submitted'))
   }
 
-  // 统一咨询页的次级服务默认折叠；兼容旧联系链接、签名问卷与页内导航。
-  const deepIntake = document.getElementById('full-inquiry')
-  const quickIntake = document.getElementById('quick-inquiry-panel')
-  const contactChannels = document.getElementById('contact-channels-panel')
+  // 两个主入口；详细需求与联系方式直接切换同级视图。
+  const views = {
+    chat: document.getElementById('online-consultation'),
+    human: document.getElementById('human-consultation'),
+    detail: document.getElementById('enterprise-intake'),
+    contact: document.getElementById('contact-channels'),
+  }
+  const chatTab = document.getElementById('consultation-tab-chat')
+  const humanTab = document.getElementById('consultation-tab-human')
   const initialQuery = new URLSearchParams(window.location.search)
   const signedIntake = initialQuery.has('cs_uid') && initialQuery.has('cs_t')
+  function setConsultationMode(mode) {
+    if (!views.chat || !views.human) return
+    for (const [name, view] of Object.entries(views)) {
+      if (view) view.hidden = name !== mode
+    }
+    if (mode === 'chat') chatTab?.setAttribute('aria-current', 'true')
+    else chatTab?.removeAttribute('aria-current')
+    if (mode === 'human') humanTab?.setAttribute('aria-current', 'true')
+    else humanTab?.removeAttribute('aria-current')
+  }
   function revealContactPanel(hash) {
-    if (hash === '#full-inquiry' && deepIntake) deepIntake.open = true
-    if (hash === '#quick-inquiry' && quickIntake) quickIntake.open = true
-    if (hash === '#contact-channels' && contactChannels) contactChannels.open = true
-    // 已公开的历史表单字段锚点仍能展开其所属 details。
-    if (typeof hash === 'string' && hash.startsWith('#')) {
-      const target = document.getElementById(hash.slice(1))
-      const panel = target?.closest('details.consultation-secondary')
-      if (panel) panel.open = true
+    if (typeof hash !== 'string' || !hash.startsWith('#')) return
+    if (/^#advisor-[0-9a-f-]{36}$/i.test(hash)) {
+      setConsultationMode('detail')
+      return
+    }
+    const target = document.getElementById(hash.slice(1))
+    if (!target) return
+    for (const [name, view] of Object.entries(views)) {
+      if (view?.contains(target)) {
+        setConsultationMode(name)
+        return
+      }
     }
   }
-  if (signedIntake && deepIntake) {
-    deepIntake.open = true
-    if (!window.location.hash) deepIntake.scrollIntoView({ block: 'start' })
+  function syncConsultationLocation() {
+    setConsultationMode(signedIntake ? 'detail' : 'chat')
+    revealContactPanel(window.location.hash)
   }
-  revealContactPanel(window.location.hash)
-  window.addEventListener('hashchange', () => revealContactPanel(window.location.hash))
+  syncConsultationLocation()
+  window.addEventListener('hashchange', syncConsultationLocation)
   document.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
-    if (link) revealContactPanel(link.getAttribute('href'))
+    if (link && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      revealContactPanel(link.getAttribute('href'))
+    }
   })
 
   const csrfOk = await ensureCsrfCookie()

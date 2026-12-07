@@ -525,9 +525,14 @@ def test_cron_execution_injects_resolved_input_and_returns_receipt(
     assert result["duty_input_receipt"] == receipt
 
 
-def test_retention_cron_defers_without_executing_and_keeps_its_stable_occurrence(monkeypatch):
+def test_retention_cron_defers_without_executing_and_keeps_its_stable_occurrence(
+    monkeypatch,
+):
     recorded = []
-    monkeypatch.setattr("modstore_server.scheduler_runtime.record_job_run", lambda **kw: recorded.append(kw))
+    monkeypatch.setattr(
+        "modstore_server.scheduler_runtime.record_job_run",
+        lambda **kw: recorded.append(kw),
+    )
     monkeypatch.setattr(
         "modstore_server.file_retention_janitor.run_retention_janitor",
         lambda **_kw: pytest.fail("retired role cannot execute"),
@@ -536,15 +541,26 @@ def test_retention_cron_defers_without_executing_and_keeps_its_stable_occurrence
         "modstore_server.employee_executor.execute_employee_task",
         lambda *_args, **_kw: pytest.fail("management duty cannot execute locally"),
     )
-    args = dict(task_brief="audit retention", schedule_source="duty_work_contract", project_root="")
-    first = execute_employee_cron_duty(employee_id="retention-officer", work_contract={"risk_level": "medium"}, **args)
+    args = dict(
+        task_brief="audit retention",
+        schedule_source="duty_work_contract",
+        project_root="",
+    )
+    first = execute_employee_cron_duty(
+        employee_id="retention-officer", work_contract={"risk_level": "medium"}, **args
+    )
     second = execute_employee_cron_duty(
         employee_id="doc-knowledge-curator",
-        work_contract={"risk_level": "medium", "management_skill_id": "retention-officer"},
+        work_contract={
+            "risk_level": "medium",
+            "management_skill_id": "retention-officer",
+        },
         **args,
     )
     assert first["task_id"] == second["task_id"]
     assert first["status"] == second["status"] == "awaiting_host"
     assert all(item["status"] == "deferred" for item in recorded)
-    assert [item["job_id"] for item in recorded] == ["employee_cron:doc-knowledge-curator:retention-officer"] * 2
+    assert [item["job_id"] for item in recorded] == [
+        "employee_cron:doc-knowledge-curator:retention-officer"
+    ] * 2
     assert "run_id" not in first

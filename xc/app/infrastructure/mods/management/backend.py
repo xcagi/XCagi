@@ -70,7 +70,10 @@ def import_backend(
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec_name] = module
         try:
-            spec.loader.exec_module(module)
+            # Signed installations are immutable. Executing the verified source
+            # directly avoids reading or creating a transient pack-local .pyc.
+            with open(path, "rb") as source:
+                exec(compile(source.read(), path, "exec", dont_inherit=True), module.__dict__)
         except _MOD_IMPORT_ERRORS:
             sys.modules.pop(spec_name, None)
             raise

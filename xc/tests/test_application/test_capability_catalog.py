@@ -107,7 +107,13 @@ def test_platform_discovery_and_admission_share_current_approval_policy(trusted_
     assert "list" in registry["print"]["actions"]
     assert "print_document" not in registry["print"]["actions"]
     assert "batch_delete" not in (registry.get("products") or {}).get("actions", {})
-    assert discover_capabilities(actor.context)["employees"] == []
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+    formal = set(registry["employee"]["actions"]["execute"]["input_schema"]["properties"]["employee_id"]["enum"])
+    assert formal == all_planned_duty_employee_ids()
+    employees = discover_capabilities(actor.context)["employees"]
+    assert employees
+    assert {row["employee_id"] for row in employees} <= formal
     monkeypatch.setattr(
         ApprovalService,
         "get_approval_required_nodes",

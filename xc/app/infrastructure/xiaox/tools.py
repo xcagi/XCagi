@@ -303,6 +303,9 @@ class XiaoxToolBridge:
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
         check_params = params or {}
+        event = binding.context.get("_employee_event_binding")
+        if params is None and (spec.tool_id, spec.action) == ("employee", "execute") and isinstance(event, dict):
+            check_params = {"employee_id": event.get("employee_id")}
         if (spec.tool_id, spec.action) == ("employee", "execute") and params is not None:
             employees = spec.input_schema.get("properties", {}).get("employee_id", {}).get("enum")
             if employees is not None and params.get("employee_id") not in employees:
@@ -718,9 +721,7 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
-            from app.application.super_employee.engineering_action import (
-                engineering_approval_preview,
-            )
+            from app.application.super_employee.engineering_action import engineering_approval_preview
 
             approval_preview = engineering_approval_preview(params)
         if (spec.tool_id, spec.action) == ("employee", "execute"):
@@ -780,10 +781,7 @@ class XiaoxToolBridge:
                     }
                 review[WORKBOOK_WRITE_REVIEW] = reviewed
                 isolated_artifact = True
-                if changes and str(context.get("chat_approval_mode") or "").strip() in {
-                    "auto",
-                    "full",
-                }:
+                if changes and str(context.get("chat_approval_mode") or "").strip() in {"auto", "full"}:
                     return {
                         "success": False,
                         "verified": False,

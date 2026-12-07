@@ -116,7 +116,10 @@ def _import_module_from_path(module_path: Path, module_label: str):
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Keep the signed package directory byte-for-byte stable after each run.
+    exec(
+        compile(module_path.read_bytes(), str(module_path), "exec", dont_inherit=True), mod.__dict__
+    )
     return mod
 
 
@@ -241,6 +244,7 @@ def _action_direct_python_module(
     *,
     pack_request: bool = False,
     skill_id: str | None = None,
+    skill_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     direct_cfg = (
         actions_cfg.get("direct_python")
@@ -295,7 +299,16 @@ def _action_direct_python_module(
                 "ok": bool(spec_out.get("ok", True)),
                 "output": spec_out,
             }
-    out = _run_maybe_async(run_fn, payload, ctx)
+    from app.mod_sdk.manifest_employee_runtime import ManifestEmployeeRuntime
+
+    runtime = getattr(run_fn, "__self__", None)
+    if skill_manifest and isinstance(runtime, ManifestEmployeeRuntime):
+        # Each admitted invocation imports a fresh module instance. Its SKU
+        # and the formal employee use their own identity and handler policies.
+        runtime.employee_id = employee_id
+        out = _run_maybe_async(runtime.run_with_manifest, payload, ctx, skill_manifest)
+    else:
+        out = _run_maybe_async(run_fn, payload, ctx)
     if isinstance(out, dict):
         return {
             "handler": "direct_python",
@@ -393,6 +406,7 @@ def _actions_fhd(
     pack_request: bool = False,
     skill_owner_root: Path | None = None,
     skill_id: str | None = None,
+    skill_manifest: dict[str, Any] | None = None,
     agent_tools: list[dict[str, Any]] | None = None,
     agent_gate: Any = None,
     runtime_context: dict[str, Any] | None = None,
@@ -422,7 +436,11 @@ def _actions_fhd(
     raw_input = reasoning.get("input") if isinstance(reasoning, dict) else None
     if (
         not pack_request
-        and ("agent" not in handlers or "_development_contract" in (runtime_context or {}))
+        and (
+            skill_id
+            or "agent" not in handlers
+            or "_development_contract" in (runtime_context or {})
+        )
         and isinstance(raw_input, dict)
         and str(raw_input.get("handler") or "").strip() == "specialized"
     ):
@@ -510,7 +528,11 @@ def _actions_fhd(
                         task,
                         workspace_root,
                         **({"pack_request": True} if pack_request or skill_id else {}),
-                        **({"skill_id": skill_id} if skill_id else {}),
+                        **(
+                            {"skill_id": skill_id, "skill_manifest": skill_manifest}
+                            if skill_id
+                            else {}
+                        ),
                     )
                 )
         elif handler == "llm_md":

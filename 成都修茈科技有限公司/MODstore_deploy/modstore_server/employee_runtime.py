@@ -237,9 +237,17 @@ def load_employee_pack(session, pack_id: str) -> Dict[str, Any]:
                 with zipfile.ZipFile(path, "r") as zf:
                     names = {n.replace("\\", "/") for n in zf.namelist()}
                     preferred = f"{pack_id}/manifest.json"
-                    inner = "manifest.json" if "manifest.json" in names else preferred if preferred in names else ""
+                    inner = (
+                        "manifest.json"
+                        if "manifest.json" in names
+                        else preferred
+                        if preferred in names
+                        else ""
+                    )
                     if not inner:
-                        candidates = sorted(n for n in names if n.endswith("/manifest.json"))
+                        candidates = sorted(
+                            n for n in names if n.endswith("/manifest.json")
+                        )
                         inner = candidates[0] if candidates else ""
                     if inner:
                         manifest = json.loads(zf.read(inner).decode("utf-8"))

@@ -344,6 +344,13 @@ def _dispatch_incident(event_id: int) -> None:
                         if handoffs or "_management_handoffs" in payload:
                             payload.pop("_management_handoffs", None)
                             if handoffs:
+                                from modstore_server.services.employee import handoff_digest
+
+                                original_sha = handoff_digest(
+                                    {k: v for k, v in payload.items() if not k.startswith("_")}
+                                )
+                                for handoff in handoffs:
+                                    handoff["original_business_payload_sha256"] = original_sha
                                 payload["_management_handoffs"] = handoffs
                             _write_payload(session, event, payload)
                 if str(row.dispatch_state) in {"dispatching", "unknown"}:

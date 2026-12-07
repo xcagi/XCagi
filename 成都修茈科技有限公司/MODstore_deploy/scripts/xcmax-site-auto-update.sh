@@ -278,7 +278,7 @@ ensure_market_dist() {
 market_dist_identity_ok() {
   local idx="${MODSTORE_ROOT}/market/dist/index.html"
   [[ -f "$idx" ]] || return 1
-  grep -q '<title>XC AGI 市场</title>' "$idx" || return 1
+  grep -Fq '<title>XCAGI 市场 · 修茈科技</title>' "$idx" || return 1
   ! grep -qE 'CEED \| 聚合型视频生成平台|聚合型视频生成平台|index-CeJsc-Ly' "$idx"
 }
 
@@ -292,7 +292,7 @@ validate_market_dist_identity() {
   title="$(sed -n 's/.*<title>\(.*\)<\/title>.*/\1/p' "$idx" | head -1)"
   log "ERROR: market/dist index 身份异常 title=${title:-unknown}，尝试重建市场前端"
   if build_market && market_dist_identity_ok; then
-    log "market/dist index 身份已恢复为 XC AGI 市场"
+    log "market/dist index 身份已恢复为 XCAGI 市场"
     return 0
   fi
   log "ERROR: market/dist index 身份仍异常，请人工检查是否被外部项目覆盖"
@@ -307,17 +307,30 @@ build_market() {
     log "ERROR: 未找到 npm，跳过 market build"
     return 1
   fi
+  # Build the exact checked-out product source, not the old live release.
+  # Shared desktop components are outside the market directory.
+  local market_source="${XCMAX_ROOT}/${MODSTORE_PREFIX}/market"
+  local built="${market_source}/dist"
+  local live_dist="${MODSTORE_ROOT}/market/dist"
   (
-    cd "${MODSTORE_ROOT}/market"
+    cd "$market_source" || exit 1
     export VITE_PUBLIC_BASE=/market/
-    if [[ -f package-lock.json ]]; then
-      npm ci >>"$LOG" 2>&1 || npm install >>"$LOG" 2>&1
-    else
-      npm install >>"$LOG" 2>&1
-    fi
-    npm run build >>"$LOG" 2>&1
-  )
-  log "market dist 构建完成"
+    npm ci --no-audit --legacy-peer-deps --ignore-scripts >>"$LOG" 2>&1 || exit 1
+    node scripts/install-native-bindings.mjs >>"$LOG" 2>&1 || exit 1
+    npm run build >>"$LOG" 2>&1 || exit 1
+  ) || return 1
+  [[ -s "$built/index.html" && -d "$built/assets" ]] || return 1
+  grep -Fq '<title>XCAGI 市场 · 修茈科技</title>' "$built/index.html" || return 1
+  # Preserve live public release/entitlement pointers and old hashed chunks.
+  # Copy the new bundle before atomically switching its HTML entry.
+  mkdir -p "$live_dist/assets" || return 1
+  cp -a "$built/assets/." "$live_dist/assets/" || return 1
+  if [[ -d "$built/asr-ort" ]]; then
+    mkdir -p "$live_dist/asr-ort" || return 1
+    cp -a "$built/asr-ort/." "$live_dist/asr-ort/" || return 1
+  fi
+  publish_public_file "$built/index.html" "$live_dist/index.html" || return 1
+  log "market dist 构建并发布完成 sha=${NEW_XCMAX_SHA:0:12}"
 }
 
 paths_changed_since() {
@@ -502,6 +515,33 @@ publish_site_static_to_live() {
   log "live root 静态发布完成"
 }
 
+publish_backend_source_to_live() {
+  local git_deploy="${XCMAX_ROOT}/${MODSTORE_PREFIX}"
+  local live_deploy="${MODSTORE_ROOT}"
+  if [[ ! -d "${git_deploy}/modstore_server" ]]; then
+    return 0
+  fi
+  # 静态发布写入 live root，但后端一直跑 live release 自带的旧代码。
+  # 后端源码变化时同步过去，否则前端升级后调用的新接口在 live 上不存在。
+  if [[ "$(readlink -f "${git_deploy}")" == "$(readlink -f "${live_deploy}")" ]]; then
+    return 0
+  fi
+  if ! command -v rsync >/dev/null 2>&1; then
+    log "WARN: 未找到 rsync，无法同步后端源码"
+    return 1
+  fi
+  log "同步后端源码到 live release: ${live_deploy}"
+  rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
+    "${git_deploy}/modstore_server/" "${live_deploy}/modstore_server/" || return 1
+  local f
+  for f in pyproject.toml requirements.txt requirements-web.txt; do
+    if [[ -f "${git_deploy}/${f}" ]]; then
+      cp -f "${git_deploy}/${f}" "${live_deploy}/${f}" || return 1
+    fi
+  done
+  log "后端源码已同步"
+}
+
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
   if [[ ! -x "${venv}/bin/pip" ]]; then
@@ -658,24 +698,26 @@ if [[ "$REPO_CHANGED" != true ]]; then
   sync_corp_butler_assets
   publish_site_static_to_live
   sync_corp_pages_to_dist_fallback
-  ensure_market_dist || true
-  validate_market_dist_identity || true
+  if [[ "${XCMAX_FORCE_SITE_PUBLISH:-0}" == "1" ]]; then
+    build_market || exit 1
+  fi
+  ensure_market_dist || exit 1
+  validate_market_dist_identity || exit 1
   log "XCMAX 无新提交，已检查 public→dist / corp-butler / market/dist"
   exit 0
 fi
 
-if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/market/"; then
-  if build_market; then
-    :
-  else
-    log "WARN: market build 失败，回退 public→dist 同步"
-    sync_market_public_assets
-  fi
+# Both applications import the desktop's shared market presentation, navigation,
+# catalog classification, avatars and fonts. A desktop-only change must rebuild web.
+if [[ "${XCMAX_FORCE_SITE_PUBLISH:-0}" == "1" ]] || paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" \
+  "^(${MODSTORE_PREFIX}/market/|xc/frontend/src/(views/mod-store/|constants/|domain/llm/|utils/|assets/avatars/employees/|styles/)|xc/frontend/public/font-awesome/|${MODSTORE_PREFIX}/scripts/xcmax-site-auto-update\\.sh$)"; then
+  build_market || { log "ERROR: market build/publish 失败，保留旧 SHA 并等待重试"; exit 1; }
 else
   sync_market_public_assets
 fi
 
 if paths_changed_since "$XCMAX_ROOT" "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA" "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\\.toml|requirements)"; then
+  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
   pip_sync || log "WARN: pip sync 失败"
 fi
 
@@ -689,14 +731,9 @@ fi
 
 # 首次迁移或空 old sha：确保依赖与服务就绪
 if [[ -z "$OLD_XCMAX_SHA" ]]; then
+  publish_backend_source_to_live || log "WARN: 后端源码同步失败"
   pip_sync || log "WARN: pip sync 失败"
-  if [[ -d "${MODSTORE_ROOT}/market" ]]; then
-    if build_market; then
-      :
-    else
-      sync_market_public_assets
-    fi
-  fi
+  # The changed-path branch already built the market on first sync.
 fi
 
 sync_market_public_assets
@@ -705,8 +742,8 @@ sync_corp_butler_assets
 # nginx's immutable live root never keeps a stale bundle.
 publish_site_static_to_live
 sync_corp_pages_to_dist_fallback
-ensure_market_dist || true
-validate_market_dist_identity || true
+ensure_market_dist || exit 1
+validate_market_dist_identity || exit 1
 
 restart_app_services
 

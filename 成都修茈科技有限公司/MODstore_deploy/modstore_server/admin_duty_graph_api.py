@@ -51,7 +51,10 @@ from modstore_server.models import (
 from modstore_server.services.employee import get_default_employee_client
 
 logger = logging.getLogger(__name__)
+from modstore_server.management_handoff_records import router as management_handoff_router
+
 router = APIRouter(prefix="/api/admin", tags=["admin-duty-graph"])
+router.include_router(management_handoff_router)
 
 from modstore_server.admin_duty_graph_api_merged import (
     _json_dumps as _json_dumps,
