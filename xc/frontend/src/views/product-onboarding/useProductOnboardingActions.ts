@@ -6,7 +6,7 @@ import { deliverySeedModIds } from '@/utils/deliverySeedPackages'
 import { patchWorkspacePrefs, queueWorkspacePrefsSync } from '@/utils/workspacePrefsApi'
 import { useModsStore } from '@/stores/mods'
 import { readBuildEdition } from '@/constants/genericModPack'
-import { cancelPendingFirstAiTask, queueFirstAiTaskPrompt, setRuntimeOnboardingOpenIndustryIds } from '@/constants/productFlow'
+import { cancelPendingFirstAiTask, queueFirstAiTaskPrompt } from '@/constants/productFlow'
 import { appAlert } from '@/utils/appDialog'
 import { productErrorMessage } from '@/utils/productErrorMessage'
 import { invalidateEnterpriseSessionCache, validateEnterpriseSessionCached } from '@/utils/authSessionCache'
@@ -253,9 +253,6 @@ export function useProductOnboardingActions(
     clearDeliverableStatusCache()
     try {
       onboardingCatalog.value = await fetchOnboardingIndustryCatalog()
-      if (onboardingCatalog.value?.open_industry_ids?.length) {
-        setRuntimeOnboardingOpenIndustryIds(onboardingCatalog.value.open_industry_ids)
-      }
     } catch {
       /* 绑定已完成，目录刷新失败不阻断下一步 */
     }

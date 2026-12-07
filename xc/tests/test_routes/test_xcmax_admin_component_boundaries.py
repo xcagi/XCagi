@@ -44,7 +44,13 @@ def profiles_client(tmp_path, monkeypatch):
     "invalid_fields",
     [
         {"tier": "personal", "account_tier": "pro"},
-        {"industry_id": "unlicensed", "entitled_industries": ["allowed"]},
+        {"tier": "enterprise", "industry_id": "unlicensed", "entitled_industries": ["allowed"]},
+        {"tier": "enterprise", "industry_id": "考勤", "entitled_industries": ["考勤"]},
+        {"tier": "enterprise", "industry_id": "attendance-industry"},
+        {"tier": "enterprise", "industry_id": "电商", "entitled_industries": ["电商", "考勤"]},
+        {"tier": "enterprise", "industry_id": "管理端"},
+        {"tier": "admin", "industry_id": "电商"},
+        {"tier": "personal", "industry_id": "电商"},
     ],
 )
 def test_rejected_profile_does_not_create_bind_or_rename(profiles_client, existing, invalid_fields):
@@ -88,6 +94,70 @@ def test_valid_profile_commits_one_authoritative_market_identity(profiles_client
         assert row.industry_id == "allowed"
         assert row.entitled_industries == ["allowed"]
         assert row.password == ("unchanged" if existing else "")
+
+
+@pytest.mark.parametrize("tier,industry_id", [("personal", "通用"), ("admin", "管理端")])
+def test_fixed_account_industry_is_derived_from_identity(profiles_client, tier, industry_id):
+    client, sessions = profiles_client
+    response = client.put(
+        "/api/xcmax/admin/users/123/profile",
+        json={"username": "new-account", "tier": tier},
+    )
+    assert response.status_code == 200
+    with sessions() as db:
+        user = db.query(User).one()
+        assert user.industry_id == industry_id
+        assert user.entitled_industries == [industry_id]
+
+
+def test_legacy_attendance_profile_can_move_to_actual_industry(profiles_client):
+    client, sessions = profiles_client
+    with sessions.begin() as db:
+        db.add(
+            User(
+                username="original", password="unused", market_user_id=123,
+                tier="enterprise", industry_id="考勤", entitled_industries=["考勤"],
+            )
+        )
+    response = client.put(
+        "/api/xcmax/admin/users/123/profile",
+        json={"username": "original", "tier": "enterprise", "industry_id": "制造业"},
+    )
+    assert response.status_code == 200
+    with sessions() as db:
+        user = db.query(User).one()
+        assert user.industry_id == "制造业"
+        assert "考勤" not in user.entitled_industries
+        assert "制造业" in user.entitled_industries
+
+
+@pytest.mark.parametrize(
+    "industry_id,entitled",
+    [("考勤", ["考勤"]), ("电商", ["电商", "考勤"]), ("attendance-industry", ["attendance-industry"])],
+)
+def test_admin_push_rejects_attendance_industry_before_outbox(
+    profiles_client, monkeypatch, industry_id, entitled
+):
+    from unittest.mock import Mock
+
+    from app.application import xcmax_sync_app
+
+    record = Mock()
+    monkeypatch.setattr(xcmax_sync_app, "record_change", record)
+    client, _ = profiles_client
+    response = client.post(
+        "/api/xcmax/admin/market/users/123/entitlements/push",
+        json={
+            "user": {"username": "customer", "is_enterprise": True},
+            "profile": {
+                "tier": "enterprise", "industry_id": industry_id,
+                "entitled_industries": entitled,
+            },
+            "mod_ids": ["attendance-industry"],
+        },
+    )
+    assert response.status_code == 422
+    record.assert_not_called()
 
 
 @pytest.mark.asyncio

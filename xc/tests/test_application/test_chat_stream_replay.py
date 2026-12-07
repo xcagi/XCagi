@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from datetime import timedelta
 from unittest.mock import AsyncMock
@@ -1009,3 +1010,74 @@ def test_limited_local_page_does_not_visit_unrequested_tail(monkeypatch):
     first = replay.events_after("bounded-page", limit=1)
     assert [item["seq"] for item in first] == [1]
     assert [item["seq"] for item in replay.events_after("bounded-page", "2", limit=2)] == [3, 4]
+
+
+@pytest.mark.parametrize("mode", ["done", "revoked", "unavailable"])
+async def test_follower_reads_do_not_block_event_loop(monkeypatch, mode):
+    loop_thread = threading.get_ident()
+    calls = []
+    auth_calls = 0
+
+    async def authorize():
+        nonlocal auth_calls
+        auth_calls += 1
+        return mode != "revoked" or auth_calls == 1
+
+    def events_after(turn, cursor, *, owner, tenant):
+        calls.append(("events", threading.get_ident(), turn, owner, tenant, cursor))
+        if mode == "unavailable":
+            raise replay.ReplayBackendUnavailable("offline")
+        if cursor == "1-0":
+            return [{"seq": "2-0", "payload": {"type": "token", "text": "kept"}}]
+        return []
+
+    def finish_status(turn, *, owner, tenant):
+        calls.append(("finish", threading.get_ident(), turn, owner, tenant, None))
+        return "done"
+
+    monkeypatch.setattr(replay, "events_after", events_after)
+    monkeypatch.setattr(replay, "finish_status", finish_status)
+    chunks = [
+        chunk
+        async for chunk in chat_routes._follow_replay(
+            "turn-read", "1-0", owner="7", tenant="2", authorize=authorize
+        )
+    ]
+    assert calls and all(call[1] != loop_thread for call in calls)
+    assert all(call[2:5] == ("turn-read", "7", "2") for call in calls)
+    if mode == "done":
+        assert [call[0] for call in calls] == ["events", "finish", "events"]
+        assert calls[-1][-1] == "2-0"
+        assert auth_calls == 2
+        assert len(chunks) == 1 and b"kept" in chunks[0]
+    elif mode == "revoked":
+        assert len(chunks) == 1 and b"STREAM_ACCESS_REVOKED" in chunks[0]
+        assert b"kept" not in chunks[0] and len(calls) == 1
+    else:
+        assert len(chunks) == 1 and b"REPLAY_UNAVAILABLE" in chunks[0]
+        assert len(calls) == 1
+
+
+async def test_resume_preflight_reads_run_in_thread_pool(monkeypatch):
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def has_replay(turn, *, owner, tenant):
+        calls.append(("has", threading.get_ident(), turn, owner, tenant))
+        return False
+
+    def finish_status(turn, *, owner, tenant):
+        calls.append(("finish", threading.get_ident(), turn, owner, tenant))
+        return None
+
+    monkeypatch.setattr(replay, "has_replay", has_replay)
+    monkeypatch.setattr(replay, "finish_status", finish_status)
+    monkeypatch.setattr(
+        "app.infrastructure.auth.agent_principal.require_agent_principal",
+        lambda request, x_user_id=None: AgentPrincipal(user_id="7", tenant_id="2"),
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await chat_routes.ai_chat_stream_resume(_http_request(), turn_id="missing", after="0")
+    assert exc_info.value.status_code == 404
+    assert [call[0] for call in calls] == ["has", "finish"]
+    assert all(call[1] != loop_thread and call[2:] == ("missing", "7", "2") for call in calls)

@@ -30,7 +30,7 @@
         </div>
       </div>
 
-      <AdminSectionNav v-model="overviewSection" view-transition label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '模块注册' }]" />
+      <AdminSectionNav v-model="overviewSection" view-transition label="总览内容" :items="[{ value: 'health', label: '服务健康' }, { value: 'release', label: '版本发布' }, { value: 'sync', label: '同步与冲突' }, { value: 'modules', label: '扩展注册' }]" />
       <div class="admin-grid admin-pane" :class="{ 'is-entering': overviewEntering }" tabindex="0" aria-label="总览内容区">
         <!-- 本地节点 -->
         <div v-show="overviewSection === 'health'" class="admin-card">
@@ -140,12 +140,12 @@
           </div>
         </div>
 
-        <!-- 模块注册 -->
+        <!-- 宿主与扩展注册清单（不是业务模块目录） -->
         <div v-show="overviewSection === 'modules'" class="admin-card admin-card--wide">
           <div class="card-header">
             <i class="fa fa-puzzle-piece card-icon" aria-hidden="true"></i>
-            <h3>模块注册表</h3>
-            <span class="status-badge badge-info">{{ systemModules.length }} 个模块 · {{ employeeModules.length }} 名员工</span>
+            <h3>宿主与扩展注册清单</h3>
+            <span class="status-badge badge-info">{{ hostComponents.length }} 个宿主组件 · {{ modPackages.length }} 个 Mod · {{ employeeModules.length }} 个员工包</span>
           </div>
           <div class="module-kind-tabs" role="tablist" aria-label="注册项类型">
             <button
@@ -162,7 +162,7 @@
             <table class="module-table">
               <thead>
                 <tr>
-                  <th>模块 ID</th>
+                  <th>注册项 ID</th>
                   <th>名称</th>
                   <th>类型</th>
                   <th>版本</th>
@@ -176,7 +176,7 @@
                   <td class="mono">{{ mod.module_id }}</td>
                   <td>{{ mod.display_name }}</td>
                   <td>
-                    <span class="kind-badge" :class="`kind-${mod.kind}`">{{ mod.kind === 'employee' ? '员工' : '模块' }}</span>
+                    <span class="kind-badge" :class="`kind-${mod.kind}`">{{ mod.kind === 'employee' ? '员工包' : mod.kind === 'mod' ? 'Mod' : mod.kind === 'core' ? '宿主组件' : '其他注册项' }}</span>
                   </td>
                   <td class="mono">{{ mod.version || '—' }}</td>
                   <td>
@@ -192,7 +192,7 @@
               </tbody>
             </table>
           </div>
-          <p v-else class="empty-hint">{{ modules.length ? '当前分类下没有注册项' : '暂无已注册模块，可点右上角「刷新状态」重试' }}</p>
+          <p v-else class="empty-hint">{{ modules.length ? '当前分类下没有注册项' : '暂无已注册项，可点右上角「刷新状态」重试' }}</p>
         </div>
 
         <!-- 冲突列表 -->
@@ -325,19 +325,20 @@ const {
 const moduleKind = ref('all')
 const typedModules = computed(() => (Array.isArray(modules.value) ? modules.value : []).map((mod) => ({
   ...mod,
-  kind: mod.source === 'employee' ? 'employee' : 'module',
+  kind: mod.source === 'employee' ? 'employee' : mod.source === 'core' ? 'core' : mod.source === 'local' ? 'mod' : 'other',
 })))
-const systemModules = computed(() => typedModules.value.filter((mod) => mod.kind === 'module'))
+const hostComponents = computed(() => typedModules.value.filter(mod => mod.kind === 'core'))
+const modPackages = computed(() => typedModules.value.filter(mod => mod.kind === 'mod'))
 const employeeModules = computed(() => typedModules.value.filter((mod) => mod.kind === 'employee'))
 const visibleModules = computed(() => {
-  if (moduleKind.value === 'employee') return employeeModules.value
-  if (moduleKind.value === 'module') return systemModules.value
-  return typedModules.value
+  return moduleKind.value === 'all' ? typedModules.value : typedModules.value.filter(mod => mod.kind === moduleKind.value)
 })
 const MODULE_KIND_TABS = computed(() => [
   { value: 'all', label: '全部', count: typedModules.value.length },
-  { value: 'module', label: '系统模块', count: systemModules.value.length },
+  { value: 'core', label: '宿主组件', count: hostComponents.value.length },
+  { value: 'mod', label: 'Mod 包', count: modPackages.value.length },
   { value: 'employee', label: '员工包', count: employeeModules.value.length },
+  ...(typedModules.value.some(mod => mod.kind === 'other') ? [{ value: 'other', label: '其他注册项', count: typedModules.value.filter(mod => mod.kind === 'other').length }] : []),
 ])
 
 const {
