@@ -735,6 +735,25 @@ class TestMrpRouter:
             r = _registered_router_mrp("get_bom", {"bom_id": 9}, {}, "shared", "")
         assert r["success"] is True
 
+    def test_preview_material_requirements(self):
+        mock_svc = MagicMock()
+        mock_svc.preview_material_requirements.return_value = {"success": True, "data": {}}
+        with patch(
+            "app.domain.shared_services.manufacturing_service.ManufacturingService",
+            return_value=mock_svc,
+        ):
+            result = _registered_router_mrp(
+                "preview_material_requirements",
+                {"bom_id": 9, "warehouse_id": 3, "quantity": 7},
+                {},
+                "shared",
+                "",
+            )
+        assert result["success"] is True
+        mock_svc.preview_material_requirements.assert_called_once_with(
+            bom_id=9, warehouse_id=3, quantity=7
+        )
+
     def test_get_bom_missing_id(self):
         r = _registered_router_mrp("get_bom", {}, {}, "shared", "")
         assert r["success"] is False

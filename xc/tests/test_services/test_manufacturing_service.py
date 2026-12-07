@@ -274,3 +274,86 @@ class TestManufacturingFullChain:
         orders = svc.query_orders()
         assert orders["success"] is True
         assert orders["total"] == 0
+
+
+
+class TestMaterialRequirements:
+    def test_preview_and_order_share_aggregated_bom(self, mrp_env):
+        svc = ManufacturingService()
+        env = mrp_env
+        bom = svc.create_bom(
+            {
+                "code": "BOM-PLAN",
+                "product_id": env["finish_product_id"],
+                "product_name": "成品A",
+                "lines": [
+                    {"product_id": env["raw1_id"], "product_name": "原料X", "quantity": 2},
+                    {"product_id": env["raw1_id"], "product_name": "原料X", "quantity": 1},
+                    {"product_id": env["raw2_id"], "product_name": "原料Y", "quantity": 1},
+                ],
+            }
+        )
+        bom_id = bom["data"]["id"]
+        with inv_svc_mod.get_db() as db:
+            stock = db.query(InventoryLedger).filter_by(product_id=env["raw1_id"]).one()
+            stock.available_quantity = 70
+            stock.reserved_quantity = 30
+
+        preview = svc.preview_material_requirements(bom_id, 30, env["warehouse_id"])
+        assert preview["success"] is True, preview
+        data = preview["data"]
+        assert data["reservation_created"] is False
+        assert data["all_materials_sufficient"] is False
+        rows = {row["product_id"]: row for row in data["materials"]}
+        assert rows[env["raw1_id"]]["required_quantity"] == 90
+        assert rows[env["raw1_id"]]["available_quantity"] == 70
+        assert rows[env["raw1_id"]]["shortage_quantity"] == 20
+        assert rows[env["raw2_id"]]["shortage_quantity"] == 0
+        with inv_svc_mod.get_db() as db:
+            stock = db.query(InventoryLedger).filter_by(product_id=env["raw1_id"]).one()
+            assert stock.available_quantity == 70
+            assert stock.reserved_quantity == 30
+            assert db.query(ManufacturingOrder).count() == 0
+
+        order = svc.create_order({"bom_id": bom_id, "quantity": 30})
+        assert order["success"] is True, order
+        assert len(order["data"]["lines"]) == 2
+        assert {
+            line["product_id"]: line["quantity"] for line in order["data"]["lines"]
+        } == {pid: row["required_quantity"] for pid, row in rows.items()}
+
+        for quantity in (0, -1, 1.5, True, "NaN"):
+            assert svc.preview_material_requirements(bom_id, quantity, env["warehouse_id"])[
+                "success"
+            ] is False
+            assert svc.create_order({"bom_id": bom_id, "quantity": quantity})["success"] is False
+
+        from app.infrastructure.tenant_scope import tenant_scope
+
+        with tenant_scope(2):
+            assert svc.preview_material_requirements(bom_id, 30, env["warehouse_id"])[
+                "success"
+            ] is False
+
+    def test_mixed_units_rejected(self, mrp_env):
+        svc = ManufacturingService()
+        env = mrp_env
+        bom = svc.create_bom(
+            {
+                "code": "BOM-UNITS",
+                "product_id": env["finish_product_id"],
+                "product_name": "成品A",
+                "lines": [
+                    {"product_id": env["raw1_id"], "product_name": "原料X", "quantity": 1},
+                    {
+                        "product_id": env["raw1_id"],
+                        "product_name": "原料X",
+                        "quantity": 2,
+                        "unit": "箱",
+                    },
+                ],
+            }
+        )
+        bom_id = bom["data"]["id"]
+        assert not svc.preview_material_requirements(bom_id, 1, env["warehouse_id"])["success"]
+        assert not svc.create_order({"bom_id": bom_id, "quantity": 1})["success"]
