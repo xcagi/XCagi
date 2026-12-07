@@ -131,10 +131,29 @@ def get_handoff(kind: str, record_id: int):
             "kind": "cron",
             "job_run_id": record_id,
             "job_id": run.job_id,
-            "scheduled_for": item["scheduled_for"],
-            "cron": item["cron"],
-            "timezone": item["timezone"],
-            "task_brief_sha256": item["task_brief_sha256"],
-            "contract_sha256": item["contract_sha256"],
+            "scheduled_for": item.get("scheduled_for"),
+            "cron": item.get("cron"),
+            "timezone": item.get("timezone"),
+            "task_brief_sha256": item.get("task_brief_sha256"),
+            "contract_sha256": item.get("contract_sha256"),
         }
+        # Older deferred receipts did not retain the four contract fields.
+        # Preserve the original record for inspection without inventing a
+        # historical digest or offering a submission that cannot be verified.
+        missing = [
+            field for field in (
+                "scheduled_for", "cron", "timezone", "task_brief_sha256", "contract_sha256"
+            ) if not source[field]
+        ]
+        if missing:
+            source["missing_historical_fields"] = missing
+            return {
+                "source_record": source,
+                "tasks": [{
+                    **item,
+                    "source_record": source,
+                    "business_input_status": "historical_contract_unverified",
+                    "requires_reconciliation": True,
+                }],
+            }
         return {"source_record": source, "tasks": [_task_fields(item, source)]}
