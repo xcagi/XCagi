@@ -120,7 +120,7 @@ export const llm = {
     messages: unknown[],
     maxTokens: number | null = null,
     conversationId: number | null = null,
-    allowFailover: boolean = true,
+    allowFailover: boolean | null = true,
     clientRequestId: string = crypto.randomUUID(),
   ) => {
     const res = (await req('/api/llm/chat', {
@@ -132,7 +132,7 @@ export const llm = {
         client_request_id: clientRequestId,
         max_tokens: maxTokens,
         conversation_id: conversationId,
-        allow_failover: allowFailover,
+        ...(allowFailover === null ? {} : { allow_failover: allowFailover }),
       }),
     })) as { billed?: boolean; charge_amount?: number; content?: unknown } & Record<string, unknown>
     if (res && (res.billed === true || (Number(res.charge_amount) || 0) > 0)) {
@@ -147,7 +147,7 @@ export const llm = {
     maxTokens: number | null = null,
     conversationId: number | null = null,
     signal?: AbortSignal,
-    allowFailover: boolean = true,
+    allowFailover: boolean | null = true,
     clientRequestId: string = crypto.randomUUID(),
   ) => {
     const headers = new Headers(authHeaders())
@@ -164,7 +164,7 @@ export const llm = {
         client_request_id: clientRequestId,
         max_tokens: maxTokens,
         conversation_id: conversationId,
-        allow_failover: allowFailover,
+        ...(allowFailover === null ? {} : { allow_failover: allowFailover }),
       }),
     })
   },

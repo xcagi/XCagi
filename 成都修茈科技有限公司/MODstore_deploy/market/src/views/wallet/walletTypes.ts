@@ -6,7 +6,7 @@ import type {
 } from '../../composables/useLlmPricingDisplay'
 
 /** 与后端 llm_model_taxonomy.CATEGORY_ORDER 一致 */
-export const LLM_CATEGORY_ORDER = ['llm', 'vlm', 'image', 'video', 'other']
+export { LLM_CATEGORY_ORDER } from '../../composables/llmCatalogModelHelpers'
 
 export interface TransactionRecord {
   id: string | number
@@ -79,13 +79,7 @@ export interface WalletCatalog {
   cache_ttl_seconds?: number
 }
 
-export interface LlmStatusRecord {
-  provider: string
-  label?: string
-  has_user_override?: boolean
-  has_platform_key?: boolean
-  masked_key?: string
-}
+export type LlmStatusRecord = import('../../domain/llm/types').LlmProviderStatus
 
 export interface BareCredentialResponse {
   provider?: string

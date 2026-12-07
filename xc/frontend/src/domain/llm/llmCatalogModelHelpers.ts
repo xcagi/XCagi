@@ -35,7 +35,10 @@ export function modelOptionLabel(row: LlmModelRow): string {
   return tags.length ? `${id}（${tags.join('·')}）` : id
 }
 
-export function modelsForCategory(block: LlmProviderBlock | null | undefined, cat: string): LlmModelRow[] {
+export function modelsForCategory<T extends LlmModelRow>(
+  block: (Omit<LlmProviderBlock, 'models_detailed'> & { models_detailed?: T[] }) | null | undefined,
+  cat: string,
+): (T | LlmModelRow)[] {
   if (!block) return []
   const detailed = block.models_detailed
   if (detailed && detailed.length) {

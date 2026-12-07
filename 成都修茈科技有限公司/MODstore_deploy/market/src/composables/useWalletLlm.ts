@@ -18,7 +18,7 @@ import {
   providerTileMinPriceHint,
 } from './useLlmPricingDisplay'
 import { providerHasImageCapability, providerHasVideoCapability } from '../llmMedia'
-import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel } from './llmCatalogModelHelpers'
+import { categoryLabel as sharedCategoryLabel, modelOptionLabel as sharedModelOptionLabel, modelsForCategory as sharedModelsForCategory } from './llmCatalogModelHelpers'
 import {
   errorMessage,
   LLM_CATEGORY_ORDER,
@@ -92,15 +92,7 @@ export function useWalletLlm() {
   }
 
   function modelsForCategory(cat: string): WalletLlmModelRow[] {
-    const block = currentProviderBlock.value
-    const detailed = block?.models_detailed
-    if (detailed && detailed.length) {
-      return detailed.filter((r) => r.category === cat)
-    }
-    if (cat === 'llm' && block?.models?.length) {
-      return (block.models as string[]).map((id: string) => ({ id, category: 'llm' }))
-    }
-    return []
+    return sharedModelsForCategory(currentProviderBlock.value, cat)
   }
 
   const byokConfiguredCount = computed(() => llmStatusList.value.filter((s) => s.has_user_override).length)
