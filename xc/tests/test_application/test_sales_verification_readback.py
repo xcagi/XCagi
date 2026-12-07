@@ -217,7 +217,7 @@ def test_partial_payment_business_status_does_not_hide_unknown_execution(sales):
         assert verify(case, forged)["accepted"] is False
 
 
-def test_partial_payment_completes_original_approved_task_once(sales, monkeypatch, tmp_path):
+def _approved_sales_worker(sales, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from app.application.agent_orchestrator import AgentOrchestrator
@@ -227,9 +227,6 @@ def test_partial_payment_completes_original_approved_task_once(sales, monkeypatc
         SQLAlchemyTaskExecutionRepository,
     )
     from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
-    from app.db.models import ReceivableAllocation
-    from tests.test_application.test_enterprise_acceptance import _approve_and_execute
 
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
     monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
@@ -244,6 +241,17 @@ def test_partial_payment_completes_original_approved_task_once(sales, monkeypatc
         orchestrator_factory=lambda repo: AgentOrchestrator(
             repository=repo, tool_executor=executor
         ),
+    )
+    return actor, repository, queue, orchestrator, dispatcher
+
+
+def test_partial_payment_completes_original_approved_task_once(sales, monkeypatch, tmp_path):
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from app.db.models import ReceivableAllocation
+    from tests.test_application.test_enterprise_acceptance import _approve_and_execute
+
+    actor, repository, queue, orchestrator, dispatcher = _approved_sales_worker(
+        sales, monkeypatch, tmp_path
     )
     plan = PlanGraph(
         plan_id="partial-payment",
@@ -317,3 +325,52 @@ def test_missing_inventory_movement_is_not_hidden_by_updated_order(sales):
         db.query(InventoryTransaction).delete()
         assert db.get(SalesOrder, sales[2]["order_id"]).items[0].delivered_quantity == 4
     assert verify(case, output)["accepted"] is False
+
+
+def test_approved_credit_note_cannot_post_against_a_draft(sales, monkeypatch, tmp_path):
+    from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+    from app.db.models import JournalEntry
+    from app.domain.shared_services.accounting_services import create_journal_entry
+    from tests.test_application.test_enterprise_acceptance import _approve_and_execute
+
+    actor, repository, queue, orchestrator, dispatcher = _approved_sales_worker(
+        sales, monkeypatch, tmp_path
+    )
+    order_id = sales[2]["order_id"]
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        result = create_journal_entry(
+            {
+                "status": "draft",
+                "reference_type": "sale",
+                "reference_id": order_id,
+                "lines": [
+                    {"account_code": "1122", "debit": 100},
+                    {"account_code": "6001", "credit": 100},
+                ],
+            },
+            db=db,
+        )
+        assert result["success"]
+        before = db.get(SalesOrder, order_id).invoice_status
+    plan = PlanGraph(
+        plan_id="credit-note-for-draft",
+        intent="sales_credit_note",
+        nodes=[WorkflowNode("credit", "sales", "credit_note", {"order_id": order_id}, risk="high")],
+        metadata={"approval_required_node_ids": ["credit"]},
+    )
+    run = orchestrator.start_task_from_plan(
+        user_id=str(actor.user_id),
+        message="为原订单开贷项",
+        plan=plan,
+        runtime_context=actor.context,
+    )
+    assert run.status == "waiting_user" and not run.tool_calls
+    finished, _ = _approve_and_execute(actor, repository, queue, dispatcher, run)
+    calls = [call for call in finished.tool_calls if call.action == "credit_note"]
+    assert len(calls) == 1, finished.to_dict()
+    assert calls[0].output["success"] is False, calls[0].to_dict()
+    assert "尚未开票" in calls[0].output["message"]
+    with tenant_scope(actor.tenant_id), actor.factory() as db:
+        entry = db.query(JournalEntry).one()
+        assert entry.status == "draft" and entry.reversed_at is None
+        assert db.get(SalesOrder, order_id).invoice_status == before

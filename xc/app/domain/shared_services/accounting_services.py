@@ -14,6 +14,7 @@ from typing import Any, cast
 
 from app.db.models import ChartOfAccount, JournalEntry, JournalEntryLine
 from app.db.session import get_db
+from app.domain.context.current_request import current_tenant_id, owned_tenant_id
 from app.domain.shared_services.accounting_values import (
     AGING_BUCKETS as _AGING_BUCKETS,
 )
@@ -27,7 +28,6 @@ from app.domain.shared_services.accounting_values import (
 from app.domain.shared_services.accounting_values import (
     to_float as _to_float,
 )
-from app.domain.context.current_request import owned_tenant_id
 from app.domain.value_objects.date_range import reporting_date_bounds
 
 logger = logging.getLogger(__name__)
@@ -288,7 +288,7 @@ def seed_default_chart_of_accounts() -> dict[str, Any]:
     }
 
 
-def _claim_posted_reversal(db, entry: JournalEntry) -> bool:
+def _claim_posted_reversal(db, entry: JournalEntry, *source_conditions: Any) -> bool:
     owner = owned_tenant_id()
     if owner is not None and entry.tenant_id != owner:
         return False
@@ -300,6 +300,7 @@ def _claim_posted_reversal(db, entry: JournalEntry) -> bool:
             JournalEntry.status == "posted",
             JournalEntry.reversed_of_id.is_(None),
             JournalEntry.reversed_at.is_(None),
+            *source_conditions,
         )
         .update({JournalEntry.reversed_at: datetime.now()}, synchronize_session=False)
         == 1
@@ -510,7 +511,20 @@ def _create_credit_note_entry(
     journal_date: date | None = None,
     description: str | None = None,
 ) -> dict[str, Any]:
-    original = db.query(JournalEntry).filter(JournalEntry.id == int(original_entry_id)).first()
+    sale_conditions = [
+        JournalEntry.reference_type == "sale",
+        JournalEntry.is_credit_note == 0,
+    ]
+    tenant = current_tenant_id()
+    if tenant is not None:
+        sale_conditions.append(JournalEntry.tenant_id == tenant)
+    if order_id is not None:
+        sale_conditions.append(JournalEntry.reference_id == int(order_id))
+    original = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.id == int(original_entry_id), *sale_conditions)
+        .first()
+    )
     if original is None:
         return {"success": False, "message": f"原销售凭证不存在: id={original_entry_id}"}
     if original.status != "posted":
@@ -535,28 +549,30 @@ def _create_credit_note_entry(
             }
         )
 
-    # Share the general reversal's atomic claim, including the source tenant.
-    if not _claim_posted_reversal(db, original):
-        return {"success": False, "message": "原凭证状态已变化或已被其他请求冲销，请核对原回执"}
-    db.refresh(original)
-    result = create_journal_entry(
-        {
-            "journal_date": journal_date or date.today(),
-            "status": "posted",
-            "description": description or f"贷项通知单-冲销{original.entry_no}",
-            "reference_type": "credit-note",
-            "reference_id": order_id if order_id is not None else original.reference_id,
-            "reversed_of_id": original.id,
-            "is_credit_note": 1,
-            "lines": reversed_lines,
-        },
-        db=db,
-    )
-    if not result["success"]:
-        # Validation failures in create_journal_entry occur before any insert.
-        # Release the claim in this transaction without rolling back caller work.
-        original.reversed_at = None
-        db.flush()
+    # Keep the caller's outer transaction when the writer rejects or raises after a flush.
+    # Incoming work is flushed by begin_nested before this accounting savepoint begins.
+    if order_id is None:
+        sale_conditions.append(JournalEntry.reference_id == original.reference_id)
+    with db.begin_nested() as write:
+        if not _claim_posted_reversal(db, original, *sale_conditions):
+            return {"success": False, "message": "原凭证状态已变化或已被其他请求冲销，请核对原回执"}
+        result = create_journal_entry(
+            {
+                "journal_date": journal_date or date.today(),
+                "status": "posted",
+                "description": description or f"贷项通知单-冲销{original.entry_no}",
+                "reference_type": "credit-note",
+                "reference_id": order_id if order_id is not None else original.reference_id,
+                "reversed_of_id": original.id,
+                "is_credit_note": 1,
+                "lines": reversed_lines,
+            },
+            db=db,
+        )
+        if not result["success"]:
+            write.rollback()
+            return result
+    db.expire(original, ["reversed_at"])
     return result
 
 
