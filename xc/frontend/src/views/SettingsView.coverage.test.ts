@@ -1301,6 +1301,21 @@ describe('SettingsView – 审计日志', () => {
     wrapper.unmount()
   })
 
+  it('only labels a recorded boolean audit outcome as success or failure', async () => {
+    const outcomes = [true, false, undefined, null, 'false', 1]
+    const items = outcomes.map((success, index) =>
+      success === undefined ? { action: 'legacy' } : { action: String(index), success })
+    mockAdminAuditApiList.mockResolvedValue({ data: { items, total: items.length, source_status: 'ready' } })
+    const wrapper = await mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-tutorial-id="settings-audit-logs"] button').trigger('click')
+    await flushPromises()
+    const labels = wrapper.findAll('.settings-audit-list__meta').map(row => row.text().split('·').at(-1)?.trim())
+    expect(labels).toEqual(['settings.auditSuccess', 'settings.auditFailed',
+      'settings.auditUnknown', 'settings.auditUnknown', 'settings.auditUnknown', 'settings.auditUnknown'])
+    wrapper.unmount()
+  })
+
   it('loadAuditLogs 失败时设置错误信息', async () => {
     mockAdminAuditApiList.mockRejectedValue(new Error('网络错误'))
     const wrapper = await mountSettings()
