@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.application import kellai_binding_app_service as kellai_binding_app
 from app.domain.shared_services.kellai_credentials import KellaiCredentialError
+from app.fastapi_routes.kellai_owner_contact_routes import register_owner_contact_routes
 
 
 class KellaiBindingRoute(APIRoute):
@@ -479,16 +480,6 @@ def cancel_customer_follow_up_task(
     return {"success": True, "data": task}
 
 
-class OwnerContactChallenge(BaseModel):
-    run_id: str = Field(min_length=1, max_length=128)
-    step_id: str = Field(min_length=1, max_length=128)
-
-
-class OwnerContactConfirmation(BaseModel):
-    challenge_id: str = Field(min_length=12, max_length=128, pattern="^[A-Za-z0-9_-]+$")
-    provider_id: int = Field(gt=0, le=2**63 - 1, strict=True)
-
-
 def _owner_context(request, *, mutation=False):
     from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 
@@ -498,38 +489,4 @@ def _owner_context(request, *, mutation=False):
     return request_runtime_context(request)
 
 
-@router.post("/owner-contact/challenge")
-def start_owner_challenge(request: Request, body: OwnerContactChallenge):
-    from app.application.kellai_owner_contact import begin_owner_contact
-
-    return {
-        "success": True,
-        "data": begin_owner_contact(
-            _owner_context(request, mutation=True), body.run_id, body.step_id
-        ),
-    }
-
-
-@router.post("/owner-contact/confirm")
-def verify_owner_challenge(request: Request, body: OwnerContactConfirmation):
-    from app.application.kellai_owner_contact import confirm_owner_contact
-
-    return {
-        "success": True,
-        "data": confirm_owner_contact(
-            _owner_context(request, mutation=True), body.challenge_id, body.provider_id
-        ),
-    }
-
-
-@router.get("/owner-contact")
-def owner_contact(request: Request):
-    return {"success": True, "data": kellai_binding_app.owner_contact_for(_owner_context(request))}
-
-
-@router.delete("/owner-contact")
-def revoke_owner(request: Request):
-    from app.application.kellai_owner_contact import revoke_owner_contact
-
-    revoke_owner_contact(_owner_context(request, mutation=True))
-    return {"success": True}
+register_owner_contact_routes(router, _owner_context)
