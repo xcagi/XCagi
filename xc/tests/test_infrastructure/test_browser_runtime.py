@@ -360,6 +360,36 @@ def test_download_events_keep_names_without_reusing_physical_paths(
     assert first["sha256"] == second["sha256"]
 
 
+@pytest.mark.parametrize(
+    "kind,clear", [("value", True), ("value", False), ("text", True), ("text", False)]
+)
+def test_explicit_empty_requires_actual_browser_observation(
+    kind, clear, website, browser_executable, tmp_path
+):
+    from app.domain.browser_contract import BrowserExecute
+
+    origin, _ = website
+    selector = "#name" if kind == "value" else ("#receipt" if clear else "#submit")
+    steps = [{"action": "fill", "locator": {"selector": "#name"}, "value": "Before"}]
+    if clear and kind == "value":
+        steps.append({"action": "fill", "locator": {"selector": "#name"}, "value": ""})
+    plan = BrowserExecute.model_validate(
+        {
+            "url": origin,
+            "steps": steps,
+            "verify": [{"kind": kind, "locator": {"selector": selector}, "expected": ""}],
+        }
+    ).model_dump(exclude_none=True)
+    reply = run(plan, tmp_path, origin, browser_executable, seconds=5)
+    assert reply["success"] is clear
+    if clear:
+        check = reply["verification"][0]
+        assert check["status"] == "passed" and check["observed_sha256"] == check["expected_sha256"]
+    else:
+        assert not reply["verified"] and not reply["retryable"] and reply["reconciliation_required"]
+        assert reply["error_code"] in {"browser_timeout", "browser_verification_failed"}
+
+
 def test_failed_postcondition_is_uncertain_and_never_replays(website, browser_executable, tmp_path):
     origin, state = website
     result = run(
