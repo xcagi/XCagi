@@ -1,0 +1,79 @@
+// Canonical package taxonomy for desktop and public market. No host, router or network dependencies.
+import { isOfficeEmployeePkg, isOfficeAuxPack1Pkg } from './officeEmployeePack'
+
+export type MarketType = 'module' | 'employee'
+export interface MarketCatalogRow {
+  id?: string | number
+  pkg_id?: string
+  artifact?: string
+  material_category?: string
+  store_collection?: string
+  config?: { host_foundation_pack?: boolean }
+}
+
+export const HOST_FOUNDATION_EMPLOYEE_PACK_ID = 'xcagi-host-foundation-employee'
+export const STORE_COLLECTION_HOST_FOUNDATION = 'host_foundation'
+export const STORE_COLLECTION_WORKFLOW_EMPLOYEE = 'workflow_employee'
+export const STORE_COLLECTION_OFFICE_EMPLOYEE = 'office_employee_pack'
+export const STORE_COLLECTION_OFFICE_AUX = 'office_employee_aux_pack_1'
+export const STORE_COLLECTION_INDUSTRY_MOD = 'industry_mod'
+export const AUX_EMPLOYEE_PACK_MOD_IDS = ['lan-gate-ai-employee'] as const
+
+export function isHostFoundationEmployeePackId(id: string): boolean {
+  return String(id || '').trim() === HOST_FOUNDATION_EMPLOYEE_PACK_ID
+}
+
+export function isAuxEmployeePackModId(id: string): boolean {
+  return (AUX_EMPLOYEE_PACK_MOD_IDS as readonly string[]).includes(String(id || '').trim())
+}
+
+export function isEmployeePackListingModId(modId: string): boolean {
+  const id = String(modId || '').trim()
+  return !!id && (isHostFoundationEmployeePackId(id) || isAuxEmployeePackModId(id) ||
+    /-(?:generate|full-read)-employee$/.test(id) ||
+    (/^(csv|excel|pdf|ppt|word)-/.test(id) && id.endsWith('-employee')))
+}
+
+export function isHostBridgeModId(modId: string): boolean {
+  const id = String(modId || '').trim()
+  return (id.startsWith('xcagi-') && id.endsWith('-bridge')) ||
+    id === 'xcagi-core-workflow-employees' || id === 'xcagi-planner-excel-tools'
+}
+
+function packageId(row: MarketCatalogRow): string {
+  // The web catalog's numeric id identifies a sale, not a package.
+  return String(row.pkg_id || (typeof row.id === 'string' ? row.id : '') || '').trim()
+}
+
+export function resolveMarketCollection(
+  row: MarketCatalogRow,
+  isWorkflowEmployee: (id: string) => boolean = id => /^xcagi-workflow-employee-/.test(id),
+): string {
+  const explicit = String(row.store_collection || '').trim()
+  if (explicit) return explicit
+  const artifact = String(row.artifact || '').trim().toLowerCase()
+  if (artifact === 'employee_pack') {
+    return row.config?.host_foundation_pack ? STORE_COLLECTION_HOST_FOUNDATION : STORE_COLLECTION_WORKFLOW_EMPLOYEE
+  }
+  const id = packageId(row)
+  if (isHostFoundationEmployeePackId(id)) return STORE_COLLECTION_HOST_FOUNDATION
+  if (isOfficeEmployeePkg(id)) return STORE_COLLECTION_OFFICE_EMPLOYEE
+  if (isOfficeAuxPack1Pkg(id)) return STORE_COLLECTION_OFFICE_AUX
+  if (isWorkflowEmployee(id)) return STORE_COLLECTION_WORKFLOW_EMPLOYEE
+  if (isHostBridgeModId(id)) return ''
+  return STORE_COLLECTION_INDUSTRY_MOD
+}
+
+/** Only installable packages belong to the two package categories. */
+export function classifyMarketItem(row?: MarketCatalogRow | null, resolvedCollection?: string): MarketType | null {
+  if (!row) return null
+  const artifact = String(row.artifact || '').trim().toLowerCase()
+  if (!['', 'mod', 'bundle', 'employee_pack'].includes(artifact)) return null
+  if (artifact === 'employee_pack') return 'employee'
+  const collection = resolvedCollection ?? resolveMarketCollection(row)
+  if (!collection) return null
+  if ([STORE_COLLECTION_HOST_FOUNDATION, STORE_COLLECTION_OFFICE_EMPLOYEE, STORE_COLLECTION_OFFICE_AUX,
+    STORE_COLLECTION_WORKFLOW_EMPLOYEE].includes(collection) || isEmployeePackListingModId(packageId(row)) ||
+    String(row.material_category || '').trim().toLowerCase() === 'ai_employee') return 'employee'
+  return collection === STORE_COLLECTION_INDUSTRY_MOD ? 'module' : null
+}

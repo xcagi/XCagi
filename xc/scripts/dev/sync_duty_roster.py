@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import pprint
 import re
 import sys
 from pathlib import Path
@@ -13,11 +15,14 @@ from typing import Any
 # ── 路径常量 ──────────────────────────────────────────────────────────────
 ROOT = Path(__file__).resolve().parents[2]
 SSOT_JSON = ROOT / "config" / "duty_roster.json"
+MODSTORE_ROOT = ROOT.parent / "成都修茈科技有限公司" / "MODstore_deploy"
 MANIFESTS_DIRS = tuple(ROOT / name / "_employees" for name in ("mods", "mods_admin"))
 
 TARGETS = {
     "frontend": ROOT / "frontend" / "src" / "domain" / "yuangonDutyRoster.ts",
     "catalog": ROOT / "app" / "infrastructure" / "mods" / "catalog_visibility.py",
+    "market": MODSTORE_ROOT / "market" / "src" / "domain" / "yuangonDutyRoster.ts",
+    "modstore": MODSTORE_ROOT / "modstore_server" / "duty_roster.py",
     # 企业端四层 + 员工层归属/上架状态（marker 区块；前端解析器优先查此表）
     "enterprise": ROOT
     / "frontend"
@@ -470,12 +475,50 @@ def replace_marker_block(
 
 
 # ── 主逻辑 ───────────────────────────────────────────────────────────────
+def generate_modstore_duty_roster_py(content: str, doc: dict[str, Any]) -> str:
+    """Update the two existing generated Python assignments, preserving the consumer API."""
+    blocks = list(re.finditer(r"# CI SSOT BEGIN\n(.*?)\n# CI SSOT END", content, re.DOTALL))
+    expected = (
+        ("YUANGON_AREAS", doc["areas"]),
+        ("SIX_LINE_DEPARTMENTS", doc["departments"]),
+    )
+    if len(blocks) != len(expected):
+        raise ValueError("MODstore duty roster must have exactly two generated blocks")
+    # Work backwards so the original match offsets remain valid.
+    for match, (name, value) in reversed(list(zip(blocks, expected, strict=True))):
+        try:
+            nodes = ast.parse(match.group(1)).body
+            node = nodes[0] if len(nodes) == 1 else None
+            unchanged = (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == name
+                and node.value is not None
+                and ast.literal_eval(node.value) == value
+            )
+        except (SyntaxError, ValueError, TypeError):
+            unchanged = False
+        if unchanged:
+            continue
+        literal = pprint.pformat(value, width=88, sort_dicts=False)
+        block = (
+            "# CI SSOT BEGIN\n"
+            f"{name}: Dict[str, Dict[str, object]] = {literal}\n"
+            "# CI SSOT END"
+        )
+        content = content[: match.start()] + block + content[match.end() :]
+    return content
+
+
 def generate_target(
     target: str, doc: dict[str, Any], manifests: dict[str, dict[str, str]]
 ) -> str:
     """生成指定目标的文件内容。"""
-    if target == "frontend":
+    if target in {"frontend", "market"}:
         return generate_frontend_yuangon_duty_roster_ts(doc, manifests)
+    if target == "modstore":
+        content = TARGETS[target].read_text(encoding="utf-8")
+        return generate_modstore_duty_roster_py(content, doc)
     if target == "catalog":
         return generate_catalog_visibility_py()
     if target == "enterprise":
@@ -549,7 +592,7 @@ def main() -> int:
             content = generate_target(t, doc, manifests)
             path = TARGETS[t]
             path.write_text(content, encoding="utf-8")
-            print(f"  [生成] {t}: {path.relative_to(ROOT)}")
+            print(f"  [生成] {t}: {path.relative_to(ROOT.parent)}")
         print("生成完成。请提交变更。")
         return 0
 

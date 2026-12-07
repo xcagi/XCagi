@@ -12,10 +12,9 @@
     * { box-sizing: border-box; }
     body { margin: 0; }
     a { color: #1756a0; text-underline-offset: .2em; }
-    header, footer { background: white; border-block: 1px solid #e0e6ed; }
+    footer { background: white; border-block: 1px solid #e0e6ed; }
     .wrap { max-width: 1040px; margin: auto; padding: 24px; }
-    header .wrap, footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
-    nav { display: flex; flex-wrap: wrap; gap: 16px; }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
     h1 { margin: 12px 0; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: -.045em; }
     h2 { margin: 0 0 12px; font-size: 1.4rem; }
     h3 { margin: 8px 0; font-size: 1.15rem; overflow-wrap: anywhere; }
@@ -41,9 +40,58 @@
     .download-link { display: inline-block; margin-inline-start: 12px; }
     @media (max-width: 600px) { .wrap { padding: 16px; } .panel, article { padding: 16px; } }
   </style>
+  <link rel="stylesheet" href="/partials/navigation.css?v=20261207nav" />
+  <script src="/partials/loader.js?v=20261207nav" defer></script>
 </head>
 <body>
-<header><div class="wrap"><strong>XCAGI · 产品更新日志</strong><nav aria-label="更新日志导航"><a href="/">官网</a><a href="/download">产品下载</a><a href="/download/releases" aria-current="page">版本演进</a><a href="/contact.html">安装支持</a></nav></div></header>
+<!-- BEGIN GENERATED SITE NAVIGATION -->
+<!-- 成都修茈科技有限公司 · 官网公共导航。只编辑本文件，使用 sync-navigation.mjs 生成各页面投影。 -->
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-mark" href="/index.html" aria-label="XCAGI 官网首页">
+      <span class="brand-seal"><img src="/assets/xiu-ci-logo.png" alt="修茈科技 Logo" /></span>
+      <span class="brand-name"><strong>XCAGI</strong><span>数字企业操作系统</span></span>
+    </a>
+    <nav class="nav" id="main-nav" aria-label="站点导航">
+      <div class="nav-menu">
+        <a href="/index.html#product" data-nav="product">产品</a>
+        <a href="/solutions.html" data-nav="solutions">解决方案</a>
+        <a href="/cases.html" data-nav="cases">客户案例</a>
+        <a href="/pricing.html" data-nav="pricing">价格</a>
+        <a href="/download" data-nav="download">下载</a>
+        <a class="active" href="/download/releases" data-nav="evolution" aria-current="page">版本演进</a>
+        <a href="/market/" data-nav="market">AI 市场</a>
+        <a href="/verify.html" data-nav="verify">验证中心</a>
+        <a href="/contact.html" data-nav="contact">联系我们</a>
+        <details class="nav-secondary">
+          <summary>技术与透明度</summary>
+          <div class="nav-secondary-panel">
+            <a href="/developer.html" data-nav="developer">开发者中心</a><a href="/world-will" data-nav="world-will">世界意志</a>
+            <a href="/download/breakpoints" data-nav="download-breakpoints">断点清单</a><a href="/download/goals" data-nav="download-goals">工作目标</a>
+          </div>
+        </details>
+      </div>
+    </nav>
+    <button class="mobile-menu-toggle" id="mobile-menu-toggle" type="button" aria-controls="mobile-menu" aria-label="打开菜单" aria-expanded="false"><span></span><span></span><span></span></button>
+  </div>
+</header>
+<div class="mobile-menu-overlay" id="mobile-menu-overlay"></div>
+<nav class="mobile-menu" id="mobile-menu" aria-hidden="true" inert>
+  <a href="/index.html#product" class="mobile-menu-link" data-nav="product">产品</a>
+  <a href="/solutions.html" class="mobile-menu-link" data-nav="solutions">解决方案</a>
+  <a href="/cases.html" class="mobile-menu-link" data-nav="cases">客户案例</a>
+  <a href="/pricing.html" class="mobile-menu-link" data-nav="pricing">价格</a>
+  <a href="/download" class="mobile-menu-link" data-nav="download">下载</a>
+  <a href="/download/releases" class="active mobile-menu-link" data-nav="evolution" aria-current="page">版本演进</a>
+  <a href="/market/" class="mobile-menu-link" data-nav="market">AI 市场</a>
+  <a href="/verify.html" class="mobile-menu-link" data-nav="verify">验证中心</a>
+  <a href="/contact.html" class="mobile-menu-link" data-nav="contact">联系我们</a>
+  <details class="mobile-secondary"><summary>技术与透明度</summary>
+    <a href="/developer.html" class="mobile-menu-link" data-nav="developer">开发者中心</a><a href="/world-will" class="mobile-menu-link" data-nav="world-will">世界意志</a>
+    <a href="/download/breakpoints" class="mobile-menu-link" data-nav="download-breakpoints">断点清单</a><a href="/download/goals" class="mobile-menu-link" data-nav="download-goals">工作目标</a>
+  </details>
+</nav>
+<!-- END GENERATED SITE NAVIGATION -->
 <main class="wrap">
   <section class="intro">
     <p>RELEASE NOTES</p>

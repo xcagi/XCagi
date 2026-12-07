@@ -1048,3 +1048,13 @@ html[data-workbench-theme='light'] .store-home-link { color: var(--site-blue); }
     width: 100%;
   }
 }
+
+/* Same two-type control as the desktop market; use public website brand tokens. */
+.store-types {
+  width: min(320px, 100%);
+  --el-segmented-color: var(--site-text-soft);
+  --el-segmented-bg-color: var(--site-bg-soft);
+  --el-segmented-item-selected-color: var(--site-white);
+  --el-segmented-item-selected-bg-color: var(--site-blue);
+}
+.store-sub { margin: 5px 0 0; color: var(--site-text-soft); font-size: 14px; }

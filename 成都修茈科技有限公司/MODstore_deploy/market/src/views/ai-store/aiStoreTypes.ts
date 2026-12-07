@@ -1,7 +1,7 @@
 // 拆分自 AiStoreView.vue：类型、文案映射与纯函数（逻辑逐字迁移，行为不变）。
 import { employeePackRole, type EmployeePackIconKind } from '../../constants/officeEmployeePack'
 
-export type StoreNavId = 'all' | 'host_foundation' | 'office' | 'office_aux' | 'workflow' | 'ai_employee'
+export type StoreNavId = 'all' | 'host_foundation' | 'office' | 'office_aux' | 'workflow' | 'ai_employee' | 'industry_mod'
 
 export const ARTIFACT_LABELS = {
   mod: 'MOD 插件',
@@ -51,6 +51,7 @@ export interface AiStoreItem {
   version?: string
   industry?: string
   artifact?: string
+  store_collection?: string
   material_category?: string
   material_category_label?: string
   license_scope?: string

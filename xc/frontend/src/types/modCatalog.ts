@@ -19,6 +19,8 @@ export interface ModCatalogItem {
   created_at?: string
   dependencies?: Record<string, string>
   artifact?: string
+  material_category?: string
+  store_collection?: string
   sha256?: string
 }
 

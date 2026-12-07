@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { runInThisContext } from 'node:vm'
 import { expect, it } from 'vitest'
@@ -6,10 +7,18 @@ import { expect, it } from 'vitest'
 const site = join(process.cwd(), '../../成都修茈科技有限公司')
 const html = readFileSync(join(site, 'index.html'), 'utf8')
 const sharedHeader = readFileSync(join(site, 'partials/header.html'), 'utf8')
-const main = readFileSync(join(site, 'main.js'), 'utf8')
+const loader = readFileSync(join(site, 'partials/loader.js'), 'utf8')
 const parse = (source: string) => new DOMParser().parseFromString(source, 'text/html')
-const market = parse(sharedHeader).querySelector<HTMLAnchorElement>('.nav-actions a[href^="/market"]')!
+const market = parse(sharedHeader).querySelector<HTMLAnchorElement>('#main-nav [data-nav="market"]')!
 const selectors = ['#main-nav [data-nav="market"]', '#mobile-menu [data-nav="market"]', '.footer-links [data-nav="market"]']
+
+it('all official pages are exact static projections of the one canonical navigation', () => {
+  expect(() => execFileSync(process.execPath, [join(site, 'partials/sync-navigation.mjs'), '--check'])).not.toThrow()
+  const page = parse(sharedHeader)
+  const navLinks = (selector: string) => Array.from(page.querySelectorAll<HTMLAnchorElement>(selector)).map((link) => [link.dataset.nav, link.getAttribute('href'), link.textContent?.trim()])
+  expect(navLinks('#main-nav [data-nav]')).toEqual(navLinks('#mobile-menu [data-nav]'))
+  expect(navLinks('#main-nav [data-nav]').map(([key]) => key)).toEqual(['product','solutions','cases','pricing','download','evolution','market','verify','contact','developer','world-will','download-breakpoints','download-goals'])
+})
 
 it('native homepage destinations match the shared header and expose a no-script footer fallback', () => {
   const page = parse(html)
@@ -26,7 +35,7 @@ it('native homepage destinations match the shared header and expose a no-script 
 it('mobile market stays reachable through repeated open, Escape, overlay and link close flows', () => {
   const page = parse(html)
   document.body.replaceChildren(...Array.from(page.body.childNodes, (node) => document.importNode(node, true)))
-  runInThisContext(main)
+  runInThisContext(loader)
   document.dispatchEvent(new Event('DOMContentLoaded'))
   const toggle = document.getElementById('mobile-menu-toggle')!
   const menu = document.getElementById('mobile-menu')!
@@ -45,5 +54,14 @@ it('mobile market stays reachable through repeated open, Escape, overlay and lin
     expect(menu.getAttribute('aria-hidden')).toBe('true')
     expect(menu.hasAttribute('inert')).toBe(true)
     expect(document.body.classList.contains('nav-open')).toBe(false)
+  }
+})
+
+it('version evolution is reachable in desktop, mobile and the homepage footer', () => {
+  const page = parse(html)
+  for (const selector of ['#main-nav', '#mobile-menu', '.footer-links']) {
+    const links = page.querySelectorAll(selector + ' [data-nav="evolution"]')
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute('href')).toBe('/download/releases')
   }
 })
