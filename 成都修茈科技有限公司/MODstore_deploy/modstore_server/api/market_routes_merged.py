@@ -1044,8 +1044,8 @@ def api_wallet_ai_refund(
     refund_amount = _facade()._wallet_money(body.refund_amount)
     sf = _facade().get_session_factory()
     with sf() as session:
-        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_refund", key)
         wallet = _locked_wallet(session, user.id)
+        existing = _facade()._find_ai_txn_by_key(session, user.id, "ai_refund", key)
         preauth = _facade()._find_ai_preauth_by_hold(session, user.id, hold_no)
         if not preauth:
             raise _facade().HTTPException(404, "预授权不存在")
@@ -1053,6 +1053,12 @@ def api_wallet_ai_refund(
         if settled_amount <= 0:
             raise _facade().HTTPException(400, "预授权尚未结算，不能退款")
         if existing:
+            original = _facade()._parse_ai_wallet_meta(existing.description)
+            if (
+                original.get("hold_no") != hold_no
+                or _facade()._wallet_money(existing.amount) != refund_amount
+            ):
+                raise _facade().HTTPException(409, "幂等退款凭据与原预授权或退款金额不符")
             return {
                 "ok": True,
                 "refund": {

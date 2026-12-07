@@ -30,6 +30,7 @@ from app.application.elt.service_support import (
     ELT_SHIPMENT_DOCUMENT_TEMPLATE_DESCRIPTION,
     load_json,
 )
+from app.infrastructure.excel.sparse_rows import iter_present_cells
 from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 from app.utils.path_io.path_utils import get_app_data_dir
 
@@ -162,9 +163,8 @@ def _expand_formulas(
     if extra <= 0:
         return
     last_slot = old_total_row - 1
-    new_total = old_total_row + extra
 
-    def shift_reference(value: str) -> str:
+    def shift_reference(value: str, local: bool) -> str:
         prefix, separator, address = value.rpartition("!")
         if separator:
             sheet = prefix.strip("'").replace("''", "'")
@@ -174,6 +174,8 @@ def _expand_formulas(
                 raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含三维公式引用")
             if sheet.casefold() != worksheet.title.casefold():
                 return value
+        elif not local:
+            return value
         parts = address.split(":")
         if len(parts) > 2:
             raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式包含复杂公式引用")
@@ -200,24 +202,34 @@ def _expand_formulas(
             shifted.append(f"{match.group(1)}{match.group(2)}{match.group(3)}{row_number}")
         return (prefix + separator if separator else "") + ":".join(shifted)
 
-    def shift(formula: str) -> str:
+    def shift(formula: str, local: bool) -> str:
+        if not local and "!" not in formula:
+            return formula
         try:
             tokens = Tokenizer(formula).items
         except TokenizerError as exc:
             raise EltError("ELT_SHIPMENT_LAYOUT_FORMULA_UNSUPPORTED", "送货单版式公式无法安全解析") from exc
-        return "=" + "".join(
-            shift_reference(token.value)
-            if token.type == Token.OPERAND and token.subtype == Token.RANGE
-            else token.value
-            for token in tokens
-        )
+        changed = False
+        for token in tokens:
+            if token.type == Token.OPERAND and token.subtype == Token.RANGE:
+                shifted = shift_reference(token.value, local)
+                if shifted != token.value:
+                    token.value = shifted
+                    changed = True
+        return "=" + "".join(token.value for token in tokens) if changed else formula
 
-    for row in worksheet.iter_rows(min_row=new_total, max_row=worksheet.max_row or new_total):
-        for cell in row:
-            if isinstance(cell, MergedCell):
-                continue
-            if isinstance(cell.value, str) and cell.value.startswith("="):
-                cell.value = shift(cell.value)
+    # openpyxl moves the cells but does not update the references that point to them.
+    workbook = worksheet.parent
+    for sheet in workbook.worksheets:
+        for cell in iter_present_cells(sheet):
+            if cell.data_type == "f" and isinstance(cell.value, str):
+                cell.value = shift(cell.value, sheet is worksheet)
+        for name in sheet.defined_names.values():
+            if name.attr_text:
+                name.attr_text = shift("=" + name.attr_text, sheet is worksheet)[1:]
+    for name in workbook.defined_names.values():
+        if name.attr_text:
+            name.attr_text = shift("=" + name.attr_text, False)[1:]
 
 
 def _write_line(

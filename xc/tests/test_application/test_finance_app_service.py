@@ -83,6 +83,7 @@ def _make_query_mock(items=None, count=0, scalar=None):
     q.order_by.return_value = q
     q.offset.return_value = q
     q.limit.return_value = q
+    q.options.return_value = q
     q.join.return_value = q
     q.with_for_update.return_value = q
     q.count.return_value = count

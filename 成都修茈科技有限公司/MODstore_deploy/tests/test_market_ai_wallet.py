@@ -126,6 +126,29 @@ def test_ai_wallet_refund_settled_hold_is_idempotent(client):
     assert refunded_again.json()["idempotent"] is True
     assert refunded_again.json()["balance"] == "0.10"
 
+    mismatch = client.post("/api/wallet/ai/refund", json={**refund_body, "refund_amount": 0.01}, headers=auth_headers)
+    assert mismatch.status_code == 409
+    assert refunded_again.json()["refund"] == refunded.json()["refund"]
+    tx_id = refunded.json()["refund"]["refund_transaction_id"]
+    listing = client.get("/api/wallet/transactions", headers=auth_headers)
+    assert listing.status_code == 200
+    rows = [t for t in listing.json()["transactions"] if t["type"] == "ai_refund"]
+    assert len(rows) == 1 and rows[0]["id"] == tx_id and str(hold_no) in rows[0]["description"]
+    assert rows[0]["status"] == "completed"
+
+    second = client.post("/api/wallet/ai/preauthorize", headers=auth_headers, json={
+        "amount": 0.03, "provider": "xcauto", "model": "xcauto-account",
+        "request_id": "other", "idempotency_key": "other:preauth",
+    }).json()["hold"]["hold_no"]
+    settled_second = client.post("/api/wallet/ai/settle", headers=auth_headers, json={
+        "hold_no": second, "actual_amount": 0.02, "idempotency_key": "other:settle",
+    })
+    assert settled_second.status_code == 200
+    wrong_hold = client.post("/api/wallet/ai/refund", headers=auth_headers, json={
+        **refund_body, "hold_no": second,
+    })
+    assert wrong_hold.status_code == 409
+
     over_refund = client.post(
         "/api/wallet/ai/refund",
         json={
