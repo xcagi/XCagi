@@ -358,13 +358,21 @@ def _extract_logical_tables_from_sheet(
             ws = wb[sheet_name]
             row_limit = min(ws.max_row or 0, max_scan_rows)
             col_limit = min(ws.max_column or 0, max_scan_cols)
+            if row_limit <= 0 or col_limit < 3:
+                return []
+            rows = list(
+                ws.iter_rows(
+                    min_row=1, max_row=row_limit, min_col=1, max_col=col_limit, values_only=True
+                )
+            )
+            row_limit = len(rows)
             tables: list[dict[str, Any]] = []
             idx = 0
             r = 1
             while r <= row_limit:
                 non_empty_cells: list[_HeaderEntry] = []
                 for c in range(1, col_limit + 1):
-                    v = ws.cell(r, c).value
+                    v = rows[r - 1][c - 1]
                     if v is None:
                         continue
                     t = str(v).strip()
@@ -378,7 +386,7 @@ def _extract_logical_tables_from_sheet(
                         row_data: dict[str, Any] = {}
                         has_non_empty = False
                         for h in header_entries:
-                            v = ws.cell(rr, h["column_index"]).value
+                            v = rows[rr - 1][h["column_index"] - 1]
                             if v is not None and str(v).strip() != "":
                                 has_non_empty = True
                             row_data[h["name"]] = v

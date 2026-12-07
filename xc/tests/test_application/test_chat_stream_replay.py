@@ -990,3 +990,22 @@ async def test_scope_publication_failure_releases_slot_without_starting_business
     assert not replay.lease_alive(
         "scope-failed", owner=str(actor.user_id), tenant=str(actor.tenant_id)
     )
+
+
+def test_limited_local_page_does_not_visit_unrequested_tail(monkeypatch):
+    for i in range(40):
+        replay.append("bounded-page", {"i": i})
+    key = replay.scope_key("bounded-page", "", "")
+
+    class BoundedPage(list):
+        def __iter__(self):
+            raise AssertionError("a limited local read scanned the whole stream")
+
+        def __getitem__(self, index):
+            assert isinstance(index, int) and index < 5
+            return super().__getitem__(index)
+
+    monkeypatch.setitem(replay._events, key, BoundedPage(replay._events[key]))
+    first = replay.events_after("bounded-page", limit=1)
+    assert [item["seq"] for item in first] == [1]
+    assert [item["seq"] for item in replay.events_after("bounded-page", "2", limit=2)] == [3, 4]
