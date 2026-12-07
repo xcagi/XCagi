@@ -1,4 +1,4 @@
-"""输出 onboarding_open 行业对应的 mod_id（JSON 数组），供 stage-industry-seeds.ps1 调用。"""
+"""输出开放行业包与跨行业能力的 mod_id（JSON 数组），供 stage-industry-seeds.ps1 调用。"""
 
 from __future__ import annotations
 
@@ -34,6 +34,17 @@ def main() -> None:
         if mod_id and mod_id not in seen:
             seen.add(mod_id)
             ids.append(mod_id)
+    # Capability seeds remain distributable even when their old industry choice is retired.
+    industries = doc.get("industries") or {}
+    if isinstance(industries, dict):
+        for row in industries.values():
+            if not isinstance(row, dict):
+                continue
+            for raw_mod_id in row.get("capability_mod_ids") or []:
+                mod_id = str(raw_mod_id or "").strip()
+                if mod_id and mod_id not in seen:
+                    seen.add(mod_id)
+                    ids.append(mod_id)
     print(json.dumps(ids, ensure_ascii=False))
 
 
