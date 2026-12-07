@@ -17,6 +17,9 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _installed_mod_ids = mods.installed_mod_ids
 
+# Attendance is a cross-industry capability; retain its old baseline for existing accounts.
+_LEGACY_ONLY_INDUSTRY_IDS = frozenset({"考勤"})
+
 
 def _load_json(path):
     import json
@@ -228,7 +231,7 @@ def industry_entitled_for_client_mods(industry_id: str, entitled_mod_ids: set[st
     iid = str(industry_id or "").strip()
     if not iid:
         return False
-    # 开放引导行业(涂料/考勤等中性行业包随产品分发)在引导期始终可选，
+    # 开放引导行业(涂料等中性行业包随产品分发)在引导期始终可选，
     # 不受"市场客户 Mod 权益"限制——否则新注册企业账号选不到自己注册的行业。
     try:
         doc = load_industry_baseline_document()
@@ -267,6 +270,8 @@ def filter_onboarding_catalog_for_entitlements(
         if not isinstance(pkg, dict):
             continue
         iid = str(pkg.get("industry_id") or "").strip()
+        if iid in _LEGACY_ONLY_INDUSTRY_IDS:
+            continue
         row = dict(pkg)
         if industry_entitled_for_client_mods(iid, entitled):
             row["selectable"] = True
@@ -283,6 +288,8 @@ def filter_onboarding_catalog_for_entitlements(
             preview_pkgs.append(pkg)
             continue
         iid = str(pkg.get("industry_id") or "").strip()
+        if iid in _LEGACY_ONLY_INDUSTRY_IDS:
+            continue
         row = dict(pkg)
         if iid and iid not in open_by_id and industry_entitled_for_client_mods(iid, entitled):
             row["selectable"] = True
@@ -367,7 +374,7 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
                 forced_ids.add(selected)
 
     def _finish(cat: dict[str, Any]) -> dict[str, Any]:
-        return {**_ensure_industries_selectable(cat, forced_ids), **meta}
+        return {**_ensure_industries_selectable(cat, forced_ids - _LEGACY_ONLY_INDUSTRY_IDS), **meta}
 
     if not enterprise_mod_filter_active():
         return _finish(catalog)
@@ -389,7 +396,10 @@ async def build_onboarding_industry_catalog_for_request(request) -> dict[str, An
 
 def build_onboarding_industry_catalog() -> dict[str, Any]:
     doc = load_industry_baseline_document()
-    open_ids = _dedupe([str(x) for x in (doc.get("onboarding_open_industry_ids") or []) if x])
+    open_ids = _dedupe([
+        str(x) for x in (doc.get("onboarding_open_industry_ids") or [])
+        if x and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
+    ])
 
     presets_doc: dict[str, Any] = {}
     try:
@@ -412,7 +422,12 @@ def build_onboarding_industry_catalog() -> dict[str, Any]:
     if not isinstance(preset_ids, list):
         preset_ids = list((presets or {}).keys())
     preview_ids = _dedupe(
-        [str(x) for x in preset_ids if str(x or "").strip() and str(x).strip() not in open_ids]
+        [
+            str(x) for x in preset_ids
+            if str(x or "").strip()
+            and str(x).strip() not in open_ids
+            and str(x).strip() not in _LEGACY_ONLY_INDUSTRY_IDS
+        ]
     )
     preview_packages = [
         _onboarding_package_row(iid, selectable=False, presets=presets) for iid in preview_ids
